@@ -19,6 +19,9 @@ const isEnd = (local: Endpoint, remote: Endpoint) => {
     socket.local.host === localHost && socket.remote.host === remoteHost
 }
 
+/** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
+const clientStates: ReadonlySet<number> = new Set([TcpState.established, TcpState.finWait1, TcpState.finWait2])
+
 /** The TCP sockets a process held while it was the same process of `user`'s, and whether all were read. */
 type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket>; readonly whole: boolean } | undefined
 
@@ -73,15 +76,15 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
     return read
   }
   const holderOf = (local: Endpoint, remote: Endpoint) => {
-    // A reset socket keeps its ends but leaves its port free, so a socket of
-    // another connection, another user's, can have the same ends. A socket
-    // in TIME_WAIT has no connection left, and TCP's rules let a new one take
-    // over its ends in some cases (RFC 1122, 4.2.2.13); whether macOS ever
-    // does for a socket a process still holds was not seen. Neither is ever
-    // this connection's.
+    // A connecting client's socket is established, or has closed its own end
+    // and waits for the other's. Any other socket with the same ends is not
+    // this connection's: a reset one keeps its ends but leaves its port free,
+    // so another user's new connection can have them; one in TIME_WAIT has
+    // no connection left, and TCP's rules let a new one take over its ends in
+    // some cases (RFC 1122, 4.2.2.13), which was not seen on macOS for a
+    // socket a process still holds.
     const isEndOf = isEnd(local, remote)
-    const matches = (socket: TcpSocket) =>
-      socket.state !== TcpState.closed && socket.state !== TcpState.timeWait && isEndOf(socket)
+    const matches = (socket: TcpSocket) => clientStates.has(socket.state) && isEndOf(socket)
     for (const pid of pids) {
       const read = reads.get(pid) ?? readNow(pid)
       if (read.held !== undefined && read.held.user === user && read.held.sockets.some(matches)) return read
@@ -111,13 +114,68 @@ const attempt = <A>(call: () => A) =>
  * Node process only its own sockets, and those of no process it starts.
  * macOS does tell a process which sockets each process of its own user
  * holds. So a lookup finds a socket's user only when a process of `user`
- * holds it, and fails with {@link OwnerUnknown} for any other socket, whose
- * user it cannot read, as for a socket Linux's tables do not list. Unlike
- * Linux's tables, this names who holds a socket, not who made it: the two
- * differ only for a socket a process of another user hands to one of
- * `user`'s, which that process must accept. A socket in the closed state, as
- * one its connection's other end reset, or in TIME_WAIT, whose ends a new
- * connection may take over, is never taken for a connection's.
+ * holds it. Unlike Linux's tables, this names who holds a socket, not who
+ * made it: the two differ only for a socket a process of another user hands
+ * to one of `user`'s, which that process must accept.
+ *
+ * A lookup gives `user` only when it is certain the connection is `user`'s:
+ * a process of `user`'s, the same process before and after its sockets are
+ * read, holds a socket whose two ends are exactly the connection's, in a
+ * state a connecting client's socket is in, and a whole read of the
+ * Engine's own sockets, made after that socket's, lists one socket with
+ * the connection's ends, in a state the end of a connection being checked
+ * is in. While that one end lives, no other connection can have the same
+ * ends, so the socket found is this connection's client end. Every doubt is
+ * a refusal, each held by a test named in "ProcessSockets.makeOwners":
+ *
+ * - No `node:ffi`: no lookup is made, and the Relay does not start, with
+ *   `NodeWithoutFfi` ("fails on a Node without the calls").
+ * - The system's library cannot be opened, the user's processes are not
+ *   listed, or a call fails: {@link OwnerUnknown} ("cannot read a user when
+ *   the system's library cannot be opened, and says why", "cannot read a
+ *   user when the system does not list its processes, or a call fails").
+ * - A process the system does not answer for, or that is another user's,
+ *   another process by the time its sockets are read, or ends meanwhile: its
+ *   sockets are not taken ("passes over a process the system does not answer
+ *   for", "takes no socket from a process its id no longer names, or that is
+ *   another user's", "passes over a process that ends while its sockets are
+ *   read").
+ * - A socket whose ends are not exactly the connection's, the Engine's own
+ *   end among them: not taken ("matches a socket by both its ends, and never
+ *   takes the Engine's own end of the connection for it").
+ * - A socket in a state no connecting client's socket is in, as closed after
+ *   a reset, which frees its ends, or TIME_WAIT, whose ends TCP lets a new
+ *   connection take over: not taken ("never takes a socket in the closed
+ *   state, as a reset one is, for a connection with its ends", "takes a
+ *   socket for a connection's only in a state a connecting client's socket is
+ *   in").
+ * - No process of `user` holds a socket that is taken: {@link OwnerUnknown},
+ *   as for another user's connection ("cannot read the user of a socket no
+ *   process of the user holds, and says so"), and with its own reason when
+ *   the Engine's end shows the client closed or stopped sending, which only
+ *   the client's end tells apart from another user's half-close ("cannot read
+ *   the user of a connection its client closed or shut for sending, and says
+ *   so"). A read of a process of `user`'s that is not whole can miss the
+ *   socket, which is then refused so; one it found was read whole.
+ * - The read of the Engine's own sockets is not whole, so its end of this
+ *   connection may be the one missing: {@link OwnerUnknown} ("cannot tell a
+ *   connection's socket when the read of the Engine's own sockets is not
+ *   whole, and says so").
+ * - The Engine's own end is not listed: {@link OwnerUnknown} ("takes a socket
+ *   found only with the Engine's end of its connection listed by a read after
+ *   it"); one read before the socket found is read again.
+ * - The Engine holds more than one socket with the connection's ends, as a
+ *   reset one beside a new one: {@link OwnerUnknown} ("cannot tell which
+ *   connection a socket is of when the Engine holds two with its ends, and
+ *   says so").
+ * - The Engine's one end is reset: {@link ConnectionClosed}, refused all the
+ *   same ("says a connection was closed when the Engine's end shows it reset,
+ *   whether a process holds a socket of its ends or not").
+ * - The Engine's one end is in a state the end of a connection being
+ *   checked is not in, which is neither established nor waiting for its own
+ *   close: {@link OwnerUnknown} ("cannot tell a connection's socket when the
+ *   Engine's own end is in a state no connection being checked is in, and
+ *   says so").
  *
  * A lookup that finds its socket reads a few processes' sockets, a fraction
  * of a millisecond; one that does not reads every process of the user's. One
@@ -125,28 +183,6 @@ const attempt = <A>(call: () => A) =>
  * another user, all of which read every process, cost one search for each
  * batch, not one each. It reads first the process that held the last socket
  * found, since the browser's network process holds all of its connections.
- *
- * A socket found counts only while the Engine's own end, read after it,
- * shows the connection not reset: while that end lives, no other connection
- * can have the same two ends, so the socket found is this connection's
- * client end. That holds only when the Engine holds one socket with those
- * ends: should it hold two, as when an earlier connection of the same ends
- * was reset and its socket is not yet closed, which of them the socket found
- * belongs to cannot be told, and the lookup fails with {@link OwnerUnknown}.
- * Nor can it be told when the read of the Engine's own sockets is not whole,
- * since the one it holds for this connection may be the one missing, so the
- * lookup fails with {@link OwnerUnknown} then too.
- * A lookup fails with {@link ConnectionClosed} when the Engine's one end
- * shows the connection reset. A connection the client closed, or only
- * shut for sending, which leaves the Engine's end waiting for its own close,
- * no process of `user` holds, or the lookup would have found it; only the
- * client's end tells the two apart, and it is another user's, so the lookup
- * fails with {@link OwnerUnknown}, saying so, as for any socket it cannot
- * read the user of.
- *
- * Fails with {@link NodeWithoutFfi} on a Node without the calls, which a
- * newer Node gives. When the calls are there but the system's library cannot
- * be opened, every lookup fails with {@link OwnerUnknown}, saying why.
  */
 export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
   function*(user: number, calls: Effect.Effect<Libproc, NodeWithoutFfi | SocketCallsUnavailable>) {
@@ -190,6 +226,13 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
       }
       const [ownEnd] = ownEnds
       if (ownEnd?.state === TcpState.closed) return yield* new ConnectionClosed()
+      // The Relay holds its end unread and open until the check ends, so it
+      // is established, or waits for its own close once the client has closed.
+      if (ownEnd !== undefined && ownEnd.state !== TcpState.established && ownEnd.state !== TcpState.closeWait) {
+        return yield* new OwnerUnknown({
+          reason: "the Engine's own end of the connection is in a state no connection being checked is in"
+        })
+      }
       if (holder !== undefined) {
         if (ownEnd === undefined) {
           return yield* new OwnerUnknown({ reason: "the Engine's own end of the connection is not listed" })

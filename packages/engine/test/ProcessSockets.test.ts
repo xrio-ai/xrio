@@ -139,21 +139,52 @@ describe("ProcessSockets.makeOwners", () => {
       assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
     }))
 
-  // A connection in TIME-WAIT may be reopened by a new connection with the
-  // same ends (RFC 1122, 4.2.2.13), another user's among them; a socket a
-  // process still holds in that state is a case only a stand-in can give.
-  it.effect("never takes a socket in TIME_WAIT for a connection with its ends", () =>
+  // A connecting client's socket is established, as "SocketCalls.libproc on
+  // macOS" reads one on macOS 27.2.1, or has closed its own end, as it does
+  // once it has shut its end for sending. A connection in TIME-WAIT may be
+  // reopened by a new connection with the same ends (RFC 1122, 4.2.2.13),
+  // another user's among them. A socket a process still holds in any other
+  // state is a case only a stand-in can give.
+  it.effect("takes a socket for a connection's only in a state a connecting client's socket is in", () =>
     Effect.gen(function*() {
-      const { calls } = standIn([
-        [10, [{ ...browserEnd(50001), state: TcpState.timeWait }]],
-        [11, [browserEnd(50002)]]
-      ])
-      const owners = yield* makeOwners(calls)
-      assert.deepStrictEqual(
-        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
-        new OwnerUnknown({ reason: `no process of user ${user} holds it` })
+      const taken: ReadonlyArray<number> = [TcpState.established, TcpState.finWait1, TcpState.finWait2]
+      for (const state of Object.values(TcpState)) {
+        if (state === TcpState.closed) continue
+        const { calls } = standIn([[10, [{ ...browserEnd(50001), state }]], [11, [browserEnd(50002)]]])
+        const owners = yield* makeOwners(calls)
+        if (taken.includes(state)) {
+          assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user, `state ${state}`)
+        } else {
+          assert.deepStrictEqual(
+            yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+            new OwnerUnknown({ reason: `no process of user ${user} holds it` }),
+            `state ${state}`
+          )
+        }
+        assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
+      }
+    }))
+
+  // The Relay holds its end unread and open until the check ends, so it is
+  // established, or waits for its own close once the client has closed, as
+  // "SocketCalls.libproc on macOS" reads a server's end on macOS 27.2.1; in any
+  // other state it is a case only a stand-in can give.
+  it.effect("cannot tell a connection's socket when the Engine's own end is in a state no connection being checked is in, and says so", () =>
+    Effect.gen(function*() {
+      const states = Object.values(TcpState).filter((state) =>
+        state !== TcpState.closed && state !== TcpState.established && state !== TcpState.closeWait
       )
-      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
+      for (const state of states) {
+        const { calls } = standIn([[10, [browserEnd(50001)]]], [engineEnd(50001, state)])
+        const owners = yield* makeOwners(calls)
+        assert.deepStrictEqual(
+          yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+          new OwnerUnknown({
+            reason: "the Engine's own end of the connection is in a state no connection being checked is in"
+          }),
+          `state ${state}`
+        )
+      }
     }))
 
   // A reset socket keeps its ends but leaves its port free, as

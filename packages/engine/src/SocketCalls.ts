@@ -19,13 +19,22 @@ export interface TcpSocket {
   readonly state: number
 }
 
-/** The states of a TCP socket's end that the Relay tells apart, numbered as BSD's `netinet/tcp_fsm.h` numbers them. */
+/** The states of a TCP socket's end, numbered as BSD's `netinet/tcp_fsm.h` numbers them. */
 export const TcpState = {
   /** Closed: for a connection's end, the other end reset it; the system keeps its ends but not their family. */
   closed: 0,
+  listen: 1,
+  synSent: 2,
+  synReceived: 3,
   established: 4,
   /** The other end has closed the connection, and this one not yet. */
   closeWait: 5,
+  /** This end has closed, and waits for the other end to acknowledge it. */
+  finWait1: 6,
+  closing: 7,
+  lastAck: 8,
+  /** This end has closed, the other end has acknowledged it, and has not yet closed its own. */
+  finWait2: 9,
   /**
    * Both ends have closed, and this one waits before its ends are freed; a
    * new connection may take over those ends meanwhile.
