@@ -667,7 +667,8 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 # it, a folder only an earlier Chromium made, and a pseudo-locale's pack,
 # which the installer lists by what the folder holds. The build stages as one
 # without them.
-leftovers=(chrome_management_service libqt6_shim.so PrivacySandboxAttestationsPreloaded/manifest.json locales/en-XA.pak)
+leftovers=(chrome_management_service libqt6_shim.so PrivacySandboxAttestationsPreloaded/manifest.json
+  PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat locales/en-XA.pak)
 mkdir -p "$fixture_out/PrivacySandboxAttestationsPreloaded"
 for leftover in "${leftovers[@]}"; do cp /bin/true "$fixture_out/$leftover"; done
 PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/leftover-ci" >"$work/leftover.log"
