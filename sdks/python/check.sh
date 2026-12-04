@@ -5,17 +5,17 @@
 # what its package imports and depends on, which need none, then its
 # package. The package is built as PyPI would take it, checked with twine,
 # each archive held to the SDK's own files, and each archive, the wheel and
-# the source archive, installed with the locked versions of its dependencies
-# in a new environment of its own, on the oldest Python the SDK supports and
-# on the newest it is tested on, from which it imports with its type
-# information and at the project's version. uv must be on PATH, with the
-# Pythons it names.
+# the source archive, installed as an installer would, with the dependencies
+# it names held to the lock, in a new environment of its own, on the oldest
+# Python the SDK supports and on the newest it is tested on, from which it
+# imports with its type information and at the project's version. uv must be
+# on PATH, with the Pythons it names.
 #
 # usage: check.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-# The Pythons CI tests the SDK on, those of the runner image. uv never
-# downloads one, so a Python the image no longer has fails this check.
+# The Pythons CI tests the SDK on, the oldest and the newest of the runner
+# image's, which test-check.sh holds them to. uv never downloads one.
 oldest=3.10
 newest=3.15
 uv=(uv run --locked --python "$oldest")
@@ -87,28 +87,64 @@ for archive in wheel sdist; do
   fi
 done
 
-# The source archive is installed as an installer such as pip installs it:
-# built into a wheel through PEP 517, by the build backend the archive names,
-# fetched from the index into an environment of its own. uv would otherwise
-# build it with the backend it carries itself, which a user's installer does
-# not have.
-uv build --quiet --force-pep517 --wheel --out-dir "$work/from-sdist" "${sdist[0]}"
-from_sdist=("$work"/from-sdist/*.whl)
-if [[ $(held "${from_sdist[0]}") != "$(held "${wheel[0]}")" ]]; then
-  echo "The wheel built from the source archive holds other files than the wheel:" >&2
-  diff <(held "${wheel[0]}") <(held "${from_sdist[0]}") >&2 || true
-  exit 1
-fi
-
+# Each archive is installed as a user's installer takes it, on each Python,
+# into a new environment of its own. The source archive is built into a
+# wheel there through PEP 517, by the build backend the archive names, fetched
+# from the index into an environment of its own on that Python, as pip builds
+# it; uv would otherwise build it with the backend it carries itself, which a
+# user's installer does not have. Each archive is installed with the
+# dependencies its own metadata names, at the versions and hashes the lock
+# gives, so that an archive that dropped one does not import, and one that
+# brought one the lock does not pin fails too. Every step that fails is named
+# before the check fails.
 uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt --output-file "$work/locked.txt"
 failed=()
 for python in "$oldest" "$newest"; do
   for archive in wheel sdist; do
-    if [[ $archive == wheel ]]; then path=${wheel[0]} name="the wheel"; else path=${from_sdist[0]} name="the source archive"; fi
     environment="$work/installed-$python-$archive"
-    uv venv --quiet --python "$python" "$environment"
-    uv pip install --quiet --python "$environment" --require-hashes -r "$work/locked.txt"
-    uv pip install --quiet --python "$environment" --no-deps "$path"
+    if [[ $archive == wheel ]]; then
+      path=${wheel[0]} name="The wheel"
+    else
+      name="The source archive"
+      if ! uv build --quiet --python "$python" --force-pep517 --wheel --out-dir "$work/from-sdist-$python" "${sdist[0]}"; then
+        failed+=("$name does not build into a wheel on Python $python.")
+        continue
+      fi
+      built=("$work/from-sdist-$python"/*.whl)
+      path=${built[0]}
+      if [[ $(held "$path") != "$(held "${wheel[0]}")" ]]; then
+        diff <(held "${wheel[0]}") <(held "$path") >&2 || true
+        failed+=("$name builds a wheel that holds other files than the wheel on Python $python.")
+        continue
+      fi
+    fi
+    if ! uv venv --quiet --python "$python" "$environment" \
+      || ! uv pip install --quiet --python "$environment" --constraints "$work/locked.txt" "$path"; then
+      failed+=("$name does not install on Python $python.")
+      continue
+    fi
+    # Every distribution installed beside the SDK is one the lock pins, at
+    # its version: a constraint pins only what is asked for.
+    if ! "$environment/bin/python" -I -c '
+import re
+import sys
+from importlib.metadata import distributions
+
+def normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+with open(sys.argv[1]) as locked_file:
+    locked = {
+        (normalized(match[1]), match[2])
+        for match in re.finditer(r"^([A-Za-z0-9._-]+)==([^\s;]+)", locked_file.read(), re.MULTILINE)
+    }
+installed = {(normalized(distribution.metadata["Name"]), distribution.version) for distribution in distributions()}
+unpinned = sorted(f"{name}=={version}" for name, version in installed - locked if name != "xrio")
+assert not unpinned, f"installed but not pinned by the lock: {unpinned}"
+' "$work/locked.txt"; then
+      failed+=("$name installs a distribution the lock does not pin on Python $python.")
+      continue
+    fi
     # From the work folder, with -I, so that the SDK's own sources are not
     # what imports.
     if ! (cd "$work" && "$environment/bin/python" -I -c '
@@ -122,12 +158,12 @@ assert files("xrio").joinpath("py.typed").is_file(), "the installed package has 
 installed = version("xrio")
 assert installed == sys.argv[2], f"installed version {installed}, not {sys.argv[2]}"
 ' "$environment" "$version"); then
-      failed+=("$name on Python $python")
+      failed+=("$name does not import as installed on Python $python.")
     fi
   done
 done
 if ((${#failed[@]} > 0)); then
-  printf 'The package does not import as installed from %s.\n' "${failed[@]}" >&2
+  printf '%s\n' "${failed[@]}" >&2
   exit 1
 fi
 echo "The Python SDK's package is checked."

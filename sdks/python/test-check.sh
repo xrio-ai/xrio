@@ -5,8 +5,10 @@
 # dependency's would be, on one whose source distribution would hold a file
 # not its own, on one whose archives would leave out its NOTICE, and on one
 # whose source imports a module it does not declare while a pytest option
-# and a hook keep the test that refuses it from running, and on one whose
-# source imports a module the newest Python no longer has. Each runs check.sh
+# and a hook keep the test that refuses it from running, on one whose source
+# imports a module the newest Python no longer has, and on one whose build
+# backend the newest Python does not get; and that check.sh's Pythons are the
+# runner image's oldest and newest. Each case runs check.sh
 # in a copy of this folder, so that the SDK's own files are never changed.
 #
 # usage: test-check.sh
@@ -119,12 +121,44 @@ for old, new in (
 client.write_text(text)
 EOF
 refused an-import-gone-from-the-newest \
-  "The package does not import as installed from the wheel on Python 3.15." \
-  "The package does not import as installed from the source archive on Python 3.15."
+  "The wheel does not import as installed on Python 3.15." \
+  "The source archive does not import as installed on Python 3.15."
 if [[ $output == *"on Python 3.10."* ]]; then
   echo "check.sh refused an-import-gone-from-the-newest on Python 3.10, where it imports:" >&2
   echo "$output" >&2
   exit 1
 fi
 
-echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE, an undeclared import a pytest option and hook keep untested, and an import the newest Python does not have"
+# A build backend required only below Python 3.15: the wheel, built once,
+# installs on both, while the source archive builds into a wheel on 3.10 and
+# not on 3.15, where an installer finds no backend to build it with.
+copy a-backend-gone-from-the-newest
+project="$work/a-backend-gone-from-the-newest/pyproject.toml"
+sed 's/^requires = \["uv_build>=0.13.10,<0.14"\]$/requires = ["uv_build>=0.13.10,<0.14; python_version < '\''3.15'\''"]/' "$project" > "$project.new"
+mv "$project.new" "$project"
+grep -qx 'requires = \["uv_build>=0.13.10,<0.14; python_version < '\''3.15'\''"\]' "$project"
+refused a-backend-gone-from-the-newest "The source archive does not build into a wheel on Python 3.15."
+if [[ $output == *"The wheel "* || $output == *"on Python 3.10."* ]]; then
+  echo "check.sh refused a-backend-gone-from-the-newest for more than the source archive on Python 3.15:" >&2
+  echo "$output" >&2
+  exit 1
+fi
+
+# check.sh's Pythons are the oldest and the newest the runner image installs,
+# so that a Python the image adds is one the check takes up.
+image=$(sed -n 's/^ARG PYTHON_VERSIONS="\(.*\)"$/\1/p' "$here/../../infra/ci-runner/Dockerfile")
+read -r -a versions <<< "$image"
+if ((${#versions[@]} == 0)); then
+  echo "infra/ci-runner/Dockerfile names no PYTHON_VERSIONS" >&2
+  exit 1
+fi
+sorted=$(printf '%s\n' "${versions[@]%.*}" | sort -V)
+for bound in oldest newest; do
+  if [[ $bound == oldest ]]; then want=$(head -n 1 <<< "$sorted"); else want=$(tail -n 1 <<< "$sorted"); fi
+  if ! grep -qx "$bound=$want" "$here/check.sh"; then
+    echo "check.sh's $bound Python is not $want, the $bound the runner image installs ($image)" >&2
+    exit 1
+  fi
+done
+
+echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE, an undeclared import a pytest option and hook keep untested, an import and a build backend the newest Python does not have, and names the runner image's oldest and newest Python"
