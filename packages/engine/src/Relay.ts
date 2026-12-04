@@ -620,11 +620,11 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // holds, one whose client end has closed or stopped sending, the Engine's
   // own end of the connection not listed or in a state no connection being
   // checked is in, the Engine holding more than one socket with the
-  // connection's ends, and the sockets of the Engine or of the process that
-  // holds the client's not all read; and connections closed before their
-  // check. The interval is counted in milliseconds on the monotonic clock,
-  // so that a step of the wall clock, as from a time sync, neither holds the
-  // next line back nor lets it come early.
+  // connection's ends, and the Engine's own sockets not all read; and
+  // connections closed before their check. The interval is counted in
+  // milliseconds on the monotonic clock, so that a step of the wall clock,
+  // as from a time sync, neither holds the next line back nor lets it come
+  // early.
   const refusals = new Map<string, { nextLog: Monotonic.Moment; refused: number }>()
   const logRefusal = Effect.fn("Relay.logRefusal")(
     function*(

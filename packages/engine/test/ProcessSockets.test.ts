@@ -208,8 +208,10 @@ describe("ProcessSockets.makeOwners", () => {
 
   // A read of a process's sockets that is not whole, as when a socket closes
   // between the list of its descriptors and the read of its record, is a
-  // race only a stand-in can give.
-  it.effect("cannot tell a connection's socket when the read of either process's sockets is not whole, and says so", () =>
+  // race only a stand-in can give; the browser's network process, which
+  // opens and closes sockets all the time, gave such reads on macOS 27.2.1
+  // at 8 and 24 Fetches at once.
+  it.effect("cannot tell a connection's socket when the read of the Engine's own sockets is not whole, and says so", () =>
     Effect.gen(function*() {
       const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [process.pid])
       const owners = yield* makeOwners(calls)
@@ -217,11 +219,17 @@ describe("ProcessSockets.makeOwners", () => {
         yield* Effect.flip(owners.ownerOf(client(50001), relay)),
         new OwnerUnknown({ reason: "the Engine's own sockets could not all be read" })
       )
-      // The holder's read not whole, the Engine's whole.
-      const { calls: holderCut } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [10])
+    }))
+
+  it.effect("takes a socket found in a read of its holder's that is not whole, whose own record was read whole", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([[10, [browserEnd(50001)]]], engineEnds, undefined, [10])
+      assert.strictEqual(yield* (yield* makeOwners(calls)).ownerOf(client(50001), relay), user)
+      // A socket the read missed, as one whose record came cut short, is not found.
+      const { calls: missed } = standIn([[10, []]], engineEnds, undefined, [10])
       assert.deepStrictEqual(
-        yield* Effect.flip((yield* makeOwners(holderCut)).ownerOf(client(50001), relay)),
-        new OwnerUnknown({ reason: "the sockets of the process that holds it could not all be read" })
+        yield* Effect.flip((yield* makeOwners(missed)).ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: `no process of user ${user} holds it` })
       )
     }))
 

@@ -164,11 +164,16 @@ const attempt = <A>(call: () => A) =>
  *   the client's end tells apart from another user's half-close ("cannot read
  *   the user of a connection its client closed or shut for sending, and says
  *   so").
- * - A read that is not whole, of the Engine's own sockets, so that its end of
- *   this connection may be the one missing, or of the sockets of the process
- *   that holds the socket found: {@link OwnerUnknown} ("cannot tell a
- *   connection's socket when the read of either process's sockets is not
- *   whole, and says so").
+ * - A read of the Engine's own sockets that is not whole, so that its end of
+ *   this connection may be the one missing: {@link OwnerUnknown} ("cannot
+ *   tell a connection's socket when the read of the Engine's own sockets is
+ *   not whole, and says so"). A read of a process of `user`'s that is not
+ *   whole is no doubt about a socket found in it: a record cut short is never
+ *   read as a socket ("SocketCalls.parseSocket: reads nothing from a record
+ *   of another kind of socket, or cut short"), so what is not whole is the
+ *   list, never a socket found, whose record was read whole; one it missed is
+ *   refused as not found ("takes a socket found in a read of its holder's
+ *   that is not whole, whose own record was read whole").
  * - The Engine's own end is not listed: {@link OwnerUnknown} ("takes a socket
  *   found only with the Engine's end of its connection listed by a read after
  *   it"); one read before the socket found is read again.
@@ -249,9 +254,6 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
         })
       }
       if (holder !== undefined) {
-        if (holder.held?.whole !== true) {
-          return yield* new OwnerUnknown({ reason: "the sockets of the process that holds it could not all be read" })
-        }
         if (ownEnd === undefined) {
           return yield* new OwnerUnknown({ reason: "the Engine's own end of the connection is not listed" })
         }
