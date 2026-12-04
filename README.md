@@ -4,7 +4,7 @@ Xrio is an open-source scraping and search engine for AI agents, built on its ow
 
 ## Requirements
 
-Node `^24.22.1 || >=26.12.1`, the range the workspace, the `xrio` command, the contract package and the TypeScript SDK declare in their manifests. On releases outside it, `JSON.parse` can read a key written as one escaped character as a backslash, which gives wrong data and no error, so the `xrio` command refuses to start on them, saying why. Setting `XRIO_SKIP_NODE_CHECK=true` runs it on such a release anyway. The TypeScript SDK, which runs in its caller's process, checks nothing: a package manager warns of the range when it installs the SDK.
+Node `^24.22.1 || >=26.12.1`, the range the workspace, the `xrio` command, the contract package and the TypeScript SDK declare in their manifests. On releases outside it, `JSON.parse` can read a key written as one escaped character as a backslash, which gives wrong data and no error, so the `xrio` command refuses to start on them, saying why. Setting `XRIO_SKIP_NODE_CHECK=true` runs it on such a release anyway. On macOS the Engine needs Node 26.12.1 or later: it learns which user each connection to a Session's proxy port comes from through Node's `node:ffi`, which Node 24 does not have, and on an older Node it does not start, saying so. The TypeScript SDK, which runs in its caller's process, checks nothing: a package manager warns of the range when it installs the SDK.
 
 ## License
 
