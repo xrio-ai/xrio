@@ -12,7 +12,10 @@
 # the tests' stand-in browsers are, with Docker's init as its first process,
 # which reaps what the tests' browsers leave, and with CI=true, as CI's jobs
 # have it: the tests that listen off loopback, safe in a container alone, run
-# only with it there.
+# only with it there. Its core size limit is 1 byte, as the image's users are
+# told to give it: the command replaces the image's entry point, which would
+# lower it, and a Docker daemon's default can set a hard limit of 0, below
+# what the tests read.
 #
 #   test-in-image.sh <image> <command> [<argument>...]
 #
@@ -68,5 +71,6 @@ git -C "$root" ls-files -z |
   docker build --quiet --file infra/image/check/Dockerfile --build-arg "IMAGE=$image" --tag "$check" - > /dev/null
 built=true
 container="$(docker create --init --name "xrio-image-test-$$" --security-opt "seccomp=$here/seccomp.json" \
-  --shm-size 2g --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 --env CI=true --entrypoint "$1" "$check" "${@:2}")"
+  --shm-size 2g --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 --ulimit core=1 --env CI=true \
+  --entrypoint "$1" "$check" "${@:2}")"
 docker start --attach "$container"

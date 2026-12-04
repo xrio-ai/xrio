@@ -42,10 +42,12 @@ usage() {
        build.sh image <dir> <tag> [<docker build option>...]"
 }
 
-# The SHA-256 of the file $1.
+# The SHA-256 of the file $1, by sha256sum or, where there is none, as on
+# macOS, by shasum.
 sha256_of() {
-  local sum
-  sum="$(sha256sum -- "$1")" || die "$1 cannot be read"
+  local tool=(sha256sum) sum
+  command -v sha256sum > /dev/null || tool=(shasum -a 256)
+  sum="$("${tool[@]}" -- "$1")" || die "$1 cannot be read"
   echo "${sum%% *}"
 }
 

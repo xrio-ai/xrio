@@ -8,8 +8,9 @@
 # - the image runs as a user named by a number other than 0, root's, so that
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
-# - /licenses/LOCATION_DATABASE_NOTICE.txt gives the location database's
-#   credit, DB-IP's line and its license's link;
+# - /licenses/LOCATION_DATABASE_NOTICE.txt is the location database's
+#   credit as this checkout holds it, apps/xrio/LOCATION_DATABASE_NOTICE.txt,
+#   byte for byte, so that its words have one place;
 # - xrio serve, on 0.0.0.0 as the image sets it, refuses to start without a
 #   server's key, in a container whose core size limit is 1 byte, so that
 #   the key alone can stop it;
@@ -21,12 +22,14 @@
 #   of 1 byte, soft and hard.
 # Every container it makes is named xrio-image-check-<its PID>-<n>, made
 # with docker create, so that its ID is known before it starts, and removed
-# by that ID on every exit the shell sees.
+# by that ID on every exit the shell sees, as is the folder it copies files
+# out of the image to.
 #
 # usage: check-image.sh <image>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-readonly here
+root="$(cd "$here/../.." && pwd)"
+readonly here root
 (($# == 1)) || {
   echo "usage: check-image.sh <image>" >&2
   exit 2
@@ -35,11 +38,14 @@ image=$1
 readonly image prefix="xrio-image-check-$$"
 
 containers=()
+work="$(mktemp -d)"
+readonly work
 # shellcheck disable=SC2329 # run by the trap below
-remove_containers() {
+remove_own() {
   ((${#containers[@]} == 0)) || docker rm -f "${containers[@]}" > /dev/null
+  rm -rf -- "$work"
 }
-trap remove_containers EXIT
+trap remove_own EXIT
 
 fail() {
   echo "check-image.sh: $*" >&2
@@ -77,14 +83,12 @@ in_image 'for tool in prlimit tar Xvfb tini node xrio; do
   command -v "$tool" > /dev/null || { echo "$tool is not on PATH"; exit 1; }
 done' || fail "a tool is missing"
 
-# The location database's credit, as the package check holds it in the
-# package: DB-IP's line and the license's link.
-# shellcheck disable=SC2016 # expanded in the container
-in_image 'notice=/licenses/LOCATION_DATABASE_NOTICE.txt
-[ -f "$notice" ] || { echo "the image has no $notice"; exit 1; }
-for line in "IP Geolocation by DB-IP (https://db-ip.com)" "https://creativecommons.org/licenses/by/4.0/"; do
-  grep -qF "$line" "$notice" || { echo "$notice does not give: $line"; exit 1; }
-done' || fail "the location database's credit is missing"
+# The location database's credit, the file the repository holds.
+notice=/licenses/LOCATION_DATABASE_NOTICE.txt
+in_image "[ -f $notice ] || { echo 'the image has no $notice' >&2; exit 1; }; cat $notice" > "$work/notice" ||
+  fail "the location database's credit is missing"
+cmp -s -- "$work/notice" "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" ||
+  fail "$notice is not apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
 # A server's key, given to a container from the environment alone, as the
 # Engine reads it, so that no process list shows it.
