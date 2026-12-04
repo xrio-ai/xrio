@@ -36,7 +36,7 @@ import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
 import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
-import { isLicense, kindOf, ownLicenses, statedLicense } from "./LicenseLines.ts"
+import { isLicense, kindOf, ownLicenseSet, statedLicense } from "./LicenseLines.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -212,7 +212,7 @@ const licenseLineFaults = (
   const unnamed = (file: string, what: string) =>
     namedIn(noticed, file) ? [] : [`${file}: ${what}, but NOTICE names neither it nor a folder that holds it`]
   const stating = (file: string, license: string | undefined) =>
-    license === undefined || ownLicenses.has(license) ? [] : unnamed(file, `states ${license}, another project's`)
+    license === undefined || ownLicenseSet.has(license) ? [] : unnamed(file, `states ${license}, another project's`)
   const untrackedPatches = [...patches]
     .filter((patch) => !tracked.has(patch))
     .map((patch) => `${patch}: named by its series, but not in the repository`)
