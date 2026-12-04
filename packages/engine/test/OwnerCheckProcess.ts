@@ -36,7 +36,7 @@ export const checkAs = (user: string) =>
       Effect.sync(() => {
         const started = spawn(
           "sudo",
-          ["-n", "-u", user, process.execPath, "--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url)],
+          ["-n", "-u", user, process.execPath, fileURLToPath(import.meta.url)],
           { cwd: "/", stdio: ["ignore", "pipe", "inherit"] }
         )
         let pending = ""

@@ -158,11 +158,7 @@ describe("SocketCalls.parseProcess", () => {
 })
 
 // The system's own records, which only macOS writes.
-// Loading it tells whether this Node has it: Node 26.1 added it. Node 24
-// has none, and no option to turn it off.
-const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
-
-describe.runIf(hasFfi)("SocketCalls on Node's node:ffi", () => {
+describe.runIf(FfiProcess.hasFfi)("SocketCalls on Node's node:ffi", () => {
   it.effect("loads node:ffi without the warning Node prints as a program first loads it", () =>
     Effect.gen(function*() {
       // A library that cannot be opened, so that only node:ffi loads.

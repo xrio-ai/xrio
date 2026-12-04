@@ -1629,10 +1629,7 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
       })
   )
 
-  // Node 26.1 added node:ffi, through which the Relay reads them; loading it tells whether this Node has it.
-  const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
-
-  it.live.runIf(hasFfi)(
+  it.live.runIf(FfiProcess.hasFfi)(
     "closes a connection unread, with no answer, when the system's process records cannot be read",
     () =>
       Effect.gen(function*() {
@@ -1643,7 +1640,7 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
       })
   )
 
-  it.live.runIf(!hasFfi)(
+  it.live.runIf(!FfiProcess.hasFfi)(
     "does not start on a Node without node:ffi, and names the Node it needs",
     () =>
       Effect.gen(function*() {
@@ -1657,7 +1654,7 @@ describe.runIf(process.platform === "darwin")("Relay users on macOS", () => {
 describe("Relay on a Node without node:ffi", () => {
   // Node 24 has no node:ffi, and no option to turn it off; on a newer Node,
   // a process of its own is started with it off.
-  it.effect.runIf(process.getBuiltinModule("node:ffi") !== undefined)(
+  it.effect.runIf(FfiProcess.hasFfi)(
     "does not start where the check of a connection's user needs it, and names the Node it needs",
     () =>
       Effect.gen(function*() {
@@ -1671,6 +1668,23 @@ describe("Relay on a Node without node:ffi", () => {
           // Linux reads a connection's user from files, and other systems check none.
           assert.deepStrictEqual(ended, { _tag: "Done" })
         }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
+})
+
+describe("Relay on Node's node:ffi", () => {
+  // Built as an Engine builds it, in a process of its own started with no
+  // option, which on macOS and Windows loads node:ffi and opens the system's
+  // libraries; Linux loads neither.
+  it.effect.runIf(FfiProcess.hasFfi)(
+    "starts, and writes no warning that node:ffi is experimental",
+    () =>
+      Effect.gen(function*() {
+        const { printed, exitCode, stderr } = yield* FfiProcess.run("relay")
+        assert.strictEqual(exitCode, 0)
+        assert.deepStrictEqual(Option.getOrUndefined(printed), { _tag: "Done" })
+        assert.notInclude(stderr, "ExperimentalWarning")
       }).pipe(Effect.provide(NodeServices.layer)),
     30_000
   )

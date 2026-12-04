@@ -13,6 +13,7 @@ import {
   TcpState
 } from "../src/SocketCalls.ts"
 import { OwnerUnknown } from "../src/SocketOwners.ts"
+import { hasFfi } from "./FfiProcess.ts"
 import { canReadAs, canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
 import { checkAs } from "./OwnerCheckProcess.ts"
 
@@ -137,6 +138,41 @@ describe("ProcessSockets.makeOwners", () => {
 
   // A process ending while its sockets are read is a race only a stand-in
   // can give.
+  // A connection in TIME-WAIT may be reopened by a new connection with the
+  // same ends (RFC 1122, 4.2.2.13), another user's among them; a socket a
+  // process still holds in that state is a case only a stand-in can give.
+  it.effect("never takes a socket in TIME_WAIT for a connection with its ends", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn([
+        [10, [{ ...browserEnd(50001), state: TcpState.timeWait }]],
+        [11, [browserEnd(50002)]]
+      ])
+      const owners = yield* makeOwners(calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: `no process of user ${user} holds it` })
+      )
+      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
+    }))
+
+  // A reset socket keeps its ends but leaves its port free, as
+  // "SocketCalls.libproc on macOS" reads one on macOS 27.2.1, so the Engine
+  // can hold a reset end beside a new connection's with the same ends until
+  // its check closes the first; that timing is a race only a stand-in can give.
+  it.effect("cannot tell which connection a socket is of when the Engine holds two with its ends, and says so", () =>
+    Effect.gen(function*() {
+      const twice = [engineEnd(50001, TcpState.closed), engineEnd(50001, TcpState.established)]
+      for (const held of [[browserEnd(50001)], []]) {
+        const { calls } = standIn([[10, held]], twice)
+        const owners = yield* makeOwners(calls)
+        assert.deepStrictEqual(
+          yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+          new OwnerUnknown({ reason: "the Engine holds more than one socket with the connection's ends" }),
+          `${held.length} held`
+        )
+      }
+    }))
+
   it.effect("passes over a process that ends while its sockets are read", () =>
     Effect.gen(function*() {
       const { calls } = standIn(
@@ -396,9 +432,6 @@ describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macO
       assert.strictEqual(error._tag, "ConnectionClosed")
     }))
 })
-
-// Loading it tells whether this Node has it: Node 26.1 added it.
-const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
 
 describe("ProcessSockets.makeOwners without libproc", () => {
   it.effect.runIf(hasFfi)(

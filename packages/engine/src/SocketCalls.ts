@@ -25,7 +25,12 @@ export const TcpState = {
   closed: 0,
   established: 4,
   /** The other end has closed the connection, and this one not yet. */
-  closeWait: 5
+  closeWait: 5,
+  /**
+   * Both ends have closed, and this one waits before its ends are freed; a
+   * new connection may take over those ends meanwhile.
+   */
+  timeWait: 10
 } as const
 
 /**

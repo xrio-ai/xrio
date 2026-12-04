@@ -615,8 +615,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // log by connecting again and again. There are three kinds: each user, of
   // which a machine has few; each reason a connection's user cannot be read,
   // on Linux a table that cannot be read or a connection the tables do not
-  // list, and on macOS process records that cannot be read or a connection
-  // no process of the browser's user holds; and connections closed before
+  // list, and on macOS process records that cannot be read or not listed, a
+  // connection no process of the browser's user holds, one whose client end
+  // has closed or stopped sending, and one whose ends the Engine's own end
+  // does not show alone; and connections closed before
   // their check. The interval is counted in milliseconds on the monotonic
   // clock, so that a step of the wall clock, as from a time sync, neither
   // holds the next line back nor lets it come early.
@@ -656,7 +658,9 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     Effect.catchTags({
       // The browser closes connections it no longer needs, some before their
       // check. This needs no one's attention, since no answer sent on such a
-      // connection can reach anyone.
+      // connection can reach anyone. On macOS only a reset comes here: a
+      // close, which the check cannot tell from another user's, is warned of
+      // as a connection whose user cannot be read.
       ConnectionClosed: () =>
         logRefusal("closed", "Info", "The Relay refused connections closed before their check", {}).pipe(
           Effect.as(false)

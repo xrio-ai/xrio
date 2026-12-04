@@ -6,6 +6,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, Exit, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { isBuiltin } from "node:module"
 import { fileURLToPath } from "node:url"
 import * as Guard from "../src/Guard.ts"
 import * as Relay from "../src/Relay.ts"
@@ -17,7 +18,13 @@ import * as SocketCalls from "../src/SocketCalls.ts"
  * cannot be opened, so that only `node:ffi` loads; `bare` loads `node:ffi`
  * as any program would.
  */
-export type Mode = "relay" | "calls" | "bare"
+export type FfiUse = "relay" | "calls" | "bare"
+
+/**
+ * Whether this Node has `node:ffi`, which Node 26.1 added, read without
+ * loading it, so without the warning a load prints.
+ */
+export const hasFfi = isBuiltin("node:ffi")
 
 /** What the process prints: how what it did ended, with the error's tag and message when it failed. */
 const Printed = Schema.fromJsonString(Schema.Struct({
@@ -31,7 +38,7 @@ const ended = (exit: Exit.Exit<unknown, { readonly _tag: string; readonly messag
     onSome: (error) => ({ _tag: error._tag, message: error.message })
   })
 
-const main = (mode: Mode) =>
+const main = (mode: FfiUse) =>
   Effect.gen(function*() {
     const exit = mode === "relay"
       ? yield* Effect.exit(
@@ -51,7 +58,7 @@ const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.
  * Runs that process in `mode`, started with `nodeOptions` before its file,
  * and gives what it printed, with its exit code and standard error.
  */
-export const run = Effect.fn("FfiProcess.run")(function*(mode: Mode, nodeOptions: ReadonlyArray<string> = []) {
+export const run = Effect.fn("FfiProcess.run")(function*(mode: FfiUse, nodeOptions: ReadonlyArray<string> = []) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const handle = yield* spawner.spawn(
     ChildProcess.make(process.execPath, [...nodeOptions, fileURLToPath(import.meta.url), mode])
@@ -62,7 +69,7 @@ export const run = Effect.fn("FfiProcess.run")(function*(mode: Mode, nodeOptions
   return { printed: Schema.decodeOption(Printed)(stdout.trim()), exitCode, stderr }
 }, Effect.scoped)
 
-const isMode = (mode: string | undefined): mode is Mode => mode === "relay" || mode === "calls" || mode === "bare"
+const isMode = (mode: string | undefined): mode is FfiUse => mode === "relay" || mode === "calls" || mode === "bare"
 
 if (import.meta.main) {
   const mode = process.argv[2]

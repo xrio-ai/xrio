@@ -73,7 +73,9 @@ export interface Owners {
    * The user, by its number, whose process holds the socket at `client`'s
    * end of a TCP connection to `server`. Fails with {@link OwnerUnknown} when
    * that user cannot be read, and with {@link ConnectionClosed} when the
-   * connection was closed at `client`'s end before it could be.
+   * connection was closed at `client`'s end before it could be, which each
+   * system's lookup decides by what it can read: on macOS a reset only, since
+   * a client's close cannot be told from another user's half-close there.
    */
   readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<number, OwnerUnknown | ConnectionClosed>
 }
