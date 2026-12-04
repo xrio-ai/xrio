@@ -2,10 +2,12 @@
 /**
  * The build of Xrio Browser a release of `xrio` pins: one version, and for
  * each platform the identifier and the SHA-256 of that build's archive, as
- * the release list of that release gives them. The package's build writes it
- * to `pinned-build.json` at the package's root, and `xrio browser install`
- * installs it, so that a release installs the build it was made and tested
- * with, whatever the list says later.
+ * the release list of that release gives them, with the location database
+ * that build's release is tested with. The package's build writes it to
+ * `pinned-build.json` at the package's root, from that list
+ * (`scripts/PinnedBuildWriter.ts`), and `xrio browser install` installs it,
+ * so that a release installs the build it was made and tested with, whatever
+ * the list says later.
  */
 import { ReleaseList } from "@xrio-dev/engine"
 import { Context, Effect, FileSystem, Option, Result, Schema } from "effect"
@@ -18,15 +20,29 @@ export const PinnedDownload = Schema.Struct({
 })
 export type PinnedDownload = typeof PinnedDownload.Type
 
-/** The pinned build: its version, and its archive for each platform, by Node's platform name, as the list names it. */
+const { buildEpoch, sha256, size } = ReleaseList.LocationDatabaseDownload.fields
+
+/**
+ * The location database the pinned build's release is tested with: its
+ * SHA-256, length and build time, as the list gives them. Not its URL, which
+ * is the list's to give, as an archive's is.
+ */
+const PinnedDatabase = Schema.Struct({ sha256, size, buildEpoch })
+
+/**
+ * The pinned build: its version, its archive for each platform, by Node's
+ * platform name, as the list names it, and its location database, where its
+ * build in the list gives one. A pin written before builds gave one has none.
+ */
 export const PinnedBuild = Schema.Struct({
   version: ReleaseList.BuildVersion,
-  downloads: Schema.Record(Schema.String, PinnedDownload)
+  downloads: Schema.Record(Schema.String, PinnedDownload),
+  locationDatabase: Schema.optionalKey(PinnedDatabase)
 })
 export type PinnedBuild = typeof PinnedBuild.Type
 
 /** The name of the pin's file, at the package's root. */
-const pinFileName = "pinned-build.json"
+export const pinFileName = "pinned-build.json"
 
 /**
  * The file this release's pin is read from: `pinned-build.json` at the

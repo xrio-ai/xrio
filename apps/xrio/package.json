@@ -15,7 +15,8 @@
     "skill",
     "NOTICE",
     "LOCATION_DATABASE_NOTICE.txt",
-    "THIRD_PARTY_NOTICES.txt"
+    "THIRD_PARTY_NOTICES.txt",
+    "pinned-build.json"
   ],
   "scripts": {
     "build": "node scripts/build.ts"

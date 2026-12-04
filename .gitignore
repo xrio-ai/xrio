@@ -12,6 +12,7 @@ node_modules/
 /apps/xrio/personas/
 /apps/xrio/cmaps/
 /apps/xrio/THIRD_PARTY_NOTICES.txt
+/apps/xrio/pinned-build.json
 /sdks/*/dist/
 /.tsbuild/
 /apps/*/.tsbuild/

@@ -6,11 +6,12 @@
 #   manifest and the notices; in dist/, the command and the two worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
 #   Persona library, file for file as the Engine holds it; pdf.js's character
-#   maps and their license; and the skill file. So a source, a source map, a
-#   test, a fixture or another file from outside the package fails, unless
-#   it lies in one of those places under one of those names: a stray file
-#   named as a chunk or as a character map is what this list cannot tell
-#   from the build's own;
+#   maps and their license; the skill file; and the pin of the build of Xrio
+#   Browser it installs, which a build given a release list writes. So a
+#   source, a source map, a test, a fixture or another file from outside the
+#   package fails, unless it lies in one of those places under one of those
+#   names: a stray file named as a chunk or as a character map is what this
+#   list cannot tell from the build's own;
 # - the location database's notice gives DB-IP's credit and its license's
 #   link, which a release gives with the database;
 # - no string of its code, and no line of its skill file, names a path of
@@ -59,6 +60,7 @@ allowed=(
   'package/cmaps/LICENSE'
   'package/cmaps/[A-Za-z0-9_-]+\.bcmap'
   'package/skill/SKILL\.md'
+  'package/pinned-build\.json'
 )
 required=(
   package/package.json
