@@ -57,6 +57,9 @@ const Bytes = Arbitrary.array(Arbitrary.schema(Schema.Int.check(Schema.isBetween
 const whyRefused = (served: string, keys = [testKey]) =>
   Option.getOrUndefined(Result.getFailure(ReleaseList.opened(Buffer.from(served), keys.map(({ trusted }) => trusted))))
 
+/** The list a read gives, if any. */
+const listOf = (read: Result.Result<ReleaseList.Verified, string>) => Result.map(read, (verified) => verified.list)
+
 describe("ReleaseList", () => {
   it.each(
     [
@@ -187,7 +190,7 @@ describe("ReleaseList", () => {
     assert.isUndefined(ReleaseList.newestNewer(found, "157.0.8100.9"))
   })
 
-  it("finds what a list of many builds and platforms within its bound names for each, in one pass", () => {
+  it("finds what a list of many builds and platforms within its bound names for one, in one pass", () => {
     // 3,000 security builds, each with a record for ten platforms that no update can use, well within the list's
     // 1 MiB bound: a scan of every build for each platform's every version read them some millions of times, and
     // took seconds on the Engine's thread.
@@ -208,10 +211,13 @@ describe("ReleaseList", () => {
         return Reflect.get(target, key, receiver)
       }
     })
-    const all = ReleaseList.foundForEach({ issuedAt: 1, builds: counted }, new URL("https://releases.test/list.json"))
-    assert.deepStrictEqual(Object.keys(all).toSorted(), platforms)
-    assert.lengthOf(all["platform-0"]?.versions ?? [], 3_000)
-    assert.deepStrictEqual(all["platform-9"]?.installable, [])
+    const found = ReleaseList.foundIn(
+      { issuedAt: 1, builds: counted },
+      new URL("https://releases.test/list.json"),
+      "platform-9"
+    )
+    assert.lengthOf(found.versions, 3_000)
+    assert.deepStrictEqual(found.installable, [])
     // One pass: each build read once.
     assert.strictEqual(reads, builds.length)
   })
@@ -380,7 +386,7 @@ describe("ReleaseList", () => {
   it.effect("reads a list, ignoring the fields it does not know and what a download holds", () =>
     Effect.gen(function*() {
       const { origin } = yield* serveReleases(() => [200, {}, signedList({ ...list, signedBy: "someone" })])
-      assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`)), list)
+      assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`))).list, list)
     }).pipe(Effect.scoped, trusting()))
 
   it.effect("refuses a redirect, which could have the request carry back something of the server's own", () =>
@@ -405,7 +411,7 @@ describe("ReleaseList", () => {
         const body = signedList(list)
         // Begun at 600 ms and ended 600 ms later, past one wait of 1 second in all and within each of the two.
         const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 600, endsAfterMs: 600 }))
-        assert.deepStrictEqual(yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second"), list)
+        assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second")).list, list)
         // Begun at once and ended after its wait, or never, or ended late while it sends a little every 300 ms:
         // given up when its wait to end is over, which counts from its start, not from the last that came.
         const late = [{ endsAfterMs: 1_500 }, { endsAfterMs: "never" }, { endsAfterMs: 1_500, everyMs: 300 }] as const
@@ -508,9 +514,12 @@ describe("ReleaseList", () => {
     const text = JSON.stringify(list)
 
     it("reads a list signed by a key it trusts, beside one it does not, as while one key replaces another", () => {
-      assert.deepStrictEqual(ReleaseList.opened(Buffer.from(signedList(list)), [testKey.trusted]), Result.succeed(list))
       assert.deepStrictEqual(
-        ReleaseList.opened(Buffer.from(signedList(list, [other, testKey])), [testKey.trusted]),
+        listOf(ReleaseList.opened(Buffer.from(signedList(list)), [testKey.trusted])),
+        Result.succeed(list)
+      )
+      assert.deepStrictEqual(
+        listOf(ReleaseList.opened(Buffer.from(signedList(list, [other, testKey])), [testKey.trusted])),
         Result.succeed(list)
       )
       assert.isUndefined(whyRefused(signedList(list, [other]), [testKey, other]))
@@ -566,7 +575,7 @@ describe("ReleaseList", () => {
           (decoded) => ReleaseList.verifiedText(decoded, [testKey.trusted])
         )
         assert.deepStrictEqual(read, Result.succeed(noted))
-        assert.deepStrictEqual(ReleaseList.opened(served, [testKey.trusted]), Result.succeed(list))
+        assert.deepStrictEqual(listOf(ReleaseList.opened(served, [testKey.trusted])), Result.succeed(list))
       }
     )
 
@@ -633,8 +642,7 @@ describe("ReleaseList", () => {
         const { origin } = yield* serveReleases(() => [200, {}, signedList(list)])
         const error = yield* Effect.flip(ReleaseList.read(urlOf(`${origin}/releases.json`)))
         assert.strictEqual(error.reason, "its signature is refused: this release of xrio trusts no key to sign it yet")
-        // No key until the release check keeps the list it read and refuses an earlier one: only that change, or the
-        // one that adds the project's keys, changes this.
+        // No key until the project's keys are made: only the change that adds them changes this.
         assert.deepStrictEqual(yield* ReleaseKeys.Trusted, [])
       }).pipe(Effect.scoped))
   })

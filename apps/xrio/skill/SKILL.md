@@ -291,7 +291,7 @@ Installs the build of Xrio Browser this release pins for this platform, from the
 
 ### `xrio browser update`
 
-Installs the newest security build of Xrio Browser this release runs, from a release list signed by a key this release trusts, verified by its SHA-256, when the browser it runs is older, is one this release does not run, as one of a later major version, or none is installed, and says on standard output what it did. It needs a release list (`--release-list`): without one it exits with 2, and with 2 too, before it asks for anything, when the browser a setting names does not say its version. It exits with 0 once it has said what it did: installed the build, found it installed already, or found nothing to do. It exits with 1, keeping the browser it ran, when the update could not be done, as a release list that cannot be read, one whose signature is refused, or a download that fails its checks. It takes [the settings](#settings).
+Installs the newest security build of Xrio Browser this release runs, from a release list signed by a key this release trusts, verified by its SHA-256, when the browser it runs is older, is one this release does not run, as one of a later major version, or none is installed, and says on standard output what it did. It needs a release list (`--release-list`): without one it exits with 2, and with 2 too, before it asks for anything, when the browser a setting names does not say its version. It exits with 0 once it has said what it did: installed the build, found it installed already, or found nothing to do. It keeps the release list it read in the state directory (`--state-directory`), as the release check does, and refuses a list issued before one read there earlier. It exits with 1, keeping the browser it ran, when the update could not be done, as a release list that cannot be read, one whose signature is refused, one issued before a list read earlier, a state directory it cannot use, or a download that fails its checks. It takes [the settings](#settings).
 
 ### `xrio browser path`
 
@@ -393,7 +393,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--browser`: The browser to run; by default the build `xrio browser install` or `xrio browser update` made the default. Variable `XRIO_BROWSER_PATH`.
 - `--browser-directory`: Where `xrio browser install` and `xrio browser update` install builds.
 - `--location-database`: The location database, a MaxMind DB file, from which each Session takes its time zone and languages.
-- `--state-directory`: Where the Engine keeps its state: what it learned of each Site, cached pages, jobs and its key file.
+- `--state-directory`: Where the Engine keeps its state: what it learned of each Site, cached pages, jobs, its key file, and the release lists it and `xrio browser update` read.
 - `--max-age`: How many seconds old a cached result may be to be returned instead of a live fetch; 0, the default, caches nothing.
 - `--keep-cached-for-ms`: How long a cached result is kept.
 - `--content-workers`: How many worker processes turn pages into Formats.

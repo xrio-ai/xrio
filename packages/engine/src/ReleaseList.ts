@@ -134,40 +134,68 @@ export const servedText = (text: string, signatures: ReadonlyArray<ReleaseKeys.S
 export const textOf = (served: Uint8Array): Result.Result<string, string> =>
   isUtf8(served) ? Result.succeed(Buffer.from(served).toString("utf8")) : Result.fail("it is not UTF-8 text")
 
+/** The text of a served list whose signature verified, and the keys this release trusts that signed it. */
+interface Signed {
+  readonly text: string
+  readonly signedBy: ReadonlyArray<string>
+}
+
 /**
- * The text of the list `served` holds, its checks passed, or why it is none
- * this release of `xrio` takes: it must be signed by one of `keys`
- * (`ReleaseKeys.signatureProblem`), over its bytes as UTF-8, and be text
- * that UTF-8 holds as it is, so that those bytes are the text read.
+ * The text of the list `served` holds, its checks passed, with the keys of
+ * `keys` that signed it, or why it is none this release of `xrio` takes: it
+ * must be signed by one of `keys` (`ReleaseKeys.signersOf`), over its bytes
+ * as UTF-8, and be text that UTF-8 holds as it is, so that those bytes are
+ * the text read.
  */
-export const verifiedText = (
-  served: string,
-  keys: ReadonlyArray<ReleaseKeys.TrustedKey>
-): Result.Result<string, string> => {
+const signedOf = (served: string, keys: ReadonlyArray<ReleaseKeys.TrustedKey>): Result.Result<Signed, string> => {
   const signed = decodeSigned(served)
   if (Result.isFailure(signed)) return Result.fail(`it is no signed release list: ${signed.failure.message}`)
   const { list: text, signatures } = signed.success
   // A lone surrogate has no UTF-8 of its own: Node would sign and check another character in its place.
   if (!text.isWellFormed()) return Result.fail("its list is not text that UTF-8 can hold")
-  const problem = ReleaseKeys.signatureProblem(Buffer.from(text, "utf8"), signatures, keys)
-  return problem === undefined ? Result.succeed(text) : Result.fail(`its signature is refused: ${problem}`)
+  return Result.match(ReleaseKeys.signersOf(Buffer.from(text, "utf8"), signatures, keys), {
+    onFailure: (problem) => Result.fail(`its signature is refused: ${problem}`),
+    onSuccess: (signedBy) => Result.succeed({ text, signedBy })
+  })
+}
+
+/**
+ * The text of the list `served` holds, its checks passed, or why it is none
+ * this release of `xrio` takes (`signedOf`).
+ */
+export const verifiedText = (
+  served: string,
+  keys: ReadonlyArray<ReleaseKeys.TrustedKey>
+): Result.Result<string, string> => Result.map(signedOf(served, keys), ({ text }) => text)
+
+/** A release list whose signature verified, as `opened` gives it. */
+export interface Verified {
+  /** The list. */
+  readonly list: ReleaseList
+  /** The list as it was served, whose signature verified, read as text (`textOf`). */
+  readonly served: string
+  /** The identifiers of the keys this release trusts whose signatures of it verify: one at least. */
+  readonly signedBy: ReadonlyArray<string>
 }
 
 /**
  * The list `served`, the bytes of a served list, holds, or why it is none
  * this release of `xrio` uses: the bytes read as UTF-8 (`textOf`), the
- * list's text taken out once its signature verifies (`verifiedText`), and
- * that text decoded as a list.
+ * list's text taken out once its signature verifies (`signedOf`), and that
+ * text decoded as a list.
  */
 export const opened = (
   served: Uint8Array,
   keys: ReadonlyArray<ReleaseKeys.TrustedKey>
-): Result.Result<ReleaseList, string> =>
-  textOf(served).pipe(
-    Result.flatMap((text) => verifiedText(text, keys)),
-    Result.flatMap((text) =>
-      Result.mapError(decodeListText(text), (error) => `it is no release list: ${error.message}`)
-    )
+): Result.Result<Verified, string> =>
+  Result.flatMap(
+    textOf(served),
+    (text) =>
+      Result.flatMap(signedOf(text, keys), ({ signedBy, text: listText }) =>
+        Result.match(decodeListText(listText), {
+          onFailure: (error) => Result.fail(`it is no release list: ${error.message}`),
+          onSuccess: (list) => Result.succeed({ list, served: text, signedBy })
+        }))
   )
 
 /** This machine's platform, as the list names a download's: such as `linux-x64`. */
@@ -184,7 +212,7 @@ interface Records {
 /**
  * For each platform any build of `list` has a download for, by Node's
  * platform name, what its records give (`Records`), in one pass over them:
- * the one way `downloadOf` and `foundForEach` find a version's download, so
+ * the one way `downloadOf` and `foundIn` find a version's download, so
  * that the warning names the update only for a download the update takes.
  */
 const recordsOf = (list: ReleaseList): Map<string, Records> => {
@@ -342,7 +370,7 @@ export const downloadOfBuild = (
 /**
  * `record`, a build's download for `platform` in the list at `listUrl`, as
  * the update can use it, or why not: the one judgement of a download, which
- * the update, the warning (`foundForEach`) and `xrio browser install`
+ * the update, the warning (`foundIn`) and `xrio browser install`
  * (`downloadOfBuild`) all go by.
  */
 const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Result<Usable, string> => {
@@ -359,51 +387,32 @@ const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Resul
 }
 
 /**
- * The security builds a list names for a platform, as each Engine keeps
- * them: their versions, and of those the versions whose download `xrio
- * browser update` can install, as `downloadOf` judges it (`foundForEach`).
+ * The security builds a list names for a platform, as an Engine of this
+ * release judges them (`foundIn`): their versions, and of those the versions
+ * whose download `xrio browser update` can install, as `downloadOf` judges
+ * it.
  */
-export const Found = Schema.Struct({
-  versions: Schema.Array(BuildVersion),
-  installable: Schema.Array(BuildVersion)
-})
-export type Found = typeof Found.Type
-
-/** What one read of a list names for each platform it has a download for, by Node's platform name (`foundForEach`). */
-export const FoundByPlatform = Schema.Record(Schema.String, Found)
-export type FoundByPlatform = typeof FoundByPlatform.Type
-
-/** No builds: what a platform the list has no download for is told. */
-export const noBuilds: Found = { versions: [], installable: [] }
-
-/** What `all` names for `platform`: none where the list has no download for it. */
-export const forPlatform = (all: FoundByPlatform, platform: string): Found =>
-  Object.hasOwn(all, platform) ? all[platform] ?? noBuilds : noBuilds
-
-/** What `list`, the list at `listUrl`, names for `platform`, as `Found`: `foundForEach`'s for it, or none. */
-export const foundIn = (list: ReleaseList, listUrl: URL, platform: string): Found =>
-  forPlatform(foundForEach(list, listUrl), platform)
+export interface Found {
+  readonly versions: ReadonlyArray<string>
+  readonly installable: ReadonlyArray<string>
+}
 
 /**
- * What `list`, the list at `listUrl`, names for each platform it has a
- * download for (`foundIn`), by Node's platform name, so that one read serves
- * every Engine on a state directory, whatever platform each runs on. Each
- * version's download is found as `downloadOf` finds it (`recordsOf`) and
- * judged once by the same rule (`usableOf`), so that the work is linear in
- * the list's download records, as a list of many builds and platforms within
- * its bound needs.
+ * What `list`, the list at `listUrl`, names for `platform`, as `Found`: none
+ * where it has no download for it. Each version's download is found as
+ * `downloadOf` finds it (`recordsOf`) and judged once by the same rule
+ * (`usableOf`), so that the work is linear in the list's download records,
+ * as a list of many builds and platforms within its bound needs.
  */
-export const foundForEach = (list: ReleaseList, listUrl: URL): FoundByPlatform =>
-  Object.fromEntries(
-    [...recordsOf(list)].map(([platform, { first, versions }]) => {
-      const usable = new Set(
-        [...first].flatMap(([version, record]) =>
-          Result.isSuccess(usableOf(record, listUrl, platform)) ? [version] : []
-        )
-      )
-      return [platform, { versions, installable: versions.filter((version) => usable.has(version)) }]
-    })
+export const foundIn = (list: ReleaseList, listUrl: URL, platform: string): Found => {
+  const records = recordsOf(list).get(platform)
+  if (records === undefined) return { versions: [], installable: [] }
+  const { first, versions } = records
+  const usable = new Set(
+    [...first].flatMap(([version, record]) => Result.isSuccess(usableOf(record, listUrl, platform)) ? [version] : [])
   )
+  return { versions, installable: versions.filter((version) => usable.has(version)) }
+}
 
 /**
  * Which builds of Xrio Browser this release of `xrio` runs
@@ -676,7 +685,8 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
  * it is named: a redirect is refused, so that the server cannot have the
  * request carry back anything of its own, such as an identifier in a path.
  * A list not signed by a key this release trusts (`ReleaseKeys.Trusted`) is
- * none (`opened`).
+ * none (`opened`). Whether it was issued before a list read earlier is the
+ * caller's to judge (`VerifiedLists.issuedBefore`).
  */
 export const read = Effect.fn("ReleaseList.read")(
   function*(url: ReleaseListUrl, maxWait: Duration.Input = defaultMaxWait) {

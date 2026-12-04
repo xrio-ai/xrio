@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -221,18 +222,17 @@ const listText = (builds: ReadonlyArray<Served>) =>
  * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
  * is the list of `builds` (`listText`), with each path it was asked for.
  * The list is signed by the tests' key, which the tests' runs of `xrio`
- * trust; `signed` gives what is served in its place.
+ * trust; `signed` gives what is served in its place, at each request.
  */
 const releases = (builds: ReadonlyArray<Served>, signed: (text: string) => string = signedList) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly list: string; readonly asked: Array<string>; readonly close: () => void }>((resume) => {
       const asked: Array<string> = []
-      const list = signed(listText(builds))
       const server = createServer((req, res) => {
         asked.push(req.url ?? "")
         if (req.url === "/releases.json") {
           res.writeHead(200, { "content-type": "application/json" })
-          res.end(list)
+          res.end(signed(listText(builds)))
           return
         }
         const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)
@@ -493,6 +493,76 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         sha256: sha256(archive),
         executable: "chrome"
       })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a list issued before one an update read on the same state directory, downloading nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const [stateDirectory, otherState] = [
+        yield* fileSystem.makeTempDirectoryScoped(),
+        yield* fileSystem.makeTempDirectoryScoped()
+      ]
+      // Issued at 2 at first, then at 1, as an earlier list served again.
+      let issuedAt = 2
+      const { asked, list } = yield* releases(
+        [{ version: library, archive: yield* archiveOf(library) }],
+        (text) => signedList({ ...JSON.parse(text), issuedAt })
+      )
+      const { update } = yield* setUp
+      const installed = yield* update(list, "--state-directory", stateDirectory)
+      assert.strictEqual(installed.code, 0, installed.stderr)
+      issuedAt = 1
+      const refused = yield* update(list, "--state-directory", stateDirectory)
+      assert.strictEqual(refused.code, notUpdated, refused.stderr)
+      assert.strictEqual(
+        refused.stderr,
+        "xrio: The release list cannot be read: it was issued at 1970-01-01T00:00:00.001Z, before the list issued at "
+          + "1970-01-01T00:00:00.002Z that was read here earlier\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`, "/releases.json"])
+      // A state directory that kept no list takes it, and finds the build it names installed.
+      const elsewhere = yield* update(list, "--state-directory", otherState)
+      assert.strictEqual(elsewhere.code, 0, elsewhere.stderr)
+      assert.include(elsewhere.stdout, `Xrio Browser ${library} is up to date`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses, downloading nothing, to update when its state directory cannot keep the lists it read", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // A file where the state directory would be.
+      const stateFile = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+      yield* fileSystem.writeFileString(stateFile, "")
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const { contents, update } = yield* setUp
+      const ran = yield* update(list, "--state-directory", stateFile)
+      assert.strictEqual(ran.code, notUpdated, ran.stderr)
+      assert.match(
+        ran.stderr,
+        new RegExp(
+          `^xrio: The release lists read before cannot be read at ${stateFile}: .+; --state-directory names `
+            + "where they are kept\\n$",
+          "u"
+        )
+      )
+      assert.deepStrictEqual(asked, [])
+      assert.deepStrictEqual(yield* contents(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses, downloading nothing, to update on a state directory a newer Engine's database is on", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      yield* migrateAsNewer(stateDirectory)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const { contents, update } = yield* setUp
+      const ran = yield* update(list, "--state-directory", stateDirectory)
+      assert.strictEqual(ran.code, notUpdated, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: The state directory's database cannot be used: it is at version ${refusal.found}, from a newer Engine; `
+          + `this one knows ${refusal.known}\n`
+      )
+      assert.deepStrictEqual(asked, [])
+      assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses, before downloading anything, a newer build of a later major version, naming the release it needs", () =>
@@ -1028,7 +1098,9 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
 const usableOf = (list: string, version: string) =>
   Effect.gen(function*() {
     const listUrl = new URL(list)
-    const read = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list)).pipe(trusting())
+    const { list: read } = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list)).pipe(
+      trusting()
+    )
     const usable = ReleaseList.downloadOf(read, listUrl, version, platform)
     assert.isTrue(Result.isSuccess(usable))
     const runnable = yield* SessionPool.runnableBuilds(process.platform)

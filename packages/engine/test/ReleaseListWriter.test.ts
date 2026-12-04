@@ -346,7 +346,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           Effect.flatMap(ReleaseList.openDownload(new URL(listed.locationDatabase.url), listUrl, "5 seconds"), bodyOf)
         )
         assert.strictEqual(sha256(database), listed.locationDatabase.sha256)
-        const read = yield* ReleaseList.read(urlOf(listUrl.href))
+        const { list: read } = yield* ReleaseList.read(urlOf(listUrl.href))
         for (const { build, name, path, platform } of archives) {
           assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform), {
             versions: [version],
