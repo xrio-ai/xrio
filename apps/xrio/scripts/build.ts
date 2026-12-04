@@ -5,7 +5,7 @@
  * they need bundled into it, so that the package declares no dependencies,
  * and the files they read at run time beside it.
  *
- *   node scripts/build.ts
+ *   node scripts/build.ts [--release-list LIST]
  *
  * - `dist/main.js`, the command, and the content package's two worker
  *   scripts, which it starts by path, as entry points of their own, with the
@@ -22,9 +22,14 @@
  *   the bundle holds a module of, written from the bundle's own modules, so
  *   that a package bundled with a license off the allowed list fails the
  *   build.
+ * - `pinned-build.json`, with `--release-list`, the build of Xrio Browser
+ *   this release pins: the list's first build, the one its writer added for
+ *   this release (`PinnedBuildWriter.ts`). Without it, the package pins no
+ *   build, and neither does the checkout it is built in, from which `xrio`
+ *   reads the same file when run from its source.
  *
- * Every output is removed first, so that nothing of an earlier build is
- * packed.
+ * Every output is removed before the build writes it, so that nothing of an
+ * earlier build is packed.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -32,10 +37,13 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
 import { personaLibraryFolder } from "@xrio-dev/engine/Files"
-import { Console, Effect, FileSystem, Path, Schema } from "effect"
+import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
+import { pinFileName } from "../src/PinnedBuild.ts"
 import * as BundledFiles from "./BundledFiles.ts"
+import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
 import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
@@ -46,7 +54,7 @@ const failed = (error: unknown) => new BuildFailed({ reason: error instanceof Er
 const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 
 /** What this build writes in the package's folder, each removed before it writes. */
-const outputs = ["dist", "personas", "cmaps", noticesFileName] as const
+const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as const
 
 /** The content package's module of where its files are, and the bundle's in its place. */
 const workspaceFilesModule = fileURLToPath(import.meta.resolve("@xrio-dev/content/Files"))
@@ -115,9 +123,12 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   return modules
 })
 
-const build = Effect.fn("build")(function*() {
+const build = Effect.fn("build")(function*(input: { readonly releaseList: Option.Option<string> }) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  // Read and checked first, so that a list among the outputs is read before they are removed, and a list that
+  // cannot be pinned leaves the earlier build as it was.
+  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, pinOfListFile))
   for (const output of outputs) {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }
@@ -126,6 +137,17 @@ const build = Effect.fn("build")(function*() {
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)
+  if (Option.isSome(pin)) {
+    yield* writePin(pin.value, path.join(packageFolder, pinFileName))
+    yield* Console.log(`pinned Xrio Browser ${pin.value.version} in ${path.join(packageFolder, pinFileName)}`)
+  }
 })
 
-build().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain)
+const command = Command.make("build", {
+  releaseList: Flag.File("release-list", { mustExist: true }).pipe(
+    Flag.optional,
+    Flag.withDescription("The release list of this release, whose first build the package pins")
+  )
+}, build)
+
+Command.run(command, { version: "0.0.0" }).pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain)
