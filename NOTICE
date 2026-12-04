@@ -16,11 +16,15 @@ where that license's text is: in the file itself, in the LICENSE of the
 folder listed, in another file the entry names, or in a part of this file
 below the list.
 
-- apps/xrio/scripts/embedded/: the license texts of two npm packages that
-  other packages embed, kept for the xrio package's notices: core-js's,
-  Copyright 2013-2025 Denis Pushkarev and 2025-2026 CoreJS Company, and
-  tldts-core's, Copyright 2017 Thomas Parisot and 2018 Rémi Berson; MIT;
-  each folder's LICENSE is the text itself.
+- apps/xrio/scripts/embedded/: license texts kept for the xrio package's
+  notices, of code that npm packages embed; each folder's LICENSE is the
+  text itself. Two are of npm packages, each in a folder named by the
+  package and its version: core-js's, Copyright 2013-2025 Denis Pushkarev
+  and 2025-2026 CoreJS Company, and tldts-core's, Copyright 2017 Thomas
+  Parisot and 2018 Rémi Berson; MIT. One is Brotli's, whose decoder pdf.js
+  embeds, in pdfjs-dist@6.5.438/brotli/, named by the package that embeds
+  it and its version: Copyright 2009, 2010, 2013-2016 by the Brotli Authors;
+  MIT.
 - browser/fonts/debian-13-gnome.fonts.conf: fontconfig's configuration, with
   the lines that name other font and cache folders left out; Copyright 2001,
   2003 Keith Packard; HPND-sell-variant; its text in the file.

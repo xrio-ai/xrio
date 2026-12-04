@@ -6,11 +6,17 @@
 // exits 1, saying what failed, when any run does not give what it should:
 // - `xrio --version` names the installed package's version;
 // - `xrio browser path` gives the browser that XRIO_BROWSER_PATH names;
-// - `xrio fetch` in http mode gives an article's text, and a PDF's, whose
-//   Japanese text only pdf.js's character maps read, so that the worker
-//   processes the command starts by path, and the files it reads beside its
-//   bundle, the Persona library among them, are found where the package
-//   holds them;
+// - `xrio fetch` in http mode gives an article's text, and three PDFs' as
+//   the content package's tests read them: headings and a paragraph laid out
+//   as a word processor lays them out, in the standard fonts the PDF names
+//   without embedding them, then a page in Japanese, whose text only pdf.js's
+//   character maps read, in that order; a page that is only an image, as no
+//   text, with the title the PDF names; and a page turned half a turn,
+//   upright, heading first, in a PDF encrypted with an owner password alone.
+//   So the worker processes the command starts by path, and the files it
+//   reads beside its bundle, the Persona library among them, are found where
+//   the package holds them, and pdf.js reads each with no more of its data
+//   than the package ships, its character maps alone;
 // - `xrio fetch` in headless mode gives the article's text through the
 //   browser.
 // Every fetch runs in the command's own process, so that the check leaves
@@ -28,7 +34,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { pdfOf } from "../../packages/content/test/Pdfs.ts"
+import { layOut, pdfOf } from "../../packages/content/test/Pdfs.ts"
 import { maxMindDb } from "../../packages/engine/test/MaxMindDb.ts"
 
 const [folder, packageName, browser] = process.argv.slice(2)
@@ -41,13 +47,43 @@ const { version } = JSON.parse(readFileSync(join(folder, "node_modules", package
 
 const article = "The river runs from the mountains to the sea, past farms, towns and old stone bridges."
 const japanese = "日本の川"
+const heading = "Rivers of Europe"
+const paragraph = "The Danube rises in the Black Forest and flows east to the Black Sea."
+// Headings and a paragraph laid out as a word processor lays them out, and a
+// page in Japanese.
+const rivers = pdfOf({
+  title: "Rivers",
+  language: "en",
+  pages: [...layOut([{ heading: 1, text: heading }, { paragraph }]), [
+    { text: japanese, x: 72, y: 72, size: 12, japanese: true }
+  ]]
+})
+// A page that is only an image, as the content package's tests read it: no
+// text, and the title the PDF names.
+const scannedTitle = "Scanned letter"
+const scanned = pdfOf({ title: scannedTitle, pages: [{ image: true }] })
+// A page turned half a turn, its text drawn upside down so that it shows
+// upright, heading first, as the content package's tests read it, in a PDF
+// encrypted with an owner password alone.
+const turnedHeading = "Heading at the top"
+const turnedBody = [
+  "The page is turned half a turn, and its text drawn upside down, so that it shows",
+  "upright, heading first."
+]
+const turned = pdfOf({
+  pages: [[
+    { text: turnedHeading, x: 72, y: 100, size: 22 },
+    ...turnedBody.map((text, index) => ({ text, x: 72, y: 135 + index * 14, size: 11 }))
+  ]],
+  rotated: true,
+  encryption: { userPassword: "", ownerPassword: "owner" }
+})
 const pages = {
   "/trace": ["text/plain", "ip=93.184.216.34\nloc=de\n"],
   "/article": ["text/html", `<!DOCTYPE html><title>Rivers</title><h1>Rivers of Europe</h1><p>${article}</p>`],
-  "/japanese.pdf": [
-    "application/pdf",
-    Buffer.from(pdfOf({ title: "Rivers", pages: [[{ text: japanese, x: 72, y: 72, size: 12, japanese: true }]] }))
-  ]
+  "/rivers.pdf": ["application/pdf", Buffer.from(rivers)],
+  "/scanned.pdf": ["application/pdf", Buffer.from(scanned)],
+  "/turned.pdf": ["application/pdf", Buffer.from(turned)]
 }
 const server = createServer((request, response) => {
   const page = pages[request.url ?? ""]
@@ -81,7 +117,26 @@ const locationDatabase = join(folder, "location.mmdb")
 writeFileSync(locationDatabase, maxMindDb([]))
 
 let failed = false
-/** Runs the command with `args`, and says whether its standard output holds `expected`, by `check`'s name. */
+/**
+ * The first of `expected` that `stdout` does not hold, each after the one
+ * before it, in their order; nothing when it holds them all so.
+ */
+const missingOf = (stdout, expected) => {
+  let from = 0
+  for (const text of expected) {
+    const at = stdout.indexOf(text, from)
+    if (at === -1) return text
+    from = at + text.length
+  }
+  return undefined
+}
+
+/**
+ * Runs the command with `args`, and says whether its standard output holds
+ * `expected`, or each of them in their order, by `check`'s name; or, when
+ * `expected` is a function, whether it gives nothing for the output, and
+ * otherwise what it gives as what is wrong.
+ */
 const check = async (name, args, expected, extra = {}) => {
   try {
     const { stdout } = await promisify(execFile)(executable, args, {
@@ -90,11 +145,17 @@ const check = async (name, args, expected, extra = {}) => {
       maxBuffer: 16 * 1024 * 1024,
       timeout: 120_000
     })
-    if (stdout.includes(expected)) {
+    const missing = typeof expected === "function" ? undefined : missingOf(stdout, [expected].flat())
+    const wrong = typeof expected === "function"
+      ? expected(stdout)
+      : missing === undefined
+      ? undefined
+      : `wrote no ${JSON.stringify(missing)} where it should`
+    if (wrong === undefined) {
       process.stdout.write(`ok: ${name}\n`)
       return
     }
-    process.stderr.write(`FAIL: ${name} wrote no ${JSON.stringify(expected)}:\n${stdout}\n`)
+    process.stderr.write(`FAIL: ${name} ${wrong}:\n${stdout}\n`)
   } catch (error) {
     // Its message names the command and holds what it wrote on standard error.
     process.stderr.write(`FAIL: ${name}: ${error.message}${error.stdout ?? ""}\n`)
@@ -102,8 +163,10 @@ const check = async (name, args, expected, extra = {}) => {
   failed = true
 }
 
-const fetchIn = (mode, path) => [
+/** The arguments of a fetch of `path` from the site in `mode`, with `flags` among them. */
+const fetchIn = (mode, path, flags = []) => [
   "fetch",
+  ...flags,
   "--in-process",
   "--mode",
   mode,
@@ -122,7 +185,26 @@ try {
   await check("xrio --version", ["--version"], `xrio v${version}`)
   await check("xrio browser path", ["browser", "path"], browser, { XRIO_BROWSER_PATH: browser })
   await check("xrio fetch of an article, in http mode", fetchIn("http", "/article"), article)
-  await check("xrio fetch of a PDF in Japanese, in http mode", fetchIn("http", "/japanese.pdf"), japanese)
+  await check("xrio fetch of a PDF, in http mode", fetchIn("http", "/rivers.pdf"), [
+    `# ${heading}`,
+    paragraph,
+    japanese
+  ])
+  await check(
+    "xrio fetch of a PDF that is only an image, in http mode",
+    fetchIn("http", "/scanned.pdf", ["--json", "--format", "markdown", "--format", "metadata"]),
+    (stdout) => {
+      const { markdown, metadata } = JSON.parse(stdout).data
+      return markdown === "" && metadata?.title === scannedTitle
+        ? undefined
+        : `gave the markdown ${JSON.stringify(markdown)} and the title ${JSON.stringify(metadata?.title)}`
+    }
+  )
+  await check(
+    "xrio fetch of a PDF turned and encrypted, in http mode",
+    fetchIn("http", "/turned.pdf"),
+    [`# ${turnedHeading}\n\n${turnedBody.join(" ")}`]
+  )
   await check("xrio fetch of an article, in headless mode", fetchIn("headless", "/article"), article)
 } finally {
   server.closeAllConnections()

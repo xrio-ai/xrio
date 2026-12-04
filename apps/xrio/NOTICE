@@ -6,8 +6,11 @@ version 3 only, whose text is in LICENSE.
 
 It bundles code under other licenses:
 
-- The npm packages it runs: each is listed with its license and notice in
-  THIRD_PARTY_NOTICES.txt.
+- The npm packages it runs, and code they embed from other projects: each
+  is listed with its license and notice in THIRD_PARTY_NOTICES.txt.
+- pdf.js's character maps, in cmaps/, which pdf.js reads to turn the codes
+  of some fonts into text: Copyright 1990-2009 Adobe Systems Incorporated,
+  under Adobe's license, whose text is in cmaps/LICENSE.
 - Dawn's GPU table: the Engine's table of GPU architectures is generated
   from it, and it is under Dawn's license below.
 - Chromium's locale data: the Engine's table of Chrome's interface

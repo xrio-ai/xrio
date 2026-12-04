@@ -63,7 +63,124 @@ export const embeddedPackages: ReadonlyArray<EmbeddedPackage> = [
   { name: "tldts-core", version: "7.5.4", license: "MIT", host: "tldts", hostVersion: "7.5.4" }
 ]
 
-/** Where this repository keeps the license texts of `embeddedPackages`. */
+/** A file of a package's own source tree that holds another project's code, or its own named apart, and its builds embed. */
+interface EmbeddedWork {
+  /** The project, as the host names it where it says the code's license. */
+  readonly name: string
+  readonly license: string
+  /**
+   * The copyright lines of the file's own header, which a bundler drops with
+   * its comments, so that the notice keeps them.
+   */
+  readonly copyright: ReadonlyArray<string>
+  /**
+   * Its license text: a file the host ships, by its path from the host's
+   * root; or, where the host ships none, a file this repository keeps, copied
+   * from the host's source at that version, in
+   * `embedded/<host>@<host's version>/<project>/LICENSE`.
+   */
+  readonly licenseText: { readonly shippedByHost: string } | "kept"
+}
+
+/**
+ * A copyright line of the headers of a package's own code, which a bundler
+ * drops with its comments, so that the package's notice keeps it.
+ */
+interface OwnCopyright {
+  /** The line, with its holder's years spanning those of every header that names the holder. */
+  readonly line: string
+  /** The one file whose header holds it, by its path under the tree's root, where it is only that file's. */
+  readonly file?: string
+}
+
+/**
+ * An installed package's own source tree, as its builds' source maps name
+ * its files: the folders of the package's own code, the copyright lines of
+ * their headers, and each file of other projects' code that its builds embed.
+ * A source of the host's maps that is in no package and is under the tree's
+ * root but in neither, or is named by a URL outside the root, fails, since
+ * whose it is cannot be told. Each is kept for one version of the host, as
+ * `embeddedPackages` are: a host at any other version that embeds a file of
+ * other projects' code fails until its files are read again.
+ */
+interface SourceTree {
+  readonly host: string
+  readonly hostVersion: string
+  /** The start of the name a map gives every file of the host's builds. */
+  readonly root: string
+  /** The folders of the host's own code, and of its bundler's runtime, by their paths under `root`. */
+  readonly own: ReadonlyArray<string>
+  /** The copyright lines of the headers of the host's own code, printed in its notice. */
+  readonly ownCopyright: ReadonlyArray<OwnCopyright>
+  /** Each file of other projects' code that the host's builds embed, by its path under `root`. */
+  readonly embedded: Readonly<Record<string, EmbeddedWork>>
+}
+
+/**
+ * pdf.js's own code is in `src/`, and its viewer's in `web/`; webpack, which
+ * builds it, names its runtime under `webpack/`. The headers of its own code
+ * name Mozilla, each with the year of its file, and two files another holder:
+ * `src/core/flate_stream.js`, a port of XPDF's code, Glyph & Cog, and
+ * `src/shared/murmurhash3.js`, Opera. Its worker embeds five files
+ * of its `external/` folder, each as pdf.js 6.5.438's source holds it, byte
+ * for byte. Their licenses are those pdf.js's `external/<name>/README.md`
+ * gives: Brotli's decoder is Google's, under Brotli's MIT license, whose text
+ * `pdfjs-dist` does not ship, so it is kept as pdf.js's
+ * `external/brotli/LICENSE_BROTLI` holds it; the QCMS, JBIG2 and OpenJPEG
+ * files are generated from Mozilla's `pdf.js.qcms`, `pdf.js.jbig2` and
+ * `pdf.js.openjpeg`, and released under their licenses, which `pdfjs-dist`
+ * ships in its `wasm/` folder; and `qcms_utils.js` is pdf.js's own, under its
+ * Apache-2.0 license, listed apart for its header's copyright line. The
+ * libraries that pdf.js compiles to WebAssembly, PDFium's JBIG2 decoder,
+ * OpenJPEG and qcms, are in `wasm/`, which the `xrio` package does not ship.
+ */
+export const sourceTrees: ReadonlyArray<SourceTree> = [
+  {
+    host: "pdfjs-dist",
+    hostVersion: "6.5.438",
+    root: "webpack://pdf.js/",
+    own: ["./src/", "./web/", "webpack/"],
+    ownCopyright: [
+      { line: "Copyright 2012-2026 Mozilla Foundation" },
+      { line: "Copyright 1996-2003 Glyph & Cog, LLC", file: "./src/core/flate_stream.js" },
+      { line: "Copyright 2014 Opera Software ASA", file: "./src/shared/murmurhash3.js" }
+    ],
+    embedded: {
+      "./external/brotli/decode.js": {
+        name: "brotli",
+        license: "MIT",
+        copyright: ["Copyright 2017 Google Inc. All Rights Reserved."],
+        licenseText: "kept"
+      },
+      "./external/qcms/qcms.js": {
+        name: "pdf.js.qcms",
+        license: "MIT",
+        copyright: [],
+        licenseText: { shippedByHost: "wasm/LICENSE_PDFJS_QCMS" }
+      },
+      "./external/qcms/qcms_utils.js": {
+        name: "pdf.js",
+        license: "Apache-2.0",
+        copyright: ["Copyright 2025 Mozilla Foundation"],
+        licenseText: { shippedByHost: "LICENSE" }
+      },
+      "./external/jbig2/jbig2.js": {
+        name: "pdf.js.jbig2",
+        license: "Apache-2.0",
+        copyright: [],
+        licenseText: { shippedByHost: "wasm/LICENSE_PDFJS_JBIG2" }
+      },
+      "./external/openjpeg/openjpeg.js": {
+        name: "pdf.js.openjpeg",
+        license: "BSD-2-Clause",
+        copyright: [],
+        licenseText: { shippedByHost: "wasm/LICENSE_PDFJS_OPENJPEG" }
+      }
+    }
+  }
+]
+
+/** Where this repository keeps the license texts of `embeddedPackages` and of `sourceTrees`' works. */
 const embeddedFolder = fileURLToPath(new URL("embedded", import.meta.url))
 
 /** A bundled package declares a license that is not on the list of those a bundled package may have. */
@@ -103,12 +220,17 @@ const SourceMap = Schema.Struct({
 })
 const decodeSourceMap = Schema.decodeUnknownEffect(Schema.fromJsonString(SourceMap))
 
-/** One bundled package, as its notice names it. */
+/** One bundled package, or another project's code that one embeds, as its notice names it. */
 interface BundledPackage {
   readonly name: string
-  readonly version: string
+  /** None for another project's code that a package's source tree holds, which the host gives no version. */
+  readonly version: string | undefined
   /** For a package another embeds, the package that embeds it, by name and version. */
   readonly embeddedIn: string | undefined
+  /** For another project's code that a package's source tree holds, its file there, by its path in that tree. */
+  readonly embeddedAs: string | undefined
+  /** Copyright lines its license text does not hold, as those of the header a bundler drops. */
+  readonly copyright: ReadonlyArray<string>
   readonly license: string
   /** Its license and notice files, each by its path from the package's root, with its text as the package ships it. */
   readonly files: ReadonlyArray<readonly [path: string, text: string]>
@@ -412,7 +534,12 @@ const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module:
  * that package's; one in no package fails, since what the module holds of it
  * cannot be listed. A source given by a URL, as a bundler's own scheme
  * (`webpack://`), names a package only by a `node_modules` folder in it. A
- * module without a source map embeds none that can be seen.
+ * source of the host's own tree (`sourceTrees`) that is in no folder of its
+ * own code is given apart, by its name in the map, to be read for whose it
+ * is. For a host `sourceTrees` names, a URL in no package and outside the
+ * tree's root fails, since its files would otherwise go unread, as when a
+ * later build names them under another namespace. A module without a source
+ * map embeds none that can be seen.
  */
 const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(function*(
   module: string,
@@ -420,28 +547,37 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
 ) {
   const path = yield* Path.Path
   const name = packageNameOf(host)
+  const embedded = { packages: new Array<string>(), vendored: new Array<string>() }
   const map = yield* sourceMapOf(module)
-  if (map === undefined) return []
+  if (map === undefined) return embedded
   const { sourceRoot, sources } = yield* decodeSourceMap(map.text).pipe(
     Effect.mapError((error) =>
       new NoticesProblem({ message: `the source map of ${module} cannot be read as one: ${error.message}` })
     )
   )
   const root = sourceRoot ?? ""
-  const embedded: Array<string> = []
+  const trees = sourceTrees.filter((tree) => tree.host === name)
   for (const source of sources) {
     if (source === null) continue
     const url = hasScheme(root) ? `${root}${source}` : source
+    const tree = trees.find((candidate) => url.startsWith(candidate.root))
+    if (tree !== undefined && packageFolderOf(url) === undefined) {
+      if (!tree.own.some((folder) => url.startsWith(`${tree.root}${folder}`))) embedded.vendored.push(url)
+      continue
+    }
     const file = hasScheme(url) ? undefined : path.resolve(map.folder, root, source)
     const folder = packageFolderOf(file ?? url)
     if (folder === undefined) {
-      if (file === undefined) continue
+      if (file === undefined && trees.length === 0) continue
       return yield* new NoticesProblem({
-        message:
-          `the source map of ${module} names ${source}, which is in no package, so what the module holds of it cannot be listed`
+        message: file === undefined
+          ? `the source map of ${module} names ${url}, which is in no package and not under ${
+            trees.map((candidate) => candidate.root).join(" or ")
+          }, where sourceTrees names ${name}'s files, so whose it is cannot be told`
+          : `the source map of ${module} names ${source}, which is in no package, so what the module holds of it cannot be listed`
       })
     }
-    if (packageNameOf(folder) !== name) embedded.push(packageNameOf(folder))
+    if (packageNameOf(folder) !== name) embedded.packages.push(packageNameOf(folder))
   }
   return embedded
 })
@@ -466,14 +602,19 @@ const readEmbedded = Effect.fn("ThirdPartyNotices.readEmbedded")(function*(name:
   if (!allowedLicenses.has(embedded.license)) {
     return yield* new LicenseNotAllowed({ packageName: name, version: embedded.version, license: embedded.license })
   }
-  const [, text] = yield* fileText(
+  const [label, text] = yield* fileText(
     embeddedFolder,
     path.join(embeddedFolder, `${embedded.name}@${embedded.version}`, "LICENSE")
   )
+  if (text.trim() === "") {
+    return yield* new NoticesProblem({ message: `the license text kept for ${name}, ${label}, holds no text` })
+  }
   return {
     name,
     version: embedded.version,
     embeddedIn: `${host.name} ${host.version}`,
+    embeddedAs: undefined,
+    copyright: [],
     license: embedded.license,
     files: [["LICENSE", text]],
     patch: undefined
@@ -481,10 +622,71 @@ const readEmbedded = Effect.fn("ThirdPartyNotices.readEmbedded")(function*(name:
 })
 
 /**
+ * The notices of the files that the package `host`, at `folder`, embeds from
+ * its own tree but outside its own code, as `sources`, their names in its
+ * maps, show: one for each file, with its project, the copyright lines of
+ * its header and its license's text. Fails on a file `sourceTrees` does not
+ * name for that version of `host`, or on any file when it names none, and on
+ * a license text with no text in it.
+ */
+const readVendored = Effect.fn("ThirdPartyNotices.readVendored")(function*(
+  host: BundledPackage,
+  folder: string,
+  sources: ReadonlyArray<string>
+) {
+  const path = yield* Path.Path
+  const named = sourceTrees.filter((tree) => tree.host === host.name)
+  const read = named.find((tree) => tree.hostVersion === host.version)
+  // A kept text is in the folder of the host's version, in its project's folder.
+  const keptFolder = path.join(embeddedFolder, `${host.name}@${host.version}`)
+  return yield* Effect.forEach(sources, (source) =>
+    Effect.gen(function*() {
+      const file = read !== undefined && source.startsWith(read.root) ? source.slice(read.root.length) : ""
+      const work = read !== undefined && Object.hasOwn(read.embedded, file) ? read.embedded[file] : undefined
+      if (work === undefined) {
+        const namedFor = named.map((tree) => `${tree.host} ${tree.hostVersion}`).join(", ")
+        return yield* new NoticesProblem({
+          message: `${host.name} ${host.version} embeds ${source}, which is outside its own code and ${
+            read === undefined ? `named only as ${namedFor} embeds it` : "not named as another project's"
+          }: read whose it is and its license, and name it in sourceTrees`
+        })
+      }
+      // A work's license is held to the list every package is.
+      if (!allowedLicenses.has(work.license)) {
+        return yield* new LicenseNotAllowed({
+          packageName: work.name,
+          version: `embedded in ${host.name} ${host.version}`,
+          license: work.license
+        })
+      }
+      const [label, text] = work.licenseText === "kept"
+        ? yield* fileText(keptFolder, path.join(keptFolder, work.name, "LICENSE"))
+        : yield* fileText(folder, path.join(folder, work.licenseText.shippedByHost))
+      if (text.trim() === "") {
+        return yield* new NoticesProblem({
+          message: `the license text of ${work.name}, embedded in ${host.name} ${host.version}, ${label}, holds no text`
+        })
+      }
+      return {
+        name: work.name,
+        version: undefined,
+        embeddedIn: `${host.name} ${host.version}`,
+        embeddedAs: file.replace(/^\.\//, ""),
+        copyright: work.copyright,
+        license: work.license,
+        files: [[label, text]],
+        patch: undefined
+      } satisfies BundledPackage
+    }))
+})
+
+/**
  * The package at `folder`, read for its notice: its manifest, and its license
  * and notice files at its root and in each of its `folders`, the folders the
  * bundled modules are in and those between them and the root, by their paths
- * from the root, since a folder's own license covers the files under it.
+ * from the root, since a folder's own license covers the files under it; and
+ * the copyright lines of its own code's headers that `sourceTrees` names for
+ * its version, each one file's with that file.
  */
 const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   folder: string,
@@ -508,10 +710,15 @@ const readPackage = Effect.fn("ThirdPartyNotices.readPackage")(function*(
   const inner = [...folders].filter((inside) => inside !== "").toSorted()
   const innerFiles = yield* Effect.forEach(inner, (inside) => licenseAndNoticeFiles(folder, path.join(folder, inside)))
   const patch = yield* patchOf(patches, name, version)
+  const tree = sourceTrees.find((candidate) => candidate.host === name && candidate.hostVersion === version)
   return {
     name,
     version,
     embeddedIn: undefined,
+    embeddedAs: undefined,
+    copyright: (tree?.ownCopyright ?? []).map(({ line, file }) =>
+      file === undefined ? line : `${line} (${file.replace(/^\.\//, "")})`
+    ),
     license,
     files: [...rootFiles, ...innerFiles.flat()],
     patch
@@ -535,16 +742,21 @@ const workspacePackageOf = Effect.fn("ThirdPartyNotices.workspacePackageOf")(fun
   return folder
 })
 
-/** The notices file's text: a paragraph on what it holds, then each package's notice, by name and version. */
+/**
+ * The notices file's text: a paragraph on what it holds, then each package's
+ * notice, by name and version, and each other project's, by name and the
+ * file of it that the package embedding it holds.
+ */
 const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
   const rule = "=".repeat(80)
   const notices = packages.map((bundled) =>
     [
       rule,
-      `${bundled.name} ${bundled.version}${
+      `${bundled.name}${bundled.version === undefined ? "" : ` ${bundled.version}`}${
         bundled.embeddedIn === undefined ? "" : `, embedded in ${bundled.embeddedIn}`
-      }`,
+      }${bundled.embeddedAs === undefined ? "" : ` as ${bundled.embeddedAs}`}`,
       `License: ${bundled.license}`,
+      ...bundled.copyright,
       ...(bundled.patch === undefined
         ? []
         : [`Modified by the patch ${bundled.patch} of the source this package is built from`]),
@@ -557,7 +769,8 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
     "This package bundles code from the packages below, each under its own",
     "license. Each is listed with the license it declares and the license and",
     "notice files it ships, at its root and in each of its folders that bundled",
-    "code comes from.",
+    "code comes from. Code that one of them embeds from another project is",
+    "listed as embedded in it, with that project's license.",
     "",
     ...notices.flatMap((notice) => [notice, ""])
   ].join("\n")
@@ -567,8 +780,9 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * Writes `THIRD_PARTY_NOTICES.txt` at the root of `packageFolder`, with the
  * notice of every package whose modules are among `modules`, the paths of
  * the modules a bundler put in the package. Each package is listed once by
- * name and version, with the license its manifest declares, its license and
- * notice files at its root and in each of its folders that a module comes
+ * name and version, with the license its manifest declares, the copyright
+ * lines of its own code's headers where `sourceTrees` names them, its license
+ * and notice files at its root and in each of its folders that a module comes
  * from, as it ships them, and the workspace's patch that changes it, if one
  * does (`patchedDependencies` in `pnpm-workspace.yaml`). Two copies of one
  * version that ship different files are each listed. A package that a
@@ -576,7 +790,10 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * `node_modules` folder or by a path outside the dependency's own folder, is
  * listed too, with the version and the license text
  * this repository keeps for it as that version of the dependency embeds it
- * (`embeddedPackages`).
+ * (`embeddedPackages`). So is each file of a dependency's own source tree
+ * outside its own code that its module embeds, as its map names it there,
+ * with the copyright lines of its header and its license's text
+ * (`sourceTrees`).
  *
  * A module under a `node_modules` folder is a dependency's. Any other is the
  * workspace's own, and its package, the nearest folder above it with a
@@ -590,9 +807,12 @@ const noticesText = (packages: ReadonlyArray<BundledPackage>): string => {
  * declares a license other than those allowed (`LicenseNotAllowed`), or
  * declares none, ships no license file with text at its root, or cannot be
  * read, or when a module embeds a package whose license text this repository
- * does not keep for that version of the module's package, names its source
- * map in a `data:` URL that cannot be read, or has a map that names a source
- * in no package (`NoticesProblem`).
+ * does not keep for that version of the module's package, or a file of the
+ * package's own tree outside its own code that `sourceTrees` does not name for
+ * that version, or a license text with no text in it, names its
+ * source map in a `data:` URL that cannot be read, or has a map that names a
+ * source in no package by a path, or, for a package `sourceTrees` names, by a
+ * URL outside its tree's root (`NoticesProblem`).
  */
 export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(function*(options: {
   readonly packageFolder: string
@@ -604,8 +824,9 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
   const own = yield* readManifest(options.packageFolder)
   // Each package's folder, with the folders inside it that bundled modules are in.
   const packages = new Map<string, Set<string>>()
-  // Each dependency's folder, with the packages its bundled modules embed.
-  const embeds = new Map<string, Set<string>>()
+  // Each dependency's folder, with the packages its bundled modules embed, and
+  // the files of its own tree's folders of other projects' code they embed.
+  const embeds = new Map<string, { readonly packages: Set<string>; readonly vendored: Set<string> }>()
   // The workspace's packages under the bundled package's own license, which need no notice.
   const ownLicensed = new Set<string>()
   for (const moduleId of options.modules) {
@@ -628,8 +849,10 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
     for (const inside of foldersFrom(path, folder, path.dirname(moduleId))) folders.add(inside)
     packages.set(folder, folders)
     if (dependency !== undefined) {
-      const embedded = embeds.get(folder) ?? new Set<string>()
-      for (const name of yield* embeddedPackagesOf(moduleId, folder)) embedded.add(name)
+      const embedded = embeds.get(folder) ?? { packages: new Set<string>(), vendored: new Set<string>() }
+      const found = yield* embeddedPackagesOf(moduleId, folder)
+      for (const name of found.packages) embedded.packages.add(name)
+      for (const source of found.vendored) embedded.vendored.add(source)
       embeds.set(folder, embedded)
     }
   }
@@ -637,8 +860,12 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
   const read = yield* Effect.forEach([...packages], ([folder, folders]) =>
     Effect.gen(function*() {
       const bundled = yield* readPackage(folder, folders, patches)
-      const embedded = [...(embeds.get(folder) ?? [])].toSorted()
-      return [bundled, ...yield* Effect.forEach(embedded, (name) => readEmbedded(name, bundled))]
+      const embedded = embeds.get(folder)
+      return [
+        bundled,
+        ...yield* Effect.forEach([...(embedded?.packages ?? [])].toSorted(), (name) => readEmbedded(name, bundled)),
+        ...yield* readVendored(bundled, folder, [...(embedded?.vendored ?? [])].toSorted())
+      ]
     })).pipe(Effect.map((all) => all.flat()))
   // A package reached through two folders is listed once when the two ship the same files.
   const byNotice = new Map(read.map((bundled) => [JSON.stringify(bundled), bundled]))
@@ -646,7 +873,7 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
     a.name !== b.name
       ? a.name < b.name ? -1 : 1
       : a.version !== b.version
-      ? a.version.localeCompare(b.version, "en", { numeric: true })
+      ? (a.version ?? "").localeCompare(b.version ?? "", "en", { numeric: true })
       : aKey < bKey
       ? -1
       : 1
