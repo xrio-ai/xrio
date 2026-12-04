@@ -96,7 +96,7 @@ import {
 import { tmpdir } from "node:os"
 import { basename, dirname, join, parse as parsePath, relative, resolve } from "node:path"
 import { assert, describe, it } from "vitest"
-import { jsonText, type Manifest, readManifest, workspace } from "../infra/packages/Workspace.ts"
+import { jsonText, type Manifest, readManifest, root, workspace } from "../infra/packages/Workspace.ts"
 import {
   bareName,
   installedLicense,
@@ -108,8 +108,6 @@ import {
 } from "./Boundary.ts"
 import { isPackedFile, packedRules } from "./PackedBoundary.ts"
 import { builtOutputFolders, dependencyFields, isOwnFile } from "./Plugin.ts"
-
-const root = join(import.meta.dirname, "..")
 
 const mitPackages = () => workspace().filter(({ manifest }) => manifest.license === "MIT")
 

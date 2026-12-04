@@ -13,17 +13,28 @@ import { assert, describe, it } from "vitest"
 import { root, workspace } from "../infra/packages/Workspace.ts"
 import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 
+/** A string, quoted or a template, that ends with the workspace's file's name, as a path to it does. */
+const namesWorkspaceFile = /["'`][^"'`\n]*\bpnpm-workspace\.yaml["'`]/u
+
+/** Whether a line is a comment's: it starts with `//`, `/*` or the `*` of a block comment's line. */
+const isCommentLine = (line: string): boolean => /^\s*(?:\/\/|\/\*|\*)/u.test(line)
+
 /**
  * The files of the checkout at `folder` that read the workspace's file,
  * `pnpm-workspace.yaml`, as far as a file's text shows it: each tracked
- * TypeScript or JavaScript file outside a `test` folder that names it in a
- * string. A package's own tests name it in fixtures and in the messages
- * they check, and read no package from it.
+ * TypeScript or JavaScript file outside a `test` folder with a line, not a
+ * comment's, that names it in a string, by its name alone or at the end of a
+ * path. A package's own tests name it in fixtures and in the messages they
+ * check, and read no package from it.
  */
 const workspaceReaders = (folder: string): ReadonlyArray<string> =>
   trackedFiles(folder)
     .filter((file) => /\.[cm]?[jt]s$/u.test(file) && !file.split("/").includes("test"))
-    .filter((file) => /["']pnpm-workspace\.yaml["']/u.test(readFileSync(join(folder, file), "utf8")))
+    .filter((file) =>
+      readFileSync(join(folder, file), "utf8")
+        .split("\n")
+        .some((line) => !isCommentLine(line) && namesWorkspaceFile.test(line))
+    )
     .toSorted()
 
 describe("the workspace's packages", () => {
@@ -42,7 +53,8 @@ describe("the workspace's packages", () => {
       // The notices' build reads the file's patchedDependencies, and no package, inside the command's build.
       "apps/xrio/scripts/ThirdPartyNotices.ts",
       "infra/packages/Workspace.ts",
-      // This file, whose fixtures name it.
+      // The notices' test and this one, whose fixtures name it; the notices' test reads it through the reader.
+      "tests/Notices.unit.test.ts",
       "tests/Workspace.unit.test.ts"
     ])
   })
@@ -53,15 +65,22 @@ describe("the workspace's packages", () => {
       "lint/Second.ts": "readFileSync(join(root, 'pnpm-workspace.yaml'))\n",
       "tests/Third.unit.test.ts": "readFileSync(new URL(\"pnpm-workspace.yaml\", root))\n",
       "tools/fourth.mjs": "readFileSync(\"pnpm-workspace.yaml\")\n",
+      // By a path that ends with it, relative or built.
+      "lint/Fifth.ts": "readFileSync(new URL(\"../pnpm-workspace.yaml\", import.meta.url))\n",
+      "lint/Sixth.ts": "readFileSync(`${root}/pnpm-workspace.yaml`)\n",
       // A package's own test, which names it in a fixture.
       "packages/engine/test/Fixture.test.ts": "const files = { \"pnpm-workspace.yaml\": \"\" }\n",
-      // Named in a comment, and in a file of another language.
-      "lint/Commented.ts": "// as pnpm-workspace.yaml lists them\n",
+      // Named in comments, and in a file of another language.
+      "lint/Commented.ts": "// as \"pnpm-workspace.yaml\" lists them\n/**\n * reads `pnpm-workspace.yaml`\n */\n",
+      // Another file, whose name holds it and does not end with it.
+      "lint/Other.ts": "readFileSync(\"other-pnpm-workspace.yaml.bak\")\n",
       "infra/read.sh": "cat \"pnpm-workspace.yaml\"\n"
     }
     assert.deepStrictEqual(withCheckout(tracked, {}, workspaceReaders), [
       "infra/packages/Workspace.ts",
+      "lint/Fifth.ts",
       "lint/Second.ts",
+      "lint/Sixth.ts",
       "tests/Third.unit.test.ts",
       "tools/fourth.mjs"
     ])

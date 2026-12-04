@@ -8,9 +8,7 @@
  * states, so that the two read a file alike.
  */
 import { basename, extname } from "node:path"
-
-/** Xrio's own licenses: the AGPL for its code, and MIT for the contract and the SDKs. */
-const ownLicenseList = ["AGPL-3.0-only", "MIT"] as const
+import { ownLicenses as ownLicenseList } from "../infra/packages/Published.ts"
 
 /**
  * The license expressions this repository's files and patches state, each

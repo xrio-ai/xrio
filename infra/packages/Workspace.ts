@@ -32,13 +32,13 @@ export interface Manifest {
  * `lint/Compiler.test.ts`'s case "reads a configuration, and a package's
  * manifest, that begin with a byte-order mark" shows.
  */
-export const jsonText = (path: string): string => readFileSync(path, "utf8").replace(/^﻿/u, "")
+export const jsonText = (path: string): string => readFileSync(path, "utf8").replace(/^\uFEFF/u, "")
 
 /** The manifest of the package in `directory`. */
 export const readManifest = (directory: string): Manifest => JSON.parse(jsonText(join(directory, "package.json")))
 
 /**
- * A package of the workspace: its folder from the repository's root, with
+ * A package of the workspace: its folder from the workspace's top, with
  * `/` between its parts on every system, as `apps/xrio`; its full path; and
  * its manifest.
  */
@@ -49,20 +49,22 @@ export interface WorkspacePackage {
 }
 
 /**
- * The workspace's packages, as pnpm finds them: each folder that the
- * `packages` of `pnpm-workspace.yaml` names, by its path or by a folder's
- * `/*`, and that holds a manifest, in the order the file names them.
+ * The packages of the workspace at `top`, the repository's by default, as
+ * pnpm finds them: each folder that the `packages` of its
+ * `pnpm-workspace.yaml` names, by its path or by a folder's `/*`, and that
+ * holds a manifest, in the order the file names them. A test gives the
+ * folder of a workspace of its own.
  */
-export const workspace = (): ReadonlyArray<WorkspacePackage> => {
-  const read: unknown = parse(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"))
+export const workspace = (top: string = root): ReadonlyArray<WorkspacePackage> => {
+  const read: unknown = parse(readFileSync(join(top, "pnpm-workspace.yaml"), "utf8"))
   const listed: unknown = typeof read === "object" && read !== null && "packages" in read ? read.packages : []
   const patterns = Array.isArray(listed) ? listed.filter((glob): glob is string => typeof glob === "string") : []
   return patterns
     .flatMap((pattern) =>
       pattern.endsWith("/*")
-        ? readdirSync(join(root, pattern.slice(0, -2))).toSorted().map((name) => `${pattern.slice(0, -2)}/${name}`)
+        ? readdirSync(join(top, pattern.slice(0, -2))).toSorted().map((name) => `${pattern.slice(0, -2)}/${name}`)
         : [pattern]
     )
-    .filter((folder) => existsSync(join(root, folder, "package.json")))
-    .map((folder) => ({ folder, directory: join(root, folder), manifest: readManifest(join(root, folder)) }))
+    .filter((folder) => existsSync(join(top, folder, "package.json")))
+    .map((folder) => ({ folder, directory: join(top, folder), manifest: readManifest(join(top, folder)) }))
 }

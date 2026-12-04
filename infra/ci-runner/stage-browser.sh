@@ -45,6 +45,9 @@
 # however old it is. After retention, shared font files that no stage links
 # are removed, with linking and removal both holding <ci-dir>/fonts.lock.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
 variant=release
@@ -62,9 +65,6 @@ case $variant in
 esac
 out=$(cd "${2:?$usage}" && pwd)
 ci=${3:-$HOME/xrio/ci}
-# So that `cd` takes a relative folder from the working directory, and prints
-# nothing of its own, whatever CDPATH the caller's shell set.
-unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 
 src=$(chromium_src "$out/../..")

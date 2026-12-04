@@ -37,7 +37,7 @@ import { createVirtualFileSystem } from "typescript/unstable/fs"
 import { API } from "typescript/unstable/sync"
 import { assert, describe, it } from "vitest"
 import { type Publication, published, pythonProject } from "../infra/packages/Published.ts"
-import { readManifest as manifestIn } from "../infra/packages/Workspace.ts"
+import { readManifest, workspace } from "../infra/packages/Workspace.ts"
 import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 import { sourceLicense } from "./LicenseLines.ts"
 
@@ -67,11 +67,11 @@ const Manifest = Schema.Struct({
 })
 
 /** The manifest of the npm package in `folder`, in the fields these tests read. */
-const readManifest = (folder: string) => Schema.decodeUnknownSync(Manifest)(manifestIn(folder))
+const npmManifest = (folder: string) => Schema.decodeUnknownSync(Manifest)(readManifest(folder))
 
 /** The license a package's manifest declares: `license` in an npm package's, and in a Python project's `[project]`. */
 const declaredLicense = ({ folder, registry }: Publication): string | undefined =>
-  registry === "npm" ? readManifest(join(root, folder)).license : pythonProject(folder).license
+  registry === "npm" ? npmManifest(join(root, folder)).license : pythonProject(folder).license
 
 const read = (file: string) => readFileSync(join(root, file), "utf8")
 
@@ -89,17 +89,15 @@ const noticeHeadFaults = (file: string): Array<string> => {
  * bundles, in the checkout at `folder`: itself, and each package of the
  * workspace it depends on, as its dependencies or development dependencies
  * name it by a `workspace:` range, and so on, each by its path from the
- * checkout's root. The bundle may hold less of each; none is left out.
+ * checkout's root. The workspace's packages are those the checkout's
+ * `pnpm-workspace.yaml` names, as `workspace` reads them. The bundle may
+ * hold less of each; none is left out.
  */
 const bundledWorkspacePackages = (folder: string, from: string): ReadonlyArray<string> => {
-  const byName = new Map(
-    trackedFiles(folder)
-      .filter((file) => /^(?:apps|packages)\/[^/]+\/package\.json$/.test(file))
-      .map((file) => [readManifest(join(folder, dirname(file))).name, dirname(file)] as const)
-  )
+  const byName = new Map(workspace(folder).map((member) => [member.manifest.name, member.folder] as const))
   const reached = new Set([from])
   for (const packageFolder of reached) {
-    const { dependencies = {}, devDependencies = {} } = readManifest(join(folder, packageFolder))
+    const { dependencies = {}, devDependencies = {} } = npmManifest(join(folder, packageFolder))
     for (const [name, range] of [...Object.entries(dependencies), ...Object.entries(devDependencies)]) {
       const found = byName.get(name)
       if (range.startsWith("workspace:") && found !== undefined) reached.add(found)
@@ -220,7 +218,7 @@ const bundledNoticeFaults = (
     : [`${from}/NOTICE: its head does not name ${thirdPartyNotices}`]
   return headFaults.concat(
     bundledWorkspacePackages(folder, from).flatMap((packageFolder) => {
-      const license = readManifest(join(folder, packageFolder)).license
+      const license = npmManifest(join(folder, packageFolder)).license
       return files.filter((file) => file.startsWith(`${packageFolder}/src/`)).flatMap((file) => {
         const text = readFileSync(join(folder, file), "utf8")
         const stated = sourceLicense(file, text)
@@ -278,7 +276,7 @@ describe("each package Xrio publishes", () => {
 
   it("packs its NOTICE, which a manifest whose files list what it packs packs only when it names it", () => {
     for (const { folder } of published.filter(({ registry }) => registry === "npm")) {
-      const { files } = readManifest(join(root, folder))
+      const { files } = npmManifest(join(root, folder))
       assert.isTrue(files === undefined || files.includes("NOTICE"), `${folder}/package.json's files leave out NOTICE`)
     }
   })
@@ -343,8 +341,10 @@ describe("the xrio package's NOTICE", () => {
       ].join("\n"),
       "licenses/text.txt": `Copyright 2000 Some Authors\n${license}\n`,
       "apps/xrio/src/main.ts": "#!/usr/bin/env node\n// SPDX-License-Identifier: AGPL-3.0-only\n",
+      // The workspace's packages, a member two folders down among them.
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n  - packages/tools/parser\n",
       "packages/engine/package.json": fixtureManifest("engine", "AGPL-3.0-only", {
-        dependencies: { driver: "workspace:*" }
+        dependencies: { driver: "workspace:*", parser: "workspace:*" }
       }),
       "packages/engine/src/named.ts": bsdSource("2022 Named Authors"),
       "packages/engine/src/textless.ts": bsdSource("2021 Textless Authors"),
@@ -373,6 +373,8 @@ describe("the xrio package's NOTICE", () => {
       "packages/driver/package.json": fixtureManifest("driver", "MIT"),
       "packages/driver/src/own.ts": "// SPDX-License-Identifier: MIT\n",
       "packages/driver/src/deep.ts": bsdSource("2025 Deep Authors"),
+      "packages/tools/parser/package.json": fixtureManifest("parser", "AGPL-3.0-only"),
+      "packages/tools/parser/src/parser.ts": bsdSource("2011 Parser Authors"),
       "packages/apart/package.json": fixtureManifest("apart", "AGPL-3.0-only"),
       "packages/apart/src/apart.ts": bsdSource("2026 Apart Authors")
     }
@@ -402,7 +404,8 @@ describe("the xrio package's NOTICE", () => {
       "packages/engine/src/textless.ts: the part of apps/xrio/NOTICE titled \"Textless code\" lacks the text of licenses/text.txt",
       "packages/engine/src/typed-value.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2015 Value Authors\"",
       "packages/engine/src/unlisted.ts: the head of apps/xrio/NOTICE does not list \"Unlisted code\"",
-      "packages/engine/src/unnamed.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2023 Unnamed Authors\""
+      "packages/engine/src/unnamed.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2023 Unnamed Authors\"",
+      "packages/tools/parser/src/parser.ts: states BSD-3-Clause, but apps/xrio/NOTICE has no part with \"Copyright 2011 Parser Authors\""
     ])
   })
 })

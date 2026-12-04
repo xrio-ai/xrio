@@ -20,6 +20,9 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { root } from "./Workspace.ts"
 
+/** Xrio's own licenses: the AGPL for its code, and MIT for the contract and the SDKs, which an application imports. */
+export const ownLicenses = ["AGPL-3.0-only", "MIT"] as const
+
 /** A package Xrio publishes. */
 export interface Publication {
   /** Its folder, from the repository's root. */
@@ -28,8 +31,8 @@ export interface Publication {
   readonly registry: "npm" | "pypi"
   /** Its name on that registry. */
   readonly name: string
-  /** The license it is under: the AGPL for the command's package, and MIT for the contract and the SDKs. */
-  readonly license: "AGPL-3.0-only" | "MIT"
+  /** The license it is under, one of `ownLicenses`: the AGPL for the command's package, and MIT for the contract and the SDKs. */
+  readonly license: (typeof ownLicenses)[number]
 }
 
 /** The packages Xrio publishes: the command's, the contract, and the two SDKs. */

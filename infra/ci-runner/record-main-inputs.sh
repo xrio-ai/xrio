@@ -15,13 +15,13 @@
 # whether that build is staged. CI looks up a DCHECK build only for a pull
 # request that changes its inputs, so main's is never needed.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 
 readonly usage="usage: record-main-inputs.sh <repo-dir> [<ci-dir>]"
 repo=$(cd "${1:?$usage}" && pwd)
 ci=${2:-$HOME/xrio/ci}
-# So that `cd` takes a relative folder from the working directory, and prints
-# nothing of its own, whatever CDPATH the caller's shell set.
-unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 
 # Hashed before the record is touched, so a failure leaves the old record.
