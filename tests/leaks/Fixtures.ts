@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
 import { networkInterfaces } from "node:os"
+import { sendExecutable } from "../Executable.ts"
 import { start } from "../reference/Browsers.ts"
 
 /** A fixture the leak tests stand up could not start. */
@@ -168,22 +169,37 @@ const untilBound = Duration.seconds(10)
 
 /**
  * Reads `ready` every 100 milliseconds until it gives true, for at most
- * `untilBound`, and says whether it did. It does not fail on its own, so that
- * the checks after it say what was missing.
+ * `bound`, `untilBound` unless given, and says whether it did. It does not
+ * fail on its own, so that the checks after it say what was missing.
  */
-export const readUntil = Effect.fn("Fixtures.readUntil")(function*<E, R>(ready: Effect.Effect<boolean, E, R>) {
-  return yield* Effect.sleep("100 millis").pipe(
-    Effect.andThen(ready),
-    Effect.repeat({ until: (done) => done }),
-    Effect.timeoutOption(untilBound),
-    Effect.map(Option.isSome)
-  )
-})
+export const readUntil = Effect.fn("Fixtures.readUntil")(
+  function*<E, R>(ready: Effect.Effect<boolean, E, R>, bound: Duration.Input = untilBound) {
+    return yield* Effect.sleep("100 millis").pipe(
+      Effect.andThen(ready),
+      Effect.repeat({ until: (done) => done }),
+      Effect.timeoutOption(bound),
+      Effect.map(Option.isSome)
+    )
+  }
+)
 
-/** Waits until `ready` returns true, for at most `untilBound`, and fails naming `what` should it not. */
-export const until = Effect.fn("Fixtures.until")(function*(ready: () => boolean, what: string) {
-  if (!(yield* readUntil(Effect.sync(ready)))) assert.fail(`Not within ${Duration.format(untilBound)}: ${what}`)
-})
+/**
+ * Waits until `ready` gives true, for at most `bound`, `untilBound` unless
+ * given, and fails naming `what` should it not. The parity tests give their
+ * own bound for an event that should come.
+ */
+export const until = Effect.fn("Fixtures.until")(
+  function*<E = never, R = never>(
+    ready: (() => boolean) | Effect.Effect<boolean, E, R>,
+    what: string,
+    bound: Duration.Input = untilBound
+  ) {
+    const read = typeof ready === "function" ? Effect.sync(ready) : ready
+    if (!(yield* readUntil(read, bound))) {
+      assert.fail(`Not within ${Duration.format(Duration.fromInputUnsafe(bound))}: ${what}`)
+    }
+  }
+)
 
 const Query = Schema.Struct({ name: Schema.NullOr(Schema.String) })
 
@@ -339,7 +355,8 @@ export type LeakPage = (port: number, session: string, names: boolean) => string
  * Serves the echo server on port `port` of `address`, or a free one: it
  * records each request's peer address and its `session` and `via` query
  * parameters, and answers `/page` with the leak page, `/silence.wav` with
- * sixteen seconds of silence, and anything else with the peer.
+ * sixteen seconds of silence, `/setup.exe` with an executable as a file to
+ * save, and anything else with the peer.
  */
 const serveOn = (
   address: string,
@@ -364,6 +381,10 @@ const serveOn = (
         if (url.pathname === "/silence.wav") {
           response.setHeader("content-type", "audio/wav")
           response.end(silence)
+          return
+        }
+        if (url.pathname === "/setup.exe") {
+          sendExecutable(response)
           return
         }
         response.setHeader("access-control-allow-origin", "*")

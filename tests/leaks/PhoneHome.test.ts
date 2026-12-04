@@ -94,8 +94,10 @@ const forms = {
  * Chromium starts the Media Router's discovery of devices on the local
  * network, and holds a peer connection open with the ICE servers it is given;
  * `prompted`, which, with user activation, reads how Remote Playback's prompt
- * answers; and `started`, which, with user activation, starts a presentation,
- * whose device picker in Chromium starts discovery too.
+ * answers; `started`, which, with user activation, starts a presentation,
+ * whose device picker in Chromium starts discovery too; and a link to an
+ * executable, which the test clicks, and whose download Chromium's Safe
+ * Browsing would check with Google's servers.
  */
 const formsPage = (_port: number, session: string) =>
   `<!doctype html><title>Forms</title>
@@ -107,6 +109,7 @@ const formsPage = (_port: number, session: string) =>
 <input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password">
 <button>Sign in</button></form>
 <textarea id="typed" spellcheck="true"></textarea>
+<a id="download" href="/setup.exe?session=${session}">Download</a>
 <video id="media" src="/silence.wav" preload="auto"></video>
 <script>
 const media = document.getElementById("media")
@@ -188,18 +191,28 @@ const typeInto = Effect.fn("PhoneHome.typeInto")(
 const submitted = (requests: ReadonlyArray<EchoRequest>, session: string) => (form: string) =>
   requests.some((request) => request.session === session && request.path === "/submitted" && request.via === form)
 
+/** Whether the echo server has served `session` the executable to download. */
+const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
+  requests.some((request) => request.session === session && request.path === "/setup.exe")
+
 /**
- * Uses the page at `url` as a person would: fills in the address form
- * and submits it, then the password form, each on a fresh load of the page,
- * then types into the spell-checked field and runs `discover`, which leaves
- * the page open with its peer connection, `prompted` and `started`.
+ * Uses the page at `url`, which the echo server serves `session`, as a person
+ * would: fills in the address form and submits it, then the password form,
+ * each on a fresh load of the page, then types into the spell-checked field
+ * and runs `discover`, which leaves the page open with its peer connection,
+ * `prompted` and `started`, and downloads the executable. In the regular
+ * profile the download is saved; in a Session, Chromium's headless browser
+ * cancels the save prompt it shows every off-the-record profile, once the
+ * file is fetched.
  */
 const usePage = Effect.fn("PhoneHome.usePage")(function*(
   connection: Connection.Connection,
   page: Page.Page,
   url: string,
-  isSubmitted: (form: string) => boolean
+  requests: ReadonlyArray<EchoRequest>,
+  session: string
 ) {
+  const isSubmitted = submitted(requests, session)
   for (const [form, fields] of Object.entries(forms)) {
     yield* Page.navigate(page, url, { maxWait: Duration.seconds(30), until: "load" })
     for (const [name, value] of Object.entries(fields)) {
@@ -218,6 +231,8 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const discovered = yield* Schema.decodeUnknownEffect(Discovered)(yield* evaluate(page, "window.discover([])"))
   const prompted = yield* Schema.decodeUnknownEffect(Prompted)(yield* evaluate(page, "window.prompted()", true))
   const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
+  yield* evaluate(page, `document.getElementById("download").click()`)
+  yield* until(downloaded(requests, session), "the executable's download")
   return { ...discovered, prompted, started }
 })
 
@@ -388,11 +403,12 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
 /**
  * Whether the browser contacts any host of its own accord: an idle browser,
  * and one whose page, in a Session on a public host or in the regular profile
- * on a local one, is used as a person would use it and then fails to load a
- * page whose TLS fails and a page whose name does not resolve, may contact no
- * host but the page's. Each browser is launched as the Engine launches it,
- * in a network namespace from `network.sh`, and several witnesses watch it,
- * each of which a control shows can fail:
+ * on a local one, is used as a person would use it, a file downloaded from it
+ * among that, and then fails to load a page whose TLS fails and a page whose
+ * name does not resolve, may contact no host but the page's. Each browser is
+ * launched as the Engine launches it, in a network namespace from
+ * `network.sh`, and several witnesses watch it, each of which a control shows
+ * can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked
@@ -442,13 +458,13 @@ layer(
             Effect.gen(function*() {
               const context = yield* sessionContext(started, exit.port)
               const opened = yield* Page.open(context)
-              const used = yield* usePage(started.connection, opened, sessionUrl, submitted(echo.requests, "session"))
+              const used = yield* usePage(started.connection, opened, sessionUrl, echo.requests, "session")
               return { ...used, failed: yield* failLoads(Page.open(context), sessionFailing) }
             })),
           runBrowser("regular", echo.pin, ({ connection }) =>
             Effect.gen(function*() {
               const opened = yield* openRegularPage(connection, regularUrl)
-              const used = yield* usePage(connection, opened, regularUrl, submitted(echo.requests, "regular"))
+              const used = yield* usePage(connection, opened, regularUrl, echo.requests, "regular")
               return { ...used, failed: yield* failLoads(openBlankRegularPage(connection), regularFailing) }
             }))
         ], { concurrency: "unbounded" })

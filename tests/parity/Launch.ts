@@ -61,6 +61,9 @@ export const eligibilitySettings = (
  * Set `headless` to false to test a headed launch.
  * `stderrDirectory` overrides the directory named by `XRIO_BROWSER_LOG_DIR`
  * for a regression that tests the capture without changing global state.
+ * `droppedDriverSwitches` leaves those of the driver's switches out, for a
+ * regression that shows the browser holds without them, as when a user starts
+ * it without the Engine.
  *
  * Closing the scope asks the browser to close and kills it if it has not exited
  * after five seconds. With `XRIO_BROWSER_LOG_DIR`, each browser's complete
@@ -77,7 +80,8 @@ export const launch = Effect.fn("Launch.launch")(function*(
   requestSettings: Browser.RequestSettings = Browser.requestSettings,
   executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
   headless: boolean = true,
-  stderrDirectory?: string
+  stderrDirectory?: string,
+  droppedDriverSwitches: ReadonlyArray<string> = []
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -99,8 +103,18 @@ export const launch = Effect.fn("Launch.launch")(function*(
       Effect.tap((created) => Browser.prepareUserDataDir(created))
     ))
   const nativeScreen = extraSwitches.some((argument) => argument.startsWith("--screen-info="))
-  const driverSwitches = Browser.switches(options, userDataDir).filter((argument) =>
-    !nativeScreen || !argument.startsWith("--screen-info=")
+  const allDriverSwitches = Browser.switches(options, userDataDir)
+  // A switch to drop that the driver does not give, misspelled or renamed,
+  // would leave the browser as the Engine starts it, and the regression
+  // would pass without testing anything.
+  const unknown = droppedDriverSwitches.filter((argument) => !allDriverSwitches.includes(argument))
+  if (unknown.length > 0) {
+    return yield* new ParitySetupError({
+      message: `The driver gives none of these switches to leave out: ${unknown.join(" ")}`
+    })
+  }
+  const driverSwitches = allDriverSwitches.filter((argument) =>
+    (!nativeScreen || !argument.startsWith("--screen-info=")) && !droppedDriverSwitches.includes(argument)
   )
   const switches = [...extraSwitches, ...Browser.requestSwitches(requestSettings), ...driverSwitches]
   const logDirectory = stderrDirectory ?? process.env["XRIO_BROWSER_LOG_DIR"]
