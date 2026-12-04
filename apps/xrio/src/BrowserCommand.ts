@@ -37,10 +37,12 @@ const notDone = (message: string) => stop(message, notInstalled)
 /**
  * What `xrio browser install` and `xrio browser update` read first: the
  * settings (`readSettings`), with the build installed as the browser only
- * for the update, which compares the list with it; the browser directory;
- * and the release list's address, which the message names as the list to
- * `verb` from. Each ends the command with code 2 (`usageError`) where it
- * cannot be used or, for the list, where none is named.
+ * for the update, which compares the list with it; and the browser
+ * directory, each ending the command with code 2 (`usageError`) where it
+ * cannot be used. With them, `listAddress`: the release list's address,
+ * asked for only where the command reads the list, as the install does only
+ * where it downloads, which ends the command with code 2 where none is
+ * named, naming it as the list to `verb` from.
  */
 const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   input: { readonly config: Option.Option<string>; readonly settings: SettingsFlags },
@@ -52,13 +54,15 @@ const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
     Effect.catch((problem) => stop(problem.message, usageError))
   )
-  if (Option.isNone(reads.releaseList.value)) {
-    return yield* stop(
-      `Name the release list to ${verb} from: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml`,
-      usageError
-    )
-  }
-  return { reads, directory, address: reads.releaseList.value.value }
+  const listAddress = Option.match(reads.releaseList.value, {
+    onNone: () =>
+      stop(
+        `Name the release list to ${verb} from: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml`,
+        usageError
+      ),
+    onSome: Effect.succeed
+  })
+  return { reads, directory, listAddress }
 })
 
 /** The words that say a setting naming the browser still wins over the default, or none where no setting names one. */
@@ -104,7 +108,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { address, directory, reads } = yield* readForBuilds(input, "update")
+  const { directory, listAddress, reads } = yield* readForBuilds(input, "update")
+  // The update always reads the list, so it asks for it first.
+  const address = yield* listAddress
   const listUrl = new URL(address)
   const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.catch(failed))
   const { source } = reads.browser
@@ -223,7 +229,8 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * meanwhile is kept. A setting naming the browser `xrio` runs still wins
  * over the default, and it says so; the default it resolves to is not read,
  * so that one that cannot be run is replaced. A setting that cannot be used,
- * or no list to go by, ends it with code 2 (`usageError`). Where it cannot
+ * or no list to go by where it downloads, ends it with code 2
+ * (`usageError`): a build already installed needs no list. Where it cannot
  * make the pinned build the default, it ends with `notInstalled`, every
  * build and the default as they were, and nothing of the download left; the
  * browser directory may be left made, or private (`BrowserBuilds.install`).
@@ -232,8 +239,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
   readonly settings: SettingsFlags
 }) {
-  const { address, directory, reads } = yield* readForBuilds(input, "install")
-  const listUrl = new URL(address)
+  const { directory, listAddress, reads } = yield* readForBuilds(input, "install")
   const platform = ReleaseList.thisPlatform()
   const pin = yield* PinnedBuild.read().pipe(Effect.catch((error) => notDone(error.message)))
   if (Option.isNone(pin)) {
@@ -292,6 +298,9 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
           + `${printableLine(made.executablePath)}, the default${replacing}${ending}`
     )
   }
+  // Asked for only here, so that a build already on disk is made the default with no list named.
+  const address = yield* listAddress
+  const listUrl = new URL(address)
   const list = yield* ReleaseList.read(address).pipe(
     Effect.catch((error) => notDone(`The release list cannot be read: ${error.reason}`))
   )
@@ -332,15 +341,15 @@ const install = Command.make("install", { config: configFlag, settings: settings
  * Engine only where it runs with the same settings, the browser's file
  * among them, so the file is the browser of every Engine these settings use
  * or start; what a running Engine was started with is `xrio status`'s to
- * say. The path is
- * written as it resolved, with nothing cut from it: it is the command's whole
- * answer, the caller's own setting asked for, and a file's name may hold what
- * reads as a URL's query or user info, as `/opt/chrome:stable?beta/chrome`,
- * which a cut would turn into another file's. With `--json` it is JSON's text
- * of it (`jsonLine`), and otherwise one line with its backslashes doubled and
- * its control and format characters escaped (`printableLine`). With no browser
- * named and none installed, or a setting that cannot be used, it ends as an
- * invalid request, code 2, as `xrio fetch` does.
+ * say. The path is written as it resolved, with nothing cut from it: it is
+ * the command's whole answer, the caller's own setting asked for, and a
+ * file's name may hold what reads as a URL's query or user info, as
+ * `/opt/chrome:stable?beta/chrome`, which a cut would turn into another
+ * file's. With `--json` it is JSON's text of it (`jsonLine`), and otherwise
+ * one line with its backslashes doubled and its control and format
+ * characters escaped (`printableLine`). With no browser named and none
+ * installed, or a setting that cannot be used, it ends as an invalid
+ * request, code 2, as `xrio fetch` does.
  */
 const runPath = Effect.fn("xrio.browser.path")(function*(input: {
   readonly json: boolean

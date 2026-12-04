@@ -17,7 +17,7 @@ import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash, randomBytes } from "node:crypto"
-import { createWriteStream } from "node:fs"
+import { constants, createWriteStream } from "node:fs"
 import { open, realpath } from "node:fs/promises"
 import type { IncomingMessage } from "node:http"
 import { sep } from "node:path"
@@ -160,11 +160,34 @@ const runnableIn = Effect.fn("BrowserBuilds.runnableIn")(function*(folder: strin
   return path
 })
 
-/** The record an install wrote in the build folder `folder` (`recordName`), if it can be read. */
+/** The most a record is read to: one an install writes is a few hundred bytes. */
+const recordLimit = 64 * 1024
+
+/**
+ * The record an install wrote in the build folder `folder` (`recordName`),
+ * if it can be read: a file of its own there, not a link, of `recordLimit`
+ * bytes at most. It is opened without waiting and not through a link, and
+ * read only once the open file shows it is a regular one, so that a named
+ * pipe or a device in its place, as another account could make in a folder
+ * open to it, holds up no command that reads the default.
+ */
 const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const text = yield* Effect.option(fileSystem.readFileString(joinedAsWritten(folder, recordName)))
-  return Option.flatMap(text, decodeRecord)
+  const text = yield* Effect.tryPromise(async () => {
+    // Undefined where the system has no such flag, as on Windows, which has neither.
+    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
+    const handle = await open(joinedAsWritten(folder, recordName), flags)
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || info.size > recordLimit) return undefined
+      // One byte past the limit, so that a file grown since its size was read is refused too.
+      const buffer = Buffer.alloc(recordLimit + 1)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      return bytesRead > recordLimit ? undefined : buffer.subarray(0, bytesRead).toString("utf8")
+    } finally {
+      await handle.close()
+    }
+  }).pipe(Effect.option)
+  return Option.flatMap(text, (read) => read === undefined ? Option.none() : decodeRecord(read))
 })
 
 /**

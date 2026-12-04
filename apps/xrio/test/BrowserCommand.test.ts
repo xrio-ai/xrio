@@ -1529,8 +1529,12 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       const archive = yield* archiveOf(library)
       const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
       const { contents, directory } = yield* setUp
-      const noList = yield* xrio(["browser", "install", "--browser-directory", directory])
-      assert.strictEqual(noList.code, usageError)
+      // Asked for where the pinned build is to be downloaded, as here, where none is installed.
+      const noList = yield* xrio(["browser", "install", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined },
+        pinFile: yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      })
+      assert.strictEqual(noList.code, usageError, noList.stderr)
       assert.include(noList.stderr, "Name the release list to install from: --release-list, XRIO_RELEASE_LIST")
       // The test helper's own pin file, which does not exist, as for xrio run from its source.
       const noPin = yield* install(directory, list, undefined)
@@ -1748,6 +1752,23 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         `installed already at ${realpathSync(directory)}/${secondFolder}/chrome, the default`
       )
       assert.strictEqual(asked.length, 4)
+      // With no release list named: a build on disk is made the default, and found the default, all the same.
+      const withNoList = (pinFile: string) =>
+        xrio(["browser", "install", "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_RELEASE_LIST: undefined },
+          pinFile
+        })
+      const backAgain = yield* withNoList(pinFirst)
+      assert.strictEqual(backAgain.code, 0, backAgain.stderr)
+      assert.strictEqual(backAgain.stdout, back.stdout)
+      const already = yield* withNoList(pinFirst)
+      assert.strictEqual(already.code, 0, already.stderr)
+      assert.strictEqual(
+        already.stdout,
+        `Xrio Browser ${library}, the build this release pins, is installed already, at `
+          + `${realpathSync(directory)}/${library}/chrome\n`
+      )
+      assert.strictEqual(asked.length, 4)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("trusts no copy of the pinned build in a folder other users may enter, as the default or on disk", () =>
@@ -1774,6 +1795,43 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         )
         assert.strictEqual(statSync(`${directory}/${folder}`).mode & 0o777, 0o700)
         assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile].toSorted())
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a named pipe or a link in place of a build's record as no record, and replaces the default", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(library)
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      for (const kind of ["named pipe", "link"] as const) {
+        const { asked, close, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const { contents, directory } = yield* setUp
+        assert.strictEqual((yield* install(directory, list, pin)).code, 0)
+        // The record of the pinned build, the default, replaced by a pipe no one writes to, or a link to its copy.
+        const record = `${directory}/${library}/.xrio-installed.json`
+        const copy = `${yield* fileSystem.makeTempDirectoryScoped()}/record.json`
+        writeFileSync(copy, readFileSync(record))
+        rmSync(record)
+        if (kind === "named pipe") execFileSync("mkfifo", [record])
+        else yield* fileSystem.symlink(copy, record)
+        // The default is still read, waiting on nothing.
+        const path = yield* xrio(["browser", "path", "--browser-directory", directory], {
+          connection: EngineConnection.of({ connect: () => Effect.die("no Engine is to be looked for") }),
+          env: { XRIO_BROWSER_PATH: undefined }
+        })
+        assert.strictEqual(path.code, 0, `${kind}: ${path.stderr}`)
+        assert.strictEqual(path.stdout, `${realpathSync(directory)}/${library}/chrome\n`, kind)
+        // Not taken as the pinned build: downloaded again, beside it.
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, 0, `${kind}: ${ran.stderr}`)
+        assert.deepStrictEqual(
+          asked,
+          ["/releases.json", `/${library}.tar.gz`, "/releases.json", `/${library}.tar.gz`],
+          kind
+        )
+        assert.include(ran.stdout, ", in place of another build of it; xrio runs it", kind)
+        assert.strictEqual((yield* contents()).length, 3, kind)
         close()
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
