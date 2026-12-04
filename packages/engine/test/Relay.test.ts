@@ -1317,8 +1317,13 @@ const tracedFor = (
       const { port } = yield* relay.open(direct)
       yield* ask(port)
     }).pipe(Effect.provideService(UrlNaming.Current, naming), Effect.provideService(Tracer.Tracer, tracer))
+    // A span's exit may hold bigints, as the times in the rows of Windows' TCP
+    // table that its read ends with, which JSON writes only as strings.
     return spans.map((span) =>
-      JSON.stringify([span.name, [...span.attributes], span.status._tag === "Ended" ? span.status.exit : "open"])
+      JSON.stringify(
+        [span.name, [...span.attributes], span.status._tag === "Ended" ? span.status.exit : "open"],
+        (_, value: unknown) => typeof value === "bigint" ? value.toString() : value
+      )
     )
   })
 
