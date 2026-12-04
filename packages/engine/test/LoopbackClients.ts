@@ -130,3 +130,7 @@ export const connectFromChild = (port: number, options: { readonly user?: string
 /** Whether this process can run a program as `user` through `sudo -n`, without a password. */
 export const canRunAs = (user: string) =>
   spawnSync("sudo", ["-n", "-u", user, process.execPath, "--eval", ""], { cwd: "/", stdio: "ignore" }).status === 0
+
+/** Whether `user` can read the file at `path`, as a check of whether a program there can run as that user. */
+export const canReadAs = (user: string, path: string) =>
+  spawnSync("sudo", ["-n", "-u", user, "test", "-r", path], { stdio: "ignore" }).status === 0

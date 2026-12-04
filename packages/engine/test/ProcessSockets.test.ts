@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
+import { fileURLToPath } from "node:url"
 import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import {
@@ -11,7 +12,8 @@ import {
   TcpState
 } from "../src/SocketCalls.ts"
 import { OwnerUnknown } from "../src/SocketOwners.ts"
-import { canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
+import { canReadAs, canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
+import { checkAs } from "./OwnerCheckProcess.ts"
 
 const user = 501
 const relay = { host: "127.0.0.1", port: 36803 }
@@ -240,6 +242,24 @@ describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macO
         assert.deepStrictEqual(error, new OwnerUnknown({ reason: `no process of user ${ownUser} holds it` }))
       })
   )
+
+  // Run as another account, the check needs that account to read this
+  // package and its dependencies, which a home folder may keep from it.
+  it.live.runIf(
+    process.platform === "darwin" && canRunAs("nobody") &&
+      canReadAs("nobody", fileURLToPath(new URL("OwnerCheckProcess.ts", import.meta.url)))
+  )("run as another account, admits that account's connection and refuses this one's", () =>
+    Effect.gen(function*() {
+      const check = yield* checkAs("nobody")
+      assert.notStrictEqual(check.user, ownUser)
+      yield* connectFromChild(check.port, { user: "nobody" })
+      assert.deepStrictEqual(yield* check.next, { _tag: "Found", user: check.user })
+      yield* connectFromHere(check.port)
+      assert.deepStrictEqual(yield* check.next, {
+        _tag: "OwnerUnknown",
+        reason: `no process of user ${check.user} holds it`
+      })
+    }))
 
   it.live("says a connection was closed at the client's end before its lookup", () =>
     Effect.gen(function*() {
