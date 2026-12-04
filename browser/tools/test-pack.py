@@ -116,10 +116,11 @@ class Fixture:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def inputs(self):
-        """The repository copy's inputs hash, as the CI stages builds by it."""
+    def inputs(self, variant="release"):
+        """The repository copy's inputs hash for VARIANT, as the CI stages
+        builds by it."""
         return subprocess.run(
-            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), "release"],
+            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), variant],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
 
@@ -127,7 +128,7 @@ class Fixture:
         """Writes build.sh's record of the chrome in the output directory, of
         the repository copy's inputs as they now are."""
         text = (
-            f"inputs {self.inputs()}\nvariant {variant}\nsource {'0' * 40}\n"
+            f"inputs {self.inputs(variant)}\nvariant {variant}\nsource {'0' * 40}\n"
             f"chrome {sha256((self.out / 'chrome').read_bytes())}\n"
         )
         self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
@@ -146,9 +147,9 @@ class Fixture:
         entry = {"device": {"browserVersion": version}, "weight": weight}
         self.write(self.repo / "packages/engine/personas" / name, json.dumps(entry).encode())
 
-    def pack(self, name="browser.tar.xz"):
+    def pack(self, name="browser.tar.xz", variant="release"):
         archive = self.root / name
-        pack.pack(self.src, self.repo, self.out, archive)
+        pack.pack(self.src, self.repo, self.out, archive, variant)
         return archive
 
     def said(self, archive):
@@ -262,15 +263,15 @@ class PackTest(unittest.TestCase):
                 self.assertEqual(member.mode, 0o755 if name in executable else 0o644)
                 self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime), (0, 0, "", "", 0))
 
-    def test_names_the_version_the_recorded_inputs_and_an_identifier_of_what_it_ships(self):
+    def test_names_the_version_the_variant_the_recorded_inputs_and_an_identifier_of_what_it_ships(self):
         archive = self.fixture.pack()
         unpacked = self.root / "unpacked"
         with tarfile.open(archive, "r:xz") as tar:
             tar.extractall(unpacked)
             modes = {member.name: member.mode for member in tar if member.isfile() and member.name != "xrio-build.json"}
         said = self.fixture.said(archive)
-        self.assertEqual(set(said), {"version", "build", "inputs"})
-        self.assertEqual((said["version"], said["inputs"]), (VERSION, self.fixture.inputs()))
+        self.assertEqual(set(said), {"version", "build", "variant", "inputs"})
+        self.assertEqual((said["version"], said["variant"], said["inputs"]), (VERSION, "release", self.fixture.inputs()))
         lines = f"inputs {said['inputs']}\n" + "".join(
             f"{modes[name]:o} {sha256((unpacked / name).read_bytes())} {name}\n" for name in sorted(modes)
         )
@@ -338,8 +339,19 @@ class PackTest(unittest.TestCase):
 
     def test_refuses_a_dcheck_build(self):
         self.fixture.record(variant="dcheck")
-        with self.assertRaisesRegex(pack.PackError, "is of a dcheck build"):
+        with self.assertRaisesRegex(pack.PackError, "is of a dcheck build, not a release one"):
             self.fixture.pack()
+
+    def test_packs_a_dcheck_build_as_one_when_told(self):
+        self.fixture.record(variant="dcheck")
+        archive = self.fixture.pack(variant="dcheck")
+        self.assertEqual(set(files_of(archive)), EXPECTED)
+        said = self.fixture.said(archive)
+        self.assertEqual((said["variant"], said["inputs"]), ("dcheck", self.fixture.inputs("dcheck")))
+
+    def test_refuses_a_release_build_as_a_dcheck_one(self):
+        with self.assertRaisesRegex(pack.PackError, "is of a release build, not a dcheck one"):
+            self.fixture.pack(variant="dcheck")
 
     def test_a_missing_optional_artifact_is_left_out(self):
         (self.fixture.out / "libvulkan.so.1").unlink()

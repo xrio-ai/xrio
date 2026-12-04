@@ -306,21 +306,11 @@ jobs:
       - if: steps.inputs.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
       # The DCHECK build of this commit's browser/, staged under the hash of
-      # its inputs beside the release build.
+      # its inputs beside the release build, unpacked from its archive as the
+      # release build is.
       - name: Find this commit's DCHECK build of Xrio Browser
         if: steps.inputs.outputs.changed == 'true'
-        run: |
-          inputs=$(infra/ci-runner/browser-inputs.sh . dcheck)
-          build=/opt/xrio/builds/$inputs
-          if [[ ! -f $build/STAGED.txt ]] || ! grep -qx "variant dcheck" "$build/STAGED.txt"; then
-            echo "::error::No DCHECK build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build the dcheck variant on the build server, then run infra/ci-runner/stage-browser.sh --variant dcheck."
-            exit 1
-          fi
-          cat "$build/STAGED.txt"
-          echo "XRIO_BROWSER_PATH=$build/chrome" >>"$GITHUB_ENV"
-          echo "XRIO_BROWSER_VARIANT=dcheck" >>"$GITHUB_ENV"
-          test -x "$build/xrio_persona_validator_fixture"
-          echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture" >>"$GITHUB_ENV"
+        run: bash infra/ci-runner/find-browsers.sh --variant dcheck
       # A renderer or GPU process that fails a native assertion dies, and the
       # tests can still pass. So each browser's stderr, all its processes'
       # lines, goes to a file of its own here, which a later step checks.

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Exercises real Git, hashing and cached staging with external ELF fixtures,
-# a stand-in for Chromium's Linux installer module and one for gn, which names
-# the files the build made. This tests provenance rejection and what is
-# staged, not binary stripping or browser operation.
+# Exercises real Git, hashing, packing and cached staging with external ELF
+# fixtures, a stand-in for Chromium's Linux installer module and one for gn,
+# which names the files the build made. This tests provenance rejection and
+# what is staged, that a stage is its build's archive unpacked, not browser
+# operation.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -11,6 +12,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
+# What packing reads beside browser/: the inputs' hash and the Persona library.
+mkdir -p "$work/repo/infra/ci-runner" "$work/repo/packages/engine"
+cp "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo/infra/ci-runner/"
+cp -R "$repo/packages/engine/personas" "$work/repo/packages/engine/personas"
 # The fixture checkout pins one dependency of its own, below, and none of
 # those the repository patches.
 find "$work/repo/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
@@ -80,8 +85,12 @@ git -C "$fixture_src" format-patch --stdout -1 >"$work/repo/browser/patches/fixt
 printf 'fixture.patch\n' >"$work/repo/browser/patches/series"
 cp -R "$work/repo/browser/xrio" "$fixture_src/xrio"
 mkdir -p "$fixture_out/locales"
-for file in chrome chrome_crashpad_handler xrio_persona_validator_fixture libffmpeg.so; do
+for file in chrome_crashpad_handler xrio_persona_validator_fixture; do
   cp /bin/true "$fixture_out/$file"
+done
+# chrome and libffmpeg.so with a symbol table, which packing strips.
+for file in chrome libffmpeg.so; do
+  objcopy --add-symbol xrio_fixture=.text:0 "$(readlink -f /bin/true)" "$fixture_out/$file"
 done
 # What gn names as chrome's runtime dependencies: the files the build made,
 # and the source tree's, which are none of them.
@@ -252,7 +261,12 @@ persona_record release >"$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
 cp "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$work/persona-release-record.txt"
 inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
 mkdir -p "$work/ci/builds/$inputs"
+# A stage of these inputs made before staging unpacked the build's archive,
+# its files copied and stripped by staging itself: refused, to be removed and
+# staged again; one unpacked from the archive counts.
 printf 'External cached-build fixture\n' >"$work/ci/builds/$inputs/STAGED.txt"
+reject "a cached stage not unpacked from its archive" "was not unpacked from its archive: remove $work/ci/builds/$inputs"
+printf 'External cached-build fixture\nunpacked from its archive, build 0123456789abcdef\n' >"$work/ci/builds/$inputs/STAGED.txt"
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
 rm "$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
@@ -380,23 +394,18 @@ native_record() (
 )
 # Writes the native test list, and the records build.sh would write for the
 # variant record_variant with that list, which may be among the browser
-# inputs.
+# inputs: chrome's last, once the build has ended, as packing holds it.
 record_variant=release
 use_list() {
   printf '%s' "$1" >"$work/repo/browser/unit_tests.txt"
   persona_record "$record_variant" >"$fixture_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   native_record "$record_variant" >"$fixture_out/XRIO_NATIVE_TESTS_BUILD.txt"
+  chrome_record "$record_variant" >"$fixture_out/XRIO_CHROME_BUILD.txt"
 }
 use_list "$fixture_list"
-# A stand-in for strip, which the runner's image lacks: these checks are of
-# staging's provenance, not of stripping.
+# Stand-ins for commands staging runs, which the checks below put first on
+# PATH.
 mkdir -p "$work/stand-ins"
-cat >"$work/stand-ins/strip" <<'SH'
-#!/usr/bin/env bash
-# strip --strip-unneeded -o OUTPUT INPUT, as a copy.
-cp "$4" "$3"
-SH
-chmod +x "$work/stand-ins/strip"
 stage_dcheck() {
   PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" --variant dcheck "$work/repo" "$fixture_out" "$work/ci"
 }
@@ -440,11 +449,17 @@ reject_dcheck "a malformed native test line" "is not a binary and one filter"
 use_list $'content_unittests Fixture.*\ncontent_unittests Silent.*\n'
 reject_dcheck "a second entry that writes no summary after one that does" "did not pass every test of Silent.*"
 use_list "$fixture_list"
-# A library staging copies, which only the fingerprint guards.
-for rebuilt in chrome libffmpeg.so; do
-  cp "$fixture_out/$rebuilt" "$work/$rebuilt.built"
-  XRIO_FIXTURE_REBUILD=$rebuilt reject_dcheck "$rebuilt rebuilt while the tests run" "changed while it was staged"
-  cp "$work/$rebuilt.built" "$fixture_out/$rebuilt"
+# A file of the build rebuilt while the tests run: packing refuses one the
+# archive takes, as newer than chrome's record, and the fingerprint, taken
+# again once the build is staged, one it does not, such as the Persona
+# fixture's record. Each is put back with its time, which packing holds to
+# be no later than chrome's record.
+for rebuilt in chrome libffmpeg.so XRIO_PERSONA_VALIDATOR_BUILD.txt; do
+  refusal="is newer than the build's record"
+  if [[ $rebuilt == XRIO_PERSONA_VALIDATOR_BUILD.txt ]]; then refusal="changed while it was staged"; fi
+  cp -p "$fixture_out/$rebuilt" "$work/$rebuilt.built"
+  XRIO_FIXTURE_REBUILD=$rebuilt reject_dcheck "$rebuilt rebuilt while the tests run" "$refusal"
+  cp -p "$work/$rebuilt.built" "$fixture_out/$rebuilt"
 done
 mv "$fixture_out/content_unittests" "$work/content_unittests"
 reject_dcheck "a missing native test binary" "has no executable content_unittests"
@@ -676,12 +691,14 @@ record_variant=release
 use_list "$fixture_list"
 release_inputs=$(bash "$here/browser-inputs.sh" "$work/repo")
 mkdir -p "$work/ci/builds/$release_inputs"
-printf 'External cached-build fixture\nnative tests: runtime skips counted\n' >"$work/ci/builds/$release_inputs/STAGED.txt"
+unpacked_line='unpacked from its archive, build 0123456789abcdef'
+printf 'External cached-build fixture\n%s\nnative tests: runtime skips counted\n' "$unpacked_line" \
+  >"$work/ci/builds/$release_inputs/STAGED.txt"
 reject "a cached stage without the list's native results" "no passing result for content_unittests Fixture.*"
-printf 'External cached-build fixture\nnative tests content_unittests Fixture.*: 2 passed in 1 seconds\n' \
+printf 'External cached-build fixture\n%s\nnative tests content_unittests Fixture.*: 2 passed in 1 seconds\n' "$unpacked_line" \
   >"$work/ci/builds/$release_inputs/STAGED.txt"
 reject "a cached stage whose counts predate runtime-skip checks" "has no runtime-skip check"
-printf 'External cached-build fixture\nnative tests content_unittests Fixture.*: 2 passed, 0 skipped in 1 seconds\n' \
+printf 'External cached-build fixture\n%s\nnative tests content_unittests Fixture.*: 2 passed, 0 skipped in 1 seconds\n' "$unpacked_line" \
   >"$work/ci/builds/$release_inputs/STAGED.txt"
 reject "new count formatting without the validation marker" "has no runtime-skip check"
 printf 'native tests: runtime skips counted\n' >>"$work/ci/builds/$release_inputs/STAGED.txt"
@@ -698,6 +715,28 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
+# The stage is the build's archive unpacked, every file of it byte for byte,
+# binaries as packing strips them; beside it only the Persona fixture and its
+# record, as built, and STAGED.txt, which names the archive's build.
+staged=$work/ci/builds/$release_inputs
+python3 -B "$work/repo/browser/tools/pack.py" "$fixture_src" "$work/repo" "$fixture_out" "$work/release.tar.xz" >/dev/null
+mkdir "$work/release-archive"
+tar -xf "$work/release.tar.xz" -C "$work/release-archive"
+files_in() { (cd "$1" && find . -type f | LC_ALL=C sort); }
+[[ $(files_in "$work/release-archive") == "$(files_in "$staged" |
+  grep -v -x -e ./STAGED.txt -e ./xrio_persona_validator_fixture -e ./XRIO_PERSONA_VALIDATOR_BUILD.txt)" ]] ||
+  { echo "The stage holds other files than its build's archive" >&2; exit 1; }
+while read -r file; do
+  cmp -s "$work/release-archive/$file" "$staged/$file" || { echo "The stage's $file is not its archive's" >&2; exit 1; }
+done < <(files_in "$work/release-archive")
+cmp -s "$fixture_out/chrome" "$staged/chrome" && { echo "The stage's chrome was not stripped" >&2; exit 1; }
+for file in xrio_persona_validator_fixture XRIO_PERSONA_VALIDATOR_BUILD.txt; do
+  cmp -s "$fixture_out/$file" "$staged/$file" || { echo "The stage's $file is not the one built" >&2; exit 1; }
+done
+archived_build=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["build"])' \
+  "$work/release-archive/xrio-build.json")
+grep -qx "unpacked from its archive, build $archived_build" "$staged/STAGED.txt" ||
+  { echo "STAGED.txt does not name the archive's build" >&2; exit 1; }
 # Files an earlier build left in the output directory, which gn does not
 # name: the installer's management service, which the archive leaves out
 # whatever gn names, an artifact it ships if the build has it, a folder only
@@ -745,5 +784,6 @@ PATH="$work/stand-ins:$PATH" stage >"$work/dependency.log"
 grep -qx "xrio branch of third_party/fixture at $(git -C "$fixture_dependency" rev-parse xrio)" \
   "$work/ci/builds/$dependency_inputs/STAGED.txt" || { echo "STAGED.txt does not name the dependency's branch" >&2; exit 1; }
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
+echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"

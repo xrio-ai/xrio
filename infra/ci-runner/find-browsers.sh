@@ -5,7 +5,8 @@
 #
 # - The build of Xrio Browser made from this commit's browser/, which the
 #   build server stages under the hash of its inputs and mounts read-only
-#   (stage-browser.sh), and its Persona validator fixture.
+#   (stage-browser.sh), unpacked from its archive, so that the suites run the
+#   bytes a user gets, and its Persona validator fixture.
 # - Chrome for Testing of the same Chromium version, in the runner image,
 #   which the parity harness compares Xrio Browser with, and which some
 #   integration tests start in its place.
@@ -16,27 +17,62 @@
 # a browser no variable names, so a part would otherwise pass having run
 # none of them.
 #
-#   find-browsers.sh [<builds folder> <reference folder>]
+# With --variant dcheck, for the part that runs suites against the DCHECK
+# build, it finds that build instead, held to the same checks, and names it
+# with its fixture and XRIO_BROWSER_VARIANT=dcheck, which the tests that
+# differ by variant read; that part runs no suite with Chrome for Testing, so
+# none is named.
 #
-# Run from the repository root. The folders are the runner's,
-# /opt/xrio/builds and /opt/chrome-for-testing, unless given, as
-# test-find-browsers.sh gives its own.
+#   find-browsers.sh [--variant <variant>] [<builds folder> <reference folder>]
+#
+# <variant> is release, the default, or dcheck. Run from the repository root.
+# The folders are the runner's, /opt/xrio/builds and /opt/chrome-for-testing,
+# unless given, as test-find-browsers.sh gives its own.
 set -euo pipefail
 
 : "${GITHUB_ENV:?find-browsers.sh names the browsers to a GitHub Actions job}"
+variant=release
+if [[ ${1:-} == --variant ]]; then
+  variant=${2:?find-browsers.sh: --variant takes release or dcheck}
+  shift 2
+fi
 builds=${1:-/opt/xrio/builds}
 references=${2:-/opt/chrome-for-testing}
 
-inputs=$(infra/ci-runner/browser-inputs.sh .)
+# What each variant's build is called, how it is staged, and the line its
+# STAGED.txt must hold: a release build staged before variants were recorded
+# has none, though no stage of that age is unpacked from its archive.
+case $variant in
+  release) name=build stage=infra/ci-runner/stage-browser.sh staged_variant='' ;;
+  dcheck) name="DCHECK build" stage="infra/ci-runner/stage-browser.sh --variant dcheck" staged_variant="variant dcheck" ;;
+  *)
+    echo "find-browsers.sh: CI finds release and dcheck builds, not '$variant'" >&2
+    exit 2
+    ;;
+esac
+inputs=$(infra/ci-runner/browser-inputs.sh . "$variant")
 build=$builds/$inputs
-if [[ ! -f $build/STAGED.txt ]]; then
-  echo "::error::No build of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build it on the build server, then run infra/ci-runner/stage-browser.sh."
+if [[ ! -f $build/STAGED.txt ]] || { [[ -n $staged_variant ]] && ! grep -qxF "$staged_variant" "$build/STAGED.txt"; }; then
+  echo "::error::No $name of Xrio Browser is staged for this commit's browser/ (inputs $inputs). Build the $variant variant on the build server, then run $stage."
   exit 1
 fi
 cat "$build/STAGED.txt"
-if [[ ! -x $build/xrio_persona_validator_fixture ]]; then
-  echo "::error::The build staged for this commit's browser/ (inputs $inputs) has no Persona validator fixture. Stage it again with infra/ci-runner/stage-browser.sh."
+if ! grep -qE '^unpacked from its archive, build [0-9a-f]{16}$' "$build/STAGED.txt"; then
+  echo "::error::The $name staged for this commit's browser/ (inputs $inputs) was not unpacked from its archive, as a user gets it. Remove its stage on the build server when no job uses it, and stage it again with $stage."
   exit 1
+fi
+if [[ ! -x $build/xrio_persona_validator_fixture ]]; then
+  echo "::error::The $name staged for this commit's browser/ (inputs $inputs) has no Persona validator fixture. Stage it again with $stage."
+  exit 1
+fi
+
+if [[ $variant == dcheck ]]; then
+  {
+    echo "XRIO_BROWSER_PATH=$build/chrome"
+    echo "XRIO_BROWSER_VARIANT=dcheck"
+    echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture"
+  } >>"$GITHUB_ENV"
+  exit 0
 fi
 
 version=$(cat browser/chromium_version.txt)

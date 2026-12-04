@@ -8,14 +8,16 @@
  *
  * Each archive's download is its file's name in the folder `--downloads-at`
  * names, with its length and SHA-256, and its build's version and identifier
- * from its `xrio-build.json`. The build gives its location database, the
- * file `--location-database` names, DB-IP Lite City as DB-IP publishes it,
- * which `tools/fetch-location-database.sh --download` keeps: its name in the
- * same folder, its length, SHA-256 and build time. Each file is copied first,
- * one at a time, into a new folder beside `--out` that is removed once the
- * copy is read, so that every field of its download is of the same bytes:
- * that folder needs room for the largest file. The build goes first in the
- * list, before every build of `--previous`, kept as it was. `--previous` is
+ * from its `xrio-build.json`, which must name a release build: CI stages
+ * DCHECK builds from archives of their own, which no user may be given. The
+ * build gives its location database, the file `--location-database` names,
+ * DB-IP Lite City as DB-IP publishes it, which
+ * `tools/fetch-location-database.sh --download` keeps: its name in the same
+ * folder, its length, SHA-256 and build time. Each file is copied first, one
+ * at a time, into a new folder beside `--out` that is removed once the copy
+ * is read, so that every field of its download is of the same bytes: that
+ * folder needs room for the largest file. The build goes first in the list,
+ * before every build of `--previous`, kept as it was. `--previous` is
  * the list as it is served, signed, and its signature must verify by a key
  * this release trusts, so that a list changed since it was signed is never
  * signed again. `--out`, which must not exist, gets the list's text, issued
