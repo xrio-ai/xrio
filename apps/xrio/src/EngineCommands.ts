@@ -50,7 +50,7 @@ export const lookWithin = Effect.fn("EngineCommands.lookWithin")(function*(given
   const resolved = yield* Storage.findStateDirectory(given).pipe(
     Effect.map((opened) => ({ _tag: "Resolved" as const, opened })),
     Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed({ _tag: "Unresolved" as const }) }),
-    Effect.catch((error) => endWith(Lines.unusableFolder(error.path, error.reason), engineUnavailable))
+    Effect.catch((error) => endWith(Lines.storageLine(error, "Find"), engineUnavailable))
   )
   if (resolved._tag === "Unresolved") return { opened: given, found: { _tag: "Unknown" } as const }
   if (resolved.opened === undefined) {

@@ -19,6 +19,7 @@ import {
 import { type ReadErrorBody, ReadFetchResponse, type UnknownError, type XrioClient } from "xrio-sdk/effect"
 import { configFlag } from "./ConfigFile.ts"
 import { EngineConnection } from "./EngineConnection.ts"
+import { storageLine } from "./EngineLines.ts"
 import { engineUnavailable, exitCodes } from "./ExitCode.ts"
 import {
   type Content,
@@ -27,7 +28,6 @@ import {
   failWithBody,
   sayNoScreenshot,
   screenshotNotWritten,
-  valueCut,
   warn,
   writeContent,
   writeFetched,
@@ -152,17 +152,10 @@ export const startProblem = (
     // The Fetcher's own refusal of the same setting, which the Engine reads as MiB first.
     case "InvalidMaxBodyBytes":
       return `${describeSource(reads.maxBodyMiB.names, reads.maxBodyMiB.source)} cannot be used: ${error.reason}`
+    // Its path is the state directory or its database; its reason says which failed, SQLite itself included.
     case "StorageUnavailable":
-      // Its path is the state directory or its database; its reason says
-      // which failed, SQLite itself included.
-      // The path and the reason, which may quote a path, each cut by itself (`valueCut`), so that a URL in either
-      // does not take the hint after it; a name with a `#` or a `?` and no scheme before it may still lose the hint
-      // to the line's cleaning, a limit of `valueCut` and of the writers' cleaning (`failToStart`).
-      return `The Engine's state cannot be kept at ${valueCut(error.path)}: ${
-        valueCut(error.reason)
-      }; --state-directory names where to keep it`
     case "MigrationFailed":
-      return `The state directory's database cannot be used: ${error.reason}`
+      return storageLine(error, "KeepState")
     // Names the Node it needs and why: no setting changes it.
     case "NodeWithoutFfi":
       return error.message

@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
@@ -26,6 +26,7 @@ import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
+import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
@@ -586,14 +587,16 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { contents, update } = yield* setUp
       const ran = yield* update(list, "--state-directory", stateFile)
       assert.strictEqual(ran.code, notUpdated, ran.stderr)
-      assert.match(
-        ran.stderr,
-        new RegExp(
-          `^xrio: The release lists read before cannot be read at ${stateFile}: .+; --state-directory names `
-            + "where they are kept\\n$",
-          "u"
-        )
-      )
+      const said = new RegExp(
+        `^xrio: The release lists read before cannot be read at ${stateFile}: (.+); --state-directory names `
+          + "where they are kept\\n$",
+        "u"
+      ).exec(ran.stderr)
+      assert.isNotNull(said, ran.stderr)
+      // In the words every command reads for its state directory's refusals.
+      const reason = said?.[1] ?? ""
+      const line = storageLine(new Storage.StorageUnavailable({ path: stateFile, reason }), "ReadReleaseLists")
+      assert.strictEqual(ran.stderr, `xrio: ${line}\n`)
       assert.deepStrictEqual(asked, [])
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -611,6 +614,9 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         `xrio: The state directory's database cannot be used: it is at version ${refusal.found}, from a newer Engine; `
           + `this one knows ${refusal.known}\n`
       )
+      const reason = `it is at version ${refusal.found}, from a newer Engine; this one knows ${refusal.known}`
+      const line = storageLine(new Storage.MigrationFailed({ reason }), "ReadReleaseLists")
+      assert.strictEqual(ran.stderr, `xrio: ${line}\n`)
       assert.deepStrictEqual(asked, [])
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

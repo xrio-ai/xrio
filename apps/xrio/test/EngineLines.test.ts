@@ -100,7 +100,11 @@ const recordProblem = { _tag: "EngineRecordUnavailable", path: `${path}/engine.j
 /** Each row: the line's name, the line as it is written, and what it must keep, its last part among a line's rows. */
 const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string, unknown>, keeps: string]> = [
   // xrio status and xrio stop
-  ["the state directory cannot be used", onStderr(Lines.unusableFolder(path, reason)), "cannot be used:"],
+  [
+    "the state directory cannot be used",
+    onStderr(Lines.storageLine(new Storage.StorageUnavailable({ path, reason }), "Find")),
+    "cannot be used:"
+  ],
   ["the state directory does not exist", onStderr(Lines.missingFolder(path)), ", which does not exist"],
   ["no Engine holds it", onStderr(Lines.noEngine(path)), "No Engine runs on"],
   ["whether one holds it could not be told", onStderr(Lines.notTold(path, wait)), "could not be told within 10s"],
@@ -287,6 +291,12 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     onStderr(startProblem(new Storage.StorageUnavailable({ path, reason }), reads)),
     "; --state-directory names where to keep it"
   ],
+  // xrio browser update and xrio browser install
+  [
+    "the release lists kept cannot be read",
+    onStderrWarned(Lines.storageLine(new Storage.StorageUnavailable({ path, reason }), "ReadReleaseLists")),
+    "; --state-directory names where they are kept"
+  ],
   // A config file's refusals, which every command that reads one gives
   ["a config file's unknown key", configRefusal(`"${key}": 0\n`), "is no setting of xrio's"],
   ["a config file's unknown key in a group", configRefusal(`siteLimits:\n  "${key}": 0\n`), "siteLimits."],
@@ -314,4 +324,39 @@ describe("the lines of xrio status, xrio stop, a refused xrio serve and xrio mcp
         assert.notInclude(text, "sample-token", text)
       }))
   }
+})
+
+describe("the state directory's refusals, as every command says them", () => {
+  const folder = new Storage.StorageUnavailable({ path: "/var/xrio/state", reason: "permission denied" })
+  const database = new Storage.MigrationFailed({ reason: "it is at version 9, from a newer Engine; this one knows 8" })
+
+  it("word each use's refusal of the folder, and the database's alike in every use", () => {
+    assert.strictEqual(
+      Lines.storageLine(folder, "Find"),
+      "The state directory /var/xrio/state cannot be used: permission denied"
+    )
+    assert.strictEqual(
+      Lines.storageLine(folder, "KeepState"),
+      "The Engine's state cannot be kept at /var/xrio/state: permission denied; --state-directory names where to keep it"
+    )
+    assert.strictEqual(
+      Lines.storageLine(folder, "ReadReleaseLists"),
+      "The release lists read before cannot be read at /var/xrio/state: permission denied; --state-directory names "
+        + "where they are kept"
+    )
+    for (const use of ["Find", "KeepState", "ReadReleaseLists"] as const) {
+      assert.strictEqual(
+        Lines.storageLine(database, use),
+        "The state directory's database cannot be used: it is at version 9, from a newer Engine; this one knows 8",
+        use
+      )
+    }
+  })
+
+  it("are what an Engine that starts here, and a command that finds one, say", () => {
+    for (const problem of [folder, database]) {
+      assert.strictEqual(startProblem(problem, reads), Lines.storageLine(problem, "KeepState"), problem._tag)
+    }
+    assert.strictEqual(Lines.notFoundLine(folder), Lines.storageLine(folder, "Find"))
+  })
 })
