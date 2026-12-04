@@ -18,7 +18,17 @@
  * - An image given by its ID is refused before Docker is asked anything.
  */
 import { spawnSync } from "node:child_process"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -169,7 +179,11 @@ describe("test-in-image.sh", () => {
     it(`keeps one image for two runs at once, the second run while the first's ${during} step runs`, () => {
       const ran = run("xrio:test", { XRIO_FIXTURE_DURING: during })
       assert.strictEqual(ran.status, 0, ran.stderr)
-      assert.strictEqual(readFileSync(pathOf("state", "second-status"), "utf8").trim(), "0", readFileSync(pathOf("state", "second-stderr"), "utf8"))
+      assert.strictEqual(
+        readFileSync(pathOf("state", "second-status"), "utf8").trim(),
+        "0",
+        readFileSync(pathOf("state", "second-stderr"), "utf8")
+      )
       const names = calls()
         .filter((call) => call.startsWith("docker rmi "))
         .map((call) => call.split(" ").at(-1))
