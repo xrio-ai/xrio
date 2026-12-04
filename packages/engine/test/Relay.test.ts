@@ -1747,10 +1747,7 @@ describe.runIf(process.platform === "win32")("Relay users on Windows", () => {
       })
   )
 
-  // Node 26.1 added node:ffi, through which the Relay reads them; loading it tells whether this Node has it.
-  const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
-
-  it.live.runIf(hasFfi)(
+  it.live.runIf(FfiProcess.hasFfi)(
     "closes a connection unread, with no answer, when the TCP table cannot be read",
     () =>
       Effect.gen(function*() {
@@ -1761,7 +1758,7 @@ describe.runIf(process.platform === "win32")("Relay users on Windows", () => {
       })
   )
 
-  it.live.runIf(!hasFfi)(
+  it.live.runIf(!FfiProcess.hasFfi)(
     "does not start on a Node without node:ffi, and names the Node it needs",
     () =>
       Effect.gen(function*() {

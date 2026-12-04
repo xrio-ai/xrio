@@ -11,6 +11,7 @@ import {
 } from "../src/SocketCalls.ts"
 import { OwnerUnknown } from "../src/SocketOwners.ts"
 import * as TcpTable from "../src/TcpTable.ts"
+import { hasFfi } from "./FfiProcess.ts"
 import { canRunAs, connectFromChild, connectFromHere, holdingServer, otherWindowsAccount } from "./LoopbackClients.ts"
 import { checkAs } from "./OwnerCheckProcess.ts"
 
@@ -308,9 +309,6 @@ describe.runIf(process.platform === "win32")("TcpTable.makeOwners on Windows", (
       })
   )
 })
-
-// Loading it tells whether this Node has it: Node 26.1 added it.
-const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
 
 describe("TcpTable.makeOwners without the IP Helper", () => {
   it.effect.runIf(hasFfi && process.platform === "win32")(

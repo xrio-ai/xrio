@@ -71,7 +71,7 @@ export const sharedRead = <A, E>(
  * An operating-system user: by its number on Linux and macOS, and on Windows
  * by its account's security identifier, written as `S-1-5-21-...`.
  */
-export type User = number | string
+type User = number | string
 
 /** Who holds the sockets of connections on this machine. */
 export interface Owners {

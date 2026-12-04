@@ -37,7 +37,7 @@ const attempt = <A>(call: () => A) =>
  * the one the Engine runs as, and who made the sockets of connections, as
  * Windows' TCP table and its processes' records tell, through `calls`.
  */
-export interface AccountCheck {
+interface AccountCheck {
   readonly account: string | undefined
   readonly owners: Owners
 }
