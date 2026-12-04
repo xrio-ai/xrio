@@ -1826,6 +1826,61 @@ describe("ReleaseCheck", () => {
     }
   )
 
+  // What is told comes from a look after the claim is written; where that look fails, nothing new is told.
+  it.effect("tells nothing of a read it could not compare with what is kept, as the database's reads fail", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // While it reads, the table of the lists kept goes, so that every read of it fails.
+      yield* withStorage(storage, (sql) => sql`DROP TABLE release_lists`)
+      yield* eventually(() => logged.length === 1)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "The release check could not keep what it read yet, and keeps it at its next turn"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells nothing, as it closes, of a read it could not compare with what is kept", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      const fiber = yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      yield* withStorage(storage, (sql) => sql`DROP TABLE release_lists`)
+      // As `xrio fetch` ends before the list has answered.
+      yield* Fiber.interrupt(fiber)
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells a later list another kept while its claim was written, in place of its own read", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, list, 300])
+      const url = `${server.origin}/releases.json`
+      yield* checking(storage, url)
+      yield* eventually(() => server.received.length === 1)
+      // As another Engine keeps a list issued at 2, which names .99, as the claim is written.
+      const later = signedList(naming(2, "156.0.8078.99"))
+      yield* withStorage(storage, (sql) =>
+        sql.unsafe(
+          "CREATE TRIGGER meanwhile AFTER UPDATE ON release_checks BEGIN "
+            + "INSERT OR REPLACE INTO release_lists (list, key, served) VALUES "
+            + `('${VerifiedLists.keyOf(urlOf(url))}', '${testKey.trusted.id}', '${later.replaceAll("'", "''")}'); END`
+        ))
+      yield* eventually(() => logged.length === 1)
+      yield* settle
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 156.0.8078.99, is available: this Engine runs 156.0.8078.80"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
   it.effect("refuses its own read where another kept a later list while it read, and warns from that one", () => {
     const { layer, logged, reasons } = warnings()
     return Effect.gen(function*() {

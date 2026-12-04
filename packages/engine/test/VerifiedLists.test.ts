@@ -11,7 +11,7 @@ import { makeTestKey, signedList, type TestKey, testKey, trusting } from "./Rele
 
 const url = Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)("https://releases.test/releases.json")
 
-const [first, second, stranger] = [testKey, makeTestKey(), makeTestKey()]
+const [first, second, stranger, fourth] = [testKey, makeTestKey(), makeTestKey(), makeTestKey()]
 
 /** A list issued at `issuedAt`, naming the security build `version` for `linux-x64`. */
 const listAt = (issuedAt: number, version: string): ReleaseList.ReleaseList => ({
@@ -258,6 +258,69 @@ describe("VerifiedLists", () => {
       assert.deepStrictEqual(yield* newestFor([second]).pipe(Effect.provide(ours)), Option.some(later))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // A look raises the inbox's list for each of its keys that holds less, not only to the greatest its release keeps.
+  it.effect("raises each key of the inbox's list that holds less, whatever its release keeps under another key", () =>
+    Effect.gen(function*() {
+      const own = listAt(30, "156.0.8078.99")
+      assert.isUndefined(yield* keptBy([first], own))
+      // A list issued at 20 that the second key and the stranger's signed, read by a release of the stranger's alone.
+      const inInbox = listAt(20, "156.0.8078.95")
+      assert.isUndefined(yield* keptBy([stranger], inInbox, [second, stranger]))
+      // A release of the first and second keys looks: it goes by the list issued at 30, and keeps the one issued at 20
+      // for the second key.
+      assert.deepStrictEqual(yield* lookedBy([first, second]), Option.some(own))
+      // A release of a fourth key replaces the inbox's list: a release of the second key alone refuses 15.
+      assert.isUndefined(yield* keptBy([fourth], listAt(1, "156.0.8078.80")))
+      assert.deepStrictEqual(yield* newestFor([second]), Option.some(inInbox))
+      assert.strictEqual(yield* keptBy([second], listAt(15, "156.0.8078.90")), refusal(15, 20))
+    }).pipe(Effect.provide(Storage.layerMemory)))
+
+  // A look whose raise fails gives what is kept, read again, not what it saw before. On the live clock, by which
+  // Storage waits for the lock.
+  it.live("goes by what its keys keep, read again, where its raise fails after another Engine kept a later list", () =>
+    Effect.gen(function*() {
+      const [ours, theirs] = yield* twoEngines
+      // The first key's list, issued at 5; the second's, at 10; one issued at 20 that the three keys signed, read by a
+      // release of the stranger's alone, in the inbox.
+      assert.isUndefined(yield* keptBy([first], listAt(5, "156.0.8078.70")).pipe(Effect.provide(ours)))
+      assert.isUndefined(yield* keptBy([second], listAt(10, "156.0.8078.80")).pipe(Effect.provide(ours)))
+      assert.isUndefined(
+        yield* keptBy([stranger], listAt(20, "156.0.8078.90"), [first, second, stranger]).pipe(Effect.provide(ours))
+      )
+      // Another Engine keeps a list issued at 30 for the second key, and has the first key's row refused, its
+      // transaction still open.
+      const later = listAt(30, "156.0.8078.99")
+      const keeping = yield* holdingLock(theirs, Effect.andThen(keptBy([second], later), refusing(first.trusted.id)))
+      // A release of the first and second keys looks meanwhile: it finds 20 to raise both its keys to, and waits.
+      const looking = yield* Effect.forkChild(lookedBy([first, second]).pipe(Effect.provide(ours)))
+      yield* pause(300)
+      assert.isUndefined(looking.pollUnsafe())
+      yield* keeping.release
+      yield* keeping.done
+      // Its raise of the first key's row is refused: it goes by what its keys keep now.
+      assert.deepStrictEqual(yield* Fiber.join(looking), Option.some(later))
+      yield* refusingNoMore.pipe(Effect.provide(ours))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // A read refused after its write leaves the inbox's list. On the live clock, by which Storage waits for the lock.
+  it.live("keeps a read refused after its write out of the inbox, which keeps the list another release needs", () =>
+    Effect.gen(function*() {
+      const [ours, theirs] = yield* twoEngines
+      // Another Engine, of a release of the first key alone, keeps a list issued at 20 that both keys signed, its
+      // transaction still open.
+      const both = listAt(20, "156.0.8078.95")
+      const keeping = yield* holdingLock(theirs, keptBy([first], both, [first, second]))
+      // Meanwhile an update of a release of the first key alone reads a list issued at 15, and waits to keep it.
+      const reading = yield* Effect.forkChild(keptBy([first], listAt(15, "156.0.8078.90")).pipe(Effect.provide(ours)))
+      yield* pause(300)
+      assert.isUndefined(reading.pollUnsafe())
+      yield* keeping.release
+      assert.isUndefined(yield* keeping.done)
+      assert.strictEqual(yield* Fiber.join(reading), refusal(15, 20))
+      // A release of the second key alone, which has not looked, still finds the list issued at 20.
+      assert.deepStrictEqual(yield* lookedBy([second]).pipe(Effect.provide(ours)), Option.some(both))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   // A look that writes nothing takes no lock. On the live clock, by which Storage waits for the lock.
   it.live("looks with no lock where its key's row holds the greatest list, while another Engine holds the lock", () =>
     Effect.gen(function*() {
@@ -347,7 +410,6 @@ describe("VerifiedLists", () => {
       // One list, signed by the first and second keys, read by the first key's release; the other, the stranger's; the
       // first read again by the second key's release; the first key's release looks; a release of a fourth key replaces
       // the inbox. A release of the first key and the stranger's goes by the greater.
-      const fourth = makeTestKey()
       for (const [a, b] of [[x, y], [y, x]] as const) {
         for (
           const order of [
@@ -441,8 +503,7 @@ describe("VerifiedLists", () => {
     assert.strictEqual(
       VerifiedLists.refusalOf(other, Option.some(kept)),
       VerifiedLists.greater(kept, other)
-        ? `it was issued at ${new Date(2).toISOString()}, as was another list read here earlier, which is taken in its `
-          + "place"
+        ? `it was issued at ${new Date(2).toISOString()}, as was another list read here earlier, which is the one kept`
         : undefined
     )
     assert.isTrue(VerifiedLists.greater(kept, other) !== VerifiedLists.greater(other, kept))
@@ -536,6 +597,23 @@ const Step = Schema.Struct({
 
 const keyIds = [first, second, stranger].map(({ trusted }) => trusted.id)
 
+const Served = Schema.Array(Schema.Struct({ served: Schema.String }))
+
+/** The inbox's list as a release trusting `keys` reads it, if its keys verify it. */
+const inboxAs = (keys: ReadonlyArray<TestKey>) =>
+  Effect.flatMap(
+    Storage.Storage,
+    ({ sql }) =>
+      sql`SELECT served FROM release_lists WHERE list = ${VerifiedLists.keyOf(url)} AND key = '*'`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Served)),
+        Effect.map(([row]) => {
+          if (row === undefined) return undefined
+          const readable = ReleaseList.opened(Buffer.from(row.served), keys.map(({ trusted }) => trusted))
+          return Result.isSuccess(readable) ? readable.success : undefined
+        })
+      )
+  )
+
 /** The key whose rows a step refuses, by its `refused` and `refusedKey`: none for every key's. */
 const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
@@ -543,7 +621,7 @@ const refusedOf = (step: typeof Step.Type) =>
 describe("VerifiedLists properties", () => {
   // On the live clock, by which Storage waits for the lock.
   it.live.prop(
-    "never lowers the list a release goes by, nor takes a list once refused, whatever the order of reads, looks and failed writes",
+    "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
     ([steps]) =>
       Effect.gen(function*() {
@@ -552,19 +630,34 @@ describe("VerifiedLists properties", () => {
         // What each release has gone by, and the texts refused for it.
         const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
         const refusedFor: Array<Set<string>> = releases.map(() => new Set())
+        // Each key that verified an inbox's list a release looked at, with that list, which it holds from then on.
+        const raisedFor: Array<{ readonly key: TestKey; readonly list: ReleaseList.Verified }> = []
         /**
          * Runs `step`, the `index`th, on `storage`, and checks what it gives
          * against what its release went by, as it ends: the list it goes by
          * is never earlier, no list once refused for it is taken, and a list
          * taken is the greatest its keys keep as it ends.
          */
-        const run = (step: typeof Step.Type, index: number, storage: Layer.Layer<Storage.Storage>) =>
+        const run = (
+          step: typeof Step.Type,
+          index: number,
+          storage: Layer.Layer<Storage.Storage>,
+          writesRefused: boolean
+        ) =>
           Effect.gen(function*() {
             const keys = releases[step.release] ?? []
             const why = `step ${index} of ${JSON.stringify(steps)}`
             const before = wentBy[step.release]
             if (step.action === "look") {
+              // The inbox's list as the look finds it, which a look that can write keeps for each key that verified it.
+              const offered = yield* inboxAs(keys)
               const looked = yield* VerifiedLists.newestKept(url).pipe(trusting(keys))
+              if (offered !== undefined && !writesRefused) {
+                for (const id of offered.signedBy) {
+                  const key = keys.find(({ trusted }) => trusted.id === id)
+                  if (key !== undefined) raisedFor.push({ key, list: offered })
+                }
+              }
               if (Option.isNone(looked)) return
               assert.isFalse(before !== undefined && VerifiedLists.greater(before, looked.value), why)
               wentBy[step.release] = looked.value
@@ -599,7 +692,7 @@ describe("VerifiedLists properties", () => {
           const refused = during.length === 0 && step.refused !== "none"
           if (refused) yield* refusing(refusedOf(step), step.how).pipe(Effect.provide(ours))
           if (during.length === 0) {
-            yield* run(step, index, ours)
+            yield* run(step, index, ours, refused)
           } else {
             // The other Engine takes the lock first; this step then looks at what is committed, and its write waits
             // until the other's steps are committed.
@@ -611,12 +704,14 @@ describe("VerifiedLists properties", () => {
                 sql.withTransaction(
                   Effect.andThen(
                     Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(go)),
-                    Effect.forEach(during, (each, offset) => run(each, at + 1 + offset, theirs), { discard: true })
+                    Effect.forEach(during, (each, offset) => run(each, at + 1 + offset, theirs, false), {
+                      discard: true
+                    })
                   )
                 )).pipe(Effect.provide(theirs))
             )
             yield* Deferred.await(held)
-            const waiting = yield* Effect.forkChild(run(step, index, ours))
+            const waiting = yield* Effect.forkChild(run(step, index, ours, false))
             yield* pause(30)
             yield* Deferred.succeed(go, undefined)
             yield* Fiber.join(holder)
@@ -631,6 +726,14 @@ describe("VerifiedLists properties", () => {
             assert.isTrue(
               Option.isSome(kept) && !VerifiedLists.greater(went, kept.value),
               `after step ${index} of ${JSON.stringify(steps)}, release ${release}`
+            )
+          }
+          // Each key that verified an inbox's list a release looked at holds it, or a greater list.
+          for (const { key, list } of raisedFor) {
+            const kept = yield* VerifiedLists.newest(url).pipe(trusting([key]), Effect.provide(ours))
+            assert.isTrue(
+              Option.isSome(kept) && !VerifiedLists.greater(list, kept.value),
+              `after step ${index} of ${JSON.stringify(steps)}, key ${keyIds.indexOf(key.trusted.id)}`
             )
           }
           index += 1 + during.length
