@@ -8,8 +8,9 @@
 # the source archive, installed as an installer would, with the dependencies
 # it names held to the lock, in a new environment of its own, on the oldest
 # Python the SDK supports and on the newest it is tested on, from which it
-# imports with its type information and at the project's version. uv must be
-# on PATH, with the Pythons it names.
+# imports with its type information and at the project's version. What it
+# reads of an archive and of an installed environment, check_package.py, beside
+# it, reads with Python. uv must be on PATH, with the Pythons it names.
 #
 # usage: check.sh
 set -euo pipefail
@@ -69,18 +70,10 @@ expected_sdist=$(
   while read -r module; do echo "xrio-$version/src/$module"; done <<< "$modules"
   printf '%s\n' "xrio-$version/"{LICENSE,NOTICE,PKG-INFO,README.md,pyproject.toml,pyproject.toml.orig}
 )
+# check_package.py's checks, by its full path, which each Python runs with -I.
+checks="$PWD/check_package.py"
 # held <archive>: the archive's files, its directories left out, in byte order.
-held() {
-  "${uv[@]}" python -I -c '
-import sys, tarfile, zipfile
-path = sys.argv[1]
-if path.endswith(".whl"):
-    names = [name for name in zipfile.ZipFile(path).namelist() if not name.endswith("/")]
-else:
-    names = [member.name for member in tarfile.open(path).getmembers() if not member.isdir()]
-print("\n".join(sorted(names)))
-' "$1"
-}
+held() { "${uv[@]}" python -I "$checks" held "$1"; }
 for archive in wheel sdist; do
   if [[ $archive == wheel ]]; then path=${wheel[0]} expected=$expected_wheel; else path=${sdist[0]} expected=$expected_sdist; fi
   if [[ $(held "$path") != "$(LC_ALL=C sort <<< "$expected")" ]]; then
@@ -128,39 +121,13 @@ for python in "$oldest" "$newest"; do
     fi
     # Every distribution installed beside the SDK is one the lock pins, at
     # its version: a constraint pins only what is asked for.
-    if ! "$environment/bin/python" -I -c '
-import re
-import sys
-from importlib.metadata import distributions
-
-def normalized(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-with open(sys.argv[1]) as locked_file:
-    locked = {
-        (normalized(match[1]), match[2])
-        for match in re.finditer(r"^([A-Za-z0-9._-]+)==([^\s;]+)", locked_file.read(), re.MULTILINE)
-    }
-installed = {(normalized(distribution.metadata["Name"]), distribution.version) for distribution in distributions()}
-unpinned = sorted(f"{name}=={version}" for name, version in installed - locked if name != "xrio")
-assert not unpinned, f"installed but not pinned by the lock: {unpinned}"
-' "$work/locked.txt"; then
+    if ! "$environment/bin/python" -I "$checks" pinned "$work/locked.txt"; then
       failed+=("$name installs a distribution the lock does not pin on Python $python.")
       continue
     fi
     # From the work folder, with -I, so that the SDK's own sources are not
     # what imports.
-    if ! (cd "$work" && "$environment/bin/python" -I -c '
-import sys
-from importlib.metadata import version
-from importlib.resources import files
-from pathlib import Path
-import xrio
-assert Path(xrio.__file__).is_relative_to(Path(sys.argv[1]).resolve()), f"imported {xrio.__file__}"
-assert files("xrio").joinpath("py.typed").is_file(), "the installed package has no py.typed"
-installed = version("xrio")
-assert installed == sys.argv[2], f"installed version {installed}, not {sys.argv[2]}"
-' "$environment" "$version"); then
+    if ! (cd "$work" && "$environment/bin/python" -I "$checks" installed "$environment" "$version"); then
       failed+=("$name does not import as installed on Python $python.")
     fi
   done
