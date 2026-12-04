@@ -412,7 +412,19 @@ describe.runIf(process.platform === "win32")("TcpTable.makeOwners on Windows", (
         yield* connectFromChild(otherCheck.port, { user: other ?? "" })
         assert.deepStrictEqual(yield* otherCheck.next, { _tag: "Found", user: otherCheck.user })
         yield* connectFromHere(otherCheck.port)
-        assert.deepStrictEqual(yield* otherCheck.next, { _tag: "Found", user: account ?? "" })
+        // Whether another account may read this process's account depends on
+        // how the process was started: on a hosted Windows runner, the check
+        // found it in each of three runs started from PowerShell, and could
+        // not read it in each of three started from Git for Windows' bash,
+        // under which the Windows job runs its tests. Either way it must not
+        // take this connection for its own account's: it names this account,
+        // or refuses the connection as one whose account it cannot read.
+        const ours = yield* otherCheck.next
+        const apart: Array<typeof ours> = [
+          { _tag: "Found", user: account ?? "" },
+          { _tag: "OwnerUnknown", reason: "the process that made it has ended, or its account cannot be read" }
+        ]
+        assert.deepInclude(apart, ours)
       })
   )
 })
