@@ -8,12 +8,22 @@
 # types given as CommonJS's, or not given at all, which only attw finds; and
 # its LICENSE or NOTICE left out, or its NOTICE blank, which
 # license-files.sh finds. Each is the packed contract with only its
-# manifest, or a file of its types or one of those two, changed. Then a
-# program's types pass against the SDK as packed, and fail against one
-# whose `./effect` names another entry's types, which publint and attw both
-# take; and a contract that needs a later Node than the SDK's floor, and an
-# SDK that does not depend on the packed contract's own version, or not at
-# all, each fail a program's install. And a runtime that fails, in
+# manifest, or a file of its types or one of those two, changed. Then each
+# contract broken past the license boundary fails it, which none of those
+# sees: by an entry that is a link, a file of a kind it may not hold, an
+# entry outside its package folder, or a header whose size the check cannot
+# read; by a license other than MIT, a name no package of the workspace has,
+# a dependency at another version than the workspace installs, or one whose
+# license is not on the list; by an import of a package it does not declare,
+# of a development dependency, of a file outside it, or in a declaration's
+# import type; by each loader the lint rules refuse, under a comment that
+# turns one of those rules off, or all, too, since the check's copy follows
+# none; and by code oxlint does not lint. Then the SDK, packed as it is,
+# passes the check, and a program's types pass against it, and fail against
+# one whose `./effect` names another entry's types, which publint and attw
+# both take; and a contract that needs a later Node than the SDK's floor,
+# and an SDK that does not depend on the packed contract's own version, or
+# not at all, each fail a program's install. And a runtime that fails, in
 # program.sh's in_runtime and in check-runtimes.sh, says why, and one that
 # pnpm fails to fetch is asked for again, a bounded number of times.
 set -euo pipefail
@@ -38,6 +48,30 @@ bash "$here/check-packed.sh" --packed "$contract" > "$fixture/log" 2>&1 || {
   fail 'the contract, packed as it is, fails the check'
 }
 
+# The packed file <file> fails the check, which says <expected>.
+#
+# usage: fails_check <name> <file> <expected>
+fails_check() {
+  local name=$1 file=$2 expected=$3
+  if bash "$here/check-packed.sh" --packed "$file" > "$fixture/$name.log" 2>&1; then
+    cat "$fixture/$name.log"
+    fail "the contract packed broken ($name) passes the check"
+  fi
+  says "$name" "$fixture/$name.log" "$expected" "the check of the contract packed broken"
+  echo "ok: $name fails the check, which says: $expected"
+}
+
+# The contract with its manifest changed by <manifest change>, and <change>
+# run in its folder, fails the check, which says <expected>.
+#
+# usage: broken_contract <name> <manifest change> <change> <expected>
+broken_contract() {
+  local broken
+  # Made apart from the call, so that a repack that fails stops the test, as it does in an assignment.
+  broken="$(repacked "$contract" "$1" "$2" "$3")"
+  fails_check "$1" "$broken" "$4"
+}
+
 # Each case: its name, the contract's entry for ".", what the check must say, and the change to make, if any.
 cases=(
   'types-missing|{"types":"./dist/missing.d.ts","default":"./dist/index.js"}|types is ./dist/missing.d.ts but the file does not exist|'
@@ -47,24 +81,9 @@ cases=(
   'types-as-commonjs|{"types":"./dist/index.d.cts","default":"./dist/index.js"}|Masquerading as CJS|cp dist/index.d.ts dist/index.d.cts'
   'untyped|{"default":"./dist/index.js"}|No types|rm dist/index.d.ts'
 )
-# Whether check-packed.sh fails the contract packed broken as <packed>, for
-# the case <name>, saying <expected>.
-#
-# usage: fails_check <name> <packed> <expected>
-fails_check() {
-  local name=$1 broken=$2 expected=$3
-  if bash "$here/check-packed.sh" --packed "$broken" > "$fixture/$name.log" 2>&1; then
-    cat "$fixture/$name.log"
-    fail "the contract packed broken ($name) passes the check"
-  fi
-  says "$name" "$fixture/$name.log" "$expected" "the check of the contract packed broken"
-  echo "ok: $name fails the check, which says: $expected"
-}
 for case in "${cases[@]}"; do
   IFS='|' read -r name entry expected change <<< "$case"
-  # Made apart from the call, so that a repack that fails stops the test, as it does in an assignment.
-  broken="$(repacked "$contract" "$name" "manifest.exports = { '.': $entry }" "$change")"
-  fails_check "$name" "$broken" "$expected"
+  broken_contract "$name" "manifest.exports = { '.': $entry }" "$change" "$expected"
 done
 
 # Each case of the license files: its name, the change to the unpacked
@@ -76,13 +95,86 @@ license_cases=(
 )
 for case in "${license_cases[@]}"; do
   IFS='|' read -r name change expected <<< "$case"
-  broken="$(repacked "$contract" "$name" '' "$change")"
-  fails_check "$name" "$broken" "$expected"
+  broken_contract "$name" '' "$change" "$expected"
 done
+
+# What only the license boundary finds in a packed MIT package. First, the
+# archive's entries.
+broken_contract link '' 'ln -s index.js dist/alias.js' 'package/dist/alias.js: a symbolic link'
+# Which of the two names tar stores as the link follows the order it reads
+# the folder in, so the case expects either.
+broken_contract hard-link '' 'ln dist/Batch.js dist/Copy.js' 'js: a hard link, where a file or a folder belongs'
+broken_contract data-file '' "echo '{}' > dist/data.json" 'dist/data.json: a file a packed MIT package may not hold'
+rm -rf "$fixture/unpacked"
+mkdir -p "$fixture/unpacked/build"
+tar -xzf "$contract" -C "$fixture/unpacked"
+echo '{}' > "$fixture/unpacked/build/unexpected.json"
+tar -czf "$fixture/outside-package.tgz" -C "$fixture/unpacked" package build
+fails_check outside-package "$fixture/outside-package.tgz" \
+  "build/unexpected.json: outside the archive's package folder"
+# A first header whose size is in tar's base-256 form, which the reader does
+# not read: the check stops there rather than skip what follows.
+node -e "
+  const { gunzipSync, gzipSync } = require('node:zlib')
+  const { readFileSync, writeFileSync } = require('node:fs')
+  const archive = gunzipSync(readFileSync(process.argv[1]))
+  archive.fill(0, 124, 136)
+  archive[124] = 0x80
+  writeFileSync(process.argv[2], gzipSync(archive))
+" "$contract" "$fixture/unread-size.tgz"
+fails_check unread-size "$fixture/unread-size.tgz" "the archive's header at byte 0 gives a size the check cannot read"
+# Its manifest.
+broken_contract not-mit "manifest.license = 'AGPL-3.0-only'" '' 'xrio-contract: its license is AGPL-3.0-only, not MIT'
+broken_contract not-ours "manifest.name = 'xrio-elsewhere'" '' 'xrio-elsewhere: no package of the workspace has this name'
+broken_contract other-version "manifest.peerDependencies = { effect: 'file:../engine' }" '' \
+  'xrio-contract: its peerDependencies give effect as "file:../engine", while the workspace installs'
+broken_contract dependency-off-the-list "manifest.dependencies = { '@xrio-dev/engine': '0.0.0' }" '' \
+  'xrio-contract: its dependencies give @xrio-dev/engine, which declares no license, or is not installed'
+# Its imports.
+broken_contract undeclared-import '' "echo 'import \"xrio-sdk\"' >> dist/index.js" \
+  "xrio-contract's package.json does not declare \`xrio-sdk\`"
+broken_contract development-import '' "echo 'import type { Ajv } from \"ajv\"' >> dist/index.d.ts" \
+  "xrio-contract declares \`ajv\` only as a development dependency"
+broken_contract outside-import '' "echo 'import \"../../engine/dist/index.js\"' >> dist/index.js" \
+  "\`../../engine/dist/index.js\` names a file that is not xrio-contract's own"
+broken_contract declaration-import-type '' "echo 'export type Parsed = import(\"yaml\").Document' >> dist/index.d.ts" \
+  "xrio-contract's package.json does not declare \`yaml\`"
+# Each loader the lint rules refuse.
+broken_contract commonjs '' "echo 'const fs = require(\"node:fs\")' >> dist/index.js" \
+  'Expected import instead of require'
+broken_contract eval '' "echo 'eval(\"1\")' >> dist/index.js" 'eval can be harmful'
+broken_contract implied-eval '' "echo 'setTimeout(\"globalThis.ran = true\", 1)' >> dist/index.js" 'Implied eval'
+broken_contract function-property '' "echo 'globalThis.Function(\"\")' >> dist/index.js" \
+  '[Error/eslint(no-restricted-properties)]'
+broken_contract function-global '' "echo 'Function(\"\")' >> dist/index.js" \
+  '[Error/eslint(no-restricted-globals)]'
+broken_contract module-import '' "echo 'import { createRequire } from \"node:module\"' >> dist/index.js" \
+  '[Error/eslint(no-restricted-imports)]'
+# What stands under a comment that turns a rule of the boundary off, or
+# every rule, however the comment is written: the rule reports it all the
+# same, since the check lints a copy whose directives oxlint does not follow.
+broken_contract rule-off '' \
+  "echo '// oxlint-disable-next-line xrio/declared-imports' >> dist/index.js && echo 'import \"yaml\"' >> dist/index.js" \
+  "xrio-contract's package.json does not declare \`yaml\`"
+broken_contract rules-off '' "printf '/* eslint-disable */\\neval(\"1\")\\n' >> dist/index.js" 'eval can be harmful'
+broken_contract rule-off-over-lines '' \
+  "printf '/* oxlint-disable no-control-regex,\\n * no-eval */\\neval(\"1\")\\n' >> dist/index.js" \
+  'eval can be harmful'
+broken_contract rule-off-reason-unspaced '' \
+  "printf '/* oxlint-disable no-eval-- explanation */\\neval(\"1\")\\n' >> dist/index.js" 'eval can be harmful'
+broken_contract rule-off-carriage-return '' "printf '// oxlint-disable\\reval(\"1\")\\n' >> dist/index.js" \
+  'eval can be harmful'
+# Code oxlint does not lint, so that no rule reads it: it never reads a .git folder.
+broken_contract unlinted '' "mkdir .git && echo 'import \"yaml\"' > .git/hidden.js" \
+  '.git/hidden.js: code oxlint does not lint'
 
 # What only a program of the packed files finds (program.sh), which installs
 # and type-checks against the SDK and the contract as packed.
 sdk="$(pack_package "$root/packages/sdk" "$fixture")" || fail 'the SDK does not pack'
+bash "$here/check-packed.sh" --packed "$sdk" > "$fixture/log" 2>&1 || {
+  cat "$fixture/log"
+  fail 'the SDK, packed as it is, fails the check'
+}
 make_program "$fixture/sound" "$contract" "$sdk" > "$fixture/sound.log" 2>&1 || {
   cat "$fixture/sound.log"
   fail 'the packed files do not install in a program'

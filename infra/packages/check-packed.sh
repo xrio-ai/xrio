@@ -7,9 +7,13 @@
 # checks that its types resolve as Node's ESM resolution and a bundler
 # resolve them. The packages are ESM only, so attw's CommonJS and node10
 # resolutions are not checked. And the packed file must carry the
-# package's LICENSE and NOTICE (license-files.sh). Each package is built and
-# packed as pack.sh says. Nothing is published. With --packed, it checks the
-# packed files named instead, as its test does to files it has broken.
+# package's LICENSE and NOTICE (license-files.sh), and boundary-check.mjs
+# holds each, an MIT package, to the license boundary as packed: its
+# archive's entries, its dependencies' versions and licenses, and the lint
+# rules that refuse an import it does not declare, as
+# `lint/PackedBoundary.ts` says. Each package is built and packed as pack.sh
+# says. Nothing is published. With --packed, it checks the packed files
+# named instead, as its test does to files it has broken.
 #
 # usage: check-packed.sh <package directory>...
 #        check-packed.sh --packed <packed file>...
@@ -29,6 +33,7 @@ check() {
   "$root/node_modules/.bin/publint" --strict "$1" || failed=1
   "$root/node_modules/.bin/attw" --profile esm-only "$1" || failed=1
   check_license_files "$1" || failed=1
+  node "$here/boundary-check.mjs" "$1" || failed=1
 }
 
 if [[ ${1-} == --packed ]]; then

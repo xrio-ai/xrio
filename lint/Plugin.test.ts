@@ -373,6 +373,74 @@ tester.run("declared-imports", declaredImports, {
   ]
 })
 
+// A file of the fixture package as packed, in its built output, which need not exist.
+const packed = join(import.meta.dirname, "fixtures", "declaring", "dist", "File.js")
+const asPacked = [{ packed: true }]
+
+tester.run("declared-imports, of a package as packed", declaredImports, {
+  valid: [
+    { name: "a file beside it in the built output", filename: packed, options: asPacked, code: `import "./Other.js"` },
+    { name: "a dependency", filename: packed, options: asPacked, code: `import { a } from "listed"` },
+    { name: "a peer dependency", filename: packed, options: asPacked, code: `import "peer"` },
+    { name: "an optional dependency", filename: packed, options: asPacked, code: `await import("optional")` },
+    {
+      // The stated limit: a type a JavaScript file's comment names loads nothing, and a compiler reads the declarations.
+      name: "a JSDoc type's import of an undeclared package in JavaScript, which loads nothing",
+      filename: packed,
+      options: asPacked,
+      code: `/** @type {import("yaml").Document} */\nexport const a = 1`
+    },
+    {
+      name: "a development dependency, without the option",
+      filename: declaring,
+      code: `import "@scope/listed"`
+    }
+  ],
+  invalid: [
+    {
+      name: "a development dependency, which an install does not bring",
+      filename: packed,
+      options: asPacked,
+      code: `import "@scope/listed/sub"`,
+      errors: [{ messageId: "development", data: { name: "@scope/listed", package: "@fixture/declaring" } }]
+    },
+    {
+      name: "a path out of the package's folder",
+      filename: packed,
+      options: asPacked,
+      code: `import "../../Elsewhere.js"`,
+      errors: [{
+        messageId: "outsidePacked",
+        data: { specifier: "../../Elsewhere.js", package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "a path into a node_modules folder of the package's",
+      filename: packed,
+      options: asPacked,
+      code: `import "../node_modules/listed/index.js"`,
+      errors: [{
+        messageId: "outsidePacked",
+        data: { specifier: "../node_modules/listed/index.js", package: "@fixture/declaring" }
+      }]
+    },
+    {
+      name: "an undeclared package",
+      filename: packed,
+      options: asPacked,
+      code: `import "yaml"`,
+      errors: [undeclared("yaml")]
+    },
+    {
+      name: "an import type of an undeclared package in a declaration file",
+      filename: join(import.meta.dirname, "fixtures", "declaring", "dist", "File.d.ts"),
+      options: asPacked,
+      code: `export type Parsed = import("yaml").Document`,
+      errors: [undeclared("yaml")]
+    }
+  ]
+})
+
 // Files of a fixture package, which need not exist: one beside the kept module, one in the folder it is kept to, and
 // one below that folder.
 const keeping = join(import.meta.dirname, "fixtures", "keeping")

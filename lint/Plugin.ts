@@ -85,11 +85,16 @@ export const effectFnDefaultParameterType = defineRule({
 /** The fields of a manifest that name what its package may import: the license boundary's test reads the same. */
 export const dependencyFields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const
 
-/** A package as its manifest describes it: its folder, its name and what it may import. */
+/**
+ * A package as its manifest describes it: its folder, its name, the packages
+ * it declares in any field, and those an install of it brings, which are all
+ * but its development dependencies.
+ */
 interface Manifest {
   readonly directory: string
   readonly name: string | undefined
   readonly declared: ReadonlySet<string>
+  readonly brought: ReadonlySet<string>
 }
 
 /** The names a manifest's dependency field lists, or none when it is absent or not an object. */
@@ -115,7 +120,10 @@ const manifestOf = (file: string): Manifest | undefined => {
       return {
         directory,
         name: typeof name === "string" ? name : undefined,
-        declared: new Set(dependencyFields.flatMap((field) => namesIn(manifest, field)))
+        declared: new Set(dependencyFields.flatMap((field) => namesIn(manifest, field))),
+        brought: new Set(
+          dependencyFields.filter((field) => field !== "devDependencies").flatMap((field) => namesIn(manifest, field))
+        )
       }
     }
     if (dirname(directory) === directory) return undefined
@@ -141,14 +149,15 @@ export const builtOutputFolders: ReadonlyArray<string> = ["dist", ".tsbuild"]
 /**
  * Whether the file at `target` is one of the package's own: inside its
  * folder, not inside a `node_modules` folder there, whose files are its
- * dependencies' and their dependencies', declared or not, and not in its
+ * dependencies' and their dependencies', declared or not, and, but in a
+ * packed package (`packed`), whose files are all its built output, not in its
  * built output, which the linter does not read.
  */
-export const isOwnFile = (target: string, directory: string): boolean => {
+export const isOwnFile = (target: string, directory: string, packed = false): boolean => {
   const inside = relative(directory, target)
   const segments = inside.split(sep)
   return !inside.startsWith("..") && !isAbsolute(inside) && !segments.includes("node_modules") &&
-    !builtOutputFolders.includes(segments[0] ?? "")
+    (packed || !builtOutputFolders.includes(segments[0] ?? ""))
 }
 
 /**
@@ -166,15 +175,20 @@ const pathOf = (file: string, specifier: string): string | undefined => {
  * How an import of `specifier` from `file`, in the package `manifest`
  * describes, stands: `declared` when it names a file of the package's own, a
  * module built into the runtime by its `node:` name, the package itself by
- * its own name, or a package its manifest names; otherwise why not.
+ * its own name, or a package its manifest names, in a packed package
+ * (`packed`) one an install of it brings; otherwise why not.
  */
 const standing = (
   file: string,
   specifier: string,
-  manifest: Manifest
-): "bareBuiltin" | "climbs" | "declared" | "outside" | "subpath" | "undeclared" => {
+  manifest: Manifest,
+  packed: boolean
+): "bareBuiltin" | "climbs" | "declared" | "development" | "outside" | "outsidePacked" | "subpath" | "undeclared" => {
   const path = pathOf(file, specifier)
-  if (path !== undefined) return isOwnFile(path, manifest.directory) ? "declared" : "outside"
+  if (path !== undefined) {
+    if (isOwnFile(path, manifest.directory, packed)) return "declared"
+    return packed ? "outsidePacked" : "outside"
+  }
   const written = specifier.replaceAll("\\", "/")
   if (specifier.startsWith("#")) return "subpath"
   // The compiler follows `..` out of the package's folder, in a subpath of a package with no `exports`, as the case
@@ -184,7 +198,9 @@ const standing = (
   // import of fs" shows.
   if (isBuiltin(specifier)) return specifier.startsWith("node:") ? "declared" : "bareBuiltin"
   const name = packageOf(specifier)
-  return name === manifest.name || manifest.declared.has(name) ? "declared" : "undeclared"
+  if (name === manifest.name || manifest.brought.has(name)) return "declared"
+  if (!manifest.declared.has(name)) return "undeclared"
+  return packed ? "development" : "declared"
 }
 
 /** The text of a string literal, or of a template literal with no expressions; undefined for any other expression. */
@@ -284,6 +300,15 @@ const specifierVisitors = (
  * the package's folder, in a subpath of a package with no exports" shows. A
  * subpath import (`#name`) is refused, since the manifest's `imports` field
  * can map it to any package.
+ *
+ * With the option `{ packed: true }`, the rule reads a package as packed for
+ * a registry, whose files are all its built output: a path into that output
+ * names a file of its own, and a development dependency counts for no
+ * import, since an install of the package does not bring it. A JavaScript
+ * file's JSDoc is not read there either: a type a comment names loads
+ * nothing when the package is installed or runs, and a compiler that reads
+ * the package reads its declarations, whose `import()` types the rule reads
+ * as code.
  */
 export const declaredImports = defineRule({
   meta: {
@@ -292,10 +317,14 @@ export const declaredImports = defineRule({
     messages: {
       undeclared:
         "{{package}}'s package.json does not declare `{{name}}`: declare it, so that a check of what the package depends on sees it.",
+      development:
+        "{{package}} declares `{{name}}` only as a development dependency, which an install of the packed package does not bring: declare it in `dependencies` or `peerDependencies`.",
       climbs:
         "`{{specifier}}` has a `.` or `..` segment, which can lead out of `{{name}}` to any file: import a file the package exports.",
       outside:
         "`{{specifier}}` names a file that is not {{package}}'s own source, being outside its folder, in a node_modules folder or in its built output: import it by the name of a package declared.",
+      outsidePacked:
+        "`{{specifier}}` names a file that is not {{package}}'s own, being outside its folder or in a node_modules folder: import it by the name of a package declared.",
       bareBuiltin:
         "`{{specifier}}` names a module built into Node without `node:`, so the compiler would load a package of that name installed for the workspace with it: write `node:{{specifier}}`.",
       subpath:
@@ -305,14 +334,17 @@ export const declaredImports = defineRule({
       computed:
         "Write this import's specifier out: one computed as the program runs can name any package, declared or not.",
       noManifest: "No package.json holds this file, so its imports cannot be held to what a package declares."
-    }
+    },
+    schema: [{ type: "object", properties: { packed: { type: "boolean" } }, additionalProperties: false }]
   },
   create: (context) => {
     const file = context.physicalFilename
     const manifest = manifestOf(file)
+    const [option] = context.options
+    const packed = typeof option === "object" && option !== null && !Array.isArray(option) && option.packed === true
     const check = (node: Ranged, specifier: string) => {
       if (manifest === undefined) return
-      const stands = standing(file, specifier, manifest)
+      const stands = standing(file, specifier, manifest, packed)
       if (stands === "declared") return
       context.report({
         node,
