@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The third-party notices of a bundled package: the license text and notice
- * of every package whose code the bundle holds under a license other than
- * the bundle's own, written into one file at the package's root,
- * `THIRD_PARTY_NOTICES.txt`, which is packed with it. It is written for the
+ * of every dependency whose code the bundle holds, and of every package of
+ * the workspace it holds under a license other than its own, written into
+ * one file at the package's root, `THIRD_PARTY_NOTICES.txt`, which is packed
+ * with it. It is written for the
  * `xrio` package's build, to be called after the bundler has written its
  * files and before the package is packed.
  */
@@ -154,25 +155,35 @@ const isCode = (fileName: string): boolean => /\.(?:[cm]?[jt]sx?|json|map)$/i.te
 const isLicenseOrNotice = (fileName: string): boolean =>
   !isCode(fileName) && (isLicenseFile(fileName) || /notice/i.test(fileName))
 
-/** The folder of the workspace `folder` is in: the nearest above it, or itself, that holds `pnpm-workspace.yaml`. */
-const workspaceRootOf = Effect.fn("ThirdPartyNotices.workspaceRootOf")(function*(folder: string) {
+/** The first of `folders` that holds a file named `fileName`. */
+const firstHolding = Effect.fn("ThirdPartyNotices.firstHolding")(function*(
+  folders: ReadonlyArray<string>,
+  fileName: string
+) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  let candidate = path.resolve(folder)
-  for (;;) {
-    const settings = path.join(candidate, "pnpm-workspace.yaml")
-    const found = yield* fileSystem.exists(settings).pipe(
-      Effect.mapError((error) => new NoticesProblem({ message: `${settings} cannot be looked up: ${error.message}` }))
+  for (const folder of folders) {
+    const file = path.join(folder, fileName)
+    const found = yield* fileSystem.exists(file).pipe(
+      Effect.mapError((error) => new NoticesProblem({ message: `${file} cannot be looked up: ${error.message}` }))
     )
-    if (found) return candidate
-    const parent = path.dirname(candidate)
-    if (parent === candidate) {
-      return yield* new NoticesProblem({
-        message: `${folder} is in no pnpm workspace: no pnpm-workspace.yaml above it`
-      })
-    }
-    candidate = parent
+    if (found) return folder
   }
+  return undefined
+})
+
+/** The folder of the workspace `folder` is in: the nearest above it, or itself, that holds `pnpm-workspace.yaml`. */
+const workspaceRootOf = Effect.fn("ThirdPartyNotices.workspaceRootOf")(function*(folder: string) {
+  const path = yield* Path.Path
+  const above = [path.resolve(folder)]
+  for (let parent = path.dirname(above[0] ?? ""); parent !== above.at(-1); parent = path.dirname(parent)) {
+    above.push(parent)
+  }
+  const root = yield* firstHolding(above, "pnpm-workspace.yaml")
+  if (root === undefined) {
+    return yield* new NoticesProblem({ message: `${folder} is in no pnpm workspace: no pnpm-workspace.yaml above it` })
+  }
+  return root
 })
 
 /** The workspace's patches, each key of `patchedDependencies` with its patch file. */
@@ -403,17 +414,13 @@ const foldersFrom = (path: Path.Path, root: string, folder: string): ReadonlyArr
 
 /** The folder of the workspace's package that holds `module`: the nearest above it that holds `package.json`. */
 const workspacePackageOf = Effect.fn("ThirdPartyNotices.workspacePackageOf")(function*(root: string, module: string) {
-  const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  for (const inside of foldersFrom(path, root, path.dirname(module))) {
-    const candidate = path.join(root, inside)
-    const manifest = path.join(candidate, "package.json")
-    const found = yield* fileSystem.exists(manifest).pipe(
-      Effect.mapError((error) => new NoticesProblem({ message: `${manifest} cannot be looked up: ${error.message}` }))
-    )
-    if (found) return candidate
+  const folders = foldersFrom(path, root, path.dirname(module)).map((inside) => path.join(root, inside))
+  const folder = yield* firstHolding(folders, "package.json")
+  if (folder === undefined) {
+    return yield* new NoticesProblem({ message: `the module ${module} is in no package of the workspace at ${root}` })
   }
-  return yield* new NoticesProblem({ message: `the module ${module} is in no package of the workspace at ${root}` })
+  return folder
 })
 
 /** The notices file's text: a paragraph on what it holds, then each package's notice, by name and version. */
