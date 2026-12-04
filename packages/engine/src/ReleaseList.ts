@@ -687,8 +687,8 @@ const bodyOf = (response: IncomingMessage, maxBytes: number) =>
  * it is named: a redirect is refused, so that the server cannot have the
  * request carry back anything of its own, such as an identifier in a path.
  * A list not signed by a key this release trusts (`ReleaseKeys.Trusted`) is
- * none (`opened`). Whether it was issued before a list read earlier is the
- * caller's to judge (`VerifiedLists.issuedBefore`).
+ * none (`opened`). Whether it is earlier than a list read before is the
+ * caller's to judge (`VerifiedLists.refusalOf`).
  */
 export const read = Effect.fn("ReleaseList.read")(
   function*(url: ReleaseListUrl, maxWait: Duration.Input = defaultMaxWait) {

@@ -11,9 +11,10 @@
  * with those keys, and reads its downloads by its own rules. So Engines of
  * releases that trust other keys, or judge a download otherwise, can share
  * one state directory, and none of them goes by a list, or a judgment of a
- * download, that its own release would not make. A list issued before the
- * one a release goes by is refused (`refusalOf`), so that a list served
- * again after a later one was read cannot hide a newer build.
+ * download, that its own release would not make. A list earlier than the
+ * one a release goes by, issued before it or at once with a lesser signed
+ * text, is refused (`refusalOf`), so that a list served again after a later
+ * one was read cannot hide a newer build.
  *
  * The rule: nothing a release goes by can become earlier, whatever the order
  * of events. A key's list is only ever raised, to the greater of the list
@@ -29,7 +30,7 @@
  * read is compared before it is kept and again after, with or without the
  * lock (`keepNewer`).
  */
-import { Effect, Exit, Option, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import * as ReleaseKeys from "./ReleaseKeys.ts"
 import * as ReleaseList from "./ReleaseList.ts"
@@ -117,13 +118,15 @@ const lowerFor = (verified: ReleaseList.Verified, rows: ReadonlyArray<Opened>) =
 /**
  * Raises the list of each key that verified `verified`
  * (`ReleaseList.Verified.signedBy`) to it, where that key's row holds a
- * lesser list or none, and, with `asRead`, makes it the inbox's list, which
- * nothing is compared with. One transaction, which holds the database's write
- * lock from its start, reads those rows again first, each checked with this
- * release's keys, `keys`, so that a row another Engine raised meanwhile is
- * never lowered, and a row whose list no longer verifies by its key counts as
- * none. So every write keeps the greater of what is there and what is
- * offered, in whatever order the writes come.
+ * lesser list or none; and, with `asRead`, makes it the inbox's list, where
+ * no row of this release's keys holds a greater one, as then the read is
+ * refused (`keepNewer`) and the inbox keeps the list another release may
+ * need. One transaction, which holds the database's write lock from its
+ * start, reads those rows again first, each checked with this release's
+ * keys, `keys`, so that a row another Engine raised meanwhile is never
+ * lowered, and a row whose list no longer verifies by its key counts as none.
+ * So every write keeps the greater of what is there and what is offered, in
+ * whatever order the writes come.
  */
 const raise = Effect.fnUntraced(function*(
   list: ReleaseList.ReleaseListUrl,
@@ -133,8 +136,10 @@ const raise = Effect.fnUntraced(function*(
 ) {
   const { sql } = yield* Storage
   yield* sql.withTransaction(Effect.gen(function*() {
-    const lower = lowerFor(verified, yield* openedRows(list, keys, verified.signedBy))
-    const [first, ...rest] = asRead ? [inbox, ...lower] : lower
+    const rows = yield* openedRows(list, keys, keys.map(({ id }) => id))
+    const lower = lowerFor(verified, rows)
+    const toInbox = asRead && !rows.some((row) => greater(row.verified, verified))
+    const [first, ...rest] = toInbox ? [inbox, ...lower] : lower
     if (first === undefined) return
     const row = (key: string) => ({ list: keyOf(list), key, served: verified.served })
     yield* sql`INSERT INTO release_lists ${sql.insert([row(first), ...rest.map(row)])}
@@ -166,30 +171,28 @@ export const newest = Effect.fn("VerifiedLists.newest")(function*(list: ReleaseL
 
 /**
  * The list this release goes by for `list` (`newest`), once it has taken
- * what it finds: the greatest of the lists kept for its keys and of the
- * inbox's list where its keys verify that, to which it raises the list of
- * each of its keys that verified it and holds a lesser one (`raise`). So a
- * list another release read, of a key this one trusts, stays this one's once
- * it has looked at it, whatever replaces the inbox after. A look that finds
- * each such key holding it writes nothing, and takes no lock; a raise waits
- * for another Engine's lock as any write does (`Storage.lockWait`), and is
- * followed by a look at what is kept then, which another Engine may have
- * raised further meanwhile. Where the raise fails, the list it would have
- * kept is not gone by: the greatest list kept for this release's keys
- * stands, and the raise is made at a later look.
+ * the inbox's list where its keys verify that: it raises the list of each
+ * key of this release's that verified the inbox's list and holds a lesser one
+ * (`raise`), whatever list this release's keys keep beside it. So a list
+ * another release read, of a key this one trusts, stays that key's once this
+ * release has looked at it, whatever replaces the inbox after. A look that
+ * finds no such key holding less writes nothing, takes no lock, and gives
+ * what it read. Otherwise the raise waits for another Engine's lock as any
+ * write does (`Storage.lockWait`), and the lists kept for this release's keys
+ * are read again, with no lock, whether or not it landed, since another
+ * Engine may have raised them meanwhile: what the look gives is always what
+ * is kept.
  */
 export const newestKept = Effect.fn("VerifiedLists.newestKept")(function*(list: ReleaseList.ReleaseListUrl) {
   const keys = yield* ReleaseKeys.Trusted
   const rows = yield* openedRows(list, keys, [inbox, ...keys.map(({ id }) => id)])
   const own = rows.filter(({ key }) => key !== inbox)
-  const kept = greatestOf(own.map(({ verified }) => verified))
-  const found = greatestOf(rows.map(({ verified }) => verified))
-  if (found === undefined || lowerFor(found, own).length === 0) return Option.fromNullishOr(found)
-  const raised = yield* Effect.exit(raise(list, found, keys, false))
-  if (Exit.isFailure(raised)) return Option.fromNullishOr(kept)
-  // Read again, as another Engine may have raised them further while this one waited for the lock.
-  const after = yield* greatestKept(list, keys)
-  return Option.some(after === undefined || greater(found, after) ? found : after)
+  const offered = rows.find(({ key }) => key === inbox)?.verified
+  if (offered === undefined || lowerFor(offered, own).length === 0) {
+    return Option.fromNullishOr(greatestOf(own.map(({ verified }) => verified)))
+  }
+  yield* Effect.ignore(raise(list, offered, keys, false))
+  return Option.fromNullishOr(yield* greatestKept(list, keys))
 })
 
 /** `issuedAt` as a date and time in UTC. */
@@ -210,20 +213,22 @@ export const refusalOf = (
     : read.list.issuedAt < kept.value.list.issuedAt
     ? `it was issued at ${timeOf(read.list.issuedAt)}, before the list issued at `
       + `${timeOf(kept.value.list.issuedAt)} that was read here earlier`
-    : `it was issued at ${timeOf(read.list.issuedAt)}, as was another list read here earlier, which is taken in `
-      + "its place"
+    : `it was issued at ${timeOf(read.list.issuedAt)}, as was another list read here earlier, which is the one kept`
 
 /**
  * Keeps `read`, read from `list`, as the list of each key of this
  * release's that verified it (`raise`) and as the inbox's list; or gives
  * why it is refused (`refusalOf`). It is compared with the list this
- * release goes by before it is kept, once this release has taken what the
- * state directory holds (`newestKept`), and again after, with no lock, so
- * that a list another Engine kept meanwhile refuses it too. A refusal holds
- * whatever a write beside it does: a refused read is not kept, the lists it
- * was compared with are only ever raised, and the comparison after the write
- * is made whether or not the write lands. A write that fails where nothing
- * refuses the read fails it, nothing of the read kept but what landed.
+ * release goes by before it is kept, once this release has taken the
+ * inbox's list (`newestKept`), and again after, with no lock, so that a list
+ * another Engine kept meanwhile refuses it too. A refusal holds whatever a
+ * write beside it does: the lists it was compared with are only ever raised,
+ * and the comparison after the write is made whether or not the write lands.
+ * A read refused before the write is not kept at all. One refused only after
+ * it may have been raised for those of its keys that held less, never over
+ * a greater list, and is not put in the inbox where this release's keys hold
+ * a greater list. A write that fails where nothing refuses the read fails
+ * it, nothing of the read kept but what landed.
  */
 export const keepNewer = Effect.fn("VerifiedLists.keepNewer")(function*(
   list: ReleaseList.ReleaseListUrl,

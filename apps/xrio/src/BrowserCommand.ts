@@ -37,11 +37,12 @@ const notDone = (message: string) => stop(message, notInstalled)
 /**
  * The release list at `address`, read as the release check reads it,
  * against the lists the state directory at `stateDirectory` keeps
- * (`VerifiedLists.readNewer`): one issued before the newest kept that this
- * release reads is refused, and one taken is kept there in its turn. Each
- * way it fails is said, in these words, by `fail`, which ends the command:
- * the list cannot be read or was issued before the newest kept, or the state
- * directory cannot read or keep the lists.
+ * (`VerifiedLists.readNewer`): one earlier than the list this release goes
+ * by, issued before it or at once with a lesser signed text, is refused, and
+ * one taken is kept there in its turn. Each way it fails is said, in these
+ * words, by `fail`, which ends the command: the list cannot be read or is
+ * earlier than the one this release goes by, or the state directory cannot
+ * read or keep the lists.
  */
 const readNewerList = <E, R>(
   address: ReleaseList.ReleaseListUrl,
@@ -133,11 +134,11 @@ const stillWins = (browser: Reads["browser"]) =>
  * used, a named browser that does not say its version among them, or no list
  * to go by, ends it with code 2 (`usageError`). It ends with `notUpdated`,
  * the build `xrio` ran kept, where the Persona library cannot be read, the
- * list cannot be read or was issued before the newest kept, the state
- * directory cannot read or keep the lists, the list names no build this
- * release runs where it needs one, the build the list gives in its place is
- * one this release is not made for, or a build cannot be downloaded,
- * verified or installed.
+ * list cannot be read or is earlier than the one this release goes by, the
+ * state directory cannot read or keep the lists, the list names no build
+ * this release runs where it needs one, the build the list gives in its
+ * place is one this release is not made for, or a build cannot be
+ * downloaded, verified or installed.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>

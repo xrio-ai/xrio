@@ -275,16 +275,16 @@ const warnOf = (found: ReleaseList.Found | undefined, browser: RunningBrowser, c
  *
  * The Engine that claims it reads the list and keeps it
  * (`VerifiedLists.keepNewer`), then the claim it came of, then warns of the
- * list this release goes by. A result the database refuses, as while another Engine
- * holds its lock, it holds, warns from, and tries to keep at its next turn,
- * `pendingLook` later, with no request; refused again, the turn fails, and
- * `run` waits as it does for any failure of the database, holding the
- * result still. A list that cannot be read, or that is earlier than the
- * list this release goes by (`VerifiedLists.refusalOf`), as the turn looked
+ * list this release goes by. A result the database refuses, as while another
+ * Engine holds its lock, it holds, warns from, and tries to keep at its next
+ * turn, `pendingLook` later, with no request; refused again, the turn fails,
+ * and `run` waits as it does for any failure of the database, holding the
+ * result still. A list that cannot be read, or that is earlier than the list
+ * this release goes by (`VerifiedLists.refusalOf`), as the turn looked
  * before the read, or before or after it keeps it, is warned of, and that
  * list stands. Should the Engine close meanwhile, it waits up to
- * `closingGrace` for the read to end, keeps it, and tells it;
- * with nothing read by then, the list kept before is told.
+ * `closingGrace` for the read to end, keeps it, and tells it; with nothing
+ * read by then, the list kept before is told.
  *
  * Each look goes by the list this release goes by
  * (`VerifiedLists.newestKept`): the greatest kept for its own keys, once it
@@ -386,21 +386,25 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   const toldOf = (read: Option.Option<ReleaseList.Verified>) =>
     Option.isSome(read) ? foundOf(read, list, platform) : before
   /**
-   * What is told once `read` has been kept or held (`keepOrHold`): the list
-   * read, where it was neither refused nor empty; otherwise the list this
-   * release goes by now (`VerifiedLists.newestKept`), which another Engine
-   * may have kept while this one read, or, where the database gives none, the
-   * list kept before. A read whose write failed is told too: `keepNewer`
-   * compared it with what is kept after that write, and refused it there had
-   * anything later been kept, or the database could not be read to tell.
+   * What is told once `read` has been kept or held, and its claim written
+   * (`keepOrHold`), from one more look at what this release goes by, with no
+   * lock (`VerifiedLists.newest`): the list read, where it was not refused
+   * and is not earlier than what is kept now; otherwise what is kept now,
+   * which another Engine may have kept while this one read and wrote, or,
+   * where nothing is kept, the list kept before. A read held because its
+   * write failed is told so too, once that look finds nothing later. Where
+   * the look fails, nothing new is told. A list another Engine keeps after
+   * that look is told at the next one: some look always comes last.
    */
   const toldAfter = (read: Option.Option<ReleaseList.Verified>, refused: boolean) =>
-    Option.isSome(read) && !refused
-      ? Effect.succeed(toldOf(read))
-      : VerifiedLists.newestKept(list).pipe(
-        Effect.map((newest) => foundOf(newest, list, platform) ?? before),
-        Effect.orElseSucceed(() => before)
-      )
+    VerifiedLists.newest(list).pipe(
+      Effect.map((keptNow) =>
+        Option.isSome(read) && !refused && VerifiedLists.refusalOf(read.value, keptNow) === undefined
+          ? toldOf(read)
+          : foundOf(keptNow, list, platform) ?? before
+      ),
+      Effect.orElseSucceed(() => undefined)
+    )
   // Made only when the row shows one is due, so that a turn that can send nothing makes no claim, and warns
   // from what was read before while the database refuses writes, once the first look has raised this release's
   // keys' lists, or given up waiting for the lock to (`VerifiedLists.newestKept`). The same rule is the
@@ -410,8 +414,9 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
   /**
    * What its own read brought within the grace, as the Engine closes, if
    * anything: kept, and told, or, where a later list kept meanwhile refused
-   * it, that list. A database that fails as the Engine
-   * closes leaves what was read told and not kept.
+   * it, that list (`toldAfter`). A database that fails as the Engine closes
+   * leaves what was read not kept, and tells nothing new where it cannot be
+   * read either.
    */
   const ownReadAsItCloses = (reading: Fiber.Fiber<Option.Option<ReleaseList.Verified>>) =>
     Fiber.await(reading).pipe(
@@ -479,7 +484,7 @@ const turn = Effect.fn("ReleaseCheck.turn")(function*(
       carried.waitingFor = Option.none()
       const reading = yield* Effect.forkDetach(
         ReleaseList.read(list).pipe(
-          // Refused where it was issued before the list kept, which a list served again would otherwise hide.
+          // Refused where it is earlier than the list kept, which a list served again would otherwise hide.
           Effect.flatMap((read) => {
             const earlierThanKept = VerifiedLists.refusalOf(read, kept)
             return earlierThanKept === undefined
@@ -645,16 +650,16 @@ export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
 /**
  * The check as a Layer: it runs in the background, beside the Engine, from
  * once its browser has started until the Layer closes, comparing the list
- * with that browser on this machine's platform, by which builds this
- * release can run (`SessionPool.runnableBuilds`). Closing it cancels a
- * claim still waiting for its connection or between its tries, spending
- * nothing, and lets one past its last checkpoint finish and its request
- * start, as the Engine's stop waits for a statement it has begun. It then
- * waits up to `closingGrace` for a read under way, and keeps what the
- * Engine's own read brought, which can wait for the database's lock. It gives what the check has found (`ReleaseCheckStatus`): `notRead`
- * until a read is known, for a browser it reads the list for, and `off` for
- * another, which it reads nothing for (`reads`). It stops as the Engine stops
- * writing (`run`).
+ * with that browser on this machine's platform, by which builds this release
+ * can run (`SessionPool.runnableBuilds`). Closing it cancels a claim still
+ * waiting for its connection or between its tries, spending nothing, and
+ * lets one past its last checkpoint finish and its request start, as the
+ * Engine's stop waits for a statement it has begun. It then waits up to
+ * `closingGrace` for a read under way, and keeps what the Engine's own read
+ * brought, which can wait for the database's lock. It gives what the check
+ * has found (`ReleaseCheckStatus`): `notRead` until a read is known, for a
+ * browser it reads the list for, and `off` for another, which it reads
+ * nothing for (`reads`). It stops as the Engine stops writing (`run`).
  */
 export const layer = (
   options: ReleaseCheckOptions
