@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "scripts",
+    "outDir": ".tsbuild/scripts",
+    "emitDeclarationOnly": true,
+    "types": ["node"]
+  },
+  "include": ["scripts"],
+  "references": [
+    { "path": "../../packages/content/tsconfig.src.json" },
+    { "path": "../../packages/engine/tsconfig.src.json" }
+  ]
+}
