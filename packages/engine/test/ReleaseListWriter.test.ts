@@ -440,58 +440,63 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.deepStrictEqual(decodeList(text).builds.map((build) => build.version), [version, "156.0.8078.70"])
     }))
 
-  it.effect("writes the list as a command, to a new file only, and never prints the downloads' URL it refuses", () =>
-    Effect.gen(function*() {
-      const at = yield* folder
-      // A relative name with a colon, which tar would take for another host's file if it were given the name.
-      const name = "xrio-2026-12-04T12:00:00Z-linux-x64.tar.xz"
-      archiveIn(at, name)
-      const out = `${at}/releases.json`
-      const command = (downloadsAt: string, ...archives: ReadonlyArray<string>) =>
-        spawnSync(process.execPath, [
-          script,
-          "--downloads-at",
-          downloadsAt,
-          "--security",
-          "no",
-          "--out",
-          out,
-          ...archives
-        ], {
-          cwd: at,
-          encoding: "utf8"
-        })
-      const unlisted = command("https://releases.example/b/", "darwin-arm64=browser.tar.xz")
-      assert.strictEqual(unlisted.status, 1, unlisted.stderr)
-      assert.include(
-        unlisted.stderr,
-        "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64"
-      )
-      for (
-        const [downloadsAt, secret, why] of [
-          [
-            "https://user:secret-password@releases.example/b/",
-            "secret-password",
-            "Expected a URL without a user name or password"
-          ],
-          ["https://releases.example/b/?token=secret-token", "secret-token", "Expected the URL of a folder"]
-        ] as const
-      ) {
-        const refused = command(downloadsAt, `linux-x64=${name}`)
-        assert.strictEqual(refused.status, 1, refused.stderr)
-        assert.include(refused.stderr, `The downloads' folder cannot be used: ${why}`)
-        assert.notInclude(`${refused.stdout}${refused.stderr}`, secret)
-      }
-      const written = command("https://releases.example/b/", `linux-x64=${name}`)
-      assert.strictEqual(written.status, 0, written.stderr)
-      const list = readFileSync(out, "utf8")
-      assert.deepStrictEqual(
-        decodeList(list).builds.map((build) => ({ security: build.security, version: build.version })),
-        [{ security: false, version }]
-      )
-      const again = command("https://releases.example/b/", `linux-x64=${name}`)
-      assert.strictEqual(again.status, 1, again.stderr)
-      assert.include(again.stderr, `${out} cannot be written`)
-      assert.strictEqual(readFileSync(out, "utf8"), list)
-    }))
+  // Five runs of the command, each a Node process of its own: about 3 s alone, longer beside a whole suite.
+  it.effect(
+    "writes the list as a command, to a new file only, and never prints the downloads' URL it refuses",
+    () =>
+      Effect.gen(function*() {
+        const at = yield* folder
+        // A relative name with a colon, which tar would take for another host's file if it were given the name.
+        const name = "xrio-2026-12-04T12:00:00Z-linux-x64.tar.xz"
+        archiveIn(at, name)
+        const out = `${at}/releases.json`
+        const command = (downloadsAt: string, ...archives: ReadonlyArray<string>) =>
+          spawnSync(process.execPath, [
+            script,
+            "--downloads-at",
+            downloadsAt,
+            "--security",
+            "no",
+            "--out",
+            out,
+            ...archives
+          ], {
+            cwd: at,
+            encoding: "utf8"
+          })
+        const unlisted = command("https://releases.example/b/", "darwin-arm64=browser.tar.xz")
+        assert.strictEqual(unlisted.status, 1, unlisted.stderr)
+        assert.include(
+          unlisted.stderr,
+          "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64"
+        )
+        for (
+          const [downloadsAt, secret, why] of [
+            [
+              "https://user:secret-password@releases.example/b/",
+              "secret-password",
+              "Expected a URL without a user name or password"
+            ],
+            ["https://releases.example/b/?token=secret-token", "secret-token", "Expected the URL of a folder"]
+          ] as const
+        ) {
+          const refused = command(downloadsAt, `linux-x64=${name}`)
+          assert.strictEqual(refused.status, 1, refused.stderr)
+          assert.include(refused.stderr, `The downloads' folder cannot be used: ${why}`)
+          assert.notInclude(`${refused.stdout}${refused.stderr}`, secret)
+        }
+        const written = command("https://releases.example/b/", `linux-x64=${name}`)
+        assert.strictEqual(written.status, 0, written.stderr)
+        const list = readFileSync(out, "utf8")
+        assert.deepStrictEqual(
+          decodeList(list).builds.map((build) => ({ security: build.security, version: build.version })),
+          [{ security: false, version }]
+        )
+        const again = command("https://releases.example/b/", `linux-x64=${name}`)
+        assert.strictEqual(again.status, 1, again.stderr)
+        assert.include(again.stderr, `${out} cannot be written`)
+        assert.strictEqual(readFileSync(out, "utf8"), list)
+      }),
+    { timeout: 30_000 }
+  )
 })
