@@ -64,8 +64,8 @@ const site = (request: IncomingMessage, response: ServerResponse) => {
 }
 
 /**
- * Serves `site` over HTTP on the loopback, at 127.0.0.1 and as `publicHost`,
- * and answers every host in `safeBrowsingHosts` with an empty reply over HTTPS
+ * Serves `site` on the loopback, over HTTP at 127.0.0.1 and over HTTPS as
+ * `publicHost`, since Enhanced Protection turns HTTPS-First on, and answers every host in `safeBrowsingHosts` with an empty reply over HTTPS
  * on another port, recording each request. Every other name fails to resolve,
  * so that nothing the browser asks for leaves the machine.
  */
@@ -79,14 +79,15 @@ const serve = Effect.fn("SafeBrowsing.serve")(function*() {
     request.on("end", () => response.writeHead(200, { "access-control-allow-origin": "*" }).end())
   })
   const sitePort = yield* listen(createServer(site))
+  const secureSitePort = yield* listen(createHttpsServer({ key: certificate, cert: certificate }, site))
   const safeBrowsingPort = yield* listen(safeBrowsing)
   const mapped = [
-    `MAP ${publicHost} 127.0.0.1:${sitePort}`,
+    `MAP ${publicHost} 127.0.0.1:${secureSitePort}`,
     ...safeBrowsingHosts.map((host) => `MAP ${host} 127.0.0.1:${safeBrowsingPort}`)
   ]
   return {
     url: `http://127.0.0.1:${sitePort}/`,
-    publicUrl: `http://${publicHost}/`,
+    publicUrl: `https://${publicHost}/`,
     switches: [
       `--host-resolver-rules=${[...mapped, "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1"].join(", ")}`,
       `--ignore-certificate-errors-spki-list=${publicKeyHash}`
@@ -224,7 +225,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
 
   // Enhanced Protection, a setting of Chrome's that is off by default, has
   // Safe Browsing look up each page a user opens with Google's servers as it
-  // loads, besides checking downloads and sending reports.
+  // loads, besides checking downloads and sending reports. A page on its
+  // high-confidence allowlist is not looked up, and while the database holds
+  // no allowlist, as it never does here, every page counts as on it, so the
+  // case skips the allowlist with Chromium's switch for that.
   it.effect("with Enhanced Protection on, a page's loads and download ask Safe Browsing's servers nothing", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
@@ -232,7 +236,10 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-safe-browsing-" })
       yield* Browser.prepareUserDataDir(userDataDir)
       yield* enhanceProtection(userDataDir)
-      const connection = yield* launch(fixture.switches, userDataDir)
+      const connection = yield* launch(
+        [...fixture.switches, "--safe-browsing-skip-high-confidence-allowlist"],
+        userDataDir
+      )
       const page = yield* openRegularPage(connection, fixture.publicUrl)
       yield* Page.navigate(page, `${fixture.publicUrl}again`, { until: "load", maxWait: browserEventBound })
       yield* fetchControl(page, fixture.received, "safebrowsing.google.com")
