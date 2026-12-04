@@ -1,37 +1,55 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Windows
 
+# While the repository is private, a hosted runner's minutes are billed, so
+# the jobs run on a push to main, when started by hand, and on a pull request
+# out of draft that carries the label windows, which goes on one that changes
+# what Windows runs differently; adding the label starts them. Once the
+# repository is public, the label's condition goes and they run on every pull
+# request out of draft.
 on:
   pull_request:
     # Draft pull requests get no run; marking one ready for review starts it.
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # As in ci.yml: a push to a pull request cancels the run it supersedes, and
 # each push to main is a group of its own commit, so that every commit of main
-# is checked.
+# is checked. A label other than windows starts a run whose jobs are skipped,
+# so its run is a group of its own, which cancels no run of the pull request.
 concurrency:
-  group: windows-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: >-
+    windows-${{ github.event_name == 'pull_request'
+    && (github.event.action != 'labeled' || github.event.label.name == 'windows')
+    && github.ref || github.event_name == 'pull_request' && github.run_id || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The tests that run on Windows without a browser, on GitHub-hosted Windows
 # runners, since no runner of ours runs Windows. They are not a part of
-# ci.yml's check, so the repository's rules do not require them. Both jobs run
-# under the condition ci.yml's parts run under: never for a draft, and never
-# for a pull request from a fork. The Engine's tests take about as long as all
-# the others, so they run in a job of their own beside them. In each job, a
-# test step runs whatever the one before it ended with, so that one run lists
-# every failure, and the job fails if any step did.
+# ci.yml's check, so the repository's rules do not require them. As ci.yml's
+# parts, they never run for a draft or for a pull request from a fork. The
+# Engine's tests take about as long as all the others, so they run in a job of
+# their own beside them. In each job, a test step runs whatever the one
+# before it ended with, so that one run lists every failure, and the job
+# fails if any step did.
+#
+# The files each step leaves out fail on Windows today, each for the cause
+# named above it, and come off the list as Windows support for that cause
+# lands. vitest-except.mjs fails a step whose list names a file it would not
+# run.
 jobs:
   engine:
     name: Windows, the Engine's tests
     if: >-
       github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'windows')
+      && (github.event.action != 'labeled' || github.event.label.name == 'windows'))
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -55,7 +73,10 @@ jobs:
         run: bash infra/ci-runner/install-windows-tools.sh node
       - run: pnpm install --frozen-lockfile
       - name: Test the Engine
-        run: pnpm exec vitest run --project unit --project ratios packages/engine/
+        run: |
+          left_out=(
+          )
+          node infra/ci-runner/vitest-except.mjs --project unit --project ratios packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
         if: always()
         shell: pwsh
@@ -65,7 +86,9 @@ jobs:
     name: Windows, the CLI's, the contract's and the SDKs' tests
     if: >-
       github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'windows')
+      && (github.event.action != 'labeled' || github.event.label.name == 'windows'))
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -84,21 +107,31 @@ jobs:
         run: bash infra/ci-runner/install-windows-tools.sh node python
       - run: pnpm install --frozen-lockfile
       - name: Test the CLI
-        run: pnpm exec vitest run --project unit apps/xrio/
+        run: |
+          left_out=(
+          )
+          node infra/ci-runner/vitest-except.mjs --project unit apps/xrio/ --except "${left_out[@]}"
       - name: Test the contract
         if: ${{ !cancelled() }}
-        run: pnpm exec vitest run --project unit packages/contract/
+        run: node infra/ci-runner/vitest-except.mjs --project unit packages/contract/
       - name: Test the TypeScript SDK
         if: ${{ !cancelled() }}
-        run: pnpm exec vitest run --project unit packages/sdk/
+        run: |
+          left_out=(
+          )
+          node infra/ci-runner/vitest-except.mjs --project unit packages/sdk/ --except "${left_out[@]}"
       # The Python SDK's tests that need no Engine: without a browser the
       # others are skipped, which CI set to any value would make failures.
-      - name: Test the Python SDK on Python 3.10, without an Engine
+      - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine
         if: ${{ !cancelled() }}
-        run: CI= uv run --directory sdks/python --locked --python 3.10 pytest
-      - name: Test the Python SDK on Python 3.15, without an Engine
-        if: ${{ !cancelled() }}
-        run: CI= uv run --directory sdks/python --locked --python 3.15 pytest
+        run: |
+          left_out=(
+          )
+          status=0
+          for python in 3.10 3.15; do
+            CI= uv run --directory sdks/python --locked --python "$python" pytest "${left_out[@]/#/--deselect=}" || status=1
+          done
+          exit "$status"
       - name: Stop the listener watch
         if: always()
         shell: pwsh
