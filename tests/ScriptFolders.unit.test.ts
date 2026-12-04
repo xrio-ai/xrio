@@ -58,13 +58,15 @@ const unsetLines = [
   "unset CDPATH"
 ]
 
+/** A fixture's bash script: its first line, `set -euo pipefail`, then `lines`, each its own line. */
+const script = (...lines: ReadonlyArray<string>) => `#!/usr/bin/env bash\nset -euo pipefail\n${lines.join("\n")}\n`
+
 describe("a shell script that looks a folder up with cd", () => {
   it.skipIf(skipsOutsideCheckout(root))("unsets CDPATH before it, in each of the repository's scripts", () => {
     assert.deepStrictEqual(lookupsWithoutUnset(root), [])
   })
 
   it("is found when it looks a folder up before unsetting CDPATH, or without unsetting it", () => {
-    const script = (...lines: ReadonlyArray<string>) => `#!/usr/bin/env bash\nset -euo pipefail\n${lines.join("\n")}\n`
     const tracked = {
       "own.sh": script("here=$(cd \"$(dirname \"$0\")\" && pwd)"),
       "sourced.sh": script("root=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\""),
@@ -104,8 +106,8 @@ describe("a shell script that looks a folder up with cd", () => {
         join(folder, "tools", "with.sh"),
         `set -euo pipefail\n${unsetLines.join("\n")}\n${lookupLine}\necho "$here"\n`
       )
-      const run = (script: string) =>
-        execFileSync("bash", [`tools/${script}`], {
+      const run = (name: string) =>
+        execFileSync("bash", [`tools/${name}`], {
           cwd: folder,
           env: { ...process.env, CDPATH: "." },
           encoding: "utf8"
