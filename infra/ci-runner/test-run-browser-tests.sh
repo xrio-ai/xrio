@@ -237,6 +237,21 @@ rm -f "$fixture/turns-taken"
 wait "$step" || status=$?
 [[ $status == 1 && ! -e $fixture/ran ]] || { cat "$fixture/turn.log"; fail "a step whose turns were free only after the bound ran or did not fail, with $status"; }
 grep -q '^::error::This job waited 20 minutes' "$fixture/turn.log" || { cat "$fixture/turn.log"; fail 'the step past the bound did not say it gave up'; }
+# Nor does a try that started in time and ended after the bound, as on a
+# machine too slow to end it in time: turn.sh itself, each try made 2 s late,
+# gives the turns of a step with a second of the bound left only after it,
+# and the step gives them back and does not run its command.
+cat >"$fixture/slow-turn.sh" <<SH
+source "$here/turn.sh"
+eval "on_time_turn_try() \$(declare -f turn_try | tail -n +2)"
+turn_try() { sleep 2; on_time_turn_try "\$@"; }
+SH
+echo $((20 * 60 - 1)) > "$RUNNER_TEMP/xrio-turn-waited"
+status=0
+XRIO_TURN_SCRIPT=$fixture/slow-turn.sh timeout 30 bash "$here/run-browser-tests.sh" touch "$fixture/ran" > "$fixture/turn.log" 2>&1 || status=$?
+[[ $status == 1 && ! -e $fixture/ran ]] || { cat "$fixture/turn.log"; fail "a step whose turns came after the bound ran or did not fail, with $status"; }
+grep -qx "::error::This job waited 20 minutes for the server's turns and gives up: its turns came only after the bound." "$fixture/turn.log" ||
+  { cat "$fixture/turn.log"; fail 'the step whose turns came after the bound did not say so'; }
 # Nor does a step wait past the bound for the queue's lock: it gives up at
 # the bound and says why, in its own line.
 exec {queue}<"$XRIO_TURNS/queue.lock"

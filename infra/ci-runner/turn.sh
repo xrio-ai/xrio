@@ -86,9 +86,9 @@ turn_ask() {
 # that a caller with a bound of its own keeps to it. On success it holds the
 # turns by the descriptors in `turn_locks`, their numbers in `turn_numbers`,
 # until `turn_release` or the end of the process and of every process that
-# inherited them. Otherwise it fails, with why in `turn_why`; when it took
-# some of more than one turn, it keeps them and the reservation for its next
-# try.
+# inherited them. Otherwise it fails, with why in `turn_why`; when it needs
+# more than one turn and too few were free, it keeps those it took, if any,
+# and the reservation for its next try.
 turn_try() {
   local needed=$1 asked=$2 ticket=${3:-} queue_lock other when fd k ahead=0
   if ! [[ $needed =~ ^[1-9][0-9]*$ ]] || ((needed > turn_count)); then

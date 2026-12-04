@@ -94,27 +94,45 @@ if [[ -f $turn_script ]]; then
   waited=$(cat "$waited_file" 2>/dev/null || echo 0)
   [[ $waited =~ ^[0-9]+$ ]] || waited=0
   asked=$(date +%s%N)
-  started=$SECONDS
+  # The bound, kept in microseconds: whole seconds would let a step start up
+  # to a second after it.
+  started=${EPOCHREALTIME/[.,]/}
+  deadline=$((started + (turn_wait_minutes * 60 - waited) * 1000000))
+  # Microseconds left of the bound, and a count of them as seconds.
+  left_now() { left=$((deadline - ${EPOCHREALTIME/[.,]/})); }
+  seconds() { printf '%d.%06d' $(($1 / 1000000)) $(($1 % 1000000)); }
   said=''
+  taken=0
   turn_why='its earlier steps waited the whole bound'
   # Each try, and the wait for the queue's lock within it, starts only while
-  # the bound has time left, and that wait is held to the time left, so that
-  # no command starts after the bound.
-  while left=$((turn_wait_minutes * 60 - waited - (SECONDS - started))) && ((left > 0)); do
-    turn_lock_seconds=$left
-    if turn_try "$suite_turns" "$asked"; then break; fi
+  # the bound has time left, and that wait is held to the time left. A try
+  # that started in time can still end after the bound on a slow machine, so
+  # the bound is read again once the turns are taken, and turns taken after
+  # it are given back: no command starts after the bound.
+  while left_now && ((left > 0)); do
+    turn_lock_seconds=$(seconds "$left")
+    if turn_try "$suite_turns" "$asked"; then
+      left_now
+      if ((left > 0)); then
+        taken=1
+      else
+        turn_release
+        turn_why='its turns came only after the bound'
+      fi
+      break
+    fi
     if [[ $turn_why != "$said" ]]; then echo "Waiting for a turn of the server's: $turn_why."; fi
     said=$turn_why
-    left=$((turn_wait_minutes * 60 - waited - (SECONDS - started)))
-    sleep $((left < 2 ? (left > 0 ? left : 0) : 2))
+    left_now
+    if ((left >= 2000000)); then sleep 2; elif ((left > 0)); then sleep "$(seconds "$left")"; fi
   done
-  if ((left <= 0)); then
-    echo $((waited + SECONDS - started)) >"$waited_file"
+  waited_now=$((waited + (${EPOCHREALTIME/[.,]/} - started) / 1000000))
+  echo "$waited_now" >"$waited_file"
+  if ((!taken)); then
     echo "::error::This job waited $turn_wait_minutes minutes for the server's turns and gives up: $turn_why." >&2
     exit 1
   fi
-  echo $((waited + SECONDS - started)) >"$waited_file"
-  echo "Took $( ((suite_turns == 1)) && echo "turn ${turn_numbers[*]}" || echo "turns ${turn_numbers[*]}") of $turn_count after $((SECONDS - started)) s."
+  echo "Took $( ((suite_turns == 1)) && echo "turn ${turn_numbers[*]}" || echo "turns ${turn_numbers[*]}") of $turn_count after $((waited_now - waited)) s."
 else
   echo "::warning::This runner has no turns of the server's ($turn_script): the command runs without one."
 fi
