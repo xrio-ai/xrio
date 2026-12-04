@@ -6,7 +6,10 @@
  * which names the tests that show it works. `browser/tools/export.sh` refuses
  * to export a commit without either trailer, but a patch edited by hand
  * reaches the repository without passing it; this test, which `pnpm check`
- * runs on every pull request, holds the line and both trailers.
+ * runs in CI before a pull request can merge, holds the line and both
+ * trailers. The line is a comment in its file's own language, and the line
+ * and the `License:` trailer each state one of the licenses this repository
+ * carries.
  *
  * Each file Git tracks is either a source file, which needs the line, or
  * another kind the test names, which does not. Source is code, configuration
@@ -28,33 +31,115 @@ import { isCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-/** The extensions of source files: code, and configuration in a language of its own. */
-const sourceExtensions: ReadonlySet<string> = new Set([
-  ".cc",
-  ".conf",
-  ".css",
-  ".gn",
-  ".h",
-  ".html",
-  ".inc",
-  ".js",
-  ".mjs",
-  ".pdl",
-  ".py",
-  ".sh",
-  ".toml",
-  ".ts",
-  ".yaml",
-  ".yml"
+/**
+ * The license expressions this repository's files and patches state, each
+ * for its reason. A line or a trailer that states any other fails, so that a
+ * new license is added here, with its reason, when it first comes.
+ */
+const licenses: ReadonlySet<string> = new Set([
+  // Xrio's own code, but for the packages the next names.
+  "AGPL-3.0-only",
+  // The contract and the SDKs, which an application that uses Xrio imports.
+  "MIT",
+  // Code taken in from projects under that license, Chromium's among them,
+  // and the patches that keep the license of the code they change.
+  "BSD-3-Clause",
+  // fontconfig's configuration files, which keep fontconfig's license.
+  "HPND-sell-variant"
 ])
 
-/** The names of source files with no extension of the list above: Git's and the tools' settings. */
-const sourceNames: ReadonlySet<string> = new Set([
-  ".env.example",
-  ".gitattributes",
-  ".gitignore",
-  ".shellcheckrc",
-  "Dockerfile"
+/**
+ * The patterns that find a file's SPDX line in a language's comments, each
+ * capturing the line's license expression.
+ */
+interface CommentSyntax {
+  /** A line that only opens a block comment, after which the SPDX line may stand bare. */
+  readonly opener: RegExp | undefined
+  /** The SPDX line as a comment of its own, in each form the language has. */
+  readonly ownComments: ReadonlyArray<RegExp>
+  /** The SPDX line inside a block comment an earlier line opened. */
+  readonly inBlock: RegExp | undefined
+  /** Whether a markup document's declarations may come before the line. */
+  readonly declarations: boolean
+}
+
+/** `text`, with each character a regular expression gives a meaning escaped. */
+const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
+
+/** The SPDX line's marker and its license expression, which the patterns capture. */
+const marker = "SPDX-License-Identifier: (.*?)\\s*"
+
+/**
+ * The syntax of a language whose comments run from `lineMark` to the line's
+ * end, or from `block.open` to `block.close`, a block's own lines starting
+ * with `block.innerMark` or nothing, and whose documents may start with
+ * `declarations`. An opener may repeat its inner mark, as `/**` does.
+ */
+const commentSyntax = (marks: {
+  readonly lineMark?: string
+  readonly block?: { readonly open: string; readonly close: string; readonly innerMark?: string }
+  readonly declarations?: boolean
+}): CommentSyntax => {
+  const { block, lineMark } = marks
+  const lineComments = lineMark === undefined ? [] : [new RegExp(`^\\s*${literal(lineMark)}\\s*${marker}$`)]
+  const declarations = marks.declarations ?? false
+  if (block === undefined) return { opener: undefined, ownComments: lineComments, inBlock: undefined, declarations }
+  const inner = block.innerMark === undefined ? "" : literal(block.innerMark)
+  const open = `${literal(block.open)}${inner === "" ? "" : `${inner}*`}`
+  const close = `(?:${literal(block.close)}\\s*)?`
+  return {
+    opener: new RegExp(`^\\s*${open}\\s*$`),
+    ownComments: [...lineComments, new RegExp(`^\\s*${open}\\s*${marker}${close}$`)],
+    inBlock: new RegExp(`^\\s*${inner === "" ? "" : `(?:${inner}\\s*)?`}${marker}${close}$`),
+    declarations
+  }
+}
+
+/** The comments of C, C++, JavaScript and TypeScript: `//`, and block comments from `/*`, whose lines may start with `*`. */
+const cComments = commentSyntax({ lineMark: "//", block: { open: "/*", close: "*/", innerMark: "*" } })
+
+/** CSS's comments: block comments from `/*` only, as C's. */
+const cssComments = commentSyntax({ block: { open: "/*", close: "*/", innerMark: "*" } })
+
+/** The comments of the shells, Python, GN, the DevTools protocol's PDL, TOML, YAML and the settings files: `#`. */
+const hashComments = commentSyntax({ lineMark: "#" })
+
+/** The comments of HTML and XML: `<!--` to `-->`, after the document's declarations. */
+const markupComments = commentSyntax({ block: { open: "<!--", close: "-->" }, declarations: true })
+
+/**
+ * The extensions of source files, code and configuration in a language of its
+ * own, each with its language's comments.
+ */
+const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
+  [".cc", cComments],
+  [".conf", markupComments],
+  [".css", cssComments],
+  [".gn", hashComments],
+  [".h", cComments],
+  [".html", markupComments],
+  [".inc", cComments],
+  [".js", cComments],
+  [".mjs", cComments],
+  [".pdl", hashComments],
+  [".py", hashComments],
+  [".sh", hashComments],
+  [".toml", hashComments],
+  [".ts", cComments],
+  [".yaml", hashComments],
+  [".yml", hashComments]
+])
+
+/**
+ * The names of source files with no extension of the list above, Git's and
+ * the tools' settings, each with its comments.
+ */
+const sourceNames: ReadonlyMap<string, CommentSyntax> = new Map([
+  [".env.example", hashComments],
+  [".gitattributes", hashComments],
+  [".gitignore", hashComments],
+  [".shellcheckrc", hashComments],
+  ["Dockerfile", hashComments]
 ])
 
 /**
@@ -126,88 +211,30 @@ const copiedDetectorFiles = (folder: string, tracked: ReadonlySet<string>): Read
   )
 }
 
-/** The operators of an SPDX license expression, which no license's identifier may be. */
-const operators: ReadonlySet<string> = new Set(["AND", "OR", "WITH"])
-
-/** A license's identifier, or an exception's, as `AGPL-3.0-only`, `GPL-2.0+` or `LicenseRef-Ours`. */
-const identifier = /^[A-Za-z0-9][A-Za-z0-9.+-]*$/
+/** A markup document's declaration, which may come before its SPDX line: an XML declaration or a document type. */
+const declaration = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>)\s*$/i
 
 /**
- * Whether `expression` is an SPDX license expression: licenses joined by
- * `AND` or `OR`, each an identifier, an identifier `WITH` an exception's, or
- * an expression in parentheses, as `AGPL-3.0-only` or
- * `(MIT OR Apache-2.0) AND BSD-3-Clause`. A parenthesis left open or never
- * opened, an operator with nothing on one side and two licenses with no
- * operator between them are not.
+ * Whether the file whose text is `text`, written in a language whose comments
+ * are `comments`, starts with its SPDX line: the first line that is neither a
+ * shebang on the first line, a declaration where the language has them, nor a
+ * line that only opens a comment, is one, stating a license of `licenses`. It
+ * may stand without a comment's mark only inside a block comment a line
+ * before it opened, and only a mark of the file's own language makes a
+ * comment, so that a page's or a program's own text that names the marker is
+ * no SPDX line.
  */
-const isLicenseExpression = (expression: string): boolean => {
-  const tokens = expression.match(/[()]|[^\s()]+/g) ?? []
-  let next = 0
-  const takeIdentifier = (): boolean => {
-    const token = tokens[next]
-    if (token === undefined || !identifier.test(token) || operators.has(token)) return false
-    next += 1
-    return true
-  }
-  const takeLicense = (): boolean => {
-    if (tokens[next] === "(") {
-      next += 1
-      if (!takeExpression() || tokens[next] !== ")") return false
-      next += 1
-      return true
-    }
-    if (!takeIdentifier()) return false
-    if (tokens[next] !== "WITH") return true
-    next += 1
-    return takeIdentifier()
-  }
-  const takeExpression = (): boolean => {
-    if (!takeLicense()) return false
-    while (tokens[next] === "AND" || tokens[next] === "OR") {
-      next += 1
-      if (!takeLicense()) return false
-    }
-    return true
-  }
-  return takeExpression() && next === tokens.length
-}
-
-/** A line that only opens a block comment, as `/*`, `/**` or `<!--`. */
-const commentOpener = /^\s*(?:\/\*+|<!--)\s*$/
-
-/**
- * A line that may come before a file's SPDX line: an XML declaration, a
- * document type, or a line that only opens a comment. A shebang may too, as
- * the first line.
- */
-const preamble = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>)\s*$/i
-
-/**
- * The SPDX line as a comment of its own: the marker and its license
- * expression, after a comment's mark, and before nothing but the end of a
- * block comment.
- */
-const commentedSpdxLine = /^\s*(?:\/\/|#|\/\*+|\*|<!--)\s*SPDX-License-Identifier: (.*?)\s*(?:\*\/|-->)?\s*$/
-
-/** The SPDX line inside a block comment opened on an earlier line: the marker and its license expression alone. */
-const bareSpdxLine = /^\s*SPDX-License-Identifier: (.*?)\s*$/
-
-/**
- * Whether the file whose text is `text` starts with its SPDX line: the first
- * line that is neither a shebang on the first line, of the `preamble` nor a
- * `commentOpener` is one, with a license expression. It may be bare only
- * inside a comment a line before it opened, so that a page's or a program's
- * own text that names the marker is no SPDX line.
- */
-const startsWithSpdxLine = (text: string): boolean => {
+const startsWithSpdxLine = (text: string, comments: CommentSyntax): boolean => {
+  const { declarations, inBlock, opener, ownComments } = comments
   const lines = text.split("\n")
   const first = lines.findIndex((line, index) =>
-    !(index === 0 && line.startsWith("#!")) && !preamble.test(line) && !commentOpener.test(line)
+    !(index === 0 && line.startsWith("#!")) && !(declarations && declaration.test(line)) && opener?.test(line) !== true
   )
   const line = lines[first] ?? ""
-  const inComment = lines.slice(0, first).some((before) => commentOpener.test(before))
-  const expression = commentedSpdxLine.exec(line)?.[1] ?? (inComment ? bareSpdxLine.exec(line)?.[1] : undefined)
-  return expression !== undefined && isLicenseExpression(expression)
+  const opened = opener !== undefined && lines.slice(0, first).some((before) => opener.test(before))
+  const expression = ownComments.map((pattern) => pattern.exec(line)?.[1]).find((found) => found !== undefined) ??
+    (opened ? inBlock?.exec(line)?.[1] : undefined)
+  return expression !== undefined && licenses.has(expression)
 }
 
 /**
@@ -231,11 +258,11 @@ const commitMessage = (text: string): string | undefined => {
 
 /**
  * The trailers `export.sh` asks of every patch's commit message, each by its
- * name with what its value must be: `License:` a license expression, and
+ * name with what its value must be: `License:` one of `licenses`, and
  * `Verified-By:` the tests that show the patch still works, in any words.
  */
 const requiredTrailers: ReadonlyArray<readonly [name: string, isValue: (value: string) => boolean]> = [
-  ["License", isLicenseExpression],
+  ["License", (value) => licenses.has(value)],
   ["Verified-By", (value) => value.trim() !== ""]
 ]
 
@@ -277,15 +304,17 @@ const browserPatches = (folder: string, tracked: ReadonlyArray<string>): Readonl
 }
 
 /**
- * Whether the file at `file`, whose text is `text`, is source, needs no line,
- * or is of a kind this test does not know. A file with neither a known name
- * nor a known extension is source when it starts with a shebang.
+ * Whether the file at `file`, whose text is `text`, is source, given as its
+ * language's comments, needs no line, or is of a kind this test does not
+ * know. A file with neither a known name nor a known extension is source
+ * when it starts with a shebang, and read as a shell's, with `#` comments.
  */
-const kindOf = (file: string, text: string): "source" | "other" | "unknown" => {
+const kindOf = (file: string, text: string): CommentSyntax | "other" | "unknown" => {
   const name = basename(file)
-  if (sourceNames.has(name) || sourceExtensions.has(extname(name))) return "source"
+  const comments = sourceNames.get(name) ?? sourceExtensions.get(extname(name))
+  if (comments !== undefined) return comments
   if (otherNames.has(name) || otherExtensions.has(extname(name))) return "other"
-  return text.startsWith("#!") ? "source" : "unknown"
+  return text.startsWith("#!") ? hashComments : "unknown"
 }
 
 /**
@@ -312,7 +341,7 @@ const licenseLineFaults = (folder: string): Array<string> => {
       return [`${file}: of a kind this test does not know; add its extension or name to a list`]
     }
     if (kind === "other") return []
-    return startsWithSpdxLine(text) ? [] : [`${file}: does not start with an SPDX-License-Identifier line`]
+    return startsWithSpdxLine(text, kind) ? [] : [`${file}: does not start with an SPDX-License-Identifier line`]
   }).concat(untrackedPatches)
 }
 
@@ -355,18 +384,25 @@ describe("license lines", () => {
       "src/empty.ts": "// SPDX-License-Identifier: \nexport const a = 1\n",
       "src/reminder.ts": "// TODO: add SPDX-License-Identifier: AGPL-3.0-only\nexport const a = 1\n",
       "src/after-code.ts": "export const a = 1\n\n// SPDX-License-Identifier: MIT\n",
-      "src/comment.css": "/* SPDX-License-Identifier: (MIT OR Apache-2.0) */\n",
-      "src/compound.ts": "// SPDX-License-Identifier: (MIT OR Apache-2.0) AND BSD-3-Clause\n",
-      "src/exception.ts": "// SPDX-License-Identifier: GPL-2.0-only WITH Classpath-exception-2.0\n",
-      "src/unclosed.ts": "// SPDX-License-Identifier: (MIT OR Apache-2.0\n",
-      "src/unopened.ts": "// SPDX-License-Identifier: MIT OR Apache-2.0)\n",
+      "src/comment.css": "/* SPDX-License-Identifier: MIT */\n",
+      "src/unlisted.ts": "// SPDX-License-Identifier: MIT OR Apache-2.0\n",
+      "src/doubled-plus.ts": "// SPDX-License-Identifier: GPL-2.0++\n",
       "src/dangling.ts": "// SPDX-License-Identifier: MIT OR\n",
-      "src/unjoined.ts": "// SPDX-License-Identifier: MIT Apache-2.0\n",
       "src/bare.html": "<!doctype html>\nSPDX-License-Identifier: MIT\n",
       "src/block.h": "/*\n * SPDX-License-Identifier: BSD-3-Clause\n */\n",
+      "src/starred.h": " * SPDX-License-Identifier: BSD-3-Clause\n",
+      "src/hashed.ts": "# SPDX-License-Identifier: MIT\n",
+      "src/marked-up.ts": "<!--\nSPDX-License-Identifier: MIT\n-->\n",
+      "src/declared.ts": "<!doctype html>\n// SPDX-License-Identifier: MIT\n",
+      "src/slashed.css": "// SPDX-License-Identifier: MIT\n",
       "src/declared.html": "<!doctype html>\n<!-- SPDX-License-Identifier: MIT -->\n",
+      "src/c-block.html": "<!doctype html>\n/*\nSPDX-License-Identifier: MIT\n*/\n",
+      "src/hashed.html": "<!doctype html>\n# SPDX-License-Identifier: MIT\n",
+      "src/slashed.html": "<!doctype html>\n// SPDX-License-Identifier: MIT\n",
       "src/fonts.conf": "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig>\n<!--\n\tSPDX-License-Identifier: MIT\n-->\n",
       "tools/stated": "#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n",
+      "tools/slashed.py": "// SPDX-License-Identifier: MIT\n",
+      "tools/c-block.sh": "/*\n * SPDX-License-Identifier: MIT\n */\n",
       "tools/unstated": "#!/usr/bin/env bash\necho\n",
       "Dockerfile": "FROM scratch\n",
       ".gitignore": "node_modules/\n",
@@ -392,7 +428,8 @@ describe("license lines", () => {
       "browser/patches/Unspaced.patch": patch("Why.\n\nLicense:BSD-3-Clause\nVerified-By:a test\n"),
       "browser/patches/third_party/angle/Stated.patch": patch("Why.\n\nLicense: BSD-3-Clause\nVerified-By: a test\n"),
       "browser/patches/Unlicensed.patch": patch("Why.\n\nVerified-By: a test\n"),
-      "browser/patches/Unclosed.patch": patch("Why.\n\nLicense: (MIT OR Apache-2.0\nVerified-By: a test\n"),
+      "browser/patches/Unlisted.patch": patch("Why.\n\nLicense: MIT OR Apache-2.0\nVerified-By: a test\n"),
+      "browser/patches/Doubled-plus.patch": patch("Why.\n\nLicense: GPL-2.0++\nVerified-By: a test\n"),
       "browser/patches/Unverified.patch": patch("Why.\n\nLicense: AGPL-3.0-only\n"),
       "browser/patches/Verified-by-nothing.patch": patch("Why.\n\nLicense: AGPL-3.0-only\nVerified-By: \n"),
       "browser/patches/Not-a-trailer.patch": patch(`${trailers}\n\nWhy, after it.\n`),
@@ -411,29 +448,39 @@ describe("license lines", () => {
       "Dockerfile: does not start with an SPDX-License-Identifier line",
       "browser/patches/After-prose.patch: no License: trailer in its commit message",
       "browser/patches/After-prose.patch: no Verified-By: trailer in its commit message",
+      "browser/patches/Doubled-plus.patch: no License: trailer in its commit message",
       "browser/patches/In-the-diff.patch: no License: trailer in its commit message",
       "browser/patches/In-the-diff.patch: no Verified-By: trailer in its commit message",
       "browser/patches/Listed.txt: no License: trailer in its commit message",
       "browser/patches/Missing.patch: named by its series, but not in the repository",
       "browser/patches/Not-a-trailer.patch: no License: trailer in its commit message",
       "browser/patches/Not-a-trailer.patch: no Verified-By: trailer in its commit message",
-      "browser/patches/Unclosed.patch: no License: trailer in its commit message",
       "browser/patches/Unlicensed.patch: no License: trailer in its commit message",
+      "browser/patches/Unlisted.patch: no License: trailer in its commit message",
       "browser/patches/Unverified.patch: no Verified-By: trailer in its commit message",
       "browser/patches/Verified-by-nothing.patch: no Verified-By: trailer in its commit message",
       "data.unknown: of a kind this test does not know; add its extension or name to a list",
       "src/after-code.ts: does not start with an SPDX-License-Identifier line",
       "src/bare.html: does not start with an SPDX-License-Identifier line",
+      "src/c-block.html: does not start with an SPDX-License-Identifier line",
       "src/dangling.ts: does not start with an SPDX-License-Identifier line",
+      "src/declared.ts: does not start with an SPDX-License-Identifier line",
+      "src/doubled-plus.ts: does not start with an SPDX-License-Identifier line",
       "src/empty.ts: does not start with an SPDX-License-Identifier line",
+      "src/hashed.html: does not start with an SPDX-License-Identifier line",
+      "src/hashed.ts: does not start with an SPDX-License-Identifier line",
+      "src/marked-up.ts: does not start with an SPDX-License-Identifier line",
       "src/reminder.ts: does not start with an SPDX-License-Identifier line",
-      "src/unclosed.ts: does not start with an SPDX-License-Identifier line",
-      "src/unjoined.ts: does not start with an SPDX-License-Identifier line",
-      "src/unopened.ts: does not start with an SPDX-License-Identifier line",
+      "src/slashed.css: does not start with an SPDX-License-Identifier line",
+      "src/slashed.html: does not start with an SPDX-License-Identifier line",
+      "src/starred.h: does not start with an SPDX-License-Identifier line",
+      "src/unlisted.ts: does not start with an SPDX-License-Identifier line",
       "src/unstated.ts: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/copied/capture.js: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/untracked-license/lib.js: does not start with an SPDX-License-Identifier line",
+      "tools/c-block.sh: does not start with an SPDX-License-Identifier line",
+      "tools/slashed.py: does not start with an SPDX-License-Identifier line",
       "tools/unstated: does not start with an SPDX-License-Identifier line"
     ])
   })
