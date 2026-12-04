@@ -32,7 +32,7 @@ const outside = new Set([
  * agents' rules, lead outside the repository, and neither is a `.env` file,
  * which `.gitignore` keeps out.
  */
-const filesIn = (folder: string): ReadonlyArray<string> =>
+const filesIn = (folder: string): Array<string> =>
   readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const path = join(folder, entry.name)
     if (entry.isDirectory()) return outside.has(entry.name) ? [] : filesIn(path)
