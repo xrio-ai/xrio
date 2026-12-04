@@ -180,7 +180,9 @@ describe("The image's Dockerfile", () => {
   it("sets no setting that opens the Engine or holds a secret, as a variable or a flag", () => {
     assert.deepStrictEqual(settingProblems(dockerfile), [])
     for (const name of openingVariables) {
-      assert.isNotEmpty(settingProblems(withAfter(/^ENV /u, `ENV ${name}=x`)), name)
+      // After EXPOSE, a line of its own, so that each copy is a whole Dockerfile broken one way.
+      assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ENV ${name}=x`)), name)
+      assert.isNotEmpty(settingProblems(withAfter(/^EXPOSE /u, `ARG ${name}=x`)), name)
     }
     for (const flag of openingFlags) {
       assert.isNotEmpty(settingProblems(dockerfile.replace(/^CMD \["serve"\]$/mu, `CMD ["serve", "${flag}"]`)), flag)

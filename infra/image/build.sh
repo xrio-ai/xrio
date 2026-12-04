@@ -84,7 +84,10 @@ context() {
   cp -- "$2" "$dir/xrio.tgz"
   copy_checked "$3" "$dir/browser.tar.xz" "$4"
   copy_checked "$5" "$dir/location-database.mmdb" "$6"
-  cp -- "$here/Dockerfile" "$here/start.sh" "$dir/"
+  cp -- "$here/Dockerfile" "$dir/"
+  # Its mode set here, whatever the umask: COPY keeps it, and the image's
+  # user must be able to run it.
+  install -m 0755 -- "$here/start.sh" "$dir/start.sh"
   printf '%s\n' \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
     "BROWSER_ARCHIVE_SHA256=$4" \

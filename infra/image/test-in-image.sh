@@ -18,13 +18,18 @@
 #
 # It builds check/Dockerfile from <image> and the files Git tracks in this
 # checkout, as they are in the working tree, so that no file Git does not
-# track, as .env or node_modules, reaches the build, and tags it with
-# nothing: it runs the command in a container, named xrio-image-test-<its
-# PID>, of the image ID that build printed, so that two runs at once never
-# take each other's image; and exits with the command's status. On every
-# exit the shell sees, it removes the container, and then that image with
-# the layers its build made, by their IDs, so that no run leaves an image
-# behind; the next run installs the workspace again.
+# track, as .env or node_modules, reaches the build; tags it with a name of
+# this run's own, xrio-image-test:<its PID>-<a random number>; runs the
+# command in a container of that name, named xrio-image-test-<its PID>; and
+# exits with the command's status. On every exit the shell sees, it removes
+# the container by its ID, and then that name. Two runs of the same files at
+# once can be given one image, by Docker's cache, each under its own name:
+# Docker deletes the image, with the layers its build made, only when the
+# last name goes and no container holds it, so neither run takes the other's
+# image away, and no run leaves one behind. A removal Docker refuses is
+# said, and does not change the exit status. <image> is given by its name,
+# never its ID, since an image that has no name and was built on would be
+# deleted with the layers above it.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -35,26 +40,33 @@ readonly here root
 }
 image=$1
 shift
-readonly image
+[[ $image != sha256:* && ! $image =~ ^[0-9a-f]{12,64}$ ]] || {
+  echo "test-in-image.sh: give the image by its name, not its ID" >&2
+  exit 2
+}
+readonly image check="xrio-image-test:$$-$RANDOM"
 
-check='' container=''
+built=false container=''
 # shellcheck disable=SC2329 # run by the trap below
 remove_own() {
-  [[ -z $container ]] || docker rm -f "$container" > /dev/null
-  [[ -z $check ]] || docker rmi "$check" > /dev/null
+  if [[ -n $container ]]; then
+    docker rm -f "$container" > /dev/null || echo "test-in-image.sh: the container $container was not removed" >&2
+  fi
+  if $built; then
+    docker rmi "$check" > /dev/null || echo "test-in-image.sh: $check was not removed" >&2
+  fi
 }
 trap remove_own EXIT
 
 # Files Git tracks but the working tree has deleted are left out, since tar
 # cannot read them.
-check="$(
-  git -C "$root" ls-files -z |
-    while IFS= read -r -d '' file; do
-      if [[ -e $root/$file ]]; then printf '%s\0' "$file"; fi
-    done |
-    tar -C "$root" --null --files-from=- --create --file=- |
-    docker build --quiet --file infra/image/check/Dockerfile --build-arg "IMAGE=$image" -
-)"
+git -C "$root" ls-files -z |
+  while IFS= read -r -d '' file; do
+    if [[ -e $root/$file ]]; then printf '%s\0' "$file"; fi
+  done |
+  tar -C "$root" --null --files-from=- --create --file=- |
+  docker build --quiet --file infra/image/check/Dockerfile --build-arg "IMAGE=$image" --tag "$check" - > /dev/null
+built=true
 container="$(docker create --init --name "xrio-image-test-$$" --security-opt "seccomp=$here/seccomp.json" \
   --shm-size 2g --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 --env CI=true --entrypoint "$1" "$check" "${@:2}")"
 docker start --attach "$container"

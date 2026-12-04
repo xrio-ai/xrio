@@ -9,12 +9,14 @@
 #   a runtime can tell it is not root;
 # - prlimit, tar, Xvfb, tini, node and xrio are on its PATH;
 # - xrio serve, on 0.0.0.0 as the image sets it, refuses to start without a
-#   server's key;
-# - with one, it listens on 0.0.0.0, and the Engine runs as the image's user
-#   with a core size limit of 1 byte, soft and hard, though the container
-#   starts with none (--ulimit core=-1);
-# - a container started with a hard core size limit of 0, which no process
-#   of the image's user may raise to 1 byte, refuses to run xrio.
+#   server's key, in a container whose core size limit is 1 byte, so that
+#   the key alone can stop it;
+# - with one, at a hard core size limit of 0, which no process of the
+#   image's user may raise to 1 byte, the image refuses to run xrio, so that
+#   the limit alone stops it;
+# - with one and no core size limit (--ulimit core=-1), it listens on
+#   0.0.0.0, and the Engine runs as the image's user with a core size limit
+#   of 1 byte, soft and hard.
 # Every container it makes is named xrio-image-check-<its PID>-<n>, made
 # with docker create, so that its ID is known before it starts, and removed
 # by that ID on every exit the shell sees.
@@ -73,29 +75,40 @@ in_image 'for tool in prlimit tar Xvfb tini node xrio; do
   command -v "$tool" > /dev/null || { echo "$tool is not on PATH"; exit 1; }
 done' || fail "a tool is missing"
 
-# Without a server's key: the Engine must refuse 0.0.0.0, and end.
-create "$image"
-refused=$made
-docker start "$refused" > /dev/null
-status="$(timeout 60 docker wait "$refused")" || fail "xrio serve without a server's key had not ended after 60 s"
-[[ $status != 0 ]] || fail "xrio serve started on 0.0.0.0 without a server's key"
-[[ $(logs_of "$refused") == *XRIO_API_KEY* ]] ||
-  fail "xrio serve without a server's key ended with $status, without naming XRIO_API_KEY: $(logs_of "$refused")"
-
-# With a hard core size limit of 0: nothing of the image's may run.
-create --ulimit core=0 "$image"
-limited=$made
-docker start "$limited" > /dev/null
-status="$(timeout 60 docker wait "$limited")" || fail "the image at a hard core size limit of 0 had not ended after 60 s"
-[[ $status != 0 && $(logs_of "$limited") == *"--ulimit core=1"* ]] ||
-  fail "the image at a hard core size limit of 0 ended with $status, without asking for --ulimit core=1: $(logs_of "$limited")"
-
-# With a server's key, from the environment alone, as the Engine reads it, so
-# that no process list shows it.
+# A server's key, given to a container from the environment alone, as the
+# Engine reads it, so that no process list shows it.
 # shellcheck disable=SC2016 # expanded in the container
 create --entrypoint /bin/sh "$image" -c 'xrio key new "$HOME/key" > /dev/null && cat "$HOME/key"'
 XRIO_API_KEY="$(docker start --attach "$made")"
 export XRIO_API_KEY
+
+# Waits up to 60 s for the container $1, started, to end, and prints its
+# exit status; fails, saying $2, if it has not ended by then.
+ended() {
+  timeout 60 docker wait "$1" || fail "$2 had not ended after 60 s"
+}
+
+# Without a server's key, at a core size limit the image accepts, so that the
+# key alone can end it: the Engine must refuse 0.0.0.0, and end.
+create --ulimit core=1 "$image"
+refused=$made
+docker start "$refused" > /dev/null
+status="$(ended "$refused" "xrio serve without a server's key")"
+[[ $status != 0 ]] || fail "xrio serve started on 0.0.0.0 without a server's key"
+[[ $(logs_of "$refused") == *XRIO_API_KEY* ]] ||
+  fail "xrio serve without a server's key ended with $status, without naming XRIO_API_KEY: $(logs_of "$refused")"
+
+# With a server's key, at a hard core size limit of 0, so that the limit
+# alone can end it: nothing of the image's may run.
+create --env XRIO_API_KEY --ulimit core=0 "$image"
+limited=$made
+docker start "$limited" > /dev/null
+status="$(ended "$limited" "the image at a hard core size limit of 0")"
+[[ $status != 0 && $(logs_of "$limited") == *"--ulimit core=1"* ]] ||
+  fail "the image at a hard core size limit of 0 ended with $status, without asking for --ulimit core=1: $(logs_of "$limited")"
+[[ $(logs_of "$limited") != *"http://"* ]] || fail "the image at a hard core size limit of 0 started xrio serve"
+
+# With the key and no core size limit: the Engine must run at 1 byte.
 create --env XRIO_API_KEY --ulimit core=-1 "$image"
 serving=$made
 docker start "$serving" > /dev/null

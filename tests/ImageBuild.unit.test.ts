@@ -19,9 +19,13 @@ const script = fileURLToPath(new URL("../infra/image/build.sh", import.meta.url)
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 
-/** Runs build.sh with `args`: its exit status and what it wrote on standard error. */
+/**
+ * Runs build.sh with `args`, under a umask that takes every permission from
+ * others and writing from the group, as a careful user's may: its exit
+ * status and what it wrote on standard error.
+ */
 const build = (...args: ReadonlyArray<string>) => {
-  const ran = spawnSync("bash", [script, ...args], { encoding: "utf8" })
+  const ran = spawnSync("bash", ["-c", "umask 027 && exec bash \"$0\" \"$@\"", script, ...args], { encoding: "utf8" })
   return { status: ran.status, stderr: ran.stderr }
 }
 
@@ -59,7 +63,8 @@ describe("build.sh", () => {
       readFileSync(join(context, "Dockerfile"), "utf8"),
       readFileSync(new URL("../infra/image/Dockerfile", import.meta.url), "utf8")
     )
-    assert.strictEqual(statSync(join(context, "start.sh")).mode & 0o111, 0o111, "start.sh stays executable")
+    // The image's user, neither root nor in root's group, runs it from a file COPY keeps the mode of.
+    assert.strictEqual(statSync(join(context, "start.sh")).mode & 0o777, 0o755, "start.sh is 0755 whatever the umask")
     assert.deepStrictEqual(readFileSync(join(context, "build-args"), "utf8").trimEnd().split("\n"), [
       `XRIO_PACKAGE_SHA256=${sha256(inputs.package)}`,
       `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
