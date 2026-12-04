@@ -6,9 +6,10 @@
 # the files they name, warnings included, and attw (@arethetypeswrong/cli)
 # checks that its types resolve as Node's ESM resolution and a bundler
 # resolve them. The packages are ESM only, so attw's CommonJS and node10
-# resolutions are not checked. Each package is built and packed as
-# pack.sh says. Nothing is published. With --packed, it checks the packed
-# files named instead, as its test does to files it has broken.
+# resolutions are not checked. And the packed file must carry the
+# package's LICENSE and NOTICE (license-files.sh). Each package is built and
+# packed as pack.sh says. Nothing is published. With --packed, it checks the
+# packed files named instead, as its test does to files it has broken.
 #
 # usage: check-packed.sh <package directory>...
 #        check-packed.sh --packed <packed file>...
@@ -18,13 +19,16 @@ root="$(cd "$here/../.." && pwd)"
 readonly here root
 # shellcheck source=pack.sh
 source "$here/pack.sh"
+# shellcheck source=license-files.sh
+source "$here/license-files.sh"
 
-# Both tools, whatever the first finds, so that a failure shows every problem.
+# Every check, whatever the first finds, so that a failure shows every problem.
 failed=0
 check() {
   echo "== $(basename "$1")"
   "$root/node_modules/.bin/publint" --strict "$1" || failed=1
   "$root/node_modules/.bin/attw" --profile esm-only "$1" || failed=1
+  check_license_files "$1" || failed=1
 }
 
 if [[ ${1-} == --packed ]]; then

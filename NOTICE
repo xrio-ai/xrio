@@ -1,0 +1,43 @@
+Xrio
+Copyright (c) 2026 Xrio
+
+Xrio is licensed under the GNU Affero General Public License, version 3
+only, whose text is in LICENSE. The contract (packages/contract), the
+TypeScript SDK (packages/sdk) and the Python SDK (sdks/python) are licensed
+under the MIT License instead, whose text is in each one's LICENSE. Each
+source file names its license in its SPDX-License-Identifier line, and each
+browser patch in its License trailer. Each package built from this
+repository carries its own LICENSE and NOTICE.
+
+This repository also holds material from other projects, each under its own
+license, with its copyright notice and license text in the file itself, or,
+for a folder, in its LICENSE:
+
+- browser/fonts/debian-13-gnome.fonts.conf: fontconfig's configuration, with
+  the lines that name other font and cache folders left out; Copyright 2001,
+  2003 Keith Packard; HPND-sell-variant.
+- browser/fonts/mint-22.3.fonts.conf: the same, for its font set.
+- browser/fonts/ubuntu-24.04.fonts.conf: the same, for its font set.
+- browser/fonts/ubuntu-26.04.fonts.conf: the same, for its font set.
+- browser/patches/Report-a-Linux-window-s-child-windows-as-owned.patch: the
+  lines of a later Chromium commit; Copyright 2026 The Chromium Authors;
+  BSD-3-Clause.
+- browser/xrio/common/windows_log10f.cc: a port of AMD's log10f, with its
+  tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause.
+- browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
+  ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
+  BSD-3-Clause.
+- packages/engine/dawn/gpu_info.json: Dawn's GPU table, unchanged; Copyright
+  2022 The Dawn & Tint Authors; BSD-3-Clause.
+- packages/engine/src/generated/gpuArchitectures.ts: generated from Dawn's
+  GPU table; Copyright 2022 The Dawn & Tint Authors; BSD-3-Clause.
+- packages/engine/src/generated/chromeLocales.ts: generated from Chromium's
+  locale data; Copyright The Chromium Authors; BSD-3-Clause.
+- tests/persona/SuperFastHash.ts: a translation of Paul Hsieh's
+  SuperFastHash, for the tests; Copyright 2010 Paul Hsieh; BSD-3-Clause.
+- tests/reference/detectors/botd/: the botd detector, for the tests;
+  Copyright 2025 FingerprintJS, Inc.; MIT.
+- tests/reference/detectors/creepjs/: the CreepJS detector, for the tests;
+  Copyright 2021 abrahamjuliot; MIT.
+- tests/reference/detectors/fpscanner/: the fpscanner detector, for the
+  tests; Copyright 2017 antoinevastel; MIT.

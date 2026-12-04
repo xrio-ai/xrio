@@ -3,10 +3,10 @@
 # Tests check.sh: that it passes on the SDK as it is, and fails, saying why, on
 # a copy whose wheel would hold a module the SDK does not own, as a copied
 # dependency's would be, on one whose source distribution would hold a file
-# not its own, and on one whose source imports a module it does not declare
-# while a pytest option and a hook keep the test that refuses it from
-# running. Each runs check.sh in a copy of this folder, so that the SDK's own
-# files are never changed.
+# not its own, on one whose archives would leave out its NOTICE, and on one
+# whose source imports a module it does not declare while a pytest option
+# and a hook keep the test that refuses it from running. Each runs check.sh
+# in a copy of this folder, so that the SDK's own files are never changed.
 #
 # usage: test-check.sh
 set -euo pipefail
@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 copy() {
   mkdir "$work/$1"
   cp -R "$here/src" "$here/tests" "$here/pyproject.toml" "$here/uv.lock" "$here/README.md" "$here/LICENSE" \
-    "$here/check.sh" "$work/$1/"
+    "$here/NOTICE" "$here/check.sh" "$work/$1/"
 }
 
 # refused <name> <said>: check.sh fails in the copy <name>, and its output holds <said>.
@@ -46,6 +46,15 @@ refused a-copied-module "The wheel holds other files than the SDK's own"
 copy a-stray-file
 printf '\n[tool.uv.build-backend]\nsource-include = ["tests/conftest.py"]\n' >> "$work/a-stray-file/pyproject.toml"
 refused a-stray-file "The sdist holds other files than the SDK's own"
+
+# A project that names its LICENSE alone among its license files, as it
+# did before it had a NOTICE.
+copy a-dropped-notice
+project="$work/a-dropped-notice/pyproject.toml"
+sed 's/^license-files = .*/license-files = ["LICENSE"]/' "$project" > "$project.new"
+mv "$project.new" "$project"
+grep -qx 'license-files = \["LICENSE"\]' "$project"
+refused a-dropped-notice "The wheel holds other files than the SDK's own"
 
 # An undeclared import, anyio, which only httpx requires, with the test that
 # refuses it deselected through `addopts` and skipped by a hook in
@@ -83,4 +92,4 @@ conftest.write_text(
 EOF
 refused a-deselected-test "FAILED tests/test_package.py::test_imports_only_python_itself_and_what_it_declares"
 
-echo "check.sh passes the SDK and refuses a copied module, a stray file and an undeclared import a pytest option and hook keep untested"
+echo "check.sh passes the SDK and refuses a copied module, a stray file, a dropped NOTICE and an undeclared import a pytest option and hook keep untested"
