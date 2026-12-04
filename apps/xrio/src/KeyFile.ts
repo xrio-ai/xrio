@@ -113,7 +113,7 @@ const checked = (file: string, found: PrivateFile.Found | undefined, options: Ke
         `it is ${PrivateFile.kindWords[found.kind]}, not a file: remove it, and the next start makes a key file there`
       )
     }
-    const problem = PrivateFile.ownershipProblem(found.uid, found.mode, { owner: options.owner })
+    const problem = PrivateFile.accessProblem(found, { owner: options.owner })
     if (problem !== undefined) return yield* refuse(`${problem}, so its key may be known: ${remedy}`)
     const text = found.bytes === undefined ? "" : found.bytes.toString("utf8").trim()
     if (!isKey(text)) return yield* refuse(`it holds no key: ${remedy}`)

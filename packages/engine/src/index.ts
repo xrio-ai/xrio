@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+export * as AccessList from "./AccessList.ts"
 export * as Batcher from "./Batcher.ts"
 export * as BrowserHealth from "./BrowserHealth.ts"
 export * as Cache from "./Cache.ts"

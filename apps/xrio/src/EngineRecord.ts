@@ -234,14 +234,30 @@ const remedy = "remove it with every Engine stopped"
  * (`PrivateFile.ownershipProblem`), since the lock and the record decide
  * where the key is sent and which process is signaled.
  */
-const untrusted = (info: FileSystem.File.Info, options: RecordOptions): string | undefined => {
+const untrusted = (
+  info: FileSystem.File.Info,
+  windows: PrivateFile.WindowsAccess | undefined,
+  options: RecordOptions
+): string | undefined => {
   if (info.type !== "File") return `it is ${PrivateFile.kindWords[info.type]}, not a file: ${remedy}`
-  const problem = PrivateFile.ownershipProblem(Option.getOrUndefined(info.uid), info.mode, {
+  const problem = PrivateFile.accessProblem({ uid: Option.getOrUndefined(info.uid), mode: info.mode, windows }, {
     owner: options.owner,
     othersMayRead: true
   })
   return problem === undefined ? undefined : `${problem}: ${remedy}`
 }
+
+/**
+ * Why the entry `info` at `file` may not be trusted (`untrusted`), its
+ * access list read on Windows, where its mode does not say who may change
+ * it. The list is read by the path, after `info`: only this user can put
+ * another file in its place meanwhile, since the state directory is private
+ * to this user.
+ */
+const trustProblem = (file: string, info: FileSystem.File.Info, options: RecordOptions) =>
+  info.type === "File"
+    ? Effect.map(PrivateFile.windowsAccess(file), (windows) => untrusted(info, windows, options))
+    : Effect.succeed(untrusted(info, undefined, options))
 
 /** The entry at `file`, as `lstat` reads it, or `Option.none()` when there is none. */
 const entryAt = (file: string) =>
@@ -294,7 +310,9 @@ const lockState = Effect.fnUntraced(function*(file: string, options: RecordOptio
   const unavailable = (reason: string) => new EngineRecordUnavailable({ path: file, reason })
   const entry = yield* entryAt(file).pipe(Effect.mapError((error) => unavailable(error.message)))
   if (Option.isNone(entry)) return "free" as const
-  const problem = untrusted(entry.value, options)
+  const problem = yield* trustProblem(file, entry.value, options).pipe(
+    Effect.mapError((error) => unavailable(error.message))
+  )
   if (problem !== undefined) return yield* unavailable(problem)
   const read = readLock(file)
   if (read === "free" || read === "held") return read
@@ -358,7 +376,7 @@ const takeLock = Effect.fnUntraced(function*(stateDirectory: string, options: Re
   const checked = Effect.gen(function*() {
     const entry = yield* entryAt(file).pipe(Effect.mapError(failed))
     if (Option.isNone(entry)) return yield* unavailable("it was removed as it was locked: start again")
-    const problem = untrusted(entry.value, options)
+    const problem = yield* trustProblem(file, entry.value, options).pipe(Effect.mapError(failed))
     if (problem !== undefined) return yield* unavailable(problem)
     return entry.value
   })
@@ -469,7 +487,7 @@ export const readRecord = Effect.fn("EngineRecord.readRecord")(function*(
   // `lstat` and its open, is none for this read: the next look reads the one now there.
   if (found.kind === "Replaced") return Option.none<EngineRecord>()
   if (found.kind !== "File") return yield* refuse(`it is ${PrivateFile.kindWords[found.kind]}, not a file: ${remedy}`)
-  const problem = PrivateFile.ownershipProblem(found.uid, found.mode, { owner: options.owner, othersMayRead: true })
+  const problem = PrivateFile.accessProblem(found, { owner: options.owner, othersMayRead: true })
   if (problem !== undefined) return yield* refuse(`${problem}: ${remedy}`)
   const decoded = Option.flatMap(
     Option.fromNullishOr(found.bytes?.toString("utf8")),

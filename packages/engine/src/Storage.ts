@@ -12,6 +12,7 @@ import {
   Layer,
   Option,
   Path,
+  PlatformError,
   Ref,
   Schema,
   Scope,
@@ -26,6 +27,7 @@ import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
+import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 
@@ -1733,15 +1735,48 @@ const privateDirectory = 0o700
 /** The permissions of a file in the state directory: readable and writable by the Engine's user only. */
 export const privateFile = 0o600
 
+/** Whether this is Windows, where who may read or change an entry is its access list, not its mode. */
+const onWindows = process.platform === "win32"
+
+/** An access list that could not be read or set, as a failure of the file system, as `chmod`'s would be. */
+const accessFailure = (method: string) => (error: AccessList.AccessListUnavailable) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "AccessList",
+    method,
+    pathOrDescriptor: error.path,
+    description: error.reason
+  })
+
+/**
+ * Makes the folder `directory` readable, writable and searchable by this
+ * user only: mode `0700`, or on Windows an access list that gives only this
+ * user and the system any right, and its owner none (`AccessList.ensurePrivate`).
+ */
+const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string) =>
+  onWindows
+    ? AccessList.ensurePrivate(directory).pipe(Effect.mapError(accessFailure("ensurePrivate")))
+    : fileSystem.chmod(directory, privateDirectory)
+
+/**
+ * Makes the file `file`, in a private folder, readable and writable by this
+ * user only: mode `0600`, or on Windows only what its folder's access list
+ * passes on to it (`AccessList.inheritOnly`).
+ */
+export const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
+  onWindows
+    ? AccessList.inheritOnly(file).pipe(Effect.mapError(accessFailure("inheritOnly")))
+    : fileSystem.chmod(file, privateFile)
+
 /**
  * Creates `directory`, with its parents, if it is missing, and makes it
  * readable, writable and searchable by this user only, tightening it if it
- * is looser: the state directory, or a folder of it.
+ * is looser (`restrictFolder`): the state directory, or a folder of it.
  */
 export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory })
-  yield* fileSystem.chmod(directory, privateDirectory)
+  yield* restrictFolder(fileSystem, directory)
 })
 
 /** How `openStateDirectory` and `findStateDirectory` check the state directory. */
@@ -1891,19 +1926,25 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
-  yield* fileSystem.chmod(resolved, privateDirectory).pipe(Effect.mapError(unavailable(resolved)))
+  yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
 })
 
-/** Refuses `resolved`, a folder of mode `mode`, when other users may write in it. */
-const refuseShared = (resolved: string, mode: number) =>
-  (mode & 0o022) === 0 ? Effect.void : Effect.fail(
-    new StorageUnavailable({
-      path: resolved,
-      reason:
-        "other users may write in it, so what it holds may not be this user's: make it writable by this user alone"
-    })
+/**
+ * Refuses `resolved`, a folder of mode `mode`, when other users may write in
+ * it: by its mode, or on Windows by its access list (`AccessList.problemOf`).
+ */
+const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: string, mode: number) {
+  const remedy = "so what it holds may not be this user's: make it writable by this user alone"
+  if (!onWindows) {
+    if ((mode & 0o022) === 0) return
+    return yield* new StorageUnavailable({ path: resolved, reason: `other users may write in it, ${remedy}` })
+  }
+  const problem = yield* AccessList.privacyProblem(resolved, { othersMayRead: true }).pipe(
+    Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
   )
+  if (problem !== undefined) return yield* new StorageUnavailable({ path: resolved, reason: `${problem}, ${remedy}` })
+})
 
 /**
  * Refuses `resolved`, a path as the system resolves it, unless it is a
@@ -1995,7 +2036,7 @@ const prepare = Effect.fn("Storage.prepare")(function*(given: string) {
   // Created before SQLite opens it, so it is never readable by others, even
   // for a moment. SQLite gives its journal files the database's permissions.
   yield* fileSystem.writeFile(file, new Uint8Array(), { flag: "a", mode: privateFile }).pipe(
-    Effect.andThen(fileSystem.chmod(file, privateFile)),
+    Effect.andThen(restrictFile(fileSystem, file)),
     Effect.mapError(unavailable(file))
   )
   return { directory, file }

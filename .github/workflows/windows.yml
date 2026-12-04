@@ -89,10 +89,6 @@ jobs:
       - name: Test the Engine
         run: |
           left_out=(
-            # The state directory and its database are made private by mode
-            # bits, which Windows does not keep, and their checks read them.
-            packages/engine/test/Cache.test.ts
-            packages/engine/test/Storage.test.ts
             # A browser's switches for WebRTC, and its failed start, are those
             # of a Linux host.
             packages/engine/test/SessionPool.test.ts
@@ -187,27 +183,6 @@ jobs:
       - name: Test the CLI
         run: |
           left_out=(
-            # The Engine's record, its lock, the key file and the browser
-            # directory are checked by mode bits, which Windows does not keep:
-            # each reads as 0666, which others may change, and is refused.
-            apps/xrio/test/BatchCommand.test.ts
-            apps/xrio/test/Cli.test.ts
-            apps/xrio/test/CrawlCommand.test.ts
-            apps/xrio/test/EngineCommands.test.ts
-            apps/xrio/test/EngineOffLoopback.test.ts
-            apps/xrio/test/EngineRecord.test.ts
-            apps/xrio/test/FetchThroughEngine.test.ts
-            apps/xrio/test/Finder.test.ts
-            apps/xrio/test/FinderFileSystem.test.ts
-            apps/xrio/test/JobCommand.test.ts
-            apps/xrio/test/KeyFile.test.ts
-            apps/xrio/test/MapCommand.test.ts
-            apps/xrio/test/PlaybookCommand.test.ts
-            apps/xrio/test/PrivateFileOpen.test.ts
-            apps/xrio/test/RunningEngine.test.ts
-            apps/xrio/test/SearchCommand.test.ts
-            apps/xrio/test/ServeCommand.test.ts
-            apps/xrio/test/Server.test.ts
             # Paths: joined with / where Windows writes \, and a home such as
             # /home/user, which Windows does not read as absolute.
             apps/xrio/test/ConfigFile.test.ts

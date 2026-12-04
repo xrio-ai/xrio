@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { AccessList } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
@@ -75,6 +76,47 @@ export const ownershipProblem = (
   return undefined
 }
 
+/** A file's access list on Windows, with the account it is judged for: this process's. */
+export interface WindowsAccess {
+  readonly list: AccessList.AccessList
+  readonly user: string
+}
+
+/**
+ * Why a file of the Engine's own may not be trusted, as `ownershipProblem`
+ * judges its owner `uid` and its `mode`, or on Windows, where neither says
+ * who may read or change it, as `AccessList.problemOf` judges its access
+ * list. Its owner is not checked there: the folder it is in gives an owner
+ * nothing, as `AccessList.makePrivate` sets it.
+ */
+export const accessProblem = (
+  access: { readonly uid: number | undefined; readonly mode: number; readonly windows: WindowsAccess | undefined },
+  options: { readonly owner?: number | undefined; readonly othersMayRead?: boolean } = {}
+): string | undefined =>
+  access.windows === undefined
+    ? ownershipProblem(access.uid, access.mode, options)
+    : AccessList.problemOf(access.windows.list, access.windows.user, options)
+
+/**
+ * The access list of the file at `file`, on Windows, with this process's
+ * account (`WindowsAccess`), or none on any other system. A link at `file`
+ * is followed: a caller checks that the entry is still the one it read.
+ */
+export const windowsAccess = (file: string) =>
+  process.platform === "win32"
+    ? Effect.all({ list: AccessList.read(file), user: AccessList.user }).pipe(
+      Effect.mapError((error) =>
+        PlatformError.systemError({
+          _tag: "Unknown",
+          module: "PrivateFile",
+          method: "windowsAccess",
+          pathOrDescriptor: file,
+          description: error.reason
+        })
+      )
+    )
+    : Effect.succeed(undefined)
+
 /** The system's error code of `cause`, a failure of a file system call, when it has one. */
 export const codeOf = (cause: unknown) =>
   cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
@@ -92,6 +134,8 @@ export type Found =
     readonly bytes: Buffer | undefined
     readonly mode: number
     readonly uid: number
+    /** Its access list on Windows, read once its bytes are, of the entry they were read from. */
+    readonly windows: WindowsAccess | undefined
   }
 
 /**
@@ -132,7 +176,21 @@ export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: n
               }),
             max
           )
-          return { kind: "File", bytes, mode: Number(info.mode) & 0o777, uid: Number(info.uid) } satisfies Found
+          // Read by its path, so the entry is read again after it to show that the list is that of the file read.
+          const windows = yield* windowsAccess(file)
+          if (windows !== undefined) {
+            const after = yield* fileSystem.lstat(file)
+            if (!sameEntry(info, { dev: after.dev, ino: Option.getOrUndefined(after.ino) })) {
+              return { kind: "Replaced" } satisfies Found
+            }
+          }
+          return {
+            kind: "File",
+            bytes,
+            mode: Number(info.mode) & 0o777,
+            uid: Number(info.uid),
+            windows
+          } satisfies Found
         }),
       (handle) => Effect.sync(() => closeLater(handle))
     )
