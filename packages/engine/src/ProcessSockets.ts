@@ -2,7 +2,7 @@
 import { Effect, Result } from "effect"
 import { canonicalAddress, type Endpoint } from "./Address.ts"
 import { type Libproc, type SocketCallsUnavailable, type TcpSocket, TcpState } from "./SocketCalls.ts"
-import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketTable.ts"
+import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
 
 /** Whether a socket is the end at `local` of a connection to `remote`. */
 const isEnd = (local: Endpoint, remote: Endpoint) => {
@@ -13,47 +13,61 @@ const isEnd = (local: Endpoint, remote: Endpoint) => {
     socket.local.host === localHost && socket.remote.host === remoteHost
 }
 
+/** The TCP sockets a process held while it was the same process of `user`'s. */
+type Held = { readonly user: number; readonly sockets: ReadonlyArray<TcpSocket> } | undefined
+
+/**
+ * The sockets `pid` holds, with the user of the process that held them. Its
+ * identity is read before and after its sockets, and both must be the same
+ * process's: a process id freed and given to another process, of another
+ * user, between the list of the user's processes and these reads, would
+ * otherwise lend that process's sockets to the user, where the system answers
+ * for any process, as it does for the superuser.
+ */
+const heldBy = (libproc: Libproc, pid: number): Held => {
+  const before = libproc.processOf(pid)
+  if (before === undefined) return undefined
+  const sockets = libproc.tcpSocketsOf(pid)
+  const after = libproc.processOf(pid)
+  if (sockets === undefined || after === undefined) return undefined
+  return after.user === before.user && after.started === before.started ? { user: before.user, sockets } : undefined
+}
+
 /**
  * A search of one user's processes for a connection's end, shared by every
  * lookup waiting when it starts. It reads a process's sockets only once a
  * lookup needs them, and once for all its lookups: each stops at the process
- * that holds its socket, and looks first among those already read.
+ * that holds its socket, looking first among those already read.
  */
 interface Search {
-  /** The process that holds the end at `local` of a connection to `remote`, if one of the user's does. */
+  /** The process that holds the end at `local` of a connection to `remote`, if one of `user`'s does. */
   readonly holderOf: (local: Endpoint, remote: Endpoint) => number | undefined
+  /** The Engine's own end at `local` of a connection to `remote`, if it holds one. */
+  readonly ownEndOf: (local: Endpoint, remote: Endpoint) => TcpSocket | undefined
 }
 
-const searchOf = (libproc: Libproc, pids: ReadonlyArray<number>): Search => {
-  const read: Array<{ readonly pid: number; readonly sockets: ReadonlyArray<TcpSocket> }> = []
-  let next = 0
+const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): Search => {
+  const read = new Map<number, Held>()
+  const readOnce = (pid: number) => {
+    if (!read.has(pid)) read.set(pid, heldBy(libproc, pid))
+    return read.get(pid)
+  }
   const holderOf = (local: Endpoint, remote: Endpoint) => {
     const matches = isEnd(local, remote)
-    const known = read.find(({ sockets }) => sockets.some(matches))
-    if (known !== undefined) return known.pid
-    for (; next < pids.length; next++) {
-      const pid = pids[next] ?? 0
-      const sockets = libproc.tcpSocketsOf(pid)
-      if (sockets === undefined) continue
-      read.push({ pid, sockets })
-      if (sockets.some(matches)) {
-        next++
-        return pid
-      }
-    }
-    return undefined
+    return pids.find((pid) => {
+      const held = readOnce(pid)
+      return held !== undefined && held.user === user && held.sockets.some(matches)
+    })
   }
-  return { holderOf }
+  const ownEndOf = (local: Endpoint, remote: Endpoint) => readOnce(process.pid)?.sockets.find(isEnd(local, remote))
+  return { holderOf, ownEndOf }
 }
-
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /** A call of `libproc`'s, which may throw where the system's records are not as read. */
 const attempt = <A>(call: () => A) =>
   Effect.try({
     try: call,
-    catch: (cause) =>
-      new OwnerUnknown({ reason: `the system's process records could not be read: ${messageOf(cause)}` })
+    catch: (cause) => new OwnerUnknown({ reason: `the system's process records could not be read: ${String(cause)}` })
   })
 
 /**
@@ -62,8 +76,8 @@ const attempt = <A>(call: () => A) =>
  * machine's sockets with their users that macOS's own programs read shows a
  * Node process only its own sockets, and those of no process it starts.
  * macOS does tell a process which sockets each process of its own user
- * holds. So a
- * lookup finds a socket's user only when a process of `user` holds it, and
+ * holds. So a lookup finds a socket's user only when a process of `user`
+ * holds it, and
  * fails with {@link OwnerUnknown} for any other socket, whose user it cannot
  * read, as for a socket Linux's tables do not list. Unlike Linux's tables,
  * this names who holds a socket, not who made it: the two differ only for a
@@ -78,7 +92,9 @@ const attempt = <A>(call: () => A) =>
  * found, since the browser's network process holds all of its connections.
  * A lookup fails with {@link ConnectionClosed} when no process of `user`
  * holds the socket and the Engine's own end shows the connection closed at
- * the other.
+ * the other. Only the client's end shows whether it was closed or only shut
+ * for sending, and it is another user's, so a connection the client shut for
+ * sending reads as closed: it is refused all the same, as closed ones are.
  */
 export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
   function*(user: number, calls: Effect.Effect<Libproc, SocketCallsUnavailable>) {
@@ -102,7 +118,7 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
         const ordered = first !== undefined && pids.includes(first)
           ? [first, ...pids.filter((pid) => pid !== first)]
           : pids
-        return Effect.succeed(searchOf(libproc, ordered))
+        return Effect.succeed(searchOf(libproc, user, ordered))
       }),
       "ProcessSockets.search",
       own
@@ -117,7 +133,7 @@ export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
       // The Engine holds the other end, unread, until the lookup ends. Its
       // state shows whether the connection was closed at the client's end,
       // which then no process holds.
-      const ownEnd = (yield* attempt(() => libproc.tcpSocketsOf(process.pid)))?.find(isEnd(server, client))
+      const ownEnd = yield* attempt(() => found.ownEndOf(server, client))
       if (ownEnd?.state === TcpState.closeWait || ownEnd?.state === TcpState.closed) {
         return yield* new ConnectionClosed()
       }

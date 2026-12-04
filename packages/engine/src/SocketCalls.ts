@@ -28,6 +28,17 @@ export const TcpState = {
   closeWait: 5
 } as const
 
+/**
+ * Which process a process id names at one moment: its user, and when it
+ * started, which tells it from a later process given the same id.
+ */
+export interface ProcessIdentity {
+  /** The process's effective user, by its number, the one `processesOf` lists it by. */
+  readonly user: number
+  /** When it started, in microseconds since the epoch. */
+  readonly started: number
+}
+
 /** On macOS, the calls of `libproc`, the system's interface to its processes, that list a user's sockets. */
 export interface Libproc {
   /**
@@ -42,6 +53,11 @@ export interface Libproc {
    * caller's own user's processes, unless the caller is the superuser.
    */
   readonly tcpSocketsOf: (pid: number) => ReadonlyArray<TcpSocket> | undefined
+  /**
+   * The process that `pid` names now, or undefined when none does. The
+   * system answers this for any user's process.
+   */
+  readonly processOf: (pid: number) => ProcessIdentity | undefined
 }
 
 /** The calls could not be made ready: this Node has no `node:ffi`, or the system's library could not be opened. */
@@ -78,8 +94,6 @@ interface Ffi {
 const isFfi = (module: object | undefined): module is Ffi =>
   module !== undefined && "dlopen" in module && typeof module.dlopen === "function"
 
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
-
 /** `node:ffi`, where this Node has it. */
 const ffi = Effect.suspend(() => {
   const module = process.getBuiltinModule("node:ffi")
@@ -93,6 +107,7 @@ const ffi = Effect.suspend(() => {
 // From xnu's `bsd/sys/proc_info.h` and `libproc.h`.
 const PROC_UID_ONLY = 4
 const PROC_PIDLISTFDS = 1
+const PROC_PIDTBSDINFO = 3
 const PROC_PIDFDSOCKETINFO = 3
 const PROX_FDTYPE_SOCKET = 2
 const SOCKINFO_TCP = 2
@@ -116,6 +131,51 @@ const ADDRESS_FAMILIES = PROTOCOL + 24
 const REMOTE_ADDRESS = PROTOCOL + 32
 const LOCAL_ADDRESS = PROTOCOL + 48
 const TCP_STATE = PROTOCOL + 80
+// A `proc_bsdinfo` holds the process's effective user at 20, and when it
+// started at 120, in seconds and then microseconds, each in eight bytes.
+const BSDINFO_SIZE = 136
+const PROCESS_USER = 20
+const STARTED_SECONDS = 120
+const STARTED_MICROSECONDS = 128
+
+/** An end's address: sixteen bytes for IPv6, of which IPv4 takes the last four. */
+const addressAt = (record: DataView, at: number, ipv4: boolean) => {
+  const bytes = new Uint8Array(record.buffer, record.byteOffset + at, 16)
+  return addressOfBytes(ipv4 ? bytes.subarray(12) : bytes)
+}
+
+const viewOf = (record: Uint8Array) => new DataView(record.buffer, record.byteOffset, record.byteLength)
+
+/**
+ * The TCP socket a `socket_fdinfo` record describes, as
+ * `proc_pidfdinfo` writes it with PROC_PIDFDSOCKETINFO; undefined for a
+ * record of another kind of socket, of a family other than IPv4 or IPv6, or
+ * shorter than the record.
+ */
+export const parseSocket = (record: Uint8Array): TcpSocket | undefined => {
+  if (record.byteLength < SOCKET_FDINFO_SIZE) return undefined
+  const view = viewOf(record)
+  if (view.getInt32(SOCKET_KIND, true) !== SOCKINFO_TCP) return undefined
+  const families = view.getUint8(ADDRESS_FAMILIES)
+  if ((families & (INI_IPV4 | INI_IPV6)) === 0) return undefined
+  const ipv4 = (families & INI_IPV4) !== 0
+  return {
+    local: { host: addressAt(view, LOCAL_ADDRESS, ipv4), port: view.getUint16(LOCAL_PORT) },
+    remote: { host: addressAt(view, REMOTE_ADDRESS, ipv4), port: view.getUint16(REMOTE_PORT) },
+    state: view.getInt32(TCP_STATE, true)
+  }
+}
+
+/**
+ * The process a `proc_bsdinfo` record describes, as `proc_pidinfo` writes it
+ * with PROC_PIDTBSDINFO; undefined for a record shorter than that.
+ */
+export const parseProcess = (record: Uint8Array): ProcessIdentity | undefined => {
+  if (record.byteLength < BSDINFO_SIZE) return undefined
+  const view = viewOf(record)
+  const started = view.getBigUint64(STARTED_SECONDS, true) * 1_000_000n + view.getBigUint64(STARTED_MICROSECONDS, true)
+  return { user: view.getUint32(PROCESS_USER, true), started: Number(started) }
+}
 
 /**
  * Opens libproc at `path`, `/usr/lib/libproc.dylib` by default, for the
@@ -126,13 +186,14 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
   const { dlopen } = yield* ffi
   const { functions } = yield* Effect.try({
     try: () => dlopen(path, libprocSignatures),
-    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${messageOf(cause)}` })
+    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${String(cause)}` })
   })
   // Buffers reused by every call, grown when a list fills one: the calls are
   // synchronous, so no two use one at once.
   let processes = Buffer.alloc(4 * 4096)
   let descriptors = Buffer.alloc(FDINFO_SIZE * 1024)
   const socket = Buffer.alloc(SOCKET_FDINFO_SIZE)
+  const bsdinfo = Buffer.alloc(BSDINFO_SIZE)
 
   const processesOf = (user: number): ReadonlyArray<number> | undefined => {
     // A list that fills the buffer may have been cut short.
@@ -151,10 +212,6 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
     }
   }
 
-  // An end's address: sixteen bytes for IPv6, of which IPv4 takes the last four.
-  const addressAt = (at: number, families: number) =>
-    addressOfBytes((families & INI_IPV4) !== 0 ? socket.subarray(at + 12, at + 16) : socket.subarray(at, at + 16))
-
   const tcpSocketsOf = (pid: number): ReadonlyArray<TcpSocket> | undefined => {
     let bytes: number
     for (;;) {
@@ -169,18 +226,17 @@ export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string =
       const fd = descriptors.readInt32LE(at)
       // A descriptor closed since the list was read gives less, or nothing.
       const read = functions.proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, socket, SOCKET_FDINFO_SIZE)
-      if (read < SOCKET_FDINFO_SIZE || socket.readInt32LE(SOCKET_KIND) !== SOCKINFO_TCP) continue
-      const families = socket.readUInt8(ADDRESS_FAMILIES)
-      if ((families & (INI_IPV4 | INI_IPV6)) === 0) continue
-      sockets.push({
-        local: { host: addressAt(LOCAL_ADDRESS, families), port: socket.readUInt16BE(LOCAL_PORT) },
-        remote: { host: addressAt(REMOTE_ADDRESS, families), port: socket.readUInt16BE(REMOTE_PORT) },
-        state: socket.readInt32LE(TCP_STATE)
-      })
+      const found = parseSocket(socket.subarray(0, Math.max(read, 0)))
+      if (found !== undefined) sockets.push(found)
     }
     return sockets
   }
 
-  const calls: Libproc = { processesOf, tcpSocketsOf }
+  const processOf = (pid: number): ProcessIdentity | undefined => {
+    const read = functions.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0n, bsdinfo, BSDINFO_SIZE)
+    return parseProcess(bsdinfo.subarray(0, Math.max(read, 0)))
+  }
+
+  const calls: Libproc = { processesOf, tcpSocketsOf, processOf }
   return calls
 })

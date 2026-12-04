@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Context, Deferred, Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem } from "effect"
 import { endianness } from "node:os"
 import { addressBytes, addressOfBytes, type Endpoint } from "./Address.ts"
+import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
 
 /**
  * One TCP socket as Linux lists it in `/proc/net/tcp` or `/proc/net/tcp6`:
@@ -117,78 +118,6 @@ export const find = (
     }
   }
   return found.find((entry) => entry.inode !== 0) ?? found[0]
-}
-
-/** The user that holds a socket could not be read. */
-export class OwnerUnknown extends Schema.TaggedError<OwnerUnknown>()("OwnerUnknown", {
-  reason: Schema.String
-}) {}
-
-/**
- * The connecting end of a connection was closed before its owner was read:
- * the table lists it with no process holding it, so it cannot say whose it
- * was, and no answer sent on it can reach anyone.
- */
-export class ConnectionClosed extends Schema.TaggedError<ConnectionClosed>()("ConnectionClosed", {}) {}
-
-/**
- * What `read` reads of the machine's sockets, read for many callers at once:
- * each read serves every caller waiting when it starts. A caller that asks
- * while a read is under way waits for the next, since a read that started
- * before it asked may not list a socket connected since. So the reads follow
- * the time one read takes, not how many callers ask. Each read has a span of
- * its own, named `name`. The fiber that reads runs in `own`, the context the
- * reads were made in, not that of the caller that started it: it serves
- * every caller after that one, whose tracing and log annotations are its own.
- */
-export const sharedRead = <A, E>(
-  read: Effect.Effect<A, E>,
-  name: string,
-  own: Context.Context<never>
-): Effect.Effect<A, E> => {
-  // A span of its own for each read, so that a trace counts the reads and
-  // shows none under a lookup that did not ask for it, since one fiber reads
-  // for every batch in turn; a lookup that waits marks its own span.
-  const traced = Effect.withSpan(read, name, { root: true })
-  // The callers waiting for the next read, while one is under way.
-  let waiting: Deferred.Deferred<A, E> | undefined
-  let reading = false
-  // Reads for `batch`, then for the callers that asked meanwhile, if any.
-  const readFor = (batch: Deferred.Deferred<A, E>): Effect.Effect<void> =>
-    traced.pipe(
-      Effect.exit,
-      Effect.flatMap((exit) => Deferred.done(batch, exit)),
-      Effect.andThen(Effect.suspend(() => {
-        const next = waiting
-        waiting = undefined
-        reading = next !== undefined
-        return next === undefined ? Effect.void : readFor(next)
-      }))
-    )
-  return Effect.suspend(() => {
-    const batch = waiting ?? Deferred.makeUnsafe<A, E>()
-    if (reading) {
-      waiting = batch
-      return Effect.andThen(Effect.annotateCurrentSpan("socketTable.waitedForRead", true), Deferred.await(batch))
-    }
-    reading = true
-    // Detached, so that a caller that gives up does not end the read the others wait for.
-    return Effect.andThen(
-      Effect.forkDetach(Effect.updateContext<void, never, never, never>(readFor(batch), () => own)),
-      Deferred.await(batch)
-    )
-  })
-}
-
-/** Who holds the sockets of connections on this machine. */
-export interface Owners {
-  /**
-   * The user, by its number, whose process holds the socket at `client`'s
-   * end of a TCP connection to `server`. Fails with {@link OwnerUnknown} when
-   * that user cannot be read, and with {@link ConnectionClosed} when the
-   * connection was closed at `client`'s end before it could be.
-   */
-  readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<number, OwnerUnknown | ConnectionClosed>
 }
 
 /**

@@ -31,6 +31,7 @@ import { checkedLookup, ForbiddenDestination, Guard, resolveChecked, systemResol
 import * as Monotonic from "./Monotonic.ts"
 import * as ProcessSockets from "./ProcessSockets.ts"
 import * as SocketCalls from "./SocketCalls.ts"
+import * as SocketOwners from "./SocketOwners.ts"
 import * as SocketTable from "./SocketTable.ts"
 import * as Socks5 from "./Socks5.ts"
 import * as Telemetry from "./Telemetry.ts"
@@ -124,6 +125,8 @@ export interface RelayOptions {
    * On Linux and macOS, the operating-system user, by its number, whose
    * connections alone a Session's port accepts: the user the browser runs
    * as. Defaults to the Engine's own, which the browser it starts runs as.
+   * On macOS, the system tells an Engine that is not the superuser only of
+   * its own user's processes, so there any other user admits no connection.
    */
   readonly browserUser?: number
   /**
@@ -592,7 +595,7 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     : DnsOverHttps.nameResolverAt(options.nameResolver, options.nameResolverCertificates)
   const browserUser = options.browserUser ?? process.getuid?.()
   // Who holds a connection's socket, which Linux and macOS tell.
-  const owners: SocketTable.Owners | undefined = process.platform === "linux"
+  const owners: SocketOwners.Owners | undefined = process.platform === "linux"
     ? yield* SocketTable.makeOwners(options.socketTables)
     : process.platform === "darwin" && browserUser !== undefined
     ? yield* ProcessSockets.makeOwners(browserUser, SocketCalls.libproc(options.libproc))
@@ -603,8 +606,10 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
   // the last time, this one included, so that another user cannot fill the
   // log by connecting again and again. There are three kinds: each user, of
   // which a machine has few; each reason a connection's user cannot be read,
-  // a table that cannot be read or a connection the tables do not list; and
-  // connections closed before their check. The interval is counted in
+  // a table that cannot be read or a connection the tables do not list on
+  // Linux, and on macOS process records that cannot be read or a connection
+  // no process of the browser's user holds; and connections closed before
+  // their check. The interval is counted in
   // milliseconds on the monotonic clock, so that a step of the wall clock,
   // as from a time sync, neither holds the next line back nor lets it come
   // early.
@@ -1278,12 +1283,13 @@ export const make = Effect.fn("Relay.make")(function*(options: RelayOptions = {}
     // to arrive only to connections an HTTP server accepts itself, so these
     // have none, and a long upload is not cut short. On Linux and macOS they
     // are the browser's own; elsewhere they are any local process's, which
-    // could already use the Session's Route. Node's HTTP server also turns Nagle's
-    // algorithm off on the connections it accepts, as Chrome does on its own
-    // connections to a site, so it is turned off here. With it on, a small
-    // write sent while an earlier one is still unacknowledged, such as an
-    // answer's body after its head, can be held until that acknowledgement,
-    // which the browser's end may delay by 40 ms or more, as Linux does.
+    // could already use the Session's Route. Node's HTTP server also turns
+    // Nagle's algorithm off on the connections it accepts, as Chrome does on
+    // its own connections to a site, so it is turned off here. With it on, a
+    // small write sent while an earlier one is still unacknowledged, such as
+    // an answer's body after its head, can be held until that
+    // acknowledgement, which the browser's end may delay by 40 ms or more, as
+    // Linux does.
     const listener = createListener({ pauseOnConnect: true, noDelay: true }, (socket) => {
       track(socket)
       if (admits === undefined) {

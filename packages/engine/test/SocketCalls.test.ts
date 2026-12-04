@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
+import { addressOfBytes } from "../src/Address.ts"
+import * as SocketCalls from "../src/SocketCalls.ts"
+import { connectFromHere, holdingServer } from "./LoopbackClients.ts"
+
+const octet = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
+const portNumber = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
+const int32 = Schema.Int.check(Schema.isBetween({ minimum: -0x8000_0000, maximum: 0x7fff_ffff }))
+const uint32 = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff_ffff }))
+const ipv4 = Schema.Array(octet).check(Schema.isBetweenLength(4, 4))
+const ipv6 = Schema.Array(octet).check(Schema.isBetweenLength(16, 16))
+
+// Where xnu's `socket_fdinfo` holds what is read of a TCP socket: its kind,
+// then in its `tcp_sockinfo` the ports, the address family flags, the
+// addresses and the state.
+const recordSize = 792
+const protocol = 24 + 240
+
+interface WrittenSocket {
+  readonly kind: number
+  readonly families: number
+  readonly local: readonly [ReadonlyArray<number>, number]
+  readonly remote: readonly [ReadonlyArray<number>, number]
+  readonly state: number
+}
+
+/** A `socket_fdinfo` record as `proc_pidfdinfo` writes one, with `fill` in every byte it does not set. */
+const socketRecord = (socket: WrittenSocket, fill = 0) => {
+  const record = new Uint8Array(recordSize).fill(fill)
+  const view = new DataView(record.buffer)
+  view.setInt32(24 + 232, socket.kind, true)
+  view.setUint8(protocol + 24, socket.families)
+  const writeEnd = (portAt: number, addressAt: number, [address, port]: readonly [ReadonlyArray<number>, number]) => {
+    // A port is the first two bytes of an int, in network order.
+    view.setUint16(portAt, port)
+    // An address takes sixteen bytes, IPv4 the last four, after twelve zeros.
+    record.fill(0, addressAt, addressAt + 16)
+    record.set(address, addressAt + 16 - address.length)
+  }
+  writeEnd(protocol, protocol + 32, socket.remote)
+  writeEnd(protocol + 4, protocol + 48, socket.local)
+  view.setInt32(protocol + 80, socket.state, true)
+  return record
+}
+
+const endOf = ([address, port]: readonly [ReadonlyArray<number>, number]) => ({
+  host: addressOfBytes(Uint8Array.from(address)),
+  port
+})
+
+describe("SocketCalls.parseSocket", () => {
+  it.prop(
+    "reads back every TCP socket's ends and state, IPv4 or IPv6",
+    [
+      Schema.Union([
+        Schema.Struct({
+          families: Schema.Literal(0x1),
+          local: Schema.Tuple([ipv4, portNumber]),
+          remote: Schema.Tuple([ipv4, portNumber])
+        }),
+        Schema.Struct({
+          families: Schema.Literal(0x2),
+          local: Schema.Tuple([ipv6, portNumber]),
+          remote: Schema.Tuple([ipv6, portNumber])
+        })
+      ]),
+      int32,
+      octet
+    ],
+    ([ends, state, fill]) => {
+      assert.deepStrictEqual(SocketCalls.parseSocket(socketRecord({ kind: 2, state, ...ends }, fill)), {
+        local: endOf(ends.local),
+        remote: endOf(ends.remote),
+        state
+      })
+    }
+  )
+
+  it.prop(
+    "reads nothing from a record of another kind of socket, of neither family, or cut short",
+    [
+      int32,
+      octet,
+      Schema.Tuple([ipv4, portNumber]),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: recordSize - 1 }))
+    ],
+    ([kind, families, end, length]) => {
+      const socket = { kind: 2, families: 0x1, local: end, remote: end, state: 4 }
+      if (kind !== 2) assert.isUndefined(SocketCalls.parseSocket(socketRecord({ ...socket, kind })))
+      if ((families & 0x3) === 0) assert.isUndefined(SocketCalls.parseSocket(socketRecord({ ...socket, families })))
+      assert.isUndefined(SocketCalls.parseSocket(socketRecord(socket).subarray(0, length)))
+    }
+  )
+
+  it.prop(
+    "reads any bytes without failing, and from a view at any offset",
+    [
+      Schema.Array(octet).check(Schema.isMaxLength(2 * recordSize)),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 }))
+    ],
+    ([bytes, offset]) => {
+      const record = Uint8Array.from(bytes).subarray(Math.min(offset, bytes.length))
+      SocketCalls.parseSocket(record)
+      SocketCalls.parseProcess(record)
+    }
+  )
+})
+
+describe("SocketCalls.parseProcess", () => {
+  it.prop(
+    "reads back a process's user and when it started",
+    [
+      uint32,
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4_000_000_000 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 999_999 })),
+      octet
+    ],
+    ([user, seconds, microseconds, fill]) => {
+      const record = new Uint8Array(136).fill(fill)
+      const view = new DataView(record.buffer)
+      view.setUint32(20, user, true)
+      view.setBigUint64(120, BigInt(seconds), true)
+      view.setBigUint64(128, BigInt(microseconds), true)
+      assert.deepStrictEqual(SocketCalls.parseProcess(record), { user, started: seconds * 1_000_000 + microseconds })
+      assert.isUndefined(SocketCalls.parseProcess(record.subarray(0, 135)))
+    }
+  )
+})
+
+// The system's own records, which only macOS writes.
+describe.runIf(process.platform === "darwin")("SocketCalls.libproc on macOS", () => {
+  it.live("lists this process among its user's, with its user and when it started", () =>
+    Effect.gen(function*() {
+      const libproc = yield* SocketCalls.libproc()
+      const user = process.getuid?.() ?? -1
+      assert.include(libproc.processesOf(user) ?? [], process.pid)
+      const identity = libproc.processOf(process.pid)
+      assert.strictEqual(identity?.user, user)
+      const started = (Date.now() - process.uptime() * 1000) * 1000
+      assert.approximately(identity?.started ?? 0, started, 5_000_000)
+    }))
+
+  it.live("reads both ends of a loopback connection this process holds, and their states", () =>
+    Effect.gen(function*() {
+      const libproc = yield* SocketCalls.libproc()
+      const server = yield* holdingServer
+      const here = yield* connectFromHere(server.port)
+      const port = here.localPort ?? 0
+      const accepted = yield* server.acceptedFrom(port)
+      const clientEnd = { local: { host: "127.0.0.1", port }, remote: { host: "127.0.0.1", port: server.port } }
+      const serverEnd = { local: clientEnd.remote, remote: clientEnd.local }
+      const sockets = () => libproc.tcpSocketsOf(process.pid) ?? []
+      assert.deepInclude(sockets(), { ...clientEnd, state: SocketCalls.TcpState.established })
+      assert.deepInclude(sockets(), { ...serverEnd, state: SocketCalls.TcpState.established })
+      // Once the client has closed its end, the server's waits for its own close.
+      here.destroy()
+      yield* Effect.callback<void>((resume) => {
+        accepted.once("end", () => resume(Effect.void))
+        accepted.resume()
+      })
+      assert.deepInclude(sockets(), { ...serverEnd, state: SocketCalls.TcpState.closeWait })
+    }))
+})

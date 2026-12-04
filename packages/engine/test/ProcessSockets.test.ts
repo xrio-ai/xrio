@@ -3,8 +3,14 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
-import { type Libproc, SocketCallsUnavailable, type TcpSocket, TcpState } from "../src/SocketCalls.ts"
-import { OwnerUnknown } from "../src/SocketTable.ts"
+import {
+  type Libproc,
+  type ProcessIdentity,
+  SocketCallsUnavailable,
+  type TcpSocket,
+  TcpState
+} from "../src/SocketCalls.ts"
+import { OwnerUnknown } from "../src/SocketOwners.ts"
 import { canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
 
 const user = 501
@@ -24,14 +30,18 @@ const engineEnd = (port: number, state: number): TcpSocket => ({ local: relay, r
 /**
  * Calls that list `processes` as the user's, in that order, each holding its
  * sockets, or refused when they are undefined, and this process holding
- * `own`; with the processes whose sockets were read, in order, and how many
- * times the user's processes were listed.
+ * `own`; with the processes whose sockets were read, in order, this one
+ * among them, and how many times the user's processes were listed. Each
+ * process is the user's, started at its id's time, unless `identityOf` says
+ * otherwise for the `nth` time its identity is read, counted from 0.
  */
 const standIn = (
   processes: ReadonlyArray<readonly [number, ReadonlyArray<TcpSocket> | undefined]>,
-  own: ReadonlyArray<TcpSocket> = []
+  own: ReadonlyArray<TcpSocket> = [],
+  identityOf: (pid: number, nth: number) => ProcessIdentity | undefined = (pid) => ({ user, started: pid })
 ) => {
   const read: Array<number> = []
+  const identities = new Map<number, number>()
   let listed = 0
   const calls: Libproc = {
     processesOf: (listedUser) => {
@@ -39,9 +49,13 @@ const standIn = (
       return listedUser === user ? processes.map(([pid]) => pid) : []
     },
     tcpSocketsOf: (pid) => {
-      if (pid === process.pid) return own
       read.push(pid)
-      return processes.find(([listedPid]) => listedPid === pid)?.[1]
+      return pid === process.pid ? own : processes.find(([listedPid]) => listedPid === pid)?.[1]
+    },
+    processOf: (pid) => {
+      const nth = identities.get(pid) ?? 0
+      identities.set(pid, nth + 1)
+      return identityOf(pid, nth)
     }
   }
   return { calls, read, listed: () => listed }
@@ -64,6 +78,36 @@ describe("ProcessSockets.makeOwners", () => {
       const owners = yield* makeOwners(calls)
       assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
       assert.deepStrictEqual(read, [10, 11])
+    }))
+
+  it.effect("takes no socket from a process its id no longer names, or that is another user's", () =>
+    Effect.gen(function*() {
+      // Process 10 is replaced while its sockets are read; process 11 is
+      // another user's, as a process given a freed id can be; then process 12
+      // holds the socket and is the user's.
+      const { calls } = standIn(
+        [[10, [browserEnd(50001)]], [11, [browserEnd(50001)]], [12, [browserEnd(50002)]]],
+        [engineEnd(50001, TcpState.established)],
+        (pid, nth) =>
+          pid === 10 ? { user, started: nth } : pid === 11 ? { user: user + 1, started: pid } : { user, started: pid }
+      )
+      const owners = yield* makeOwners(calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: `no process of user ${user} holds it` })
+      )
+      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), user)
+    }))
+
+  it.effect("passes over a process that ends while its sockets are read", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn(
+        [[10, [browserEnd(50001)]]],
+        [engineEnd(50001, TcpState.established)],
+        (pid, nth) => nth === 0 ? { user, started: pid } : undefined
+      )
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual((yield* Effect.flip(owners.ownerOf(client(50001), relay)))._tag, "OwnerUnknown")
     }))
 
   it.effect("matches a socket by both its ends, and never takes the Engine's own end of the connection for it", () =>
@@ -120,9 +164,11 @@ describe("ProcessSockets.makeOwners", () => {
       )
       const errors = yield* Effect.all(lookups, { concurrency: "unbounded" })
       assert.isTrue(errors.every((error) => error._tag === "OwnerUnknown"))
-      // The first lookup's search, and one for every lookup that asked while it was under way.
+      // The first lookup's search, and one for every lookup that asked while
+      // it was under way, each reading every process once, and the Engine's
+      // own end of the connections once.
       assert.strictEqual(listed(), 2)
-      assert.deepStrictEqual(read, [...processes, ...processes])
+      assert.deepStrictEqual(read, [...processes, process.pid, ...processes, process.pid])
     }))
 
   it.effect("cannot read a user when the calls cannot be made ready, and says why", () =>
@@ -140,7 +186,11 @@ describe("ProcessSockets.makeOwners", () => {
 
   it.effect("cannot read a user when the system does not list its processes, or a call fails", () =>
     Effect.gen(function*() {
-      const unlisted = yield* makeOwners({ processesOf: () => undefined, tcpSocketsOf: () => [] })
+      const unlisted = yield* makeOwners({
+        processesOf: () => undefined,
+        tcpSocketsOf: () => [],
+        processOf: () => ({ user, started: 0 })
+      })
       assert.deepStrictEqual(
         yield* Effect.flip(unlisted.ownerOf(client(50001), relay)),
         new OwnerUnknown({ reason: `the system did not list the processes of user ${user}` })
@@ -149,11 +199,12 @@ describe("ProcessSockets.makeOwners", () => {
         processesOf: () => [10],
         tcpSocketsOf: () => {
           throw new RangeError("out of range")
-        }
+        },
+        processOf: () => ({ user, started: 0 })
       })
       assert.deepStrictEqual(
         yield* Effect.flip(failing.ownerOf(client(50001), relay)),
-        new OwnerUnknown({ reason: "the system's process records could not be read: out of range" })
+        new OwnerUnknown({ reason: "the system's process records could not be read: RangeError: out of range" })
       )
     }))
 })
@@ -209,15 +260,33 @@ describe.runIf(process.platform === "darwin")("ProcessSockets.makeOwners on macO
     }))
 })
 
-describe("ProcessSockets.makeOwners with libproc unavailable", () => {
-  it.effect("cannot read a user when libproc cannot be opened, and says why", () =>
+// Loading it tells whether this Node has it: Node 26.1 added it.
+const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
+
+describe("ProcessSockets.makeOwners without libproc", () => {
+  it.effect.runIf(hasFfi)(
+    "cannot read a user when libproc cannot be opened, and says why",
+    () =>
+      Effect.gen(function*() {
+        const owners = yield* ProcessSockets.makeOwners(user, SocketCalls.libproc("/nonexistent/libproc.dylib"))
+        const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+        assert.strictEqual(error._tag, "OwnerUnknown")
+        assert.include(
+          error._tag === "OwnerUnknown" ? error.reason : "",
+          "the system's process records cannot be read: /nonexistent/libproc.dylib could not be opened: "
+        )
+      })
+  )
+
+  it.effect.runIf(!hasFfi)("cannot read a user on a Node without node:ffi, and says why", () =>
     Effect.gen(function*() {
-      const owners = yield* ProcessSockets.makeOwners(user, SocketCalls.libproc("/nonexistent/libproc.dylib"))
-      const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
-      assert.strictEqual(error._tag, "OwnerUnknown")
-      assert.include(
-        error._tag === "OwnerUnknown" ? error.reason : "",
-        "the system's process records cannot be read: /nonexistent/libproc.dylib could not be opened: "
+      const owners = yield* ProcessSockets.makeOwners(user, SocketCalls.libproc())
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({
+          reason:
+            `the system's process records cannot be read: Node ${process.version} has no node:ffi, which Node 26.1 added`
+        })
       )
     }))
 })
