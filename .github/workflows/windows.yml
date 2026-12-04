@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Windows
+
+on:
+  pull_request:
+    # Draft pull requests get no run; marking one ready for review starts it.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# As in ci.yml: a push to a pull request cancels the run it supersedes, and
+# each push to main is a group of its own commit, so that every commit of main
+# is checked.
+concurrency:
+  group: windows-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The tests that run on Windows without a browser, on GitHub-hosted Windows
+# runners, since no runner of ours runs Windows. They are not a part of
+# ci.yml's check, so the repository's rules do not require them. Both jobs run
+# under the condition ci.yml's parts run under: never for a draft, and never
+# for a pull request from a fork. The Engine's tests take about as long as all
+# the others, so they run in a job of their own beside them. In each job, a
+# test step runs whatever the one before it ended with, so that one run lists
+# every failure, and the job fails if any step did.
+jobs:
+  engine:
+    name: Windows, the Engine's tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The runner's git converts line endings on checkout, and the tests read
+      # files of the repository as they are committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The listeners before, and a sampler that reads them each second until
+      # the last step, which fails the job if one of its processes held a
+      # socket off loopback.
+      - name: Start the listener watch
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - name: Install Node and pnpm
+        run: bash infra/ci-runner/install-windows-tools.sh node
+      - run: pnpm install --frozen-lockfile
+      - name: Test the Engine
+        run: pnpm exec vitest run --project unit --project ratios packages/engine/
+      - name: Stop the listener watch
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
+
+  others:
+    name: Windows, the CLI's, the contract's and the SDKs' tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the listener watch
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - name: Install Node, pnpm, uv, and Python 3.10 and 3.15
+        run: bash infra/ci-runner/install-windows-tools.sh node python
+      - run: pnpm install --frozen-lockfile
+      - name: Test the CLI
+        run: pnpm exec vitest run --project unit apps/xrio/
+      - name: Test the contract
+        if: ${{ !cancelled() }}
+        run: pnpm exec vitest run --project unit packages/contract/
+      - name: Test the TypeScript SDK
+        if: ${{ !cancelled() }}
+        run: pnpm exec vitest run --project unit packages/sdk/
+      # The Python SDK's tests that need no Engine: without a browser the
+      # others are skipped, which CI set to any value would make failures.
+      - name: Test the Python SDK on Python 3.10, without an Engine
+        if: ${{ !cancelled() }}
+        run: CI= uv run --directory sdks/python --locked --python 3.10 pytest
+      - name: Test the Python SDK on Python 3.15, without an Engine
+        if: ${{ !cancelled() }}
+        run: CI= uv run --directory sdks/python --locked --python 3.15 pytest
+      - name: Stop the listener watch
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
