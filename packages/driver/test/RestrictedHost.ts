@@ -84,14 +84,20 @@ export const noUsableSandboxScript = [
   "kill -ABRT $$"
 ].join("\n")
 
+/** A sign that is there but cannot be read, as a service's sandbox can hide one: a folder in the file's place. */
+export const unreadable = Symbol("unreadable")
+
+/** A sign's text, `unreadable`, or undefined for no such file. */
+type Sign = string | typeof unreadable | undefined
+
 /** The files of `/proc` whose text tells whether the host restricts user namespaces with AppArmor. */
 export interface HostSigns {
-  readonly "sys/kernel/apparmor_restrict_unprivileged_userns"?: string | undefined
-  readonly "sys/kernel/unprivileged_userns_clone"?: string | undefined
-  readonly "sys/user/max_user_namespaces"?: string | undefined
-  readonly "self/attr/current"?: string | undefined
-  readonly "self/attr/apparmor/current"?: string | undefined
-  readonly "self/status"?: string | undefined
+  readonly "sys/kernel/apparmor_restrict_unprivileged_userns"?: Sign
+  readonly "sys/kernel/unprivileged_userns_clone"?: Sign
+  readonly "sys/user/max_user_namespaces"?: Sign
+  readonly "self/attr/current"?: Sign
+  readonly "self/attr/apparmor/current"?: Sign
+  readonly "self/status"?: Sign
 }
 
 /** A process's `status`, as Linux writes it, cut to the lines around its seccomp mode, `mode`. */
@@ -116,7 +122,8 @@ export const unrestrictedHost: HostSigns = {
 
 /**
  * A folder that holds `signs` as `/proc` would, for `UserNamespaces.ProcRoot`;
- * a sign left out is no file. A folder that cannot be made is the test's own
+ * a sign left out is no file, and an `unreadable` one a folder, which reads
+ * fail on whoever runs the test. A folder that cannot be made is the test's own
  * defect.
  */
 export const procWith = Effect.fn("RestrictedHost.procWith")(function*(signs: HostSigns) {
@@ -126,7 +133,7 @@ export const procWith = Effect.fn("RestrictedHost.procWith")(function*(signs: Ho
     if (text === undefined) continue
     const path = `${root}/${file}`
     yield* fileSystem.makeDirectory(path.slice(0, path.lastIndexOf("/")), { recursive: true })
-    yield* fileSystem.writeFileString(path, text)
+    yield* text === unreadable ? fileSystem.makeDirectory(path) : fileSystem.writeFileString(path, text)
   }
   return root
 }, Effect.orDie)

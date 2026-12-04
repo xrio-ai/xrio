@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import * as UserNamespaces from "../src/UserNamespaces.ts"
-import { type HostSigns, procWith, restrictedHost, statusWithSeccomp } from "./RestrictedHost.ts"
+import { type HostSigns, procWith, restrictedHost, statusWithSeccomp, unreadable } from "./RestrictedHost.ts"
 
 /** Whether a host with `signs` is said to restrict user namespaces with AppArmor. */
 const restricted = (signs: HostSigns) =>
@@ -23,7 +23,7 @@ describe("UserNamespaces.restrictedByAppArmor", () => {
 
   it.effect("does not hold where the restriction is off, or its setting is missing or unreadable", () =>
     Effect.gen(function*() {
-      for (const value of ["0\n", undefined, "", "yes\n"]) {
+      for (const value of ["0\n", undefined, unreadable, "", "yes\n"] as const) {
         assert.isFalse(
           yield* restricted({ ...restrictedHost, "sys/kernel/apparmor_restrict_unprivileged_userns": value }),
           String(value)
@@ -37,6 +37,8 @@ describe("UserNamespaces.restrictedByAppArmor", () => {
       assert.isFalse(yield* restricted({ ...restrictedHost, "sys/user/max_user_namespaces": "0\n" }))
       assert.isFalse(yield* restricted({ ...restrictedHost, "sys/user/max_user_namespaces": undefined }))
       assert.isFalse(yield* restricted({ ...restrictedHost, "sys/kernel/unprivileged_userns_clone": "0\n" }))
+      // There, but hidden, as a service's sandbox can hide it while it holds 0: unlike a kernel without it.
+      assert.isFalse(yield* restricted({ ...restrictedHost, "sys/kernel/unprivileged_userns_clone": unreadable }))
     }))
 
   it.effect("does not hold for a process AppArmor confines, as in a container, or whose label cannot be read", () =>
@@ -48,6 +50,8 @@ describe("UserNamespaces.restrictedByAppArmor", () => {
       )
       // AppArmor's own file wins over the one another module may hold.
       assert.isFalse(yield* restricted({ ...restrictedHost, "self/attr/apparmor/current": docker }))
+      // There but hidden, it is not passed over for the file another module may hold.
+      assert.isFalse(yield* restricted({ ...restrictedHost, "self/attr/apparmor/current": unreadable }))
       assert.isFalse(
         yield* restricted({
           ...restrictedHost,

@@ -29,9 +29,9 @@ import * as UserNamespaces from "./UserNamespaces.ts"
 
 /**
  * The browser could not be started, or did not answer once started. `stderr`
- * holds the browser's last lines of output, which usually say why, but
- * where the message names the cause itself, as for a host that restricts
- * the user namespaces the browser's sandbox needs, where it is empty.
+ * holds the browser's last lines of output, which usually say why; it is
+ * empty where the message names the cause itself, as for a host that
+ * restricts the user namespaces the browser's sandbox needs.
  */
 export class BrowserLaunchError extends Schema.TaggedError<BrowserLaunchError>()("BrowserLaunchError", {
   message: Schema.String,

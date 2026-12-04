@@ -389,8 +389,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       Effect.gen(function*() {
         const executablePath = yield* browserScript(noUsableSandboxScript)
         const error = yield* Effect.flip(onHost(restrictedHost, Browser.launch({ ...options, executablePath })))
-        // Named though Chromium's line is further back than the lines a launch error keeps.
-        assert.strictEqual(error.message, Browser.userNamespacesRestricted)
+        // Named though Chromium's line is further back than the lines a launch error keeps. Written out, so that the
+        // tests of each interface, which compare with the constant, hold these words.
+        assert.strictEqual(
+          error.message,
+          "The browser's sandbox could not start: this host restricts unprivileged user namespaces, which the sandbox "
+            + "needs. An administrator can allow them for the browser with an AppArmor profile: xrio browser "
+            + "apparmor-profile, run on this host with the Engine's browser settings, prints it and the commands that "
+            + "install it"
+        )
+        assert.strictEqual(Browser.userNamespacesRestricted, error.message)
         // None of the browser's lines, its stack and registers naming its path, beside a message that names the cause.
         assert.strictEqual(error.stderr, "")
       })

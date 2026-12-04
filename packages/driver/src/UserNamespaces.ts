@@ -9,12 +9,21 @@ export const ProcRoot = Context.Reference<string>("xrio/driver/UserNamespaces/Pr
   defaultValue: () => "/proc"
 })
 
-/** A file of `ProcRoot`, as Linux writes it, without its trailing newline or NUL; undefined where it cannot be read. */
+/** What `read` gives for a file that does not exist. */
+const absent = Symbol("absent")
+
+/**
+ * A file of `ProcRoot` as Linux writes it, without its trailing newline or
+ * NUL; `absent` where there is no such file, as on a kernel without the
+ * setting, and undefined where it cannot be read otherwise, as when a
+ * service's sandbox hides it.
+ */
 const read = Effect.fnUntraced(function*(file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const root = yield* ProcRoot
   return yield* fileSystem.readFileString(`${root}/${file}`).pipe(
-    Effect.map((text) => text.replace(/[\n\0]+$/u, "")),
+    Effect.map((text): string | typeof absent => text.replace(/[\n\0]+$/u, "")),
+    Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(absent)),
     Effect.orElseSucceed(() => undefined)
   )
 })
@@ -27,7 +36,8 @@ const read = Effect.fnUntraced(function*(file: string) {
  * - `kernel.apparmor_restrict_unprivileged_userns` is 1;
  * - user namespaces are not turned off another way, which no profile lifts:
  *   `user.max_user_namespaces` is above 0, and Debian's
- *   `kernel.unprivileged_userns_clone`, where the kernel has it, is not 0;
+ *   `kernel.unprivileged_userns_clone` is not 0, or is absent from a kernel
+ *   that does not have it;
  * - this process is unconfined, as AppArmor names it, so that the browser it
  *   starts is unconfined too until a profile names the browser's path, and
  *   the restriction is what meets the browser. A process in a profile of
@@ -38,16 +48,19 @@ const read = Effect.fnUntraced(function*(file: string) {
  *   `RestrictNamespaces=` refuses user namespaces with one.
  *
  * Linux gives a process's AppArmor label in `attr/apparmor/current` where
- * other security modules stack with AppArmor, and in `attr/current` before
- * them; and its seccomp mode on the `Seccomp:` line of `status`, 0 for none.
+ * other security modules stack with AppArmor, and in `attr/current` on a
+ * kernel without that file; and its seccomp mode on the `Seccomp:` line of `status`, 0 for none.
  */
 export const restrictedByAppArmor = Effect.fn("UserNamespaces.restrictedByAppArmor")(function*() {
   if ((yield* read("sys/kernel/apparmor_restrict_unprivileged_userns")) !== "1") return false
   const most = yield* read("sys/user/max_user_namespaces")
-  if (most === undefined || !/^[1-9][0-9]*$/u.test(most)) return false
-  if ((yield* read("sys/kernel/unprivileged_userns_clone")) === "0") return false
-  const label = (yield* read("self/attr/apparmor/current")) ?? (yield* read("self/attr/current"))
+  if (typeof most !== "string" || !/^[1-9][0-9]*$/u.test(most)) return false
+  // A kernel without Debian's switch has no such file; one that hides it may hold 0.
+  const clone = yield* read("sys/kernel/unprivileged_userns_clone")
+  if (clone !== absent && (clone === undefined || clone === "0")) return false
+  const stacked = yield* read("self/attr/apparmor/current")
+  const label = stacked === absent ? yield* read("self/attr/current") : stacked
   if (label !== "unconfined") return false
   const status = yield* read("self/status")
-  return status !== undefined && /^Seccomp:\s*0$/mu.test(status)
+  return typeof status === "string" && /^Seccomp:\s*0$/mu.test(status)
 })

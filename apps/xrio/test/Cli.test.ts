@@ -163,7 +163,7 @@ const startingCommands = [
  * `no-sandbox`. Gives the error's message of `xrio fetch --in-process
  * --json`, which writes no `no-sandbox` either.
  */
-const startedOn = (signs: HostSigns, script: string, printed: string) =>
+const checkedOnEveryStart = (signs: HostSigns, script: string, printed: string) =>
   Effect.gen(function*() {
     const browser = yield* browserScript(script)
     for (const command of startingCommands) {
@@ -185,7 +185,7 @@ describe("xrio on a host whose browser's sandbox cannot start", () => {
     "says the host restricts user namespaces, and what prints the profile, as the browser ends as it did",
     () =>
       Effect.gen(function*() {
-        const message = yield* startedOn(
+        const message = yield* checkedOnEveryStart(
           restrictedHost,
           noUsableSandboxScript,
           `xrio: ${Browser.userNamespacesRestricted}`
@@ -198,7 +198,7 @@ describe("xrio on a host whose browser's sandbox cannot start", () => {
   it.effect("prints and logs Chromium's line for a sandbox it cannot start up to its first sentence", () =>
     Effect.gen(function*() {
       // The line last, among the lines xrio prints, on a host without the restriction.
-      const message = yield* startedOn(
+      const message = yield* checkedOnEveryStart(
         unrestrictedHost,
         `printf '%s\\n' '${noUsableSandboxOutput[0]}' >&2\nexit 1`,
         noUsableSandboxKept
