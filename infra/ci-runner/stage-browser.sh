@@ -34,16 +34,16 @@
 # installer ships (chrome/installer/linux/common/installer.py) that this
 # build made, as gn names them, with libffmpeg.so, which our build keeps
 # apart. So a file an earlier build left in <out-dir> is not staged, and a
-# pseudo-locale's pack refuses the build. With them go the fonts Sessions
-# present, checked against browser/fonts/sources.txt and linked from one
-# shared copy, and the test-only native Persona fixture when the repository
-# includes its source. Binaries are stripped. A build goes under a new name,
-# never over one a job may be using. The newest hundred of each variant stay,
-# about 100 GB in all: more than twice the most staged so far while one
-# browser pull request was open, with up to four browser branches staging.
-# Main's release build, which record-main-inputs.sh names, stays however old
-# it is. After retention, shared font files that no stage links are removed,
-# with linking and removal both holding <ci-dir>/fonts.lock.
+# build that made a pseudo-locale's pack is refused. With them go the fonts
+# Sessions present, checked against browser/fonts/sources.txt and linked from
+# one shared copy, and the test-only native Persona fixture when the
+# repository includes its source. Binaries are stripped. A build goes under a
+# new name, never over one a job may be using. The newest hundred of each
+# variant stay, about 100 GB in all: more than twice the most staged so far
+# while one browser pull request was open, with up to four browser branches
+# staging. Main's release build, which record-main-inputs.sh names, stays
+# however old it is. After retention, shared font files that no stage links
+# are removed, with linking and removal both holding <ci-dir>/fonts.lock.
 set -euo pipefail
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
@@ -82,7 +82,12 @@ native_tests() {
   done <"$list"
 }
 entries=$(native_tests)
-# Listed once, before the first check, as the fingerprint below holds it.
+# Listing runs the checkout's installer module and gn on its build files, so
+# the checkout is held to its patches with nothing uncommitted first; it is
+# again once the fingerprint below is taken, which holds what it checked.
+require_no_import_in_progress "$src"
+require_patched_checkout "$src" "$version"
+# Listed once, before the fingerprint, which holds the listed files.
 shipped=$(python3 -B "$browser_dir/tools/pack.py" --list "$src" "$out") ||
   die "the files of the build a user's archive takes cannot be listed"
 

@@ -35,7 +35,7 @@ IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$fixture_src/chrome/VERSION"
 installer=chrome/installer/linux/common/installer.py
 mkdir -p "$fixture_src/${installer%/*}"
-cp "$repo/browser/tools/testdata/installer.py" "$fixture_src/$installer"
+cp "$repo/browser/tools/fixtures/installer.py" "$fixture_src/$installer"
 git -C "$fixture_src" init -q --initial-branch=xrio
 git -C "$fixture_src" add chrome/VERSION "$installer"
 # commit [REPOSITORY] MESSAGE commits in src, or in the repository given.
@@ -138,6 +138,17 @@ fixture_built() {
   chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
 }
 fixture_built
+# An uncommitted change to the checkout's installer module, which listing
+# runs: the checkout is refused before anything of it runs.
+cp "$fixture_src/$installer" "$work/installer.py"
+cat >>"$fixture_src/$installer" <<'PY'
+import os
+import pathlib
+pathlib.Path(os.environ["XRIO_FIXTURE_INSTALLER_RAN"]).write_text("ran")
+PY
+XRIO_FIXTURE_INSTALLER_RAN=$work/installer-ran reject "a checkout whose installer module was changed" "has uncommitted changes"
+[[ ! -e $work/installer-ran ]] || { echo "Staging ran the installer module of a checkout it refuses" >&2; exit 1; }
+cp "$work/installer.py" "$fixture_src/$installer"
 # Patches to the dependency: staged only from its xrio branch holding exactly
 # them, built after its last commit; and no other dependency off its revision.
 dependency_base=$(git -C "$fixture_dependency" rev-parse HEAD)
@@ -663,17 +674,17 @@ grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
   { echo "Two stages hold their own copies of one font" >&2; exit 1; }
 # Files an earlier build left in the output directory, which gn does not
-# name: an artifact the installer requires and one it ships if the build has
-# it, a folder only an earlier Chromium made, and a pseudo-locale's pack,
-# which the installer lists by what the folder holds. The build stages as one
-# without them.
+# name: the installer's management service, which the archive leaves out
+# whatever gn names, an artifact it ships if the build has it, a folder only
+# an earlier Chromium made, and a pseudo-locale's pack, which the installer
+# lists by what the folder holds. The build stages as one without them.
 leftovers=(chrome_management_service libqt6_shim.so PrivacySandboxAttestationsPreloaded/manifest.json
   PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat locales/en-XA.pak)
 mkdir -p "$fixture_out/PrivacySandboxAttestationsPreloaded"
 for leftover in "${leftovers[@]}"; do cp /bin/true "$fixture_out/$leftover"; done
 PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.sh" "$work/repo" "$fixture_out" "$work/leftover-ci" >"$work/leftover.log"
 staged_files() { (cd "$1" && find . -type f ! -name STAGED.txt | LC_ALL=C sort); }
-[[ $(staged_files "$work/leftover-ci/builds/$release_inputs") == $(staged_files "$work/ci/builds/$release_inputs") ]] ||
+[[ $(staged_files "$work/leftover-ci/builds/$release_inputs") == "$(staged_files "$work/ci/builds/$release_inputs")" ]] ||
   { echo "Files an earlier build left were staged" >&2; exit 1; }
 [[ ! -e $work/leftover-ci/builds/$release_inputs/locales/en-XA.pak ]] || { echo "A pseudo-locale's pack was staged" >&2; exit 1; }
 for leftover in "${leftovers[@]}"; do rm "$fixture_out/$leftover"; done

@@ -18,6 +18,7 @@ import random
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -34,7 +35,7 @@ REPOSITORY = TOOL.parents[2]
 VERSION = (REPOSITORY / "browser/chromium_version.txt").read_text().strip()
 
 # A stand-in for Chromium's Linux installer module, with its interface.
-INSTALLER = TOOL.parent / "testdata/installer.py"
+INSTALLER = TOOL.parent / "fixtures/installer.py"
 
 FONTS = {"Anton-Regular.ttf": b"anton", "ubuntu2404/usr/share/fonts/truetype/a.ttf": b"set font"}
 
@@ -60,9 +61,10 @@ def sha256(data):
 class Fixture:
     """An output directory with build.sh's record of its chrome, a copy of
     this repository's browser/ and of what else packing reads, and a
-    checkout's src with its installer module, in a temporary folder; and
-    first on PATH a stand-in for gn, which names the files of RUNTIME_DEPS
-    as `gn desc` names chrome's runtime dependencies."""
+    checkout's src with its installer module, in a temporary folder; and in
+    the folder `tools`, for a test to put on PATH, a stand-in for gn, which
+    names the files of RUNTIME_DEPS as `gn desc` names chrome's runtime
+    dependencies."""
 
     def __init__(self, root):
         self.root = root
@@ -84,7 +86,7 @@ class Fixture:
             ).encode(),
         )
         (tools / "gn").chmod(0o755)
-        self.path = f"{tools}:{os.environ['PATH']}"
+        self.tools = tools
         shutil.copytree(REPOSITORY / "browser", self.repo / "browser")
         self.write(self.repo / "infra/ci-runner/browser-inputs.sh", (REPOSITORY / "infra/ci-runner/browser-inputs.sh").read_bytes())
         for name in ("chrome", "chrome_crashpad_handler", "libffmpeg.so", "libvulkan.so.1", "lib/libc++.so",
@@ -202,7 +204,7 @@ class PackTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         self.fixture = Fixture(self.root)
-        self.on_path(self.fixture.path)
+        self.on_path(self.fixture.tools)
 
     def on_path(self, path):
         """Puts PATH first on PATH until the test ends."""
@@ -439,6 +441,23 @@ class PackTest(unittest.TestCase):
         # Whatever the build's variant, which a stage for CI may be of.
         self.fixture.record(variant="dcheck")
         self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+
+    def test_lists_nothing_of_a_build_without_its_record(self):
+        (self.fixture.out / "XRIO_CHROME_BUILD.txt").unlink()
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn("has no XRIO_CHROME_BUILD.txt", error)
+
+    def test_writes_nothing_in_the_checkout_whatever_python_is_told(self):
+        # As a plain `python3` without -B would write the installer's
+        # compiled copy beside it.
+        writes_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = False
+        self.addCleanup(setattr, sys, "dont_write_bytecode", writes_bytecode)
+        self.assertEqual(self.list_paths()[1], 0)
+        self.fixture.pack()
+        self.assertEqual(list(self.fixture.installer.parent.iterdir()), [self.fixture.installer])
+        self.assertIs(sys.dont_write_bytecode, False)
 
     def test_lists_nothing_of_a_folder_with_its_settings_written_after_its_build(self):
         os.utime(self.fixture.out / "args.gn", (4_000_000_000, 4_000_000_000))
