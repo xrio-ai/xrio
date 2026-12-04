@@ -8,7 +8,6 @@ import { Clock, Effect, FileSystem, Match, Option, PlatformError, Result, Schema
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"
 import { basename } from "node:path"
-import { gunzip } from "node:zlib"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
@@ -254,10 +253,11 @@ const dbIpCityLite = "DBIP-City-Lite"
  */
 const earliestBuild = 946_684_800
 
-/** Why the bytes unpacked from `path` are no location database (`LocationDatabase.facts`), in the writer's words. */
-const noDatabase = (path: string, refusal: LocationDatabase.NotADatabase): string =>
+/** Why the gzip file at `path` holds no location database (`LocationDatabase.unpacked`), in the writer's words. */
+const noDatabase = (path: string, { refusal }: LocationDatabase.LocationDatabaseNotUnpacked): string =>
   Match.valueTags(refusal, {
-    TooLong: () => `${path} unpacks past the ${LocationDatabase.maxBytes} bytes a location database may be`,
+    // gzip checks its own checksum, so a file cut short is refused here.
+    NotGzip: ({ cause }) => `${path} is no gzip file that can be unpacked: ${cause}`,
     NotMaxMindDb: ({ cause }) => `${path} holds no MaxMind DB file: ${cause}`,
     NoIpVersion: () => `${path}'s metadata cannot be read: it gives no IP version, 4 or 6`
   })
@@ -267,7 +267,7 @@ const noDatabase = (path: string, refusal: LocationDatabase.NotADatabase): strin
  * (`ReleaseList.LocationDatabaseDownload`): its URL, its file's name in
  * `downloadsAt`; and, all read from the copy, its length and SHA-256, and its
  * build time from its metadata. The file must unpack as gzip into a location
- * database (`LocationDatabase.facts`), held to the writer's own bar: its
+ * database (`LocationDatabase.unpacked`), held to the writer's own bar: its
  * metadata states DB-IP Lite City's type (`dbIpCityLite`) and a build time
  * from 2000 on (`earliestBuild`), so that a list names no file cut short,
  * nor another kind of database by mistake. Its records are not read. That
@@ -283,14 +283,10 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
   const packed = yield* fileSystem.readFile(file.copy).pipe(
     Effect.mapError((error) => problem(`${path} cannot be read: ${error.message}`))
   )
-  // gzip checks its own checksum, so a file cut short is refused here.
-  const bytes = yield* Effect.tryPromise({
-    try: () => gunzipped(packed),
-    catch: (cause) => problem(`${path} is no gzip file that can be unpacked: ${messageOf(cause)}`)
-  })
-  const read = LocationDatabase.facts(bytes)
-  if (Result.isFailure(read)) return yield* problem(noDatabase(path, read.failure))
-  const { buildEpoch, databaseType } = read.success
+  const { facts } = yield* LocationDatabase.unpacked(packed).pipe(
+    Effect.mapError((error) => problem(noDatabase(path, error)))
+  )
+  const { buildEpoch, databaseType } = facts
   // The writer's bar.
   if (databaseType === undefined) return yield* problem(`${path}'s metadata cannot be read: it gives no database type`)
   if (databaseType !== dbIpCityLite) {
@@ -310,18 +306,6 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
     buildEpoch
   } satisfies ReleaseList.LocationDatabaseDownload
 })
-
-/** `packed` unpacked as gzip, refused past `LocationDatabase.maxBytes`. */
-const gunzipped = (packed: Uint8Array) =>
-  new Promise<Buffer>((resolve, reject) =>
-    gunzip(
-      packed,
-      { maxOutputLength: LocationDatabase.maxBytes },
-      (error, bytes) => error ? reject(error) : resolve(bytes)
-    )
-  )
-
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /** What the location database at `path` gives the list (`readLocationDatabase`), read from a copy made in `copiesIn`. */
 const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(

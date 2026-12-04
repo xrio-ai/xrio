@@ -12,7 +12,6 @@
 import { LocationDatabase, type ReleaseList, Storage } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { basename, dirname } from "node:path"
-import { gunzip } from "node:zlib"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
@@ -27,8 +26,6 @@ const notFetched = (message: string) => new LocationDatabaseNotFetched({ message
 
 /** How long a fetch waits for another to put its database in place before it gives up. */
 const lockWait = Duration.seconds(30)
-
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /**
  * What a fetch records beside the database it put in place, in a file of its
@@ -103,25 +100,6 @@ const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<
   return Option.map(kept, (it) => it.buildEpoch)
 }
 
-/**
- * `packed` unpacked as gzip, refused past `LocationDatabase.maxBytes`. The
- * release's file is verified by its SHA-256 before it is unpacked, so this
- * bounds only a list that names another.
- */
-const gunzipped = Effect.fn("LocationDatabaseFetch.gunzipped")(function*(packed: Uint8Array) {
-  return yield* Effect.tryPromise({
-    try: () =>
-      new Promise<Buffer>((resolve, reject) =>
-        gunzip(
-          packed,
-          { maxOutputLength: LocationDatabase.maxBytes },
-          (error, bytes) => error ? reject(error) : resolve(bytes)
-        )
-      ),
-    catch: (cause) => notFetched(`it is no gzip file that can be unpacked: ${messageOf(cause)}`)
-  })
-})
-
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
 interface Outcome {
   readonly _tag: "AsNew" | "Installed"
@@ -183,8 +161,20 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
   const record = scratch("record")
   return yield* Effect.gen(function*() {
     yield* VerifiedDownload.download(url, listUrl, packed, database)
-    const bytes = yield* gunzipped(yield* VerifiedDownload.readVerified(packed, database))
-    const built = LocationDatabase.builtAt(bytes)
+    // Verified by its SHA-256 before it is unpacked, so the bound on unpacking holds only for a list that names
+    // another file.
+    const { bytes, facts } = yield* LocationDatabase.unpacked(yield* VerifiedDownload.readVerified(packed, database))
+      .pipe(
+        Effect.mapError(({ refusal }) =>
+          notFetched(
+            refusal._tag === "NotGzip"
+              ? `it is no gzip file that can be unpacked: ${refusal.cause}`
+              : `it holds no database the Engine opens: ${LocationDatabase.whyNot(refusal)}`
+          )
+        )
+      )
+    // The fetch's bar: the build time `builtAt` gives a database on disk, which the next fetch compares, and the list's.
+    const built = LocationDatabase.buildTimeOf(facts)
     if (Result.isFailure(built)) return yield* notFetched(`it holds no database the Engine opens: ${built.failure}`)
     if (built.success !== database.buildEpoch) {
       return yield* notFetched(

@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Option, Result, Schema } from "effect"
+import { gzipSync } from "node:zlib"
 import { CountryCode } from "xrio-contract"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import { buildEpoch, type Entry, maxMindDb, temporaryFile, type WriteOptions } from "./MaxMindDb.ts"
@@ -16,6 +17,10 @@ const whyNoBuildTime = (bytes: Uint8Array) =>
 
 /** Why `bytes` are no location database (`LocationDatabase.facts`), or nothing where they are one. */
 const refusal = (bytes: Uint8Array) => Result.getFailure(LocationDatabase.facts(bytes)).pipe(Option.getOrUndefined)
+
+/** Why the gzip file `packed` holds no location database (`LocationDatabase.unpacked`). */
+const unpackingRefusal = (packed: Uint8Array) =>
+  Effect.flip(LocationDatabase.unpacked(packed)).pipe(Effect.map((error) => error.refusal))
 
 /** A city as DB-IP Lite City records it: coordinates, but no timezone. */
 const dbIpCity = (country: string, city: string, latitude: number, longitude: number) => ({
@@ -213,6 +218,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("LocationDatabase", (it
       )
       assert.strictEqual(refusal(new TextEncoder().encode("not a database"))?._tag, "NotMaxMindDb")
       assert.deepStrictEqual(refusal(maxMindDb([], { ipVersion: 5 })), { _tag: "NoIpVersion" })
+    }))
+
+  it.effect("unpacks a gzip file of a database into its bytes and what it says of itself, or says why it is none", () =>
+    Effect.gen(function*() {
+      const database = maxMindDb(entries, { databaseType: "DBIP-City-Lite" })
+      const { bytes, facts } = yield* LocationDatabase.unpacked(gzipSync(database))
+      assert.deepStrictEqual(new Uint8Array(bytes), database)
+      assert.deepStrictEqual(facts, { databaseType: "DBIP-City-Lite", ipVersion: 6, buildEpoch })
+      const notGzip = yield* unpackingRefusal(new TextEncoder().encode("database"))
+      assert.strictEqual(notGzip._tag, "NotGzip")
+      // gzip checks its own checksum, so a file cut short is no gzip file either.
+      assert.strictEqual((yield* unpackingRefusal(gzipSync(database).subarray(0, 40)))._tag, "NotGzip")
+      assert.strictEqual((yield* unpackingRefusal(gzipSync(new TextEncoder().encode("database"))))._tag, "NotMaxMindDb")
+      assert.deepStrictEqual(yield* unpackingRefusal(gzipSync(maxMindDb([], { ipVersion: 5 }))), {
+        _tag: "NoIpVersion"
+      })
+    }))
+
+  it.effect("holds a build time to the fetch's bar: a whole number of seconds after 1970", () =>
+    Effect.sync(() => {
+      const facts = { databaseType: undefined, ipVersion: 6 } as const
+      assert.deepStrictEqual(LocationDatabase.buildTimeOf({ ...facts, buildEpoch: 1 }), Result.succeed(1))
+      for (const epoch of [0, -1, undefined]) {
+        assert.deepStrictEqual(
+          LocationDatabase.buildTimeOf({ ...facts, buildEpoch: epoch }),
+          Result.fail("its metadata gives no build time"),
+          String(epoch)
+        )
+      }
     }))
 
   it.effect("gives when a database it opens was built, by the rule it opens one by, and refuses any other", () =>

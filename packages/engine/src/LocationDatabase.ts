@@ -2,6 +2,7 @@
 import timezoneAt from "@photostructure/tz-lookup"
 import { Context, Effect, FileSystem, Layer, Match, Option, Result, Schema } from "effect"
 import { Reader, type Response } from "mmdb-lib"
+import { gunzip } from "node:zlib"
 import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
 import { countryOf } from "./Country.ts"
@@ -105,7 +106,7 @@ const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : S
 /**
  * The longest a location database may be, in bytes: DB-IP Lite City of
  * 2026-12 is 125,263,009, and a file past 1 GiB, over eight times as much, is
- * not one. What unpacks or reads one for `facts` stops at it.
+ * not one. `facts` refuses one longer, and `unpacked` stops at it.
  */
 export const maxBytes = 1024 * 1024 * 1024
 
@@ -124,14 +125,17 @@ export interface Facts {
   readonly buildEpoch: number | undefined
 }
 
-/** Why bytes are no location database (`facts`), each told in words by `whyNot`. */
+/** Why bytes are no location database (`facts`, `unpacked`), each told in words by `whyNot`. */
 export type NotADatabase =
   | { readonly _tag: "TooLong" }
   | { readonly _tag: "NotMaxMindDb"; readonly cause: string }
   | { readonly _tag: "NoIpVersion" }
 
-/** `refusal` in words, as a reason that follows the database's name or path. */
-const whyNot = (refusal: NotADatabase): string =>
+/** Why bytes of `maxBytes` at most are no location database: whatever `facts` refuses them for but their length. */
+type NotADatabaseOfItsLength = Exclude<NotADatabase, { readonly _tag: "TooLong" }>
+
+/** `refusal` in words, as a reason that follows the database's name or path: the Engine's own. */
+export const whyNot = (refusal: NotADatabase): string =>
   Match.valueTags(refusal, {
     TooLong: () => `longer than the ${maxBytes} bytes a location database may be`,
     NotMaxMindDb: ({ cause }) => `not a MaxMind DB file: ${cause}`,
@@ -146,7 +150,7 @@ const whyNot = (refusal: NotADatabase): string =>
  */
 const readerOf = (
   bytes: Uint8Array
-): Result.Result<{ readonly reader: Reader<Response>; readonly ipVersion: 4 | 6 }, NotADatabase> => {
+): Result.Result<{ readonly reader: Reader<Response>; readonly ipVersion: 4 | 6 }, NotADatabaseOfItsLength> => {
   let reader: Reader<Response>
   try {
     reader = new Reader<Response>(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
@@ -161,16 +165,9 @@ const readerOf = (
 
 const decodeText = Schema.decodeUnknownOption(Schema.String)
 
-/**
- * What the location database `bytes` hold says of itself (`Facts`), where
- * they are one the Engine opens (`open`) of `maxBytes` at most, or why they
- * are none (`NotADatabase`). Its records are not read. This is the one rule
- * for what a location database is: each caller then holds the facts to its
- * own bar, as `builtAt` does.
- */
-export const facts = (bytes: Uint8Array): Result.Result<Facts, NotADatabase> => {
-  if (bytes.byteLength > maxBytes) return Result.fail({ _tag: "TooLong" })
-  return Result.map(readerOf(bytes), ({ ipVersion, reader }) => {
+/** What `bytes` say of themselves (`facts`), whatever their length. */
+const factsOf = (bytes: Uint8Array): Result.Result<Facts, NotADatabaseOfItsLength> =>
+  Result.map(readerOf(bytes), ({ ipVersion, reader }) => {
     const { buildEpoch, databaseType } = reader.metadata
     // The reader gives the metadata's value read as a number, as a date: one that is no number is read as 0 or NaN.
     const seconds = buildEpoch.getTime() / 1000
@@ -180,21 +177,68 @@ export const facts = (bytes: Uint8Array): Result.Result<Facts, NotADatabase> => 
       buildEpoch: Number.isSafeInteger(seconds) ? seconds : undefined
     }
   })
-}
+
+/**
+ * What the location database `bytes` hold says of itself (`Facts`), where
+ * they are one the Engine opens (`open`) of `maxBytes` at most, or why they
+ * are none (`NotADatabase`). Its records are not read. This is the one rule
+ * for what a location database is: each caller then holds the facts to its
+ * own bar, as `builtAt` does.
+ */
+export const facts = (bytes: Uint8Array): Result.Result<Facts, NotADatabase> =>
+  bytes.byteLength > maxBytes ? Result.fail({ _tag: "TooLong" }) : factsOf(bytes)
+
+/** A gzip file could not be unpacked into a location database (`unpacked`), and why. */
+export class LocationDatabaseNotUnpacked
+  extends Schema.TaggedError<LocationDatabaseNotUnpacked>()("LocationDatabaseNotUnpacked", {
+    refusal: Schema.Union([
+      Schema.TaggedStruct("NotGzip", { cause: Schema.String }),
+      Schema.TaggedStruct("NotMaxMindDb", { cause: Schema.String }),
+      Schema.TaggedStruct("NoIpVersion", {})
+    ])
+  })
+{}
+
+/**
+ * The location database the gzip file `packed` holds, as DB-IP publishes
+ * one: its bytes, unpacked, and what it says of itself (`facts`), or why it
+ * is none. The one unpacking of such a file, for `xrio browser update`'s
+ * fetch and for the release list's writer. It stops at `maxBytes`, as no
+ * gzip file that can be unpacked, so the database it gives is never refused
+ * for its length.
+ */
+export const unpacked = Effect.fn("LocationDatabase.unpacked")(function*(packed: Uint8Array) {
+  const bytes = yield* Effect.tryPromise({
+    try: () =>
+      new Promise<Buffer>((resolve, reject) =>
+        gunzip(packed, { maxOutputLength: maxBytes }, (error, out) => error ? reject(error) : resolve(out))
+      ),
+    catch: (cause) => new LocationDatabaseNotUnpacked({ refusal: { _tag: "NotGzip", cause: messageOf(cause) } })
+  })
+  const read = factsOf(bytes)
+  if (Result.isFailure(read)) return yield* new LocationDatabaseNotUnpacked({ refusal: read.failure })
+  return { bytes, facts: read.success }
+})
+
+/**
+ * When a database was built, from what it says of itself (`facts`), held to
+ * `xrio browser update`'s bar: a time after 1970, which it compares with its
+ * release's database's; or why not.
+ */
+export const buildTimeOf = (said: Facts): Result.Result<number, string> =>
+  said.buildEpoch !== undefined && said.buildEpoch > 0
+    ? Result.succeed(said.buildEpoch)
+    : Result.fail("its metadata gives no build time")
 
 /**
  * When the location database `bytes` hold was built, in whole seconds since
  * 1970 UTC, as its metadata gives it (`build_epoch`), where the bytes are one
- * the Engine opens (`facts`), or why not: so that `xrio browser update` tells
- * a database on disk older than its release's by the rule the Engine opens
- * one by.
+ * the Engine opens (`facts`) and the time passes `buildTimeOf`, or why not:
+ * so that `xrio browser update` tells a database on disk older than its
+ * release's by the rule the Engine opens one by.
  */
 export const builtAt = (bytes: Uint8Array): Result.Result<number, string> =>
-  Result.flatMap(Result.mapError(facts(bytes), whyNot), ({ buildEpoch }) =>
-    // Its bar: a time after 1970, which the fetch compares with the release's.
-    buildEpoch !== undefined && buildEpoch > 0
-      ? Result.succeed(buildEpoch)
-      : Result.fail("its metadata gives no build time"))
+  Result.flatMap(Result.mapError(facts(bytes), whyNot), buildTimeOf)
 
 /**
  * Opens the location database at `path`: a MaxMind DB file with city
