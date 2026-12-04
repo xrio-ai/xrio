@@ -38,23 +38,19 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { join } from "node:path"
 import { gunzipSync } from "node:zlib"
+import { type Manifest, readManifest, root, workspace } from "../infra/packages/Workspace.ts"
 import {
   installedManifest,
   lintConfiguration,
   lintedByOxlint,
-  type Manifest,
   mitOverride,
   offTheList,
   oxlintExecutable,
-  packageTexts,
-  readManifest,
-  workspace
+  packageTexts
 } from "./Boundary.ts"
 import { dependencyFields } from "./Plugin.ts"
-
-const root = join(import.meta.dirname, "..")
 
 /** The files a packed MIT package may hold at its root beside its code: its manifest, and the texts its source may hold. */
 const rootFiles: ReadonlySet<string> = new Set(["package.json", ...packageTexts])
@@ -258,14 +254,14 @@ const packageProblems = (folder: string, work: string, code: ReadonlyArray<strin
   const manifest = readManifest(folder)
   const name = manifest.name ?? "the package"
   if (manifest.license !== "MIT") return [`${name}: its license is ${manifest.license ?? "not given"}, not MIT`]
-  const source = workspace().find((member) => member.manifest.name === manifest.name)?.directory
+  const source = workspace().find((member) => member.manifest.name === manifest.name)
   if (source === undefined) {
     return [`${name}: no package of the workspace has this name, so no install gives its licenses and no rules hold it`]
   }
-  const sourceFolder = relative(root, source)
+  const sourceFolder = source.folder
   const rules = packedRules(lintConfiguration(), sourceFolder)
   return [
-    ...dependencyProblems(manifest, name, source),
+    ...dependencyProblems(manifest, name, source.directory),
     ...(rules === undefined
       ? [`.oxlintrc.json: no override sets xrio/declared-imports for ${sourceFolder}/**, so no rules hold ${name}`]
       : lintProblems(rules, folder, work, code))

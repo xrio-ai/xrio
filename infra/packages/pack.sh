@@ -24,6 +24,9 @@
 # when there are none, where it would refuse an empty array's "${a[@]}".
 pack_package() {
   local directory destination
+  # So that `cd` takes a relative folder from the working directory, and prints
+  # nothing of its own, whatever CDPATH the caller's shell set.
+  unset CDPATH
   directory="$(cd "$1" && pwd)" || { echo "no package directory $1" >&2; return 1; }
   if [ $# -gt 2 ]; then refuse_dist_paths "$directory" "${@:3}" || return 1; fi
   rm -rf "${directory:?}/dist" || { echo "the old build of $1 cannot be removed" >&2; return 1; }

@@ -8,6 +8,9 @@
 # Each holder is a process of the test's own, which holds its turns until the
 # test removes its file.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 holders=()

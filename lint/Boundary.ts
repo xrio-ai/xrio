@@ -5,20 +5,20 @@
  * `lint/PackedBoundary.ts`, which holds each one as packed for a registry.
  * So that the two cannot come to read the boundary differently with neither
  * failing, each reads through this module the licenses an MIT package may
- * depend on, the workspace's packages and what is installed for them, the
- * texts an MIT package may hold beside its code, the lint configuration's
- * override for each MIT package's folder, a rule's name as oxlint matches
- * it, and oxlint itself, with the files it lints.
+ * depend on, what is installed for the workspace's packages, the texts an
+ * MIT package may hold beside its code, the lint configuration's override
+ * for each MIT package's folder, a rule's name as oxlint matches it, and
+ * oxlint itself, with the files it lints; and each reads the workspace's
+ * packages and their manifests through `infra/packages/Workspace.ts`, as
+ * every other check does.
  *
  * @module
  */
 import { execFileSync } from "node:child_process"
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { parse } from "yaml"
+import { type Manifest, readManifest, root } from "../infra/packages/Workspace.ts"
 import { dependencyFields } from "./Plugin.ts"
-
-const root = join(import.meta.dirname, "..")
 
 /**
  * The texts an MIT package may hold beside its code and its manifests, by
@@ -92,40 +92,6 @@ const allowedLicenses: ReadonlySet<string> = new Set([
   "BSD-3-Clause",
   "ISC"
 ])
-
-/** A package's manifest, as far as the checks read it. */
-export interface Manifest {
-  readonly name?: string
-  readonly license?: string
-  readonly [field: string]: unknown
-}
-
-/**
- * The text of the file at `path`, without a byte-order mark, which the
- * compiler passes over in a configuration and in a manifest, as
- * `lint/Compiler.test.ts`'s case "reads a configuration, and a package's
- * manifest, that begin with a byte-order mark" shows.
- */
-export const jsonText = (path: string): string => readFileSync(path, "utf8").replace(/^\uFEFF/u, "")
-
-/** The manifest of the package in `directory`. */
-export const readManifest = (directory: string): Manifest => JSON.parse(jsonText(join(directory, "package.json")))
-
-/** The workspace's packages, by their folder: every folder `pnpm-workspace.yaml`'s `packages` names that holds one. */
-export const workspace = (): ReadonlyArray<{ readonly directory: string; readonly manifest: Manifest }> => {
-  const read: unknown = parse(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8"))
-  const listed: unknown = typeof read === "object" && read !== null && "packages" in read ? read.packages : []
-  const packages = Array.isArray(listed) ? listed.filter((glob): glob is string => typeof glob === "string") : []
-  return packages.flatMap((glob) => {
-    const folders = glob.endsWith("/*")
-      ? readdirSync(join(root, glob.slice(0, -2))).map((name) => join(root, glob.slice(0, -2), name))
-      : [join(root, glob)]
-    return folders.filter((folder) => existsSync(join(folder, "package.json"))).map((directory) => ({
-      directory,
-      manifest: readManifest(directory)
-    }))
-  })
-}
 
 /** The manifest of the dependency `name` of the package in `directory`, as installed for it, if it is. */
 export const installedManifest = (directory: string, name: string): Manifest | undefined => {

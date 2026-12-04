@@ -14,6 +14,9 @@
 # XRIO_SYNC_JOBS sets how many repositories are fetched at once (6 by
 # default).
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 

@@ -6,6 +6,9 @@
 # container.
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || { echo 'This test requires Linux.' >&2; exit 1; }
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../../tests/process-start.sh
 source "$here/../../tests/process-start.sh"

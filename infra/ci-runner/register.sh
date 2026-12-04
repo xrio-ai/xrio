@@ -4,6 +4,9 @@
 # short-lived container that is removed afterwards, so the registration token
 # never stays in the configuration of the long-running runner container.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 
 readonly state_dir=/state
 readonly runner_dir=/home/runner

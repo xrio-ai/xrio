@@ -398,9 +398,6 @@ importers:
       xrio-contract:
         specifier: workspace:*
         version: link:../packages/contract
-      yaml:
-        specifier: 'catalog:'
-        version: 2.9.1
 
 packages:
 

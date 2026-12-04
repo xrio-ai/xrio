@@ -36,6 +36,9 @@
 # usage: make_program <dir> <packed contract> <packed SDK>; typecheck_program <dir>;
 #        in_runtime <runtime> <argument>...; npm_install <node> <dir> <argument>...
 
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 # The workspace's root, and the versions its catalog names, read with its own YAML reader.
 program_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 catalog_version() {

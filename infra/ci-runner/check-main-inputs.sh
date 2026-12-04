@@ -12,6 +12,9 @@ set -euo pipefail
 readonly usage="usage: check-main-inputs.sh <repo-dir> [<record>]"
 repo=${1:?$usage}
 record=${2:-/opt/xrio/main-inputs.txt}
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 inputs=$(bash "$here/browser-inputs.sh" "$repo" release)
 

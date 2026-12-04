@@ -7,6 +7,9 @@ if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
   echo 'CI test command tests require GitHub Actions in a dedicated Docker runner container.' >&2
   exit 1
 fi
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
 readonly here fixture

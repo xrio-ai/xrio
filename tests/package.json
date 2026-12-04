@@ -16,7 +16,6 @@
     "semver": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "xrio-contract": "workspace:*",
-    "yaml": "catalog:"
+    "xrio-contract": "workspace:*"
   }
 }
