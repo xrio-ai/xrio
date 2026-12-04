@@ -15,7 +15,8 @@ const widevineGranted = `granted ${
 }`
 
 /** What Chrome refuses a model session with on a machine short of disk, measured in Chrome. */
-const lowDiskRefusal = "NotSupportedError: The model was available but there was not an execution config available " +
+export const lowDiskRefusal =
+  "NotSupportedError: The model was available but there was not an execution config available " +
   "for the feature."
 
 /**

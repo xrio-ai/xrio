@@ -189,29 +189,35 @@ export const askUserMedia = `(mediaDevices, constraints, bound) =>
   ])`
 
 /**
+ * What a call gives within a bound, as source text: a function of the call,
+ * a function that starts it, and a bound in milliseconds. It resolves to the
+ * call's answer as a string, or "created" for an object, to the name and
+ * message of the error it rejects with, to the same after "threw" when the
+ * call throws instead, or to "pending" once the bound passes without one.
+ */
+export const answerWithin = `(start, bound) => {
+  const describe = (error) => error.name + ": " + error.message
+  let answer
+  try {
+    answer = Promise.resolve(start())
+  } catch (error) {
+    return Promise.resolve("threw " + describe(error))
+  }
+  return Promise.race([
+    answer.then((value) => typeof value === "object" && value !== null ? "created" : String(value), describe),
+    new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
+  ])
+}`
+
+/**
  * What an interface of the on-device model answers, as source text: a
  * function of the interface, such as `LanguageModel` or `Summarizer`, and a
  * bound in milliseconds. It asks for the model's availability and for a
- * session, with no user activation, and resolves each to its answer, to
- * "created", to the name and message of the error it rejects with, to the
- * same after "threw" when the call throws instead, or to "pending" once the
- * bound passes without one, as when a browser waits for a model manifest it
- * cannot download.
+ * session, with no user activation, each read as `answerWithin` reads a
+ * call, as when a browser waits for a model manifest it cannot download.
  */
 export const askOnDeviceModel = `(model, bound) => {
-  const describe = (error) => error.name + ": " + error.message
-  const within = (start) => {
-    let answer
-    try {
-      answer = Promise.resolve(start())
-    } catch (error) {
-      return Promise.resolve("threw " + describe(error))
-    }
-    return Promise.race([
-      answer.then((value) => typeof value === "string" ? value : "created", describe),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
-    ])
-  }
+  const within = (start) => (${answerWithin})(start, bound)
   return Promise.all([within(() => model.availability()), within(() => model.create())])
     .then(([availability, create]) => ({ availability, create }))
 }`

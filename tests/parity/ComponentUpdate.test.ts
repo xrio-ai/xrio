@@ -7,6 +7,8 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync, statfsSync } from "node:fs"
 import { createServer } from "node:https"
 import { createSecureContext } from "node:tls"
+import { lowDiskRefusal } from "../reference/Allowed.ts"
+import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
@@ -64,9 +66,8 @@ const profileWithRoom = Effect.fn("ComponentUpdate.profileWithRoom")(function*()
 const observation = "15 seconds"
 
 /**
- * What `expression`, a promise, gives in `page`: its value as a string, the
- * name and message of the error it rejects with, the same after "threw" when
- * it throws instead, or "pending" once `bound` passes.
+ * What `expression` gives in `page` within `bound`, read as the parity
+ * harness's probe reads a call (`answerWithin`).
  */
 const settle = Effect.fn("ComponentUpdate.settle")(function*(
   page: Effect.Success<ReturnType<typeof openRegularPage>>,
@@ -77,26 +78,22 @@ const settle = Effect.fn("ComponentUpdate.settle")(function*(
   const reading = yield* page.send(
     "Runtime.evaluate",
     {
-      expression: `(() => {
-      let answer
-      try {
-        answer = Promise.resolve(${expression})
-      } catch (error) {
-        return "threw " + error.name + ": " + error.message
-      }
-      return Promise.race([
-        answer.then((value) => String(value), (error) => error.name + ": " + error.message),
-        new Promise((resolve) => setTimeout(() => resolve("pending"), ${Duration.toMillis(bound)}))
-      ])
-    })()`,
+      expression: `(${answerWithin})(() => ${expression}, ${Duration.toMillis(bound)})`,
       awaitPromise: true,
       returnByValue: true,
       userGesture
-    }, // The page's own bound gives the answer, so the call outlasts it.
+    },
+    // The page's own bound gives the answer, so the call outlasts it.
     { timeout: Duration.toMillis(bound) + Duration.toMillis(browserEventBound) }
   )
   return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
 })
+
+/** The page interfaces that rest on the on-device model. */
+const modelInterfaces = ["LanguageModel", "Summarizer", "Writer", "Rewriter", "Proofreader"] as const
+
+/** The runtime features of the interfaces a page has only through an origin trial. */
+const trialModelFeatures = ["AIWriterAPI", "AIRewriterAPI", "AIProofreadingAPI"] as const
 
 /** Reads `found` every 100 ms until it gives a value, for as long as `browserEventBound`. */
 const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effect.Effect<A | undefined, E, R>) {
@@ -265,28 +262,37 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const fixture = yield* serve()
       // Google's server, in the fixture's place, can give no manifest: a build
       // without this change that reached the real one read "downloadable".
-      const browser = yield* launch(fixture.googleSwitches, yield* profileWithRoom())
+      // `Writer`, `Rewriter` and `Proofreader` share the model, and a page
+      // has them through an origin trial, which their features stand in for.
+      const browser = yield* launch(
+        [...fixture.googleSwitches, `--enable-blink-features=${trialModelFeatures.join(",")}`],
+        yield* profileWithRoom()
+      )
       const page = yield* openRegularPage(browser, fixture.url)
       // Chrome on such a disk waits for a manifest it cannot download; a
       // browser that can never install the model answers as one without the
-      // disk for it.
-      // Asked together, so that four calls that wait cost one bound.
-      const answers = yield* Effect.all({
-        languageModel: settle(page, "LanguageModel.availability()", false, browserEventBound),
-        summarizer: settle(page, "Summarizer.availability()", false, browserEventBound),
-        languageModelCreate: settle(page, "LanguageModel.create()", true, browserEventBound),
-        summarizerCreate: settle(page, "Summarizer.create()", true, browserEventBound)
-      }, { concurrency: "unbounded" })
-      // Chrome's answer on a machine short of disk, measured in Chrome.
-      const lowDisk =
-        "NotSupportedError: The model was available but there was not an execution config available for " +
-        "the feature."
-      assert.deepEqual(answers, {
-        languageModel: "unavailable",
-        summarizer: "unavailable",
-        languageModelCreate: lowDisk,
-        summarizerCreate: lowDisk
-      })
+      // disk for it. Asked together, so that the calls that wait cost one bound.
+      const answers = yield* Effect.all(
+        Object.fromEntries(modelInterfaces.map((model) => [
+          model,
+          Effect.all({
+            availability: settle(page, `${model}.availability()`, false, browserEventBound),
+            create: settle(page, `${model}.create()`, true, browserEventBound)
+          }, { concurrency: "unbounded" })
+        ])),
+        { concurrency: "unbounded" }
+      )
+      // `Proofreader`'s session is refused by its feature's own check first,
+      // since its runtime feature stands in for the trial on the page's side
+      // alone; that message is this build's, measured, and not Chrome's.
+      const proofreaderRefusal = "NotSupportedError: Model execution for this feature was not enabled."
+      assert.deepEqual(
+        answers,
+        Object.fromEntries(modelInterfaces.map((model) => [model, {
+          availability: "unavailable",
+          create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
+        }]))
+      )
       yield* closeBrowser(browser)
     }))
   it.effect(
@@ -297,11 +303,27 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         // answers are those Chrome gives when Google's update server cannot be
         // reached, measured in Chrome for each.
         const calls = [
-          { expression: "LanguageModel.availability()", userGesture: false },
-          { expression: "SpeechRecognition.available({ langs: ['en-US'], processLocally: true })", userGesture: false },
-          { expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })", userGesture: true },
-          { expression: "Translator.availability({ sourceLanguage: 'en', targetLanguage: 'es' })", userGesture: false },
-          { expression: "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })", userGesture: true }
+          { expression: "LanguageModel.availability()", userGesture: false, answer: "unavailable" },
+          {
+            expression: "SpeechRecognition.available({ langs: ['en-US'], processLocally: true })",
+            userGesture: false,
+            answer: "downloadable"
+          },
+          {
+            expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })",
+            userGesture: true,
+            answer: "false"
+          },
+          {
+            expression: "Translator.availability({ sourceLanguage: 'en', targetLanguage: 'es' })",
+            userGesture: false,
+            answer: "downloadable"
+          },
+          {
+            expression: "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })",
+            userGesture: true,
+            answer: "pending"
+          }
         ]
         const readings = yield* Effect.forEach(calls, (call) =>
           Effect.scoped(Effect.gen(function*() {
@@ -319,10 +341,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         const none = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
         assert.deepEqual(
           Object.fromEntries(readings),
-          Object.fromEntries(calls.map((call, index) => [
-            call.expression,
-            { answer: ["unavailable", "downloadable", "false", "downloadable", "pending"][index], contacts: none }
-          ])),
+          Object.fromEntries(calls.map((call) => [call.expression, { answer: call.answer, contacts: none }])),
           // Each call's contacts, which the comparison's summary leaves out.
           JSON.stringify(readings)
         )
@@ -439,5 +458,35 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.strictEqual(speech.error, "language-not-supported", "no usable local model is installed")
       yield* connection.send("Browser.close").pipe(Effect.ignore)
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+    }))
+  it.effect("with no server of the user's own, local speech recognition asks Google's update server for nothing", () =>
+    Effect.gen(function*() {
+      // The case above, with Google's server in the fixture's place: with the
+      // feature on, starting local speech recognition asks for the model's
+      // manifest synchronously, and Chrome reports the language unsupported.
+      const fixture = yield* serve()
+      const browser = yield* launch(fixture.googleSwitches, undefined, {}, {
+        ...Browser.requestSettings,
+        enabledFeatures: [...Browser.requestSettings.enabledFeatures, "OnDeviceWebSpeechGeminiNano"]
+      })
+      const page = yield* openRegularPage(browser, `${fixture.url}speech`)
+      const result = yield* page.send("Runtime.evaluate", {
+        expression: "window.speechResult",
+        awaitPromise: true,
+        returnByValue: true
+      }).pipe(Effect.timeout(browserEventBound))
+      const speech = yield* Schema.decodeUnknownEffect(Schema.Struct({
+        started: Schema.Boolean,
+        error: Schema.String
+      }))(result.result.value)
+      yield* Effect.sleep(observation)
+      assert.deepEqual(
+        { speech, contacts: fixture.updaterContacts() },
+        {
+          speech: { started: true, error: "language-not-supported" },
+          contacts: { requests: 0, googleConnections: 0, failedHandshakes: 0 }
+        }
+      )
+      yield* closeBrowser(browser)
     }))
 })
