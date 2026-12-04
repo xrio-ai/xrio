@@ -184,7 +184,9 @@ describe("ReleaseList", () => {
       assert.strictEqual(parsed?.protocol, "https:")
       assert.strictEqual(`${parsed?.username}${parsed?.password}`, "")
       readsAsItself(url, listAddresses(address))
-    }
+    },
+    // Many, since a form not found yet may need two odd parts at once, and each case takes microseconds.
+    { arbitrary: { runs: 2_000 } }
   )
 
   it.effect("makes URLs of which most are whole and some are not, so that both properties assert", () =>
