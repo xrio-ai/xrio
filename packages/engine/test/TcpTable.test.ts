@@ -420,11 +420,11 @@ describe.runIf(process.platform === "win32")("TcpTable.makeOwners on Windows", (
         // take this connection for its own account's: it names this account,
         // or refuses the connection as one whose account it cannot read.
         const ours = yield* otherCheck.next
-        const apart: Array<typeof ours> = [
+        const notItsOwn: Array<typeof ours> = [
           { _tag: "Found", user: account ?? "" },
           { _tag: "OwnerUnknown", reason: "the process that made it has ended, or its account cannot be read" }
         ]
-        assert.deepInclude(apart, ours)
+        assert.deepInclude(notItsOwn, ours)
       })
   )
 })

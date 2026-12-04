@@ -25,13 +25,17 @@
 //    of a loop that runs tests more than once;
 // 6. the Engine's job makes the two local standard accounts before any step
 //    that runs tests, and no other job makes them; make-windows-accounts.ps1
-//    masks each password before anything uses it; the Engine's step leaves
-//    out none of the files that hold the cases with another account, and a
-//    step runs each of them again as the standard account; the rule is shown
-//    failing on copies of the job without the accounts, with them made after
-//    the tests, with a file of those cases left out, and without the run as
-//    the standard account, and on a copy of the script that masks a password
-//    after its first use.
+//    masks each password before anything uses it; each file that holds the
+//    cases with another account runs as the runner's account and again as the
+//    standard account, in steps that run whatever came before, may not fail
+//    and still pass, and leave out none of those files, with no name filter
+//    that leaves out one of those cases or that the rule cannot read; the
+//    rule is shown failing on copies of the job without the accounts, with
+//    them made after the tests, with a file of those cases left out, without
+//    the run as the standard account, with that run turned off or allowed to
+//    fail, with a name filter that leaves out a case or that bash would
+//    expand, and without the Engine's tests as the runner's account, and on a
+//    copy of the script that masks a password after its first use.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -266,26 +270,89 @@ const outOfLoop = (run) => {
 
 // 6. The accounts, and the cases that need them.
 const makesAccounts = (step) => typeof step.run === "string" && step.run.includes("make-windows-accounts.ps1")
-const ownerCheckFiles = ["packages/engine/test/Relay.test.ts", "packages/engine/test/TcpTable.test.ts"]
+// The cases that need another account, each as its describe block and its
+// own name, which make its full name as Vitest's -t filter reads it, by file.
+const crossAccountCases = {
+  "packages/engine/test/Relay.test.ts": [
+    ["Relay users on Windows", "closes a connection of another account's process unread, with no answer"]
+  ],
+  "packages/engine/test/TcpTable.test.ts": [
+    ["TcpTable.makeOwners on Windows", "finds another account's connection to be that account's"],
+    ["TcpTable.makeOwners on Windows", "run as another account, finds that account's connection and this one's apart"]
+  ]
+}
+const ownerCheckFiles = Object.keys(crossAccountCases)
+for (const [file, cases] of Object.entries(crossAccountCases)) {
+  const text = read(file)
+  for (const [block, name] of cases) {
+    expect(
+      text.includes(JSON.stringify(block)) && text.includes(JSON.stringify(name)),
+      `accounts: ${file} has no case "${name}" in "${block}": correct the rule's list`
+    )
+  }
+}
+// Whether a command line names `file`, or a folder that holds it, among its words.
+const covers = (line, file) =>
+  line.split(/\s+/).map((word) => word.replace(/^["']|["']$/g, "")).some((word) =>
+    word === file || (word.endsWith("/") && file.startsWith(word))
+  )
+// The patterns of the name filters a command line gives Vitest, or undefined
+// for a filter written in a form this does not read.
+const nameFilters = (line) => {
+  const filters = []
+  for (const match of line.matchAll(/(?:^|\s)(?:-t|--testNamePattern)(?=[\s=])(?:=|\s+)(\S*)/g)) {
+    const quoted = line.slice(match.index + match[0].length - match[1].length).match(/^(?:"([^"]*)"|'([^']*)')/)
+    // In double quotes bash expands $, a backtick and a backslash, so such a
+    // pattern is not the one written.
+    if (quoted !== null && (quoted[1] === undefined || !/[$`\\]/.test(quoted[1]))) filters.push(quoted[1] ?? quoted[2])
+    else if (quoted !== null) return undefined
+    else if (/^[^"'$\\]+$/.test(match[1])) filters.push(match[1])
+    else return undefined
+  }
+  return filters
+}
+// The problems with a command line that runs `file`: a name filter that
+// would leave out one of its cases with another account.
+const filterProblems = (where, line, file) => {
+  const filters = nameFilters(line)
+  if (filters === undefined) return [`accounts: ${where} filters names in a form the rule does not read`]
+  return crossAccountCases[file].flatMap(([block, name]) =>
+    filters.filter((filter) => !new RegExp(filter).test(`${block} ${name}`)).map((filter) =>
+      `accounts: ${where} filters by ${JSON.stringify(filter)}, which leaves out "${name}"`
+    )
+  )
+}
+const ranAlways = "${{ !cancelled() }}"
+// Whether a step runs tests as the standard account.
+const asStandard = (step) => typeof step.run === "string" && step.run.includes("run-as-account.ps1")
 const accountProblems = (id, job) => {
   const steps = job?.steps ?? []
   const made = steps.findIndex(makesAccounts)
   if (made === -1) return [`accounts: ${id} makes no accounts`]
   const problems = []
+  if (job["continue-on-error"] !== undefined) problems.push(`accounts: ${id} may fail and still pass`)
   const testing = steps.filter((step) => typeof step.run === "string" && runsTests.test(step.run))
+  const lines = { runner: new Set(), standard: new Set() }
   for (const step of testing) {
-    if (steps.indexOf(step) < made) {
-      problems.push(`accounts: ${id}'s step "${step.name}" runs tests before the accounts are made`)
+    const where = `${id}'s step "${step.name}"`
+    if (steps.indexOf(step) < made) problems.push(`accounts: ${where} runs tests before the accounts are made`)
+    if (step.if !== undefined && oneLine(step.if) !== ranAlways) {
+      problems.push(`accounts: ${where} runs only if ${JSON.stringify(step.if)}`)
     }
+    if (step["continue-on-error"] !== undefined) problems.push(`accounts: ${where} may fail and still pass`)
     for (const file of ownerCheckFiles.filter((each) => leftOut(step).includes(each))) {
-      problems.push(`accounts: ${id}'s step "${step.name}" leaves out ${file}`)
+      problems.push(`accounts: ${where} leaves out ${file}`)
+    }
+    for (const line of meaningful(step.run).filter((each) => runsTests.test(each))) {
+      for (const file of ownerCheckFiles.filter((each) => covers(line, each))) {
+        lines[line.includes("run-as-account.ps1") ? "standard" : "runner"].add(file)
+        problems.push(...filterProblems(where, line, file))
+      }
     }
   }
-  const asStandard = testing.flatMap((step) => meaningful(step.run)).filter((line) =>
-    line.includes("run-as-account.ps1") && runsTests.test(line)
-  )
-  for (const file of ownerCheckFiles.filter((each) => !asStandard.some((line) => line.includes(each)))) {
-    problems.push(`accounts: ${id} does not run ${file} as the standard account`)
+  for (const file of ownerCheckFiles) {
+    if (!lines.runner.has(file)) problems.push(`accounts: ${id} does not run ${file} as the runner's account`)
+    if (!lines.standard.has(file)) problems.push(`accounts: ${id} does not run ${file} as the standard account`)
   }
   return problems
 }
@@ -300,13 +367,34 @@ for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
   const engine = workflow.jobs?.engine
   const steps = engine?.steps ?? []
   const made = steps.findIndex(makesAccounts)
-  const moved = steps.filter((step) => !makesAccounts(step))
+  const withoutAccounts = steps.filter((step) => !makesAccounts(step))
+  const stepEdited = (change) => ({
+    ...engine,
+    steps: steps.map((step) => (asStandard(step) ? change(step) : step))
+  })
   const copies = [
-    ["no accounts", { ...engine, steps: moved }],
+    ["no accounts", { ...engine, steps: withoutAccounts }],
     ["the accounts made after the tests", {
       ...engine,
-      steps: [...moved.slice(0, -1), steps[made], ...moved.slice(-1)]
+      steps: [...withoutAccounts.slice(0, -1), steps[made], ...withoutAccounts.slice(-1)]
     }],
+    [
+      "a name filter that leaves out the case with another account",
+      edited(engine ?? { steps: [] }, (run) => run.replace("-t \"Relay users\"", "-t \"and logs whose they were\""))
+    ],
+    [
+      "a name filter in a form it does not read",
+      edited(engine ?? { steps: [] }, (run) => run.replace("-t \"Relay users\"", "-t \"$filter\""))
+    ],
+    ["the run as the standard account turned off", stepEdited((step) => ({ ...step, if: "false" }))],
+    [
+      "the run as the standard account allowed to fail",
+      stepEdited((step) => ({ ...step, "continue-on-error": true }))
+    ],
+    [
+      "the Engine's tests not run as the runner's account",
+      edited(engine ?? { steps: [] }, (run) => run.replace(" packages/engine/ --except", " apps/xrio/ --except"))
+    ],
     [
       "Relay.test.ts left out",
       edited(engine ?? { steps: [] }, (run) => run.replace(/left_out=\(\n/, "$&packages/engine/test/Relay.test.ts\n"))
