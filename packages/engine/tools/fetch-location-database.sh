@@ -62,49 +62,6 @@ for path in "$file" ${download:+"$download"}; do
 done
 [[ ! -d $file ]] || die "$file is a folder: name the database's file"
 
-# The absolute path `$1` names: the folders of it that exist with their links
-# resolved, as the system follows them, and the rest as written, which holds
-# no `.` or `..` and no link to follow.
-resolved() {
-  local head=$1 tail='' folder
-  until [[ -d $(dirname -- "$head") ]]; do
-    tail=/$(basename -- "$head")$tail
-    head=$(dirname -- "$head")
-  done
-  folder=$(cd -P -- "$(dirname -- "$head")" >/dev/null && pwd -P) || return 1
-  printf '%s/%s%s' "${folder%/}" "$(basename -- "$head")" "$tail"
-}
-
-if [[ -n $download ]]; then
-  [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
-  kept_at=$(resolved "$download") || die "cannot tell where --download's file is"
-  file_at=$(resolved "$file") || die "cannot tell where $file is"
-  # The database is moved into place last, so one path for both would keep the database alone; and a file kept
-  # inside the database's path would make that path a folder.
-  if [[ $kept_at == "$file_at" || $download -ef $file ]]; then
-    die "--download names the database's own file: name another"
-  fi
-  [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
-fi
-# Makes the folder `$1` and any folder above it that is missing, each this user's alone: one at a time, from the top,
-# with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
-# A umask alone does not hold under such an ACL, which the system applies in its place.
-make_folder() {
-  # Its own `parent`, which `parent_of` sets, so that a caller's is left as it was.
-  local folder=$1 missing=() each parent why
-  until [[ -d $folder ]]; do
-    missing=("$folder" ${missing[@]+"${missing[@]}"})
-    parent_of "$folder"
-    folder=$parent
-  done
-  for each in ${missing[@]+"${missing[@]}"}; do
-    # One made meanwhile by another process is left as it is, as one already there; otherwise mkdir's reason is told.
-    if ! why=$(mkdir -m 700 -- "$each" 2>&1) && [[ ! -d $each ]]; then
-      die "cannot make the folder $each: ${why#mkdir: }"
-    fi
-  done
-}
-
 # Sets `parent` to the folder that holds `$1`, as `dirname` names it, from the path's text alone: a command
 # substitution, as `$(dirname ...)`, would drop the trailing newlines of the folder's name.
 parent_of() {
@@ -120,6 +77,68 @@ parent_of() {
     path=${path%"${path##*[!/]}"}
     parent=${path:-/}
   fi
+}
+
+# Sets `name` to the last name in `$1`, as `basename` names it, from the path's text alone, as `parent_of` reads it.
+name_of() {
+  local path=${1%"${1##*[!/]}"}
+  name=${path##*/}
+}
+
+# Sets `at` to the absolute path `$1` names: the folders of it that exist with
+# their links resolved, as the system follows them, and the rest as written,
+# which holds no `.` or `..` and no link to follow. Every name is read as the
+# path's text has it, trailing newlines included, so that it is the path the
+# script makes; a variable, and not printed, since a command substitution
+# would drop the newlines a name ends in.
+resolved() {
+  local head=$1 tail='' parent name folder
+  parent_of "$head"
+  until [[ -d $parent ]]; do
+    name_of "$head"
+    tail=/$name$tail
+    head=$parent
+    parent_of "$head"
+  done
+  name_of "$head"
+  # The `x` after pwd's own newline keeps the newlines a folder's name ends in from the command substitution.
+  folder=$(cd -P -- "$parent" >/dev/null && pwd -P && printf x) || return 1
+  folder=${folder%?x}
+  at=${folder%/}/$name$tail
+}
+
+if [[ -n $download ]]; then
+  [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
+  resolved "$download" || die "cannot tell where --download's file is"
+  kept_at=$at
+  resolved "$file" || die "cannot tell where $file is"
+  file_at=$at
+  # The database is moved into place last, so one path for both would keep the database alone; and a file kept
+  # inside the database's path would make that path a folder.
+  if [[ $kept_at == "$file_at" || $download -ef $file ]]; then
+    die "--download names the database's own file: name another"
+  fi
+  [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
+fi
+# Makes the folder `$1` and any folder above it that is missing, each this user's alone: one at a time, from the top,
+# with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
+# A umask alone does not hold under such an ACL, which the system applies in its place. Under a folder with the setgid
+# bit, the system gives a folder made there that bit too, mode 2700, as it does one the xrio command makes there: the
+# bit gives the group nothing, since the mode gives the group no permission, and `xrio browser update` sets 700 itself.
+make_folder() {
+  # Its own `parent`, which `parent_of` sets, so that a caller's is left as it was.
+  local folder=$1 missing=() each parent why
+  until [[ -d $folder ]]; do
+    missing=("$folder" ${missing[@]+"${missing[@]}"})
+    parent_of "$folder"
+    folder=$parent
+  done
+  for each in ${missing[@]+"${missing[@]}"}; do
+    # One made meanwhile by another process is left as it is, as one already there; otherwise mkdir's reason is told.
+    if ! why=$(mkdir -m 700 -- "$each" 2>&1) && [[ ! -d $each ]]; then
+      die "cannot make the folder $each: ${why#mkdir: }"
+    fi
+  done
 }
 
 parent_of "$file"

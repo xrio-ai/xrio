@@ -176,4 +176,19 @@ dots="holds a . or .. folder: write the path without one"
 (cd "$empty" && refused "$dots" --download ./kept.mmdb.gz db.mmdb)
 (cd "$empty" && refused "$dots" staging/.)
 [[ -z $(ls -A "$empty") ]] || fail "a refused run made a file or a folder: $(ls -A "$empty")"
+# A database whose name ends in a newline, beside a link to a folder named as it is without the newline: a kept file
+# inside the database's path is refused as such, and not read as a file inside the folder the link names.
+linked=$(mktemp -d "$work/linked.XXXXXX")
+mkdir "$linked/folder"
+ln -s folder "$linked/db.mmdb"
+(cd "$linked" && refused "inside the database's own path" --download "db.mmdb$newline/kept.mmdb.gz" "db.mmdb$newline")
+[[ ! -e $linked/db.mmdb$newline && -z $(ls -A "$linked/folder") ]] ||
+  fail "a database name that ends in a newline: a refused run made a file or a folder"
+# Two folders there already, whose names differ by a trailing newline alone, hold two files: each is kept where named.
+pair=$(mktemp -d "$work/pair.XXXXXX")
+mkdir "$pair/d" "$pair/d$newline"
+"${run[@]}" bash "$here/fetch-location-database.sh" --download "$pair/d$newline/db.mmdb.gz" "$pair/d/db.mmdb.gz" \
+  >"$work/stdout" 2>"$work/stderr" || fail "with folders that differ by a trailing newline: the script failed"
+[[ $(<"$pair/d/db.mmdb.gz") == database ]] || fail "with folders that differ by a trailing newline: no database"
+cmp -s "$work/served" "$pair/d$newline/db.mmdb.gz" || fail "with folders that differ by a trailing newline: no kept file"
 echo "fetch-location-database.sh saves where the xrio command looks, and keeps the download where asked."
