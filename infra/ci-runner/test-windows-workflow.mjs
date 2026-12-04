@@ -290,7 +290,7 @@ const accountProblems = (id, job) => {
   return problems
 }
 failures.push(...accountProblems("engine", workflow.jobs?.engine))
-for (const [id, job] of jobs.filter(([id]) => id !== "engine")) {
+for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
   expect(
     !(job.steps ?? []).some(makesAccounts),
     `accounts: ${id} makes the accounts, which only the Engine's job needs`
