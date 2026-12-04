@@ -53,6 +53,9 @@ const Bytes = Arbitrary.array(Arbitrary.schema(Schema.Int.check(Schema.isBetween
   maxLength: 34
 })
 
+/** Why `result` failed, or nothing where it succeeded. */
+const failureOf = (result: Result.Result<unknown, string>) => Option.getOrElse(Result.getFailure(result), () => "")
+
 /** Why `served` is no list this release uses, trusting `keys`, the test key by default; none if it is one. */
 const whyRefused = (served: string, keys = [testKey]) =>
   Option.getOrUndefined(Result.getFailure(ReleaseList.opened(Buffer.from(served), keys.map(({ trusted }) => trusted))))
@@ -491,6 +494,59 @@ describe("ReleaseList", () => {
     assert.deepStrictEqual(
       Result.getFailure(found({ ...download, build: "2".repeat(16) })),
       Option.some(`the release list gives no download of its build ${pinned} for linux-x64`)
+    )
+  })
+
+  it("finds a build's location database by its download's identifier, past a rebuild, or why it cannot", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const pinned = "1".repeat(16)
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: pinned }
+    const database = { url: "dbip-city-lite.mmdb.gz", sha256: "a".repeat(64), size: 2, buildEpoch: 1_759_536_000 }
+    // A build of 156.0.8078.95 for each pair, in order: its download for linux-x64 and its database, if any.
+    const found = (...builds: ReadonlyArray<readonly [download: unknown, database?: unknown]>) =>
+      ReleaseList.locationDatabaseOf(
+        {
+          issuedAt: 1,
+          builds: builds.map(([record, locationDatabase]) => ({
+            version: "156.0.8078.95",
+            security: true,
+            downloads: { "linux-x64": record },
+            ...(locationDatabase === undefined ? {} : { locationDatabase })
+          }))
+        },
+        listUrl,
+        "156.0.8078.95",
+        pinned,
+        "linux-x64"
+      )
+    // A rebuild's database, and one of the build that cannot be used, are passed over for the build's own.
+    assert.deepStrictEqual(
+      found([{ ...download, build: "2".repeat(16) }, { ...database, size: 3 }], [download, { url: 5 }], [
+        download,
+        database
+      ]),
+      Result.succeed({ database, url: new URL("https://releases.test/browsers/dbip-city-lite.mmdb.gz") })
+    )
+    assert.strictEqual(failureOf(found([download])), "the release list gives its build no location database")
+    assert.include(
+      failureOf(found([download, { ...database, buildEpoch: -1 }])),
+      "its location database cannot be read: "
+    )
+    assert.include(
+      failureOf(found([download, { ...database, url: "http://127.0.0.1/db.mmdb.gz" }])),
+      "its location database's URL cannot be used: Expected no URL of another host to lead to plain http"
+    )
+    assert.strictEqual(
+      failureOf(found([{ ...download, build: "2".repeat(16) }, database])),
+      `the release list gives no download of its build ${pinned} for linux-x64`
+    )
+    // Decoding a list keeps a build's database, which a list's schema would otherwise drop.
+    assert.deepStrictEqual(
+      Schema.decodeUnknownSync(ReleaseList.ReleaseList)({
+        issuedAt: 1,
+        builds: [{ version: "156.0.8078.95", security: true, downloads: {}, locationDatabase: database }]
+      }).builds[0]?.locationDatabase,
+      database
     )
   })
 

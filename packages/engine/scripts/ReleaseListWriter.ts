@@ -380,9 +380,6 @@ const decodeListed = Schema.decodeUnknownOption(
   })
 )
 
-/** What the writer reads of an earlier build's location database, where it gives one. */
-const decodeWithDatabase = Schema.decodeUnknownOption(Schema.Struct({ locationDatabase: Schema.Unknown }))
-
 /**
  * What the Engine requests for `url`, a whole URL: its scheme, its host and
  * port, and the target it sends, its path and query. So an empty query and
@@ -398,19 +395,18 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
  * database's URL may be listed already for an earlier build's database of
  * the same SHA-256 alone, as when two releases of one month share DB-IP's
  * file. A list that gives a download a URL this writer cannot compare
- * (`ReleaseList.wholeUrlProblem`) is refused too. `databases` holds each earlier build's
- * location database as the list's text gives it, by the build's place, none
- * where it gives none, since the Engine's reading of a list leaves it out.
+ * (`ReleaseList.wholeUrlProblem`) is refused too. Each earlier build's
+ * location database is read as the list gives it, unchecked, as its
+ * downloads are.
  */
 const listedProblem = (
   list: ReleaseList.ReleaseList,
-  databases: ReadonlyArray<unknown>,
   archives: ReadonlyArray<ArchiveRead>,
   database: ReleaseList.LocationDatabaseDownload
 ): string | undefined => {
   const databaseRequest = requestOf(new URL(database.url))
-  for (const [index, build] of list.builds.entries()) {
-    const listedDatabase = databases[index]
+  for (const build of list.builds) {
+    const listedDatabase = build.locationDatabase
     const records = [
       ...Object.values(build.downloads).map((record) => ({ record, isDatabase: false })),
       ...(listedDatabase === undefined ? [] : [{ record: listedDatabase, isDatabase: true }])
@@ -490,10 +486,7 @@ const withBuild = (
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
-  const databases = earlier.success.builds.map((build) =>
-    Option.match(decodeWithDatabase(build), { onNone: () => undefined, onSome: (some) => some.locationDatabase })
-  )
-  const listed = listedProblem(list.success, databases, archives, database)
+  const listed = listedProblem(list.success, archives, database)
   if (listed !== undefined) return Result.fail(listed)
   if (now <= list.success.issuedAt) {
     return Result.fail(

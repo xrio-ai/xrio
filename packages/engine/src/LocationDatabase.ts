@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import timezoneAt from "@photostructure/tz-lookup"
-import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { Reader, type Response } from "mmdb-lib"
 import type { CountryCode } from "xrio-contract"
 import { canonicalAddress } from "./Address.ts"
@@ -103,6 +103,40 @@ const locationOf = (record: DatabaseRecord): Location => {
 const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 /**
+ * `bytes` read as a location database the Engine opens, or why they are
+ * none: a MaxMind DB file whose metadata gives an IP version of 4 or 6. The
+ * reader uses Buffer's methods; the bytes are wrapped, not copied.
+ */
+const readerOf = (bytes: Uint8Array): Result.Result<Reader<Response>, string> => {
+  let reader: Reader<Response>
+  try {
+    reader = new Reader<Response>(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+  } catch (cause) {
+    return Result.fail(`not a MaxMind DB file: ${messageOf(cause)}`)
+  }
+  const { ipVersion } = reader.metadata
+  return ipVersion === 4 || ipVersion === 6
+    ? Result.succeed(reader)
+    : Result.fail("its metadata gives no IP version, 4 or 6")
+}
+
+/**
+ * When the location database `bytes` hold was built, in whole seconds since
+ * 1970 UTC, as its metadata gives it (`build_epoch`), where the bytes are one
+ * the Engine opens (`open`), or why not: so that `xrio browser update` tells
+ * a database on disk older than its release's by the rule the Engine opens
+ * one by.
+ */
+export const builtAt = (bytes: Uint8Array): Result.Result<number, string> =>
+  Result.flatMap(readerOf(bytes), (reader) => {
+    // The reader gives the metadata's value read as a number, as a date: one that is no number is read as 0 or NaN.
+    const seconds = reader.metadata.buildEpoch.getTime() / 1000
+    return Number.isSafeInteger(seconds) && seconds > 0
+      ? Result.succeed(seconds)
+      : Result.fail("its metadata gives no build time")
+  })
+
+/**
  * Opens the location database at `path`: a MaxMind DB file with city
  * records, such as DB-IP Lite City. The whole file is read into memory, about
  * 130 MB for DB-IP Lite City, so a lookup never touches the disk.
@@ -111,13 +145,10 @@ export const open = Effect.fn("LocationDatabase.open")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const unavailable = (reason: string) => new LocationDatabaseUnavailable({ path, reason })
   const bytes = yield* fileSystem.readFile(path).pipe(Effect.mapError((error) => unavailable(error.message)))
-  const reader = yield* Effect.try({
-    // The reader uses Buffer's methods; this wraps the bytes without copying them.
-    try: () => new Reader<Response>(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)),
-    catch: (cause) => unavailable(`not a MaxMind DB file: ${messageOf(cause)}`)
-  })
+  const read = readerOf(bytes)
+  if (Result.isFailure(read)) return yield* unavailable(read.failure)
+  const reader = read.success
   const { ipVersion } = reader.metadata
-  if (ipVersion !== 4 && ipVersion !== 6) return yield* unavailable("its metadata gives no IP version, 4 or 6")
 
   const lookup = Effect.fn("LocationDatabase.lookup")(function*(address: string) {
     const unknown = (reason: string) => new LocationUnknown({ address, reason })
