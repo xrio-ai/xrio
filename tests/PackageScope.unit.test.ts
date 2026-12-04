@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readdirSync, readFileSync } from "node:fs"
-import { join, relative } from "node:path"
+import { execFileSync, spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
 
@@ -8,51 +10,56 @@ import { assert, describe, it } from "vitest"
 const root = fileURLToPath(new URL("../", import.meta.url))
 
 /**
- * Folders that hold what is installed or built, never what the repository
- * holds: each is one `.gitignore` names. A build made before a rename can
- * still hold an old name there.
+ * The old scope, written so that this file does not hold it: the npm scope
+ * `@xrio` with the slash that starts a package's name in it.
  */
-const outside = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  ".tsbuild",
-  "coverage",
-  ".venv",
-  "__pycache__",
-  ".pytest_cache",
-  ".mypy_cache",
-  ".ruff_cache",
-  ".hypothesis"
-])
+const oldScope = ["@xrio", ""].join("/")
 
 /**
- * Every file under `folder`, by its path from the repository's root. A
- * symbolic link is not followed, since the links a checkout holds, as its
- * agents' rules, lead outside the repository, and neither is a `.env` file,
- * which `.gitignore` keeps out.
+ * Whether `folder` is the top of a Git checkout. A copy of the repository
+ * without Git's data, as a test run on another machine may make, has no list
+ * of the files the repository holds.
  */
-const filesIn = (folder: string): Array<string> =>
-  readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(folder, entry.name)
-    if (entry.isDirectory()) return outside.has(entry.name) ? [] : filesIn(path)
-    return entry.isFile() && !(entry.name.startsWith(".env") && entry.name !== ".env.example")
-      ? [relative(root, path)]
-      : []
-  })
+const isCheckout = (folder: string): boolean => {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" })
+  return top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(folder)
+}
+
+/**
+ * The files Git tracks in the checkout at `folder` that hold the old scope,
+ * by their paths from it. Only tracked files: what is installed, built or
+ * written by a test while it runs is not what the repository holds. A tracked
+ * file deleted from the working tree holds nothing.
+ */
+const holdingOldScope = (folder: string): Array<string> =>
+  execFileSync("git", ["ls-files", "-z"], { cwd: folder, encoding: "utf8" })
+    .split("\0")
+    .filter((file) => file !== "" && existsSync(join(folder, file)))
+    .filter((file) => readFileSync(join(folder, file), "latin1").includes(oldScope))
 
 describe("the workspace's package names", () => {
   // The npm scope `@xrio` is another's: a name of ours inside it could one day
   // resolve to a package of theirs. The packages that are published take
   // unscoped names, and those that are not, the scope `@xrio-dev`.
-  it("leave the scope @xrio nowhere in the repository", () => {
-    const files = filesIn(root)
-    assert.includeMembers(files, [
-      "pnpm-lock.yaml",
-      join(".changeset", "config.json"),
-      join("apps", "xrio", "package.json")
-    ])
-    const holding = files.filter((file) => /@xrio\//.test(readFileSync(join(root, file), "latin1")))
-    assert.deepStrictEqual(holding, [])
+  it.skipIf(!isCheckout(root))("leave the scope @xrio nowhere in the repository", () => {
+    assert.deepStrictEqual(holdingOldScope(root), [])
+  })
+
+  it("are found in any tracked file, one in a nested build folder's name included, and not in an untracked one", () => {
+    const folder = mkdtempSync(join(tmpdir(), "package-scope-"))
+    try {
+      const write = (file: string, text: string) => {
+        mkdirSync(dirname(join(folder, file)), { recursive: true })
+        writeFileSync(join(folder, file), text)
+      }
+      execFileSync("git", ["init", "-q"], { cwd: folder })
+      write("packages/sdk/test/fixtures/dist/consumer.mjs", `import { createClient } from "${oldScope}sdk"\n`)
+      write("package.json", `{ "name": "xrio-sdk" }\n`)
+      execFileSync("git", ["add", "."], { cwd: folder })
+      write("untracked.mjs", `import "${oldScope}engine"\n`)
+      assert.deepStrictEqual(holdingOldScope(folder), ["packages/sdk/test/fixtures/dist/consumer.mjs"])
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 })

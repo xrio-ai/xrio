@@ -8,8 +8,8 @@
 # - a package.json that depends on both packed files, and on Effect, at the
 #   version the packed SDK names as its peer, as an Effect program declares
 #   it itself; it pins `xrio-contract` to the packed file with an override,
-#   so that nothing of the scope, which is not ours on the registry, comes
-#   from it;
+#   so that the packed SDK's dependency on it resolves to the packed contract
+#   and never to a package of that name and version on the registry;
 # - runtime-check.mjs, and a tsconfig.json with which TypeScript checks it
 #   against the packed files' types, as a TypeScript program would be.
 # It installs them with npm run on Node at the SDK's floor of Node, with

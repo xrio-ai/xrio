@@ -84,9 +84,10 @@ catalogMode: strict
 # compromised releases (pnpm's default, stated explicitly).
 minimumReleaseAge: 1440
 
-# Workspace packages are always linked locally. Our internal package names use a
-# scope we don't own on npm yet, so a dependency must never resolve from the
-# registry; "workspace:" ranges guarantee that.
+# Workspace packages are always linked locally. The registry can hold a
+# package of the same name as one of ours, published or not, so a dependency
+# on one of ours must never resolve from it; "workspace:" ranges guarantee
+# that.
 linkWorkspacePackages: true
 saveWorkspaceProtocol: rolling
 
