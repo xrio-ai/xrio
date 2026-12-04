@@ -22,8 +22,9 @@
 # nothing: it runs the command in a container, named xrio-image-test-<its
 # PID>, of the image ID that build printed, so that two runs at once never
 # take each other's image; and exits with the command's status. On every
-# exit the shell sees, it removes the container, and then that image, by
-# their IDs, keeping the layers it was built on as the next build's cache.
+# exit the shell sees, it removes the container, and then that image with
+# the layers its build made, by their IDs, so that no run leaves an image
+# behind; the next run installs the workspace again.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -40,7 +41,7 @@ check='' container=''
 # shellcheck disable=SC2329 # run by the trap below
 remove_own() {
   [[ -z $container ]] || docker rm -f "$container" > /dev/null
-  [[ -z $check ]] || docker rmi --no-prune "$check" > /dev/null
+  [[ -z $check ]] || docker rmi "$check" > /dev/null
 }
 trap remove_own EXIT
 
