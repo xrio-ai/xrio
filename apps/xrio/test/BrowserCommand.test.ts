@@ -1780,6 +1780,35 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
+  it.effect("refuses a list issued before one an update read on the same state directory, downloading nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+      const archive = yield* archiveOf(library)
+      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      // Issued at 2 at first, then at 1, as an earlier list served again.
+      let issuedAt = 2
+      const { asked, list } = yield* releases(
+        [{ version: library, archive, build: pinnedBuild }],
+        (text) => signedList({ ...JSON.parse(text), issuedAt })
+      )
+      const { update } = yield* setUp
+      const updated = yield* update(list, "--state-directory", stateDirectory)
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      issuedAt = 1
+      // Another browser directory, where the pinned build is not installed.
+      const { contents, directory } = yield* setUp
+      const refused = yield* install(directory, list, pin, "--state-directory", stateDirectory)
+      assert.strictEqual(refused.code, notInstalled, refused.stderr)
+      assert.strictEqual(
+        refused.stderr,
+        "xrio: The release list cannot be read: it was issued at 1970-01-01T00:00:00.001Z, before the list issued at "
+          + "1970-01-01T00:00:00.002Z that was read here earlier\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`, "/releases.json"])
+      assert.deepStrictEqual(yield* contents(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("installs the pinned build where it is not a security build", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library)
