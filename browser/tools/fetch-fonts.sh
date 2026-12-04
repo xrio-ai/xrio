@@ -40,10 +40,25 @@ put_in_place() {
   rm -f "$1"
 }
 
+# The name tar is given to extract one member. bsdtar, macOS's tar, reads it
+# as a pattern, so that a variable font's name such as Ubuntu[wdth,wght].ttf
+# names another member, or none; escaped, it names itself. GNU tar takes the
+# name as it is.
+tar_reads_patterns=false
+if [[ $(tar --version 2>/dev/null) == *bsdtar* ]]; then tar_reads_patterns=true; fi
+tar_member() {
+  if $tar_reads_patterns; then
+    printf '%s\n' "$1" | sed 's/[][*?\\]/\\&/g'
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # Prints a file of a Debian package's data archive, which needs zstd when
 # the package compresses its data with it, as Ubuntu's do.
 deb_member() {
-  local deb=$1 member=$2 data
+  local deb=$1 member data
+  member=$(tar_member "$2")
   data=$(ar t "$deb" | grep -m1 '^data\.tar') || return 1
   case $data in
     data.tar.zst)
@@ -73,7 +88,7 @@ cached() {
       "") cp "$download" "$part" || { rm -f "$part"; die "could not copy $download"; } ;;
       *) case $url in
         *.zip) unzip -p "$download" "$member" >"$part" ;;
-        *.tar.gz) tar -xzOf "$download" "$member" >"$part" ;;
+        *.tar.gz) tar -xzOf "$download" "$(tar_member "$member")" >"$part" ;;
         *.deb) deb_member "$download" "$member" >"$part" ;;
         *) rm -f "$part"; die "sources.txt names a member of $url, which is not a .zip, .tar.gz or .deb" ;;
       esac || { rm -f "$part" "$download"; die "$url has no $member, or is not a valid archive; its download is removed"; } ;;

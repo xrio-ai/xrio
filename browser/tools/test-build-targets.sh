@@ -218,8 +218,12 @@ grep -qF "https://example.invalid/Packed.zip has no Packed.ttf, or is not a vali
 [[ ! -e $packed ]] || die "a download that is not an archive stayed in the cache"
 # A Linux font set's files install below its directory, laid out as listed:
 # a file of a Debian package's data archive, and a file beside sources.txt.
+# The packaged file's name holds brackets, as variable fonts' names do, beside
+# a file that the name, read as a pattern, would match instead.
+packaged='Packaged[wght].ttf'
 mkdir -p "$work/deb/usr/share/fonts/truetype/fixture"
-printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf"
+printf 'Packaged font\n' >"$work/deb/usr/share/fonts/truetype/fixture/$packaged"
+printf 'Another font\n' >"$work/deb/usr/share/fonts/truetype/fixture/Packagedw.ttf"
 tar -C "$work/deb" -cJf "$work/data.tar.xz" ./usr
 printf '2.0\n' >"$work/debian-binary"
 # S writes no symbol table, which a package has none of: macOS's ar puts one
@@ -228,9 +232,9 @@ printf '2.0\n' >"$work/debian-binary"
 cp "$work/fixture.deb" "$work/font-cache/downloads/$(printf %s https://example.invalid/fixture.deb | sha256sum | cut -c1-32)"
 printf 'Set configuration\n' >"$work/browser/fonts/fixture.fonts.conf"
 cp "$work/sources.txt" "$work/browser/fonts/sources.txt"
-printf 'fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf %s https://example.invalid/fixture.deb %s\n' \
-  "$(sha256sum <"$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" | cut -d' ' -f1)" \
-  ./usr/share/fonts/truetype/fixture/Packaged.ttf >>"$work/browser/fonts/sources.txt"
+printf 'fixture-1/usr/share/fonts/truetype/fixture/%s %s https://example.invalid/fixture.deb %s\n' "$packaged" \
+  "$(sha256sum <"$work/deb/usr/share/fonts/truetype/fixture/$packaged" | cut -d' ' -f1)" \
+  "./usr/share/fonts/truetype/fixture/$packaged" >>"$work/browser/fonts/sources.txt"
 printf 'fixture-1/etc/fonts/fonts.conf %s file:fixture.fonts.conf\n' \
   "$(sha256sum <"$work/browser/fonts/fixture.fonts.conf" | cut -d' ' -f1)" >>"$work/browser/fonts/sources.txt"
 # Ubuntu's packages compress their data with zstd. The build host has it and
@@ -248,8 +252,8 @@ if command -v zstd >/dev/null; then
     ./usr/share/fonts/truetype/fixture/Zstd.ttf >>"$work/browser/fonts/sources.txt"
 fi
 "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
-cmp -s "$work/deb/usr/share/fonts/truetype/fixture/Packaged.ttf" \
-  "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/Packaged.ttf" ||
+cmp -s "$work/deb/usr/share/fonts/truetype/fixture/$packaged" \
+  "$src/out/xrio-release/xrio_fonts/fixture-1/usr/share/fonts/truetype/fixture/$packaged" ||
   die "the build did not install a font set's packaged file"
 if command -v zstd >/dev/null; then
   cmp -s "$work/deb-zst/usr/share/fonts/truetype/fixture/Zstd.ttf" \
