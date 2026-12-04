@@ -90,18 +90,40 @@ fi
 # with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
 # A umask alone does not hold under such an ACL, which the system applies in its place.
 make_folder() {
-  local folder=$1 missing=() each
+  # Its own `parent`, which `parent_of` sets, so that a caller's is left as it was.
+  local folder=$1 missing=() each parent why
   until [[ -d $folder ]]; do
     missing=("$folder" ${missing[@]+"${missing[@]}"})
-    folder=$(dirname -- "$folder")
+    parent_of "$folder"
+    folder=$parent
   done
   for each in ${missing[@]+"${missing[@]}"}; do
-    # One made meanwhile by another process is left as it is, as one already there.
-    mkdir -m 700 -- "$each" 2>/dev/null || [[ -d $each ]] || die "cannot make the folder $each"
+    # One made meanwhile by another process is left as it is, as one already there; otherwise mkdir's reason is told.
+    if ! why=$(mkdir -m 700 -- "$each" 2>&1) && [[ ! -d $each ]]; then
+      die "cannot make the folder $each: ${why#mkdir: }"
+    fi
   done
 }
 
-directory=$(dirname "$file")
+# Sets `parent` to the folder that holds `$1`, as `dirname` names it, from the path's text alone: a command
+# substitution, as `$(dirname ...)`, would drop the trailing newlines of the folder's name.
+parent_of() {
+  local path=$1
+  # Without its trailing slashes, then its last name, then the slashes before that name.
+  path=${path%"${path##*[!/]}"}
+  if [[ -z $path ]]; then
+    parent=/
+  elif [[ $path != */* ]]; then
+    parent=.
+  else
+    path=${path%/*}
+    path=${path%"${path##*[!/]}"}
+    parent=${path:-/}
+  fi
+}
+
+parent_of "$file"
+directory=$parent
 make_folder "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
@@ -133,9 +155,10 @@ done
 gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
 chmod 644 "$partial"
 if [[ -n $download ]]; then
-  make_folder "$(dirname "$download")"
+  parent_of "$download"
+  make_folder "$parent"
   # Copied next to its place first, so that moving it there is atomic too.
-  kept=$(mktemp "$(dirname "$download")/.dbip-city-lite.XXXXXX")
+  kept=$(mktemp "$parent/.dbip-city-lite.XXXXXX")
   if ! { cp "$partial.gz" "$kept" && chmod 644 "$kept" && mv -f "$kept" "$download"; }; then
     die "could not keep the download at $download"
   fi

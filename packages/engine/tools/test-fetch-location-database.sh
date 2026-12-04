@@ -116,6 +116,31 @@ for case in "${cases[@]}"; do
   done
 done
 
+# Folders whose names end in a newline, each made as named, for the database and for the kept file.
+names_home=$(mktemp -d "$work/home.XXXXXX")
+newline='
+'
+cache="$names_home/cache$newline"
+env -i HOME="$names_home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served" \
+  bash "$here/fetch-location-database.sh" --download "$cache/kept$newline/kept.mmdb.gz" "$cache/xrio$newline/db.mmdb" \
+  >"$work/stdout" 2>"$work/stderr" || fail "with folder names that end in a newline: the script failed"
+[[ $(<"$cache/xrio$newline/db.mmdb") == database ]] || fail "with folder names that end in a newline: no database"
+cmp -s "$work/served" "$cache/kept$newline/kept.mmdb.gz" || fail "with folder names that end in a newline: no kept file"
+for made in "$cache" "$cache/xrio$newline" "$cache/kept$newline"; do
+  [[ $(mode_of "$made") == 700 ]] || fail "with folder names that end in a newline: a folder made is $(mode_of "$made")"
+done
+
+# A folder that cannot be made is refused with mkdir's own reason, before anything is downloaded.
+rm -f "$work/served"
+touch "$names_home/file"
+if env -i HOME="$names_home" PATH="$work/bin:$PATH" XRIO_TEST_SYSTEM=Linux XRIO_TEST_SERVED="$work/served" \
+  bash "$here/fetch-location-database.sh" "$names_home/file/xrio/db.mmdb" >"$work/stdout" 2>"$work/stderr"; then
+  fail "a folder that cannot be made was taken"
+fi
+grep -q "cannot make the folder $names_home/file: .*File exists" "$work/stderr" ||
+  fail "a folder that cannot be made: $(<"$work/stderr")"
+[[ ! -e $work/served ]] || fail "a folder that cannot be made: the database was downloaded"
+
 # Refused before anything is downloaded: --download as the database's own file, by its path or through a link, or as a
 # folder. A CDPATH the caller sets reaches the script.
 refused() {
