@@ -1569,6 +1569,11 @@ describe("Storage, beside a newer Engine", () => {
         assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known }, what)
         assert.include(Storage.reasonOf(error), refusal.message, what)
       }
+      // A transaction begun by a statement of its own: each statement in it is checked.
+      yield* storage.sql`BEGIN IMMEDIATE`
+      const inside = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('begun')`)
+      assert.deepStrictEqual(versionsRefused(inside), { found: refusal.found, known: refusal.known })
+      yield* storage.sql`ROLLBACK`
       assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [{ value: "before" }])
       const messages = yield* logged.messages
       assert.strictEqual(messages.length, 1, JSON.stringify(messages))

@@ -847,8 +847,9 @@ const versionCheck = Effect.fnUntraced(function*(known: number) {
   return { check, opened: Ref.set(state, "open") }
 })
 
-// A checkpoint of the log, the one statement `checkedConnection` runs as it is.
-const checkpointStatement = /^\s*PRAGMA\s+wal_checkpoint\b/i
+// What `checkedConnection` runs as it is: a checkpoint of the log, and a
+// statement that begins or ends a transaction or a savepoint.
+const runsAsItIs = /^\s*(?:PRAGMA\s+wal_checkpoint\b|BEGIN\b|COMMIT\b|END\b|ROLLBACK\b|SAVEPOINT\b|RELEASE\b)/i
 
 /**
  * `connection` with each statement run after `check` of the database's
@@ -862,9 +863,13 @@ const checkpointStatement = /^\s*PRAGMA\s+wal_checkpoint\b/i
  * statement runs once the version has passed this Engine's own. A stream is
  * read whole within its transaction: none of the Engine's modules streams.
  *
- * A checkpoint of the write-ahead log (`PRAGMA wal_checkpoint`) runs as it
- * is, unchecked: SQLite cannot run one in a transaction, and it writes no
- * row, only copies into the database pages another connection committed.
+ * Two kinds of statement run as they are, unchecked (`runsAsItIs`). A
+ * checkpoint of the write-ahead log (`PRAGMA wal_checkpoint`): SQLite cannot
+ * run one in a transaction, and it writes no row, only copies into the
+ * database pages another connection committed. And a statement that begins
+ * or ends a transaction or a savepoint, which cannot run inside another
+ * transaction: once it has begun one, each statement in it reads the version
+ * first, as in any open transaction.
  */
 const checkedConnection = (
   connection: Connection.Connection,
@@ -880,7 +885,7 @@ const checkedConnection = (
         Effect.tapError(() => isTransaction() ? unprepared(connection, "ROLLBACK") : Effect.void)
       )
   const run = <A>(sql: string, statement: Effect.Effect<A, SqlError>): Effect.Effect<A, SqlError> =>
-    checkpointStatement.test(sql)
+    runsAsItIs.test(sql)
       ? statement
       : isTransaction()
       ? Effect.andThen(check(connection), statement)
