@@ -76,3 +76,4 @@ Report-a-Linux-window-s-child-windows-as-owned.patch
 Keep-a-navigation-s-header-order-through-DevTools.patch
 Turn-autofill-off-in-Sessions.patch
 Ignore-Early-Hints-in-a-context-that-ignores-them.patch
+Send-none-of-Safe-Browsing-s-requests.patch

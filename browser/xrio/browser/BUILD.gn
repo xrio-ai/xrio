@@ -56,6 +56,17 @@ source_set("proxy_lookup") {
   public_deps = [ "//net" ]
 }
 
+source_set("refusing_url_loader_factory") {
+  sources = [
+    "refusing_url_loader_factory.cc",
+    "refusing_url_loader_factory.h",
+  ]
+  public_deps = [
+    "//base",
+    "//services/network/public/cpp",
+  ]
+}
+
 # The implementation is compiled into //content/browser, whose storage
 # partition reads the mark; a dependency on content from here would cycle.
 source_set("session_context") {

@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:16:19 +0000
+Subject: Send none of Safe Browsing's requests
+
+Safe Browsing sent what it checked and reported to Google's servers. A
+download of an executable, or of any file type Safe Browsing asks about,
+made the browser post the file's hashes and URLs to Google's download
+check as the download was about to complete, from the regular profile,
+whose network goes through no proxy. That happened with every launch
+switch and preference the Engine sets. Its other requests were stopped
+only by a launch switch, a default preference, an empty database or a
+build without Google's branding: the database's list updates and
+full-hash lookups, the file write check, real-time lookups, phishing,
+password and dangerous download reports, pings, telemetry, incident
+reports, enterprise lookups and uploads, the settings reset's report and
+Certificate Transparency auditing.
+
+Each of them now takes a loader that fails every request before it is
+sent, from xrio/browser/refusing_url_loader_factory: Safe Browsing's
+loader for a profile, which every request made in a profile's name takes;
+the database's and the V5 full-hash lookups', which took the system
+loader; incident reporting's; the enterprise lookup and upload services';
+and the reset report's. Each sender already handles a failed request, as
+when Google's servers cannot be reached: a download completes, with no
+verdict, at once rather than after the check's answer, which pages can
+tell only by timing. Certificate Transparency auditing stays off, its
+mode disabled wherever Certificate Transparency is on, so its member that
+only the mode read is marked [[maybe_unused]].
+
+Safe Browsing keeps its local work: its file type policies, its dangerous
+file prompts and its database, which stays empty. Hash-prefix real-time
+lookups, which go through Safe Browsing's network context rather than its
+loader, need Google Chrome branding at compile time, so this build has
+none.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/SafeBrowsing.test.ts; tests/leaks/PhoneHome.test.ts
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/profile_resetter/BUILD.gn      |  1 +
+ .../reset_report_uploader_factory.cc          |  7 ++++---
+ chrome/browser/safe_browsing/BUILD.gn         |  1 +
+ ...e_enterprise_url_lookup_service_factory.cc |  5 ++++-
+ .../cloud_binary_upload_service_factory.cc    |  5 ++++-
+ .../incident_reporting_service.cc             |  5 ++++-
+ .../safe_browsing/network_context_service.cc  |  7 ++++++-
+ .../safe_browsing/safe_browsing_service.cc    |  7 +++++--
+ .../v5_get_hash_protocol_manager_factory.cc   |  5 ++++-
+ chrome/browser/ssl/sct_reporting_service.cc   | 19 +++----------------
+ chrome/browser/ssl/sct_reporting_service.h    |  3 ++-
+ 11 files changed, 38 insertions(+), 27 deletions(-)
+
+diff --git a/chrome/browser/profile_resetter/BUILD.gn b/chrome/browser/profile_resetter/BUILD.gn
+index 5777f7730975ef548f9bf370d6e06b871fee531b..b6f958ab27312063aacfab8bd2ee4033af47664e 100644
+--- a/chrome/browser/profile_resetter/BUILD.gn
++++ b/chrome/browser/profile_resetter/BUILD.gn
+@@ -97,6 +97,7 @@ if (!is_android) {
+       "//services/network/public/mojom",
+       "//ui/base",
+       "//url",
++      "//xrio/browser:refusing_url_loader_factory",
+     ]
+ 
+     if (is_win) {
+diff --git a/chrome/browser/profile_resetter/reset_report_uploader_factory.cc b/chrome/browser/profile_resetter/reset_report_uploader_factory.cc
+index 30123b7b31916f0b12df4520ece588623ce33f59..a8023369266310a955e76cb030a4095288097699 100644
+--- a/chrome/browser/profile_resetter/reset_report_uploader_factory.cc
++++ b/chrome/browser/profile_resetter/reset_report_uploader_factory.cc
+@@ -7,7 +7,7 @@
+ #include "base/no_destructor.h"
+ #include "chrome/browser/profile_resetter/reset_report_uploader.h"
+ #include "content/public/browser/browser_context.h"
+-#include "content/public/browser/storage_partition.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ // static
+ ResetReportUploaderFactory* ResetReportUploaderFactory::GetInstance() {
+@@ -40,7 +40,8 @@ ResetReportUploaderFactory::~ResetReportUploaderFactory() = default;
+ std::unique_ptr<KeyedService>
+ ResetReportUploaderFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* context) const {
++  // The report would go to Google's Safe Browsing servers, so it fails
++  // before it is sent.
+   return std::make_unique<ResetReportUploader>(
+-      context->GetDefaultStoragePartition()
+-          ->GetURLLoaderFactoryForBrowserProcess());
++      xrio::CreateRefusingURLLoaderFactory());
+ }
+diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
+index 091f14ebdee03ee7ad2ab2194c325285a42b698e..4c802efcfa2afa2d7f18926109cc468148a96933 100644
+--- a/chrome/browser/safe_browsing/BUILD.gn
++++ b/chrome/browser/safe_browsing/BUILD.gn
+@@ -107,6 +107,7 @@ static_library("safe_browsing") {
+     "//services/metrics/public/cpp:ukm_builders",
+     "//services/preferences/public/cpp",
+     "//ui/base",
++    "//xrio/browser:refusing_url_loader_factory",
+   ]
+ 
+   if (enable_extensions) {
+diff --git a/chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service_factory.cc b/chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service_factory.cc
+index 6b05f3e6a251184d736435e96893311283f40616..e6573a0fde1d916beb043fbf16a8ede093aa76d8 100644
+--- a/chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service_factory.cc
++++ b/chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service_factory.cc
+@@ -34,6 +34,7 @@
+ #include "services/network/public/cpp/cross_thread_pending_shared_url_loader_factory.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "url/gurl.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ namespace {
+ 
+@@ -111,9 +112,11 @@ std::unique_ptr<KeyedService> ChromeEnterpriseRealTimeUrlLookupServiceFactory::
+           &ChromeEnterpriseRealTimeUrlLookupServiceFactory::GetNetworkContext,
+           profile);
+ 
++  // Its lookups would go to Google's servers, so each fails before it is
++  // sent.
+   auto url_loader_factory =
+       std::make_unique<network::CrossThreadPendingSharedURLLoaderFactory>(
+-          profile->GetURLLoaderFactory());
++          xrio::CreateRefusingURLLoaderFactory());
+   return std::make_unique<ChromeEnterpriseRealTimeUrlLookupService>(
+       network::SharedURLLoaderFactory::Create(std::move(url_loader_factory)),
+       VerdictCacheManagerFactory::GetForProfile(profile),
+diff --git a/chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.cc b/chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.cc
+index 6fda5b038905113269cb403f9e87a6fdd6a3e132..da2fa6d9e8ef73c3c93aacc9951295448bc65dcf 100644
+--- a/chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.cc
++++ b/chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.cc
+@@ -7,6 +7,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service.h"
+ #include "content/public/browser/browser_context.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ namespace safe_browsing {
+ 
+@@ -48,8 +49,10 @@ CloudBinaryUploadServiceFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* context) const {
+   // TODO(b/226679912): Add logic to select service based on analysis settings.
+   Profile* profile = Profile::FromBrowserContext(context);
++  // Its uploads would go to Google's servers, so each fails before it is
++  // sent.
+   return std::make_unique<enterprise_connectors::CloudBinaryUploadServiceBase>(
+-      profile->GetURLLoaderFactory(),
++      xrio::CreateRefusingURLLoaderFactory(),
+       std::make_unique<CloudBinaryUploadService>(profile));
+ }
+ 
+diff --git a/chrome/browser/safe_browsing/incident_reporting/incident_reporting_service.cc b/chrome/browser/safe_browsing/incident_reporting/incident_reporting_service.cc
+index 7b55ec19d0f8789b89a81ad78504d8cde6128724..f79c03bf826e632cab31076d98fc30594aa531ab 100644
+--- a/chrome/browser/safe_browsing/incident_reporting/incident_reporting_service.cc
++++ b/chrome/browser/safe_browsing/incident_reporting/incident_reporting_service.cc
+@@ -45,6 +45,7 @@
+ #include "content/public/browser/download_item_utils.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ namespace safe_browsing {
+ 
+@@ -397,7 +398,9 @@ IncidentReportingService::IncidentReportingService(
+                        this,
+                        &IncidentReportingService::OnCollationTimeout),
+       delayed_analysis_callbacks_(delayed_task_interval, delayed_task_runner) {
+-  url_loader_factory_ = g_browser_process->shared_url_loader_factory();
++  // Its incident reports would go to Google's servers, so each fails
++  // before it is sent.
++  url_loader_factory_ = xrio::CreateRefusingURLLoaderFactory();
+   if (g_browser_process->profile_manager())
+     g_browser_process->profile_manager()->AddObserver(this);
+ }
+diff --git a/chrome/browser/safe_browsing/network_context_service.cc b/chrome/browser/safe_browsing/network_context_service.cc
+index 63b29a0d12fbd6317d2d7ae5a425956e944696d1..a9cdde1d991a91d0d667a7a3cf54fc0d034e118a 100644
+--- a/chrome/browser/safe_browsing/network_context_service.cc
++++ b/chrome/browser/safe_browsing/network_context_service.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ namespace safe_browsing {
+ 
+@@ -39,7 +40,11 @@ network::mojom::NetworkContext* NetworkContextService::GetNetworkContext() {
+ 
+ scoped_refptr<network::SharedURLLoaderFactory>
+ NetworkContextService::GetURLLoaderFactory() {
+-  return network_context_->GetURLLoaderFactory();
++  // Every request Safe Browsing makes in a profile's name takes its loader
++  // here: download and file checks, real-time lookups, phishing and password
++  // reports, pings and telemetry. Each would go to Google's servers, outside
++  // any Session's proxy, so each fails before it is sent.
++  return xrio::CreateRefusingURLLoaderFactory();
+ }
+ 
+ void NetworkContextService::FlushNetworkInterfaceForTesting() {
+diff --git a/chrome/browser/safe_browsing/safe_browsing_service.cc b/chrome/browser/safe_browsing/safe_browsing_service.cc
+index 2d08364b01d32b7384af6165c604143016ae8c20..5eff88d6fb593a5ba3ee87a9628f9da9a9bd5f5e 100644
+--- a/chrome/browser/safe_browsing/safe_browsing_service.cc
++++ b/chrome/browser/safe_browsing/safe_browsing_service.cc
+@@ -79,6 +79,7 @@
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
+     BUILDFLAG(IS_MAC)
+@@ -520,8 +521,10 @@ void SafeBrowsingServiceImpl::Start() {
+ 
+   if (!enabled_) {
+     enabled_ = true;
+-    services_delegate_->StartOnUIThread(
+-        g_browser_process->shared_url_loader_factory(), GetSBProtocolConfig());
++    // The database's list updates and full-hash lookups would go to
++    // Google's servers, so each fails before it is sent.
++    services_delegate_->StartOnUIThread(xrio::CreateRefusingURLLoaderFactory(),
++                                        GetSBProtocolConfig());
+   }
+ }
+ 
+diff --git a/chrome/browser/safe_browsing/v5_get_hash_protocol_manager_factory.cc b/chrome/browser/safe_browsing/v5_get_hash_protocol_manager_factory.cc
+index 2d2aed4adcfa7cb6d79b8c589670ecdcf6f48c77..fc0298f600ba10edc5b16101afdb47fa6a88aa93 100644
+--- a/chrome/browser/safe_browsing/v5_get_hash_protocol_manager_factory.cc
++++ b/chrome/browser/safe_browsing/v5_get_hash_protocol_manager_factory.cc
+@@ -16,6 +16,7 @@
+ #include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
+ #include "content/public/browser/browser_context.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "xrio/browser/refusing_url_loader_factory.h"
+ 
+ namespace safe_browsing {
+ 
+@@ -57,8 +58,10 @@ V5GetHashProtocolManagerFactory::BuildServiceInstanceForBrowserContext(
+     return nullptr;
+   }
+   Profile* profile = Profile::FromBrowserContext(context);
++  // Its full-hash lookups would go to Google's servers, so each fails
++  // before it is sent.
+   return std::make_unique<V5GetHashProtocolManager>(
+-      g_browser_process->shared_url_loader_factory(), GetSBProtocolConfig(),
++      xrio::CreateRefusingURLLoaderFactory(), GetSBProtocolConfig(),
+       V5SearchHashesCacheFactory::GetForProfile(profile),
+       WebUIContentInfoSingleton::GetInstance());
+ }
+diff --git a/chrome/browser/ssl/sct_reporting_service.cc b/chrome/browser/ssl/sct_reporting_service.cc
+index 790be3f7d5cf96ae7cf8a802607c50fd10776512..06dbab40eeae84e3861d7373a5d4aa9cf36958d8 100644
+--- a/chrome/browser/ssl/sct_reporting_service.cc
++++ b/chrome/browser/ssl/sct_reporting_service.cc
+@@ -215,22 +215,9 @@ SCTReportingService::SCTReportingService(
+ SCTReportingService::~SCTReportingService() = default;
+ 
+ network::mojom::SCTAuditingMode SCTReportingService::GetReportingMode() {
+-  bool is_sct_auditing_enabled = false;
+-#if !BUILDFLAG(IS_ANDROID)
+-  is_sct_auditing_enabled =
+-      SystemNetworkContextManager::IsCertificateTransparencyEnabled();
+-#endif
+-  if (profile_->IsOffTheRecord() || !is_sct_auditing_enabled) {
+-    return network::mojom::SCTAuditingMode::kDisabled;
+-  }
+-  if (safe_browsing::IsSafeBrowsingEnabled(*pref_service_)) {
+-    if (safe_browsing::IsExtendedReportingEnabled(*pref_service_)) {
+-      return network::mojom::SCTAuditingMode::kEnhancedSafeBrowsingReporting;
+-    }
+-    if (base::FeatureList::IsEnabled(features::kSCTAuditingHashdance)) {
+-      return network::mojom::SCTAuditingMode::kHashdance;
+-    }
+-  }
++  // Auditing sends certificates' timestamps to Google's Safe Browsing servers,
++  // or looks them up there, so it stays off wherever Certificate Transparency
++  // is on.
+   return network::mojom::SCTAuditingMode::kDisabled;
+ }
+ 
+diff --git a/chrome/browser/ssl/sct_reporting_service.h b/chrome/browser/ssl/sct_reporting_service.h
+index 4055585a976ca58db992880d945c82c6c5119a58..d9aa9fc32f1d28e23541cbe038eba74b2aacbb86 100644
+--- a/chrome/browser/ssl/sct_reporting_service.h
++++ b/chrome/browser/ssl/sct_reporting_service.h
+@@ -58,7 +58,8 @@ class SCTReportingService : public KeyedService {
+ 
+   raw_ptr<safe_browsing::SafeBrowsingService, DanglingUntriaged>
+       safe_browsing_service_;
+-  const raw_ref<const PrefService> pref_service_;
++  // Only auditing's mode read it, and auditing stays off.
++  [[maybe_unused]] const raw_ref<const PrefService> pref_service_;
+   raw_ptr<Profile> profile_;
+   base::CallbackListSubscription safe_browsing_state_subscription_;
+ };
