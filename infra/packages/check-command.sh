@@ -64,11 +64,11 @@ for persona in "$root"/packages/engine/personas/*.json; do
 done
 readonly allowed required
 
-# Checks the files and the manifest of the packed file <archive>, saying each
+# Checks the files and the manifest of the packed file <tarball>, saying each
 # problem it finds; returns 1 if it found one.
 check_packed() {
-  local archive=$1 listing file pattern problems=0
-  listing="$(tar -tzf "$archive")" || { echo "$archive cannot be read" >&2; return 1; }
+  local tarball=$1 listing file pattern problems=0
+  listing="$(tar -tzf "$tarball")" || { echo "$tarball cannot be read" >&2; return 1; }
   while IFS= read -r file; do
     # A folder's own entry, which pnpm's pack writes none of and tar does.
     [[ $file != */ ]] || continue
@@ -80,7 +80,7 @@ check_packed() {
     grep -qxF "$file" <<< "$listing" || { echo "the package lacks $file" >&2; problems=1; }
   done
   # shellcheck disable=SC2016 # the `${...}` are JavaScript's template literals, not the shell's.
-  tar -xzOf "$archive" package/package.json | node -e '
+  tar -xzOf "$tarball" package/package.json | node -e '
     let text = ""
     process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
       const manifest = JSON.parse(text)
@@ -100,21 +100,21 @@ check_packed() {
   return "$problems"
 }
 
-# Installs the packed file <archive> on each <runtime>, in a folder of its own
-# under <out dir>, and runs command-check.mjs there with the browser; returns
+# Installs the packed file <tarball> on each <runtime>, in a folder of its own
+# under <folder>, and runs command-check.mjs there with the browser; returns
 # 1 if any runtime failed, having tried each.
 #
-# usage: install_and_run <archive> <out dir> <runtime>...
+# usage: install_and_run <tarball> <folder> <runtime>...
 install_and_run() {
-  local archive=$1 out=$2 name runtime folder node failed=0
+  local tarball=$1 under=$2 name runtime folder node failed=0
   shift 2
-  name="$(packed_manifest "$archive" '["name"]')" || return 1
+  name="$(packed_manifest "$tarball" '["name"]')" || return 1
   for runtime in "$@"; do
     echo "== $name on $runtime"
-    folder="$(mktemp -d "$out/install.XXXXXX")" || return 1
+    folder="$(mktemp -d "$under/install.XXXXXX")" || return 1
     echo '{ "name": "command-check", "private": true }' > "$folder/package.json"
     node="$(runtime_executable "$runtime")" || { echo "FAIL: $runtime, which pnpm could not fetch" >&2; failed=1; continue; }
-    npm_install "$node" "$folder" "$archive" || {
+    npm_install "$node" "$folder" "$tarball" || {
       echo "FAIL: npm on $runtime did not install the packed file" >&2
       failed=1
       continue
