@@ -46,10 +46,10 @@ concurrency:
 #
 # The files each step leaves out fail on Windows or on these runners today,
 # some only sometimes, each for the cause named above it, and come off the
-# list once that cause is gone. vitest-except.mjs fails a step whose list names a file it would not
-# run. Each command that runs tests comes right after the listener watch's
-# check, which fails the step unless the watch still samples, so that no tests
-# start unwatched.
+# list once that cause is gone. vitest-except.mjs fails a step whose list
+# names a file it would not run. Each command that runs tests comes right
+# after the listener watch's check, which fails the step unless the watch
+# still samples, so that no tests start unwatched.
 jobs:
   engine:
     name: Windows, the Engine's tests
