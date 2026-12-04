@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Checks watch-listeners.ps1 on the Windows runner it watches, as a step of a
+# job, after the job's own watch has stopped, since the servers here would
+# fail that watch. Each server listens on loopback, which nothing outside the
+# machine reaches: 127.0.0.1, which the watch takes for loopback, or
+# 127.0.0.2, which Windows also sends to loopback but the watch counts as off
+# it. So:
+# 1. a server on 127.0.0.1 passes;
+# 2. a server on 127.0.0.2 is stopped by the sampler within seconds, and the
+#    stop fails, naming it as the job's;
+# 3. so is one that binds only once the process that started it detached has
+#    ended, as an Engine that xrio starts outlives xrio, so that its chain of
+#    parents no longer reaches the job;
+# 4. a sampler that has ended fails the check and the stop;
+# 5. so does one that still runs but has not sampled within 15 s;
+# and, by the watch's functions:
+# 6. a reading of the sockets that fails is thrown, not taken for none;
+# 7. a process is stopped only if it is still the one that started when the
+#    table says, so that one given a freed id is not, and its handle is taken
+#    before its start is read;
+# 8. a chain of parents breaks at a parent that started after its child, as a
+#    reused id gives, and a process whose chain breaks is the job's only when
+#    it started after the watch and runs a program from the job's folders.
+# The start's own failure, when its sampler never samples, has no case here:
+# it needs a sampler that cannot read the sockets from its first sample. Nor
+# has a process given a stopped process's id, which Windows does not do on
+# cue.
+#
+# usage: test-watch-listeners.ps1 <folder for the records>
+param([Parameter(Mandatory)][string]$Folder)
+$ErrorActionPreference = "Stop"
+$watch = Join-Path $PSScriptRoot "watch-listeners.ps1"
+New-Item -ItemType Directory -Force $Folder | Out-Null
+$failures = @()
+
+# Runs the watch's start, then $Body with the record's path, then its stop;
+# gives the stop's exit code and what it printed.
+function Invoke-Watched([string]$Name, [scriptblock]$Body) {
+  $record = Join-Path $Folder $Name
+  & pwsh -NoProfile -NonInteractive -File $watch start $record | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "${Name}: the watch did not start" }
+  & $Body $record
+  $printed = & pwsh -NoProfile -NonInteractive -File $watch stop $record
+  @{ Code = $LASTEXITCODE; Printed = ($printed -join "`n") }
+}
+
+# The programs, as files, so that no shell's quoting reaches them: a server on
+# an address for some seconds, which waits first, when given a process's id,
+# for that process to end; one that starts it detached, giving its own id;
+# and one that only waits, listening on nothing.
+$serverScript = Join-Path $Folder "server.js"
+Set-Content $serverScript @'
+const [address, seconds, launcher] = process.argv.slice(2)
+const ended = (id) => {
+  try {
+    process.kill(Number(id), 0)
+    return false
+  } catch {
+    return true
+  }
+}
+const listen = () => {
+  require("node:net").createServer().listen(0, address)
+  setTimeout(() => process.exit(0), Number(seconds) * 1000)
+}
+const wait = () => (launcher === undefined || ended(launcher) ? listen() : setTimeout(wait, 100))
+wait()
+'@
+$detachedScript = Join-Path $Folder "detached.js"
+Set-Content $detachedScript @'
+const child = require("node:child_process").spawn(
+  process.execPath,
+  [process.argv[2], "127.0.0.2", "60", String(process.pid)],
+  { detached: true, stdio: "ignore" }
+)
+console.log(child.pid)
+child.unref()
+'@
+$idleScript = Join-Path $Folder "idle.js"
+Set-Content $idleScript @'
+setTimeout(() => {}, Number(process.argv[2]) * 1000)
+'@
+function Start-Server([string]$Address, [int]$Seconds) {
+  Start-Process node -ArgumentList @($serverScript, $Address, $Seconds) -PassThru -WindowStyle Hidden
+}
+
+# Whether $Process ends within $Seconds.
+function Wait-Ended($Process, [int]$Seconds) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while (-not $Process.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  $Process.HasExited
+}
+
+# 1. Loopback.
+$result = Invoke-Watched "loopback" {
+  $process = Start-Server "127.0.0.1" 3
+  if (-not (Wait-Ended $process 15)) { $script:failures += "loopback: the server on 127.0.0.1 did not end by itself" }
+}
+if ($result.Code -ne 0) { $failures += "loopback: the stop failed for a server on 127.0.0.1:`n$($result.Printed)" }
+
+# 2. Off loopback, a process of the job's.
+$result = Invoke-Watched "off-loopback" {
+  $process = Start-Server "127.0.0.2" 60
+  if (-not (Wait-Ended $process 10)) {
+    $script:failures += "off loopback: the sampler did not stop the server on 127.0.0.2 within 10 s"
+    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+  }
+}
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
+  $failures += "off loopback: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+}
+
+# 3. Off loopback, bound once the process that started it had ended.
+$result = Invoke-Watched "orphan" {
+  $orphan = [int](& node $detachedScript $serverScript)
+  Start-Sleep -Seconds 1
+  $process = Get-Process -Id $orphan -ErrorAction SilentlyContinue
+  if ($process -and -not (Wait-Ended $process 10)) {
+    $script:failures += "orphan: the sampler did not stop the server on 127.0.0.2 whose parent had ended within 10 s"
+    Stop-Process -Id $orphan -Force -ErrorAction SilentlyContinue
+  }
+}
+if ($result.Code -eq 0 -or $result.Printed -notmatch "job tcp 127\.0\.0\.2:\d+ pid \d+ node") {
+  $failures += "orphan: the stop did not fail naming the server on 127.0.0.2 as the job's:`n$($result.Printed)"
+}
+
+# 4. A sampler that has ended, stopped here by the id the start wrote.
+$result = Invoke-Watched "sampler-ended" {
+  param($record)
+  Stop-Process -Id ([int](Get-Content "$record.sampler")) -Force
+  Start-Sleep -Seconds 1
+  $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
+  if ($LASTEXITCODE -eq 0) { $script:failures += "sampler ended: the check passed:`n$($printed -join "`n")" }
+}
+if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had ended before the stop") {
+  $failures += "sampler ended: the stop did not fail saying so:`n$($result.Printed)"
+}
+
+# 5. A sampler that still runs but has stopped sampling: suspended here, by
+# the id the start wrote, with a beat of 20 s ago written for it.
+Add-Type -Namespace WatchTest -Name Native -MemberDefinition @'
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+'@
+$result = Invoke-Watched "sampler-stalled" {
+  param($record)
+  $sampler = Get-Process -Id ([int](Get-Content "$record.sampler"))
+  $status = [WatchTest.Native]::NtSuspendProcess($sampler.Handle)
+  if ($status -ne 0) { throw "sampler stalled: NtSuspendProcess gave $status" }
+  Start-Sleep -Seconds 1
+  Set-Content "$record.beat" "1 $((Get-Date).AddSeconds(-20).ToString('o'))"
+  $printed = & pwsh -NoProfile -NonInteractive -File $watch check $record
+  if ($LASTEXITCODE -eq 0) { $script:failures += "sampler stalled: the check passed:`n$($printed -join "`n")" }
+}
+if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had not sampled within 15 s before the stop") {
+  $failures += "sampler stalled: the stop did not fail saying so:`n$($result.Printed)"
+}
+
+# 6. to 8., by the watch's functions, in a scope of their own.
+$functions = & {
+  . $watch
+  $found = @()
+
+  # 6. A reading that fails, as a cmdlet's does: with an error that does not
+  # end the command unless -ErrorAction says so.
+  function Get-NetUDPEndpoint {
+    [CmdletBinding()] param()
+    Write-Error "a reading that failed"
+  }
+  try {
+    Get-Sockets | Out-Null
+    $found += "a failed reading: Get-Sockets took it for none"
+  } catch {
+    if ("$_" -notmatch "a reading that failed") { $found += "a failed reading: Get-Sockets threw $_" }
+  }
+  Remove-Item Function:\Get-NetUDPEndpoint
+
+  # 7. A process stopped only as itself.
+  $process = Start-Process node -ArgumentList @($idleScript, 60) -PassThru -WindowStyle Hidden
+  Start-Sleep -Milliseconds 500
+  $started = (Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)").CreationDate
+  if (Stop-SameProcess $process.Id $started.AddSeconds(-5)) { $found += "another start: the process was stopped" }
+  if ($process.HasExited) { $found += "another start: the process ended" }
+  if (-not (Stop-SameProcess $process.Id $started)) { $found += "its own start: the process was not stopped" }
+  if (-not (Wait-Ended $process 5)) {
+    $found += "its own start: the process did not end"
+    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+  }
+  # The order of what it does to a stand-in for the process: its handle taken
+  # before its start is read and before it is stopped.
+  $steps = [Collections.Generic.List[string]]::new()
+  $stand = [pscustomobject]@{}
+  $stand | Add-Member ScriptProperty Handle { $steps.Add("handle"); [IntPtr]1 }
+  $stand | Add-Member ScriptProperty StartTime { $steps.Add("start"); $standStart }
+  $stand | Add-Member ScriptMethod Kill { $steps.Add("stop") }
+  $standStart = Get-Date
+  try {
+    if (-not (Stop-IfStarted $stand $standStart)) { $found += "the handle first: the stand-in was not stopped" }
+  } catch {
+    $found += "the handle first: Stop-IfStarted threw $_"
+  }
+  if (($steps -join " ") -ne "handle start stop") { $found += "the handle first: the steps were $($steps -join ', ')" }
+  # A process that ended before its handle was taken is not stopped, and
+  # nothing is thrown.
+  $ended = [pscustomobject]@{}
+  $ended | Add-Member ScriptProperty Handle { throw [InvalidOperationException]::new("No process is associated with this object.") }
+  try {
+    if (Stop-IfStarted $ended $standStart) { $found += "an ended process: it was taken as stopped" }
+  } catch {
+    $found += "an ended process: Stop-IfStarted threw $_"
+  }
+
+  # 8. Chains of parents in a made-up table, where 1 is the Runner.Worker.
+  $since = [datetime]"2026-01-01T12:00:00"
+  $program = Join-Path ([IO.Path]::GetTempPath()) "node.exe"
+  $system = "C:\Windows\System32\svchost.exe"
+  $table = @{
+    1 = @{ Parent = 0; Started = $since.AddHours(-1); Program = $system }
+    2 = @{ Parent = 1; Started = $since.AddMinutes(1); Program = $program }
+    3 = @{ Parent = 2; Started = $since.AddMinutes(2); Program = $program }
+    # Its parent's id now names a process that started after it.
+    4 = @{ Parent = 5; Started = $since.AddMinutes(3); Program = $program }
+    5 = @{ Parent = 1; Started = $since.AddMinutes(4); Program = $program }
+    # Its parent has ended.
+    6 = @{ Parent = 99; Started = $since.AddMinutes(5); Program = $program }
+    7 = @{ Parent = 99; Started = $since.AddMinutes(5); Program = $system }
+    8 = @{ Parent = 99; Started = $since.AddMinutes(-5); Program = $program }
+  }
+  $expected = @{ 2 = $true; 3 = $true; 4 = $true; 6 = $true; 7 = $false; 8 = $false }
+  foreach ($id in $expected.Keys) {
+    if ((Test-Job $id 1 $table $since) -ne $expected[$id]) { $found += "the made-up table: process $id is not $($expected[$id])" }
+  }
+  # Process 4 is the job's by its program, not through process 5, whose id
+  # its parent's was: with a system program it is not.
+  $table[4].Program = $system
+  if (Test-Job 4 1 $table $since) { $found += "the made-up table: process 4, from the system's folders, is the job's through a reused id" }
+  $found
+}
+$failures += @($functions)
+
+if ($failures.Count -gt 0) {
+  foreach ($failure in $failures) { "::error::$failure" }
+  exit 1
+}
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+# The cases' stops that failed, as they should, leave their exit code in
+# LASTEXITCODE, which the runner's shell would give as the step's.
+exit 0

@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Windows
+
+# While the repository is private, a hosted runner's minutes are billed, so
+# the jobs run on a push to main, when started by hand, and on a pull request
+# out of draft that carries the label windows, which goes on one that changes
+# what Windows runs differently; adding the label starts them. Once the
+# repository is public, the label's condition goes and they run on every pull
+# request out of draft from a branch of this repository; a fork's stays out.
+on:
+  pull_request:
+    # Draft pull requests get no run; marking one ready for review starts it.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in ci.yml: a push to a pull request cancels the run it supersedes, and
+# each push to main is a group of its own commit, so that every commit of main
+# is checked. A label other than windows starts a run whose jobs are skipped,
+# so its run is a group of its own, which cancels no run of the pull request.
+concurrency:
+  group: >-
+    windows-${{ github.event_name == 'pull_request'
+    && (github.event.action != 'labeled' || github.event.label.name == 'windows')
+    && github.ref || github.event_name == 'pull_request' && github.run_id || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The tests that run on Windows without a browser, on GitHub-hosted Windows
+# runners, since no runner of ours runs Windows. They are not a part of
+# ci.yml's check, so the repository's rules do not require them. As ci.yml's
+# parts, they never run for a draft or for a pull request from a fork. The
+# Engine's tests take about as long as all the others, so they run in a job of
+# their own beside them. In each job, a test step runs whatever the one
+# before it ended with, so that one run lists every failure, and the job
+# fails if any step did.
+#
+# A test may take 20 s rather than Vitest's default of 5 s: a hosted runner
+# has four processors, where our own runners share 96, and three tests that
+# pass there ran past 5 s here, each in one run of three. A test that sets its
+# own limit keeps it.
+#
+# The files each step leaves out fail on Windows today, each for the cause
+# named above it, and come off the list as Windows support for that cause
+# lands. vitest-except.mjs fails a step whose list names a file it would not
+# run. Each command that runs tests comes right after the listener watch's
+# check, which fails the step unless the watch still samples, so that no tests
+# start unwatched.
+jobs:
+  engine:
+    name: Windows, the Engine's tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'windows')
+      && (github.event.action != 'labeled' || github.event.label.name == 'windows'))
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The runner's git converts line endings on checkout, and the tests read
+      # files of the repository as they are committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The listeners before, and a sampler that reads them each second until
+      # the last step, which fails the job if one of its processes held a
+      # socket off loopback.
+      - name: Start the listener watch
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - name: Install Node and pnpm
+        run: bash infra/ci-runner/install-windows-tools.sh node
+      - run: pnpm install --frozen-lockfile
+      - name: Test the Engine
+        run: |
+          left_out=(
+            # The state directory and its database are made private by mode
+            # bits, which Windows does not keep, and their checks read them.
+            packages/engine/test/Cache.test.ts
+            packages/engine/test/Storage.test.ts
+            # A browser's switches for WebRTC, and its failed start, are those
+            # of a Linux host.
+            packages/engine/test/SessionPool.test.ts
+            # Signals, which Windows delivers to no process tree.
+            packages/engine/test/BrowserFilters.test.ts
+            packages/engine/test/Signals.test.ts
+            # Tools started by their node_modules/.bin path, which on Windows
+            # is a .cmd file; a locale set by LC_ALL, which Windows ignores; a
+            # process's processor time, which Windows counts in ticks longer
+            # than what the test times.
+            packages/engine/test/BrowserGlobals.test.ts
+            packages/engine/test/Engine.test.ts
+            packages/engine/test/Cache.ratio.test.ts
+            # The hosted runner's size: a warning that the Content workers could
+            # take more than half its memory comes before the log line read;
+            # past their own time limits, of two minutes, on its four
+            # processors.
+            packages/engine/test/ReleaseCheck.test.ts
+            packages/engine/test/JobQueueGrowth.test.ts
+            packages/engine/test/Playbook.ratio.test.ts
+            # Archives packed with tar -J, which Windows' tar does not make.
+            packages/engine/test/ReleaseListWriter.test.ts
+          )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 packages/engine/ --except "${left_out[@]}"
+      - name: Stop the listener watch
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
+      # That the watch fails a job: servers on 127.0.0.2, which Windows sends to
+      # loopback but the watch counts as off it, after the job's own watch has
+      # stopped, since they would fail it.
+      - name: Check the listener watch
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: infra/ci-runner/test-watch-listeners.ps1 "$env:RUNNER_TEMP\watch-test"
+
+  others:
+    name: Windows, the CLI's, the contract's and the SDKs' tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'windows')
+      && (github.event.action != 'labeled' || github.event.label.name == 'windows'))
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the listener watch
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - name: Install Node, pnpm, uv, and Python 3.10 and 3.15
+        run: bash infra/ci-runner/install-windows-tools.sh node python
+      - run: pnpm install --frozen-lockfile
+      - name: Test the CLI
+        run: |
+          left_out=(
+            # The Engine's record, its lock, the key file and the browser
+            # directory are checked by mode bits, which Windows does not keep:
+            # each reads as 0666, which others may change, and is refused.
+            apps/xrio/test/BatchCommand.test.ts
+            apps/xrio/test/Cli.test.ts
+            apps/xrio/test/CrawlCommand.test.ts
+            apps/xrio/test/EngineCommands.test.ts
+            apps/xrio/test/EngineOffLoopback.test.ts
+            apps/xrio/test/EngineRecord.test.ts
+            apps/xrio/test/FetchThroughEngine.test.ts
+            apps/xrio/test/Finder.test.ts
+            apps/xrio/test/FinderFileSystem.test.ts
+            apps/xrio/test/JobCommand.test.ts
+            apps/xrio/test/KeyFile.test.ts
+            apps/xrio/test/MapCommand.test.ts
+            apps/xrio/test/PlaybookCommand.test.ts
+            apps/xrio/test/PrivateFileOpen.test.ts
+            apps/xrio/test/RunningEngine.test.ts
+            apps/xrio/test/SearchCommand.test.ts
+            apps/xrio/test/ServeCommand.test.ts
+            apps/xrio/test/Server.test.ts
+            # Paths: joined with / where Windows writes \, and a home such as
+            # /home/user, which Windows does not read as absolute.
+            apps/xrio/test/ConfigFile.test.ts
+            apps/xrio/test/Folders.test.ts
+            apps/xrio/test/Sdk.test.ts
+            apps/xrio/test/SettingsComparable.test.ts
+            apps/xrio/test/ThirdPartyNotices.test.ts
+            # xrio skill install refuses Windows.
+            apps/xrio/test/SkillCommand.test.ts
+            # PATH written with :, where Windows separates its folders with ;.
+            apps/xrio/test/Settings.test.ts
+            # Signals and exit codes as Linux gives them; a socket's buffering,
+            # which on Windows orders the frames read otherwise; a wait timed
+            # past its deadline.
+            apps/xrio/test/CdpEndpoint.test.ts
+            apps/xrio/test/EngineCommandsWait.test.ts
+            apps/xrio/test/McpCommand.test.ts
+          )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 apps/xrio/ --except "${left_out[@]}"
+      - name: Test the contract
+        if: ${{ !cancelled() }}
+        run: |
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/contract/
+      - name: Test the TypeScript SDK
+        if: ${{ !cancelled() }}
+        run: |
+          left_out=(
+            # The key file is checked by mode bits, which Windows does not
+            # keep, and a symbolic link to it is followed.
+            packages/sdk/test/KeyFile.test.ts
+          )
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/sdk/ --except "${left_out[@]}"
+      # The Python SDK's tests that need no Engine: without a browser the
+      # others are skipped, which a CI that is not empty would make failures.
+      - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine
+        if: ${{ !cancelled() }}
+        run: |
+          left_out=(
+            # A folder named as the key file, which Windows refuses to open
+            # rather than open as no regular file.
+            tests/test_key_file.py::test_refuses_a_directory
+            # A child Python's output, which Windows writes with \r\n.
+            tests/test_stand_in.py::test_refuses_a_long_field_that_is_not_server_sent_events_in_time_of_its_length
+          )
+          status=0
+          for python in 3.10 3.15; do
+            pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+            CI= node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
+          done
+          exit "$status"
+      - name: Stop the listener watch
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"

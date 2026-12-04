@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The listener watch of a job on a GitHub-hosted Windows runner: what the job
+# starts must not be reachable from outside the machine, so its tests bind
+# 127.0.0.1 or ::1, and this reads every TCP listener and UDP endpoint before,
+# during and after the job's tests, so that one that binds another address is
+# seen even when it lives for less than the job.
+#
+#   watch-listeners.ps1 start <record>   the listeners now, printed and kept
+#                                        as the baseline, and a sampler
+#                                        started that adds to the record each
+#                                        second the sockets off loopback that
+#                                        the baseline does not hold; fails
+#                                        unless the sampler has sampled
+#   watch-listeners.ps1 check <record>   fails unless the sampler still runs
+#                                        and has sampled within 15 s, so that
+#                                        a step that runs it first runs no
+#                                        tests unwatched
+#   watch-listeners.ps1 stop <record>    the sampler stopped, one last sample,
+#                                        and what was seen; fails if a socket
+#                                        off loopback was the job's, or if the
+#                                        sampler had ended or had not sampled
+#                                        within 15 s before the stop
+#
+# Dot-sourced (". watch-listeners.ps1"), it defines its functions and does
+# nothing else, for test-watch-listeners.ps1.
+#
+# Off loopback is any address but 127.0.0.1 and ::1. Windows sends the rest of
+# 127.0.0.0/8 to loopback too, so a socket there is reachable from nowhere,
+# but it is counted, which is what test-watch-listeners.ps1 relies on.
+#
+# A socket is the job's when its process descends from this job's
+# Runner.Worker, the runner's process for the job, which starts every step:
+# the nearest ancestor of that name when the watch starts. Windows keeps a
+# process's parent id after the parent ends, and may give that id to a new
+# process, so a chain of parents ends at an id no process has, or at a
+# process that started after its child, which cannot be its parent. A process
+# whose chain ends so is the job's too when it started after the watch did and
+# runs a program from a folder of the job's: the runner's temporary folder,
+# where the jobs install Node and Python, the workspace, or the user's
+# temporary folder. The job's own processes outlive their parents, as an
+# Engine that xrio starts detached outlives xrio. The runner's own services,
+# and programs the image starts, hold sockets off loopback too, and open new
+# ones during a run, some with their parent ended, as Firefox's launcher ends
+# once it has started the browser; those run from the system's folders, and
+# are listed, and fail nothing. So a process of the job's whose parent has
+# ended and that runs a program from the system's folders is not seen as the
+# job's.
+#
+# The sampler stops a process of the job's that it finds off loopback at
+# once, so that the socket is reachable for about a sample's interval and
+# reading, a second or two, and the stop then fails the job. It stops the
+# process it classified and no other: the one whose id it read, and whose
+# start is the one the process table gave. A socket that opens and closes
+# between two samples is not seen. No test here makes Windows give an id to
+# another process on cue, so that a process stopped is the one classified
+# rests on Windows keeping an id from any new process while a handle to the
+# old one is open, which Stop-IfStarted takes before it reads the start.
+#
+# A sample that cannot read the sockets or the processes ends the sampler, and
+# writes no beat, so that the next check and the stop fail. Tests that a step
+# starts before such a failure run to their end unwatched, and the job then
+# fails; the steps after it run none.
+param([string]$Command, [string]$Record)
+$ErrorActionPreference = "Stop"
+
+$loopback = @("127.0.0.1", "::1")
+
+# Every TCP listener and UDP endpoint, as "<protocol> <address>:<port> pid
+# <pid>". Each cmdlet fails when it finds no socket of its kind, which is a
+# reading too, of none; any other failure is thrown.
+function Get-Sockets {
+  $read = {
+    param([scriptblock]$Query)
+    try {
+      @(& $Query)
+    } catch [Microsoft.PowerShell.Cmdletization.Cim.CimJobException] {
+      if ($_.CategoryInfo.Category -ne "ObjectNotFound") { throw }
+      @()
+    }
+  }
+  @(& $read { Get-NetTCPConnection -State Listen -ErrorAction Stop } | ForEach-Object {
+      "tcp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
+    }) + @(& $read { Get-NetUDPEndpoint -ErrorAction Stop } | ForEach-Object {
+      "udp $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)"
+    })
+}
+
+function Test-OffLoopback([string]$Socket) {
+  $address = ($Socket -split " ")[1] -replace ":\d+$", ""
+  $address -notin $loopback
+}
+
+# Every process, by its id: its parent's id, when it started, and its program.
+function Get-ProcessTable {
+  $table = @{}
+  Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+    $table[[int]$_.ProcessId] = @{
+      Parent = [int]$_.ParentProcessId
+      Started = $_.CreationDate
+      Program = $_.ExecutablePath
+    }
+  }
+  $table
+}
+
+# The folders of the job's, each ending in its separator, so that a folder is
+# not taken for another whose name starts with its name.
+$jobFolders = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, [IO.Path]::GetTempPath()) |
+  Where-Object { $_ } |
+  ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd("\") + "\" }
+
+function Test-JobProgram([string]$Program) {
+  if (-not $Program) { return $false }
+  $full = [IO.Path]::GetFullPath($Program)
+  @($jobFolders | Where-Object { $full.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+}
+
+# Whether process $Id is the job's: it descends from process $Worker, by the
+# parents $Processes gives, or its chain of parents breaks, at an id no process
+# has or at a parent that started after its child, it started after $Since,
+# and it runs a program from a folder of the job's.
+function Test-Job([int]$Id, [int]$Worker, [hashtable]$Processes, [datetime]$Since) {
+  $first = $Processes[$Id]
+  $seen = @{}
+  while ($Processes.ContainsKey($Id) -and -not $seen.ContainsKey($Id)) {
+    if ($Id -eq $Worker) { return $true }
+    $seen[$Id] = $true
+    $process = $Processes[$Id]
+    $parent = $process.Parent
+    if (-not $Processes.ContainsKey($parent) -or $Processes[$parent].Started -gt $process.Started) {
+      return $null -ne $first -and $first.Started -gt $Since -and (Test-JobProgram $first.Program)
+    }
+    $Id = $parent
+  }
+  $Id -eq $Worker
+}
+
+# Stops process $Id if it is still the process that started at $Started, and
+# says whether it did.
+function Stop-SameProcess([int]$Id, [datetime]$Started) {
+  $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
+  if (-not $process) { return $false }
+  try {
+    Stop-IfStarted $process $Started
+  } finally {
+    $process.Dispose()
+  }
+}
+
+# Stops $Process, a process found by its id, if it started at $Started, and
+# says whether it did. Its handle is taken first, which holds the process the
+# id names at that moment: while a handle to it is open, Windows gives its id
+# to no other process. The start is then read and the stop made through that
+# handle, so that a process given the id after the first one ended is neither
+# compared nor stopped; without the handle, each would open the process by its
+# id again. A table's start and the system's differ below a millisecond, in
+# how each rounds it.
+function Stop-IfStarted($Process, [datetime]$Started) {
+  try {
+    $null = $Process.Handle
+    if ([math]::Abs(($Process.StartTime - $Started).TotalMilliseconds) -ge 1) { return $false }
+    $Process.Kill()
+    $true
+  } catch [InvalidOperationException], [ComponentModel.Win32Exception] {
+    # It ended before its handle was taken, or cannot be opened.
+    $false
+  }
+}
+
+# The sockets off loopback that the baseline does not hold, each with its
+# process's name and whether it is the job's, as lines for the record; with
+# -Stop, each process of the job's among them is stopped.
+function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [switch]$Stop) {
+  $new = @(Get-Sockets | Where-Object { (Test-OffLoopback $_) -and $_ -notin $Baseline })
+  if ($new.Count -eq 0) { return }
+  $processes = Get-ProcessTable
+  foreach ($socket in $new) {
+    $id = [int](($socket -split " ")[3])
+    $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+    if (Test-Job $id $Worker $processes $Since) {
+      "job $socket $name"
+      if ($Stop -and $processes.ContainsKey($id)) { Stop-SameProcess $id $processes[$id].Started | Out-Null }
+    } else {
+      "other $socket $name"
+    }
+  }
+}
+
+if ($MyInvocation.InvocationName -eq ".") { return }
+if ($Command -notin @("start", "check", "stop", "sample") -or -not $Record) {
+  throw "usage: watch-listeners.ps1 start|check|stop <record>"
+}
+
+$baselineFile = "$Record.baseline"
+$workerFile = "$Record.worker"
+$sinceFile = "$Record.since"
+$samplerFile = "$Record.sampler"
+$beatFile = "$Record.beat"
+
+# The sampler's process, if it still runs, as the process table gives it: the
+# process of the id it was started with, whose command line is still the
+# sampler's, so that a process that took a freed id is not taken for it.
+function Get-Sampler {
+  $sampler = [int](Get-Content $samplerFile)
+  $process = Get-CimInstance Win32_Process -Filter "ProcessId = $sampler"
+  if ($process -and $process.CommandLine -like "*watch-listeners.ps1*sample*$Record*") { $process }
+}
+
+# The sampler's last beat, as its count and its time, or nothing before its
+# first. The sampler writes the file again each second, which empties it for
+# a moment, so a read that finds no beat is tried again.
+function Get-Beat {
+  foreach ($try in 1..5) {
+    $beat = "$(Get-Content $beatFile -ErrorAction SilentlyContinue)" -split " "
+    if ($beat.Count -eq 2) {
+      return @{ Count = $beat[0]; At = [datetime]::Parse($beat[1], $null, "RoundtripKind") }
+    }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
+# Whether $Beat is within 15 s, a sampler's interval and readings with time
+# to spare on a busy runner.
+function Test-Recent($Beat) {
+  $null -ne $Beat -and ((Get-Date) - $Beat.At).TotalSeconds -le 15
+}
+
+switch ($Command) {
+  "start" {
+    $processes = Get-ProcessTable
+    $worker = $PID
+    while ($processes.ContainsKey($worker) -and (Get-Process -Id $worker -ErrorAction SilentlyContinue).ProcessName -ne "Runner.Worker") {
+      $worker = $processes[$worker].Parent
+    }
+    if ((Get-Process -Id $worker -ErrorAction SilentlyContinue).ProcessName -ne "Runner.Worker") {
+      throw "No Runner.Worker among this process's ancestors: the watch runs as a step of a job"
+    }
+    $since = Get-Date
+    $baseline = @(Get-Sockets)
+    "The listeners before, $($baseline.Count), with this job's Runner.Worker $($worker):"
+    $baseline | Sort-Object
+    Set-Content $baselineFile $baseline
+    Set-Content $workerFile $worker
+    Set-Content $sinceFile $since.ToString("o")
+    New-Item -ItemType File -Force $Record | Out-Null
+    Remove-Item $beatFile -ErrorAction SilentlyContinue
+    $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
+      "-NoProfile", "-NonInteractive", "-File", $PSCommandPath, "sample", $Record
+    )
+    Set-Content $samplerFile $sampler.Id
+    # The start fails unless the sampler has sampled, so that no step runs
+    # unwatched.
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path $beatFile)) {
+      if ($sampler.HasExited -or (Get-Date) -gt $deadline) {
+        throw "The sampler, process $($sampler.Id), did not sample"
+      }
+      Start-Sleep -Milliseconds 200
+    }
+    "The sampler: process $($sampler.Id)"
+  }
+  "sample" {
+    $baseline = @(Get-Content $baselineFile)
+    $worker = [int](Get-Content $workerFile)
+    $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
+    $beats = 0
+    while ($true) {
+      # A sample that fails throws before its beat, and ends the sampler.
+      Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+      $beats += 1
+      Set-Content $beatFile "$beats $((Get-Date).ToString('o'))"
+      Start-Sleep -Seconds 1
+    }
+  }
+  "check" {
+    $beat = Get-Beat
+    if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
+      "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
+      exit 1
+    }
+    "The listener watch samples: $($beat.Count) samples, the last at $($beat.At.ToString('o'))"
+  }
+  "stop" {
+    $failed = @()
+    $sampler = Get-Sampler
+    $beat = Get-Beat
+    if (-not $sampler -or -not (Stop-SameProcess $sampler.ProcessId $sampler.CreationDate)) {
+      $failed += "the sampler had ended before the stop, so the run was not watched to its end"
+    } elseif (-not (Test-Recent $beat)) {
+      $failed += "the sampler had not sampled within 15 s before the stop, so the run was not watched to its end"
+    }
+    $baseline = @(Get-Content $baselineFile)
+    $worker = [int](Get-Content $workerFile)
+    $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
+    Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+    "The sampler's last beat: $(if ($beat) { "$($beat.Count) samples, the last at $($beat.At.ToString('o'))" } else { "none" })"
+    $after = @(Get-Sockets)
+    "The listeners after, $($after.Count):"
+    $after | Sort-Object
+    $seen = @(Get-Content $Record | Sort-Object -Unique)
+    "Sockets off loopback seen during the run that the baseline does not hold, $($seen.Count), each once:"
+    $seen
+    $jobs = @($seen | Where-Object { $_ -like "job *" })
+    if ($jobs.Count -gt 0) {
+      $failed += "a process of this job held a socket off loopback, and was stopped: $($jobs -join '; ')"
+    }
+    if ($failed.Count -gt 0) {
+      foreach ($reason in $failed) { "::error::The listener watch: $reason" }
+      exit 1
+    }
+  }
+}
