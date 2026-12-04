@@ -4,17 +4,18 @@
 # contract, packed as it is, passes, and each broken version of it below
 # fails the check, with the problem it was made to have:
 # its exports map naming a file the package lacks, its own source, or its
-# conditions in an order TypeScript does not read, which publint finds; and
-# its types given as CommonJS's, or not given at all, which only attw finds.
-# Each is the packed contract with only its manifest, and for the last two a
-# file of its types, changed. Then a program's types pass against the SDK as
-# packed, and fail against one whose `./effect` names another entry's types,
-# which publint and attw both take; and a contract that needs a later Node
-# than the SDK's floor, and an SDK that does not depend on the packed
-# contract's own version, or not at all, each fail a program's install. And
-# a runtime that fails, in program.sh's in_runtime and in check-runtimes.sh,
-# says why, and one that pnpm fails to fetch is asked for again, a bounded
-# number of times.
+# conditions in an order TypeScript does not read, which publint finds; its
+# types given as CommonJS's, or not given at all, which only attw finds; and
+# its LICENSE or NOTICE left out, or its NOTICE blank, which
+# license-files.sh finds. Each is the packed contract with only its
+# manifest, or a file of its types or one of those two, changed. Then a
+# program's types pass against the SDK as packed, and fail against one
+# whose `./effect` names another entry's types, which publint and attw both
+# take; and a contract that needs a later Node than the SDK's floor, and an
+# SDK that does not depend on the packed contract's own version, or not at
+# all, each fail a program's install. And a runtime that fails, in
+# program.sh's in_runtime and in check-runtimes.sh, says why, and one that
+# pnpm fails to fetch is asked for again, a bounded number of times.
 set -euo pipefail
 # So that a command substitution stops at its first failing step too, as `set -e` alone does not.
 shopt -s inherit_errexit
@@ -29,46 +30,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 source "$here/pack.sh"
 # shellcheck source=program.sh
 source "$here/program.sh"
+# shellcheck source=test-packed.sh
+source "$here/test-packed.sh"
 contract="$(pack_package "$root/packages/contract" "$fixture")" || fail 'the contract does not pack'
 bash "$here/check-packed.sh" --packed "$contract" > "$fixture/log" 2>&1 || {
   cat "$fixture/log"
   fail 'the contract, packed as it is, fails the check'
-}
-
-# Writes the packed file <packed> again, as `$fixture/<name>.tgz`, with its
-# manifest changed by <manifest change>, JavaScript that changes `manifest`,
-# and after running the command <change>, if given, in the unpacked
-# package's folder. Prints the new file's path.
-#
-# usage: repacked <packed> <name> <manifest change> [<change>]
-repacked() {
-  local original=$1 name=$2 edit=$3 change=${4-}
-  rm -rf "$fixture/unpacked" || return 1
-  mkdir "$fixture/unpacked" || return 1
-  tar -xzf "$original" -C "$fixture/unpacked" || return 1
-  node -e "
-    const { readFileSync, writeFileSync } = require('node:fs')
-    const file = process.argv[1]
-    const manifest = JSON.parse(readFileSync(file, 'utf8'))
-    $edit
-    writeFileSync(file, JSON.stringify(manifest, null, 2))
-  " "$fixture/unpacked/package/package.json" || return 1
-  if [[ -n $change ]]; then (cd "$fixture/unpacked/package" && eval "$change") || return 1; fi
-  tar -czf "$fixture/$name.tgz" -C "$fixture/unpacked" package || return 1
-  echo "$fixture/$name.tgz"
-}
-
-# Whether the log <log> of the case <name>, without the colors the tools add
-# when CI is set, which split a message's words, says <expected>: the test
-# fails when it does not, saying which of <what> it was.
-says() {
-  local name=$1 log=$2 expected=$3 what=$4
-  # Matched without a pipe, as literal text, so that no reader can stop early and leave sed writing to a closed pipe,
-  # which `pipefail` would take for a log that does not say it.
-  [[ $(sed $'s/\x1b\[[0-9;]*m//g' "$log") == *"$expected"* ]] || {
-    cat "$log"
-    fail "$what ($name) does not say: $expected"
-  }
 }
 
 # Each case: its name, the contract's entry for ".", what the check must say, and the change to make, if any.
@@ -80,15 +47,37 @@ cases=(
   'types-as-commonjs|{"types":"./dist/index.d.cts","default":"./dist/index.js"}|Masquerading as CJS|cp dist/index.d.ts dist/index.d.cts'
   'untyped|{"default":"./dist/index.js"}|No types|rm dist/index.d.ts'
 )
-for case in "${cases[@]}"; do
-  IFS='|' read -r name entry expected change <<< "$case"
-  broken="$(repacked "$contract" "$name" "manifest.exports = { '.': $entry }" "$change")"
+# Whether check-packed.sh fails the contract packed broken as <packed>, for
+# the case <name>, saying <expected>.
+#
+# usage: fails_check <name> <packed> <expected>
+fails_check() {
+  local name=$1 broken=$2 expected=$3
   if bash "$here/check-packed.sh" --packed "$broken" > "$fixture/$name.log" 2>&1; then
     cat "$fixture/$name.log"
     fail "the contract packed broken ($name) passes the check"
   fi
   says "$name" "$fixture/$name.log" "$expected" "the check of the contract packed broken"
   echo "ok: $name fails the check, which says: $expected"
+}
+for case in "${cases[@]}"; do
+  IFS='|' read -r name entry expected change <<< "$case"
+  # Made apart from the call, so that a repack that fails stops the test, as it does in an assignment.
+  broken="$(repacked "$contract" "$name" "manifest.exports = { '.': $entry }" "$change")"
+  fails_check "$name" "$broken" "$expected"
+done
+
+# Each case of the license files: its name, the change to the unpacked
+# package, and what the check must say.
+license_cases=(
+  'license-missing|rm LICENSE|license-missing.tgz holds no LICENSE at its root'
+  'notice-missing|rm NOTICE|notice-missing.tgz holds no NOTICE at its root'
+  'notice-blank|printf "\n \n" > NOTICE|notice-blank.tgz holds a NOTICE without text'
+)
+for case in "${license_cases[@]}"; do
+  IFS='|' read -r name change expected <<< "$case"
+  broken="$(repacked "$contract" "$name" '' "$change")"
+  fails_check "$name" "$broken" "$expected"
 done
 
 # What only a program of the packed files finds (program.sh), which installs

@@ -4,6 +4,7 @@
 import base64
 import logging
 import re
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import closing
@@ -30,6 +31,7 @@ from xrio import (
     NotFoundError,
     PageEndedEvent,
     PendingPage,
+    PersonaRequest,
     PlaybookModes,
     RetryRules,
     ScreenshotRequest,
@@ -183,6 +185,21 @@ def test_a_request_the_engine_refuses_is_invalid_request(client: Xrio, site: Sit
     assert (raised.value.type, raised.value.status, raised.value.retryable) == ("invalid_request", 400, False)
     assert raised.value.request_id
     assert raised.value.meta is None
+
+
+MACOS_ON_LINUX = (
+    "a macOS Persona would be an Apple silicon Mac's, whose processor is arm64, and a Session presents only "
+    "devices of its machine's processor architecture, which its pages can tell; Xrio Browser for Linux is built "
+    "for x64 alone, so Sessions on Linux present no macOS"
+)
+"""Why an Engine on Linux refuses a macOS Session, written out, so that the test holds the words a caller reads."""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="an Engine on Linux alone refuses macOS for this reason")
+def test_a_macos_session_on_linux_is_refused_with_why(client: Xrio, site: Site) -> None:
+    with pytest.raises(InvalidRequestError) as raised:
+        client.fetch(site.url("/article/macos"), persona=PersonaRequest(os="macos"))
+    assert (raised.value.status, raised.value.message) == (400, f"Cannot present macos: {MACOS_ON_LINUX}")
 
 
 @pytest.mark.parametrize(

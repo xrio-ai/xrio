@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, layer } from "@effect/vitest"
+import { Browser } from "@xrio-dev/driver"
 import { Batcher, Crawler, type Fetcher, JobQueue, Jobs, Storage, Telemetry } from "@xrio-dev/engine"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Base64Url } from "effect/encoding"
 import { HttpRouter } from "effect/http"
@@ -32,7 +34,7 @@ import {
 } from "xrio-contract"
 import * as Mcp from "../src/Mcp.ts"
 import * as Server from "../src/Server.ts"
-import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine, idleEngineWith, sandboxRefusedWhenHeaded } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
 const decodeError = decoder(ErrorBody)
@@ -705,6 +707,48 @@ layer(idleEngine)("The REST API", (it) => {
     }))
 })
 
+const headedForRest = headedToLaunch()
+
+layer(headedForRest.engine)("The REST API with a headed browser to launch", (it) => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses a Fetch of macOS on Linux, with why, before a Session is made or a browser launched for it",
+    () =>
+      headedForRest.launchesNothing(Effect.gen(function*() {
+        // Of several, URLs the Guard refuses each on its own page: the request's refusal comes first.
+        for (const mode of ["headed", "auto"]) {
+          for (
+            const body of [
+              { url: "https://example.com/", mode, persona: { os: "macos" } },
+              { urls: ["http://10.0.0.1/", "http://10.0.0.2/"], mode, persona: { os: "macos" } }
+            ]
+          ) {
+            const refused = yield* refusalOf("/v1/fetch", body)
+            assert.deepStrictEqual([refused.status, refused.error.type, refused.error.message], [
+              400,
+              "invalid_request",
+              `Cannot present macos: ${macosOnLinux}`
+            ])
+          }
+        }
+      }))
+  )
+})
+
+layer(sandboxRefusedWhenHeaded)("The REST API on a host whose browser's sandbox cannot start", (it) => {
+  it.effect.skipIf(process.platform !== "linux")(
+    "answers a Fetch whose browser could not start with why and what prints the profile, and no path",
+    () =>
+      Effect.gen(function*() {
+        const refused = yield* refusalOf("/v1/fetch", { url: "http://127.0.0.1:9/", mode: "headed" })
+        assert.deepStrictEqual([refused.status, refused.error.type, refused.error.message], [
+          500,
+          "internal",
+          `The browser: Could not start a browser for the Session: ${Browser.userNamespacesRestricted}`
+        ])
+      })
+  )
+})
+
 // A browser whose `PATH` holds no Xvfb, so that no headed Session can start on Linux, whatever the machine has.
 layer(idleEngineWith({ browserEnvironment: { PATH: "/nonexistent/xrio-test-path" } }))(
   "The REST API with no Xvfb for the browser",
@@ -726,8 +770,8 @@ layer(idleEngineWith({ browserEnvironment: { PATH: "/nonexistent/xrio-test-path"
       "refuses a Fetch of several URLs in headed Mode and an OS it cannot present for headed Mode, as xrio fetch does",
       () =>
         Effect.gen(function*() {
-          // On Linux, xrio fetch refuses headed Mode before its browser starts, and no OS until it has: the REST
-          // API, which knows both, gives the same one first.
+          // On Linux, xrio fetch refuses headed Mode before its browser starts, and no OS but macOS until it has:
+          // the REST API, which knows both, gives the same one first.
           const refused = yield* refusalOf("/v1/fetch", {
             urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
             mode: "headed",
@@ -735,6 +779,27 @@ layer(idleEngineWith({ browserEnvironment: { PATH: "/nonexistent/xrio-test-path"
           })
           assert.deepStrictEqual([refused.status, refused.error.type], [400, "invalid_request"])
           assert.match(refused.error.message, /^Cannot fetch in headed Mode: .*Xvfb/)
+        })
+    )
+
+    it.effect.skipIf(process.platform !== "linux")(
+      "refuses a Fetch in headed Mode of macOS with why no Linux machine presents it, as xrio fetch does",
+      () =>
+        Effect.gen(function*() {
+          // macOS on Linux is refused with the request's own options, before headed Mode, as xrio fetch refuses it.
+          for (
+            const body of [
+              { url: "https://example.com/", mode: "headed", persona: { os: "macos" } },
+              { urls: ["http://10.0.0.1/", "http://10.0.0.2/"], mode: "headed", persona: { os: "macos" } }
+            ]
+          ) {
+            const refused = yield* refusalOf("/v1/fetch", body)
+            assert.deepStrictEqual([refused.status, refused.error.type, refused.error.message], [
+              400,
+              "invalid_request",
+              `Cannot present macos: ${macosOnLinux}`
+            ])
+          }
         })
     )
   }

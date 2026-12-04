@@ -835,7 +835,7 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }), { excludeTestServices: true, timeo
 )
 
 describe("Server.layer's way of sending", () => {
-  it.effect("refuses a number of reads at once, or a stall time, it cannot use, naming it, its least and a stall time's most", () =>
+  it.effect("refuses a number of reads at once, a stall time or a keep-alive interval it cannot use, naming it, its least and its most", () =>
     Effect.gen(function*() {
       for (
         const [sending, setting, value, atLeast, atMost] of [
@@ -843,7 +843,9 @@ describe("Server.layer's way of sending", () => {
           [{ atOnce: 4, stallMs: 500 }, "stallMs", 500, 1_000, 2_147_483_647],
           [{ atOnce: 1.5, stallMs: 30_000 }, "atOnce", 1.5, 1, undefined],
           // One past the most Node's timers hold, which Node would run after 1 ms.
-          [{ atOnce: 4, stallMs: 2_147_483_648 }, "stallMs", 2_147_483_648, 1_000, 2_147_483_647]
+          [{ atOnce: 4, stallMs: 2_147_483_648 }, "stallMs", 2_147_483_648, 1_000, 2_147_483_647],
+          [{ atOnce: 4, stallMs: 30_000, keepAliveMs: 0 }, "keepAliveMs", 0, 1, 2_147_483_647],
+          [{ atOnce: 4, stallMs: 30_000, keepAliveMs: 2_147_483_648 }, "keepAliveMs", 2_147_483_648, 1, 2_147_483_647]
         ] as const
       ) {
         const refused = yield* Effect.flip(Layer.build(serving(sending)))

@@ -139,3 +139,5 @@ third_party/dawn src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp 141a35eaeada6e566
 . base/i18n/language_tag_matcher.cc 0b1a205098b2d095a864ce0a8eaaaa7f08a291f7 packages/engine/src/SessionLanguages.ts
 third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb3148ecdeaa7538 packages/engine/src/SessionLanguages.ts
 . third_party/blink/renderer/core/timezone/timezone_controller.cc 270c78bfd0332ed53e21db79b02abac8cc1209a5 tests/parity/SessionTimezone.test.ts
+. chrome/installer/linux/common/installer.py a665f75dc61afd4cd23ac9a11ddbfbb23c097ccf browser/tools/pack.py
+. chrome/installer/linux/common/installer.py a665f75dc61afd4cd23ac9a11ddbfbb23c097ccf browser/tools/fixtures/installer.py

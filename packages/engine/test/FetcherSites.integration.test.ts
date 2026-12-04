@@ -23,6 +23,7 @@ import {
   unlimited,
   waitsOf
 } from "./Fetchers.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { eventually, listen, makeCriticalHintLimitSite, makeStalledSite, makeTextSite, unusedPort } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 import { hour, steppingBy } from "./WallClock.ts"
@@ -421,6 +422,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
         const held = yield* Effect.flip(fetcher.fetchUnlessHeld(article, { maxSiteWaitMs: 60_000 }))
         assert.strictEqual(held._tag, "SiteHeld")
+        // macOS on Linux is refused before the page waits for its Site's turn, so the hold makes it no timeout.
+        if (process.platform === "linux") {
+          const macos = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({ url: `${origin}/article`, timeoutMs: 3_000 * timeScale, persona: { os: "macos" } })
+            )
+          )
+          assert.deepStrictEqual([macos._tag, macos.message], [
+            "InvalidRequest",
+            `Cannot present macos: ${macosOnLinux}`
+          ])
+        }
         const heldUntil = held._tag === "SiteHeld" ? held.heldUntil : 0
         assert.isAtLeast(heldUntil, askedAt + retryAfterMs)
         assert.isAtMost(heldUntil, Date.now() + retryAfterMs)

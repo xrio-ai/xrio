@@ -125,7 +125,7 @@ export const describedLine = (described: Pick<ReadDescription, "browser" | "rele
 /**
  * The running Engine did not say what it runs, on standard output after
  * `runningLine`: no answer in time, or one that is not a `200` the contract
- * describes within its bound (`EngineAsked.describe`).
+ * describes within its bound (`EngineAsked.ask`).
  */
 export const notDescribed = () =>
   printableLine("It did not say which browser it runs or what its release check has found")

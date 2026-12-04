@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # The tools source common.sh from their own directory; resolve it there,
 # wherever shellcheck runs from.
 source-path=SCRIPTDIR

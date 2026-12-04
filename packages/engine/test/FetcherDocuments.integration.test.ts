@@ -891,7 +891,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 "InvalidRequest"
               ],
               [{ url: `${origin}/article`, country: "FR" }, "InvalidRequest"],
-              // No Persona library holds macOS devices yet, and Linux is no other machine's own.
+              // No Linux machine presents macOS, and Linux is no other machine's own.
               [
                 { url: `${origin}/article`, persona: { os: process.platform === "linux" ? "macos" : "linux" } },
                 "InvalidRequest"

@@ -189,7 +189,8 @@ const releases = (builds: ReadonlyArray<Served>) =>
               url: served.url ?? `${served.version}.tar.gz`,
               sha256: sha256(served.archive),
               size: served.archive.length,
-              executable: served.executable ?? "chrome"
+              executable: served.executable ?? "chrome",
+              build: "0".repeat(16)
             }
           }
         }))
@@ -1164,5 +1165,208 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const ran = yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: undefined } })
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(ran.stdout, `${realpathSync(directory)}/${library}/chrome\n`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** The quoted path a profile `xrio browser apparmor-profile` wrote attaches to. */
+const attachmentOf = (text: string) => /^profile xrio-browser-[0-9a-f]{12} (".*") flags=/mu.exec(text)?.[1]
+
+describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", () => {
+  // A connection that fails the test if asked, so that each run shows it looks for no Engine.
+  const connection = EngineConnection.of({ connect: () => Effect.die("no Engine is to be looked for") })
+
+  it.effect("names a browser a setting names by its file, its links followed, from a flag and a variable", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser, directory } = yield* setUp
+      const linked = `${yield* fileSystem.makeTempDirectoryScoped()}/chrome`
+      yield* fileSystem.symlink(browser, linked)
+      const args = ["browser", "apparmor-profile", "--browser-directory", directory]
+      for (
+        const ran of [
+          yield* xrio([...args, "--browser", linked], { connection }),
+          yield* xrio(args, { connection, env: { XRIO_BROWSER_PATH: linked } })
+        ]
+      ) {
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.strictEqual(ran.stderr, "")
+        assert.strictEqual(attachmentOf(ran.stdout), `"${realpathSync(browser)}"`)
+        assert.match(ran.stdout, /^sudo apparmor_parser -r \/etc\/apparmor\.d\/xrio-browser-[0-9a-f]{12}\n$/mu)
+      }
+      // It changes nothing: the browser directory, which no command made, is still not there.
+      assert.isFalse(yield* fileSystem.exists(directory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("names each build of the browser directory where no setting names a browser, one installed or none", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { directory, update } = yield* setUp
+      const args = ["browser", "apparmor-profile", "--browser-directory", directory]
+      const env = { XRIO_BROWSER_PATH: undefined }
+      // A directory not made yet, under the folder the system resolves.
+      const builds = `"${realpathSync(`${directory}/..`)}/browsers/*/chrome"`
+      const none = yield* xrio(args, { connection, env })
+      assert.strictEqual(none.code, 0, none.stderr)
+      assert.strictEqual(attachmentOf(none.stdout), builds)
+      assert.isFalse(yield* fileSystem.exists(directory))
+      // With a build installed, still every build's, so that the next update can start the build it installs.
+      const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const installed = yield* update(list)
+      assert.strictEqual(installed.code, 0, installed.stderr)
+      const ran = yield* xrio(args, { connection, env })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(attachmentOf(ran.stdout), builds)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("judges the build this release runs by its resolved browser, both ways, and names no other build", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = `${scratch}/browsers`
+      const env = { XRIO_BROWSER_PATH: undefined }
+      const args = ["browser", "apparmor-profile", "--browser-directory", directory]
+      // A build installed from a list that named its browser `bin/chrome`, current, as xrio browser update leaves it.
+      yield* fileSystem.makeDirectory(`${directory}/${library}/bin`, { recursive: true, mode: 0o700 })
+      yield* fileSystem.chmod(directory, 0o700)
+      yield* fileSystem.writeFileString(`${directory}/${library}/bin/chrome`, browserScript(library), { mode: 0o755 })
+      yield* fileSystem.writeFileString(
+        `${directory}/${defaultFile}`,
+        `${JSON.stringify({ version: library, executable: "bin/chrome" })}\n`
+      )
+      const elsewhere = yield* xrio(args, { connection, env })
+      assert.strictEqual(elsewhere.code, 0, elsewhere.stderr)
+      assert.include(
+        elsewhere.stdout,
+        `# The build this release of xrio runs, ${library}, is not covered, since its browser does not resolve to chrome `
+          + `one folder down: run xrio browser apparmor-profile --browser '${directory}/${library}/bin/chrome' for a `
+          + "profile of its own."
+      )
+      // Its browser at the top of its folder, as the packing tool lays it out: covered, so not named.
+      yield* fileSystem.rename(`${directory}/${library}/bin/chrome`, `${directory}/${library}/chrome`)
+      yield* fileSystem.writeFileString(
+        `${directory}/${defaultFile}`,
+        `${JSON.stringify({ version: library, executable: "chrome" })}\n`
+      )
+      const covered = yield* xrio(args, { connection, env })
+      assert.strictEqual(covered.code, 0, covered.stderr)
+      assert.notInclude(covered.stdout, "is not covered, since")
+      assert.include(covered.stdout, "# This profile covers chrome one folder inside the browser directory.")
+      // Earlier builds beside it, one with its browser at bin/chrome alone, one whose chrome links there: another
+      // release's to judge, so neither is named.
+      for (const [earlier, linked] of [[older, false], [`${older}-linked`, true]] as const) {
+        yield* fileSystem.makeDirectory(`${directory}/${earlier}/bin`, { recursive: true, mode: 0o700 })
+        yield* fileSystem.writeFileString(`${directory}/${earlier}/bin/chrome`, browserScript(older), { mode: 0o755 })
+        if (linked) yield* fileSystem.symlink("bin/chrome", `${directory}/${earlier}/chrome`)
+      }
+      const beside = yield* xrio(args, { connection, env })
+      assert.strictEqual(beside.code, 0, beside.stderr)
+      assert.notInclude(beside.stdout, older)
+      assert.notInclude(beside.stdout, "is not covered, since")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives two browser directories two profiles, each named in the file the output writes", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      const env = { XRIO_BROWSER_PATH: undefined }
+      const written = yield* Effect.forEach(
+        ["first", "second"],
+        (user) =>
+          xrio(["browser", "apparmor-profile", "--browser-directory", `${scratch}/${user}/browsers`], {
+            connection,
+            env
+          })
+      )
+      const names = written.map((ran) => {
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const name = /^profile (xrio-browser-[0-9a-f]{12}) /mu.exec(ran.stdout)?.[1] ?? ""
+        assert.include(ran.stdout, `sudo tee /etc/apparmor.d/${name} > /dev/null`)
+        assert.include(ran.stdout, `sudo apparmor_parser -r /etc/apparmor.d/${name}\n`)
+        return name
+      })
+      assert.notStrictEqual(names[0], names[1])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a `..` after a link where the path has reached, as the system does, in both forms", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser } = yield* setUp
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      // `link` is `a/b`, so `link/..` is `a`, where the text of the path would read the scratch folder.
+      yield* fileSystem.makeDirectory(`${scratch}/a/b`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${scratch}/a/xrio`)
+      yield* fileSystem.copyFile(browser, `${scratch}/a/xrio/chrome`)
+      yield* fileSystem.symlink(`${scratch}/a/b`, `${scratch}/link`)
+      const named = yield* xrio(["browser", "apparmor-profile", "--browser", `${scratch}/link/../xrio/chrome`], {
+        connection
+      })
+      assert.strictEqual(named.code, 0, named.stderr)
+      assert.strictEqual(attachmentOf(named.stdout), `"${scratch}/a/xrio/chrome"`)
+      // A browser directory not made yet, under the folder the link's `..` reaches.
+      const builds = yield* xrio(
+        ["browser", "apparmor-profile", "--browser-directory", `${scratch}/link/../browsers`],
+        {
+          connection,
+          env: { XRIO_BROWSER_PATH: undefined }
+        }
+      )
+      assert.strictEqual(builds.code, 0, builds.stderr)
+      assert.strictEqual(attachmentOf(builds.stdout), `"${scratch}/a/browsers/*/chrome"`)
+      // A `..` after a folder not made yet leads nowhere the system can say: refused.
+      const missing = yield* xrio(
+        ["browser", "apparmor-profile", "--browser-directory", `${scratch}/none/../browsers`],
+        {
+          connection,
+          env: { XRIO_BROWSER_PATH: undefined }
+        }
+      )
+      assert.strictEqual(missing.code, usageError, missing.stderr)
+      assert.include(missing.stderr, `it goes up from ${scratch}/none, which does not exist`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a link whose target does not exist yet, naming it, in both forms", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const scratch = realpathSync(yield* fileSystem.makeTempDirectoryScoped())
+      // `latest` names a release not unpacked yet: once it is, the browser runs from there, not from `latest`.
+      yield* fileSystem.symlink(`${scratch}/release-2`, `${scratch}/latest`)
+      const named = yield* xrio(["browser", "apparmor-profile", "--browser", `${scratch}/latest/chrome`], {
+        connection
+      })
+      assert.strictEqual(named.code, usageError, named.stderr)
+      assert.include(
+        named.stderr,
+        `${scratch}/latest is a link to ${scratch}/release-2, which leads to nothing that exists`
+      )
+      const builds = yield* xrio(["browser", "apparmor-profile", "--browser-directory", `${scratch}/latest/browsers`], {
+        connection,
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.strictEqual(builds.code, usageError, builds.stderr)
+      assert.include(
+        builds.stderr,
+        `${scratch}/latest is a link to ${scratch}/release-2, which leads to nothing that exists`
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a path holding a control character, for which it writes no profile, as an invalid request", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { browser, directory } = yield* setUp
+      const tabbed = `${yield* fileSystem.makeTempDirectoryScoped()}/a\tb`
+      // Only this user's, as a browser directory must be.
+      yield* fileSystem.makeDirectory(tabbed, { mode: 0o700 })
+      yield* fileSystem.symlink(browser, `${tabbed}/chrome`)
+      // Resolved through the link, the file's own path holds no tab: a named browser is named as the system runs it.
+      const linked = yield* xrio(["browser", "apparmor-profile", "--browser", `${tabbed}/chrome`], { connection })
+      assert.strictEqual(linked.code, 0, linked.stderr)
+      const ran = yield* xrio(["browser", "apparmor-profile", "--browser-directory", tabbed], {
+        connection,
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.strictEqual(ran.code, usageError, ran.stderr)
+      assert.strictEqual(ran.stdout, "")
+      assert.include(ran.stderr, "The browser directory's path holds a control or format character")
+      assert.isFalse(yield* fileSystem.exists(directory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   ActionFailed,
   Blocked,
+  EngineOutdated,
   ErrorBody,
   errorInfo,
   ForbiddenTarget,
@@ -404,7 +405,8 @@ describe("xrio fetch through an Engine's REST API", () => {
         new NavigationFailed({ message: "no page", reason: "ERR_CONNECTION_REFUSED" }),
         new Timeout({ message: "late", timeoutMs: 1_000 }),
         new ActionFailed({ message: "no element", index: 0 }),
-        new Internal({ message: "inside" })
+        new Internal({ message: "inside" }),
+        new EngineOutdated({ message: "older", databaseVersion: 9, knownVersion: 8 })
       ]
       // Every type the contract has, so that a type it gains is given a case here.
       assert.sameMembers(errors.map((error) => error._tag), Object.keys(errorInfo))

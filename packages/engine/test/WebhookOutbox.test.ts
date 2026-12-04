@@ -26,6 +26,7 @@ import * as JobQueue from "../src/JobQueue.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
+import { assertRefusedForNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** A secret in the Standard Webhooks form, of 32 bytes. */
@@ -604,6 +605,33 @@ describe("WebhookOutbox, between Engines", () => {
       assert.deepStrictEqual(yield* outbox.settle(delivery!, "taken"), { _tag: "Taken" })
       assert.deepStrictEqual(yield* outbox.take(1), [])
     }).pipe(Effect.scoped))
+
+  it.effect("keeps, gives out and settles nothing once a newer Engine has migrated the database, leaving a delivery given out to its lease", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const outbox = yield* outboxOn(storage)
+      const job = yield* addJob(storage, "c")
+      yield* outbox.keep(job, webhookOf("https://receiver.test/"))
+      yield* addEvents(storage, job, ["ItemEnded", "ItemEnded"])
+      const [delivery] = yield* outbox.take(1)
+      assert.isDefined(delivery)
+      const progress = "SELECT job_id, sent_through, tries, lease, lease_expires_at, begun FROM webhook_deliveries"
+      const before = readAsNewer(directory, progress)
+      yield* addJob(storage, "d")
+      yield* migrateAsNewer(directory)
+      assertRefusedForNewer(yield* Effect.exit(outbox.begin(delivery)), "A try's start")
+      assertRefusedForNewer(yield* Effect.exit(outbox.settle(delivery, "taken")), "A settling")
+      assertRefusedForNewer(yield* Effect.exit(outbox.take(1)), "A look")
+      assertRefusedForNewer(
+        yield* Effect.exit(outbox.keep(JobId.make("d"), webhookOf("https://receiver.test/"))),
+        "A webhook's keeping"
+      )
+      // The delivery given out is still under its lease, which runs out for
+      // the newer Engine to give it out again.
+      assert.deepStrictEqual(readAsNewer(directory, progress), before)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT job_id FROM crawl_webhooks"), [{ job_id: job }])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("starts a lease once the claim holds the write lock, however long another connection held it", () =>
     Effect.gen(function*() {

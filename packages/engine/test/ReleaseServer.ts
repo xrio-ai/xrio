@@ -17,12 +17,13 @@ const receivedOf = (req: IncomingMessage): Received => {
 }
 
 /**
- * How the server answers a path: a status, headers and a body, sent after
- * `delayMs` of the live clock if given; `stall`, never to answer; or a
- * `Split` answer, whose body ends apart from its start.
+ * How the server answers a path: a status, headers and a body, text or
+ * bytes such as an archive's, sent after `delayMs` of the live clock if
+ * given; `stall`, never to answer; or a `Split` answer, whose body ends
+ * apart from its start.
  */
 export type Answer =
-  | readonly [status: number, headers: Readonly<Record<string, string>>, body: string, delayMs?: number]
+  | readonly [status: number, headers: Readonly<Record<string, string>>, body: string | Uint8Array, delayMs?: number]
   | "stall"
   | Split
 

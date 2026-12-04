@@ -74,6 +74,7 @@ ErrorType = Literal[
     "timeout",
     "action_failed",
     "internal",
+    "engine_outdated",
 ]
 """The type of an error the Engine answers with."""
 

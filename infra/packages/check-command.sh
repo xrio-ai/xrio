@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Packs the xrio package as pack.sh says, its build bundling the command with
+# everything it runs, and checks it as a user would install and run it:
+# - its packed files are each one the list below allows, and none else: the
+#   manifest and the notices; in dist/, the command and the two worker
+#   scripts it starts by path, and chunks named with rolldown's hash; the
+#   Persona library, file for file as the Engine holds it; pdf.js's character
+#   maps and their license; and the skill file. So a source, a source map, a
+#   test, a fixture or another file from outside the package fails, unless
+#   it lies in one of those places under one of those names: a stray file
+#   named as a chunk or as a character map is what this list cannot tell
+#   from the build's own;
+# - its manifest declares no dependency of any kind and no install script,
+#   and its command is the bundle's;
+# - npm installs it, into a folder of its own, on each Node it is checked on:
+#   Node at the floor its `engines` names, and the newest Node 26, 26.14.0,
+#   published on 2026-11-30, each downloaded by pnpm at that exact version,
+#   with engine checks;
+# - command-check.mjs runs the installed command there, on that Node, by the
+#   package name its manifest gives, with the browser XRIO_BROWSER_PATH names.
+# Exits 1 if any of it fails. With --packed, it checks the files and the
+# manifest of the packed file named instead; with --installed, it checks
+# those and installs and runs it, on the runtimes given, as pnpm names them,
+# or on the two above; as its test does to files it has broken or renamed.
+# Nothing is published.
+#
+# usage: check-command.sh
+#        check-command.sh --packed <packed file>
+#        check-command.sh --installed <packed file> [<runtime>...]
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+readonly here root
+# shellcheck source=pack.sh
+source "$here/pack.sh"
+# shellcheck source=program.sh
+source "$here/program.sh"
+
+# The files the package may hold, as patterns of their paths in the packed
+# file; and those it must hold, each one also a file it may hold, by its path
+# as written, not as a pattern: the manifest, the third-party notices the
+# build writes, the command, the two worker scripts it starts by path, the
+# character maps' license and the skill file, and each Persona of the
+# Engine's library, added below.
+allowed=(
+  'package/package\.json'
+  'package/LICENSE'
+  'package/NOTICE'
+  'package/dist/(main|Worker|MemoryWatch)\.js'
+  'package/dist/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js'
+  'package/cmaps/LICENSE'
+  'package/cmaps/[A-Za-z0-9_-]+\.bcmap'
+  'package/skill/SKILL\.md'
+)
+required=(
+  package/package.json
+  package/THIRD_PARTY_NOTICES.txt
+  package/dist/main.js
+  package/dist/Worker.js
+  package/dist/MemoryWatch.js
+  package/cmaps/LICENSE
+  package/skill/SKILL.md
+)
+for persona in "$root"/packages/engine/personas/*.json; do required+=("package/personas/${persona##*/}"); done
+readonly allowed required
+
+# Checks the files and the manifest of the packed file <tarball>, saying each
+# problem it finds; returns 1 if it found one.
+check_packed() {
+  local tarball=$1 listing file pattern problems=0
+  listing="$(tar -tzf "$tarball")" || { echo "$tarball cannot be read" >&2; return 1; }
+  while IFS= read -r file; do
+    # A folder's own entry, which pnpm's pack writes none of and tar does.
+    [[ $file != */ ]] || continue
+    for pattern in "${allowed[@]}"; do [[ $file =~ ^$pattern$ ]] && continue 2; done
+    for pattern in "${required[@]}"; do [[ $file == "$pattern" ]] && continue 2; done
+    echo "the package holds a file it may not: $file" >&2
+    problems=1
+  done <<< "$listing"
+  for file in "${required[@]}"; do
+    grep -qxF "$file" <<< "$listing" || { echo "the package lacks $file" >&2; problems=1; }
+  done
+  # shellcheck disable=SC2016 # the `${...}` are JavaScript's template literals, not the shell's.
+  tar -xzOf "$tarball" package/package.json | node -e '
+    let text = ""
+    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
+      const manifest = JSON.parse(text)
+      const problems = [
+        ...["dependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies"]
+          .filter((field) => Object.keys(manifest[field] ?? {}).length > 0)
+          .map((field) => `the package declares ${field}: ${Object.keys(manifest[field]).join(", ")}`),
+        ...["preinstall", "install", "postinstall", "prepare"]
+          .filter((script) => manifest.scripts?.[script] !== undefined)
+          .map((script) => `the package runs a script at install: ${script}`),
+        ...(manifest.bin?.xrio === "./dist/main.js" ? [] : [`the command is ${manifest.bin?.xrio}, not ./dist/main.js`])
+      ]
+      for (const problem of problems) console.error(problem)
+      process.exit(problems.length === 0 ? 0 : 1)
+    })
+  ' || problems=1
+  return "$problems"
+}
+
+# Installs the packed file <tarball> on each <runtime>, in a folder of its own
+# under <folder>, and runs command-check.mjs there with the browser; returns
+# 1 if any runtime failed, having tried each.
+#
+# usage: install_and_run <tarball> <folder> <runtime>...
+install_and_run() {
+  local tarball=$1 under=$2 name runtime folder node failed=0
+  shift 2
+  name="$(packed_manifest "$tarball" '["name"]')" || return 1
+  for runtime in "$@"; do
+    echo "== $name on $runtime"
+    folder="$(mktemp -d "$under/install.XXXXXX")" || return 1
+    echo '{ "name": "command-check", "private": true }' > "$folder/package.json"
+    node="$(runtime_executable "$runtime")" || { echo "FAIL: $runtime, which pnpm could not fetch" >&2; failed=1; continue; }
+    npm_install "$node" "$folder" "$tarball" || {
+      echo "FAIL: npm on $runtime did not install the packed file" >&2
+      failed=1
+      continue
+    }
+    # On that Node, found first on PATH too, where the command's `#!/usr/bin/env node` looks.
+    PATH="$(dirname "$node"):$PATH" "$node" "$here/command-check.mjs" "$folder" "$name" "$browser" || failed=1
+  done
+  return "$failed"
+}
+
+if [[ ${1-} == --packed ]]; then
+  check_packed "$2"
+  exit
+fi
+
+browser="${XRIO_BROWSER_PATH:?check-command.sh runs the installed command with the browser XRIO_BROWSER_PATH names}"
+out="$(mktemp -d)"
+readonly browser out
+trap 'rm -rf "$out"' EXIT
+runtimes=("node@runtime:$(node_floor "$root/apps/xrio")" "node@runtime:26.14.0")
+if [[ ${1-} == --installed ]]; then
+  # By its full path, since npm reads it from the install's own folder.
+  archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+  shift 2
+  (($# == 0)) || runtimes=("$@")
+else
+  archive="$(pack_package "$root/apps/xrio" "$out")"
+fi
+readonly archive runtimes
+echo "== the packed files and the manifest"
+check_packed "$archive"
+install_and_run "$archive" "$out" "${runtimes[@]}"

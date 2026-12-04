@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { ConfigProvider, Effect, Predicate } from "effect"
+import { ConfigProvider, Effect, Option, Predicate, Result } from "effect"
+import { readFileSync } from "node:fs"
 import {
   defaultBrowserDirectory,
   defaultLocationDatabase,
@@ -77,6 +78,129 @@ describe("defaultStateDirectory", () => {
         yield* readWith(defaultStateDirectory("linux", "/work/link/.."), {}),
         "/work/link/../.local/share/xrio"
       )
+    }))
+})
+
+/** A case of the contract's table of the default state directory, `StateDirectory.cases.json`, as this test reads it. */
+interface StateDirectoryCase {
+  readonly name: string
+  readonly platform: NodeJS.Platform
+  readonly home: string
+  readonly dataHome: string | null
+  readonly localAppData: string | null
+  readonly path?: string
+  readonly refused?: { readonly _tag: string; readonly variable: string; readonly insteadOf: string | null }
+}
+
+/** The contract's table, which its own test holds to its shapes, read whole. */
+const stateDirectoryCases = (): ReadonlyArray<StateDirectoryCase> =>
+  JSON.parse(
+    readFileSync(new URL("../../../packages/contract/test/StateDirectory.cases.json", import.meta.url), "utf8")
+  ).cases
+
+describe("defaultStateDirectory, by the contract's table", () => {
+  it.effect("is made from each place's environment as the table says, or refused as it says, on each system", () =>
+    Effect.gen(function*() {
+      const cases = stateDirectoryCases()
+      assert.isAbove(cases.length, 40)
+      for (const each of cases) {
+        const env: Record<string, string> = {}
+        if (each.dataHome !== null) env.XDG_DATA_HOME = each.dataHome
+        if (each.localAppData !== null) env.LOCALAPPDATA = each.localAppData
+        const made = yield* Effect.result(readWith(defaultStateDirectory(each.platform, each.home), env))
+        if (each.path !== undefined) {
+          assert.deepStrictEqual(made, Result.succeed(each.path), each.name)
+        } else if (made._tag === "Failure" && made.failure._tag !== "ConfigError") {
+          const { _tag, variable, insteadOf } = made.failure
+          assert.deepStrictEqual({ _tag, variable, insteadOf: Option.getOrNull(insteadOf) }, each.refused, each.name)
+        } else {
+          assert.fail(`${each.name}: ${JSON.stringify(made)}`)
+        }
+      }
+    }))
+})
+
+describe("on Windows", () => {
+  const home = "C:\\Users\\u"
+  const local = "C:\\Users\\u\\AppData\\Local"
+
+  it.effect("the state directory is xrio\\State and the caches are in xrio\\Cache, both in LOCALAPPDATA", () =>
+    Effect.gen(function*() {
+      const env = { LOCALAPPDATA: "D:\\Local", XDG_DATA_HOME: "E:\\data", XDG_CACHE_HOME: "E:\\cache" }
+      assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), "D:\\Local\\xrio\\State")
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("win32", home), env),
+        "D:\\Local\\xrio\\Cache\\browsers"
+      )
+      assert.strictEqual(
+        yield* readWith(defaultLocationDatabase("win32", home), env),
+        "D:\\Local\\xrio\\Cache\\dbip-city-lite.mmdb"
+      )
+    }))
+
+  it.effect("they are in AppData\\Local in the home folder when LOCALAPPDATA is unset, empty or not fully qualified", () =>
+    Effect.gen(function*() {
+      for (
+        const env of [{}, { LOCALAPPDATA: "" }, { LOCALAPPDATA: "Local" }, { LOCALAPPDATA: "D:Local" }, {
+          LOCALAPPDATA: "\\Local"
+        }]
+      ) {
+        const name = JSON.stringify(env)
+        assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), `${local}\\xrio\\State`, name)
+        assert.strictEqual(
+          yield* readWith(defaultBrowserDirectory("win32", home), env),
+          `${local}\\xrio\\Cache\\browsers`,
+          name
+        )
+        assert.strictEqual(
+          yield* readWith(defaultLocationDatabase("win32", home), env),
+          `${local}\\xrio\\Cache\\dbip-city-lite.mmdb`,
+          name
+        )
+      }
+    }))
+
+  it.effect("they are refused from a home folder that is not fully qualified, naming USERPROFILE", () =>
+    Effect.gen(function*() {
+      const reason =
+        "USERPROFILE is not a fully qualified path, with a drive or a share, and LOCALAPPDATA is unset, empty or not fully qualified"
+      for (const relative of ["", "Users\\u", "\\Users\\u", "C:Users\\u"]) {
+        assert.strictEqual(yield* reasonOf(defaultStateDirectory("win32", relative), {}), reason, relative)
+        assert.strictEqual(yield* reasonOf(defaultBrowserDirectory("win32", relative), {}), reason, relative)
+        assert.strictEqual(yield* reasonOf(defaultLocationDatabase("win32", relative), {}), reason, relative)
+      }
+      assert.strictEqual(
+        yield* reasonOf(defaultBrowserDirectory("win32", home), { LOCALAPPDATA: "D:\\\uFFFD" }),
+        "LOCALAPPDATA holds U+FFFD: U+FFFD stands for bytes that could not be read as UTF-8, so it would name "
+          + "another file or folder than the one meant"
+      )
+    }))
+
+  it.effect("LOCALAPPDATA is read whatever the case of its name, as Windows reads it, and in its own case first", () =>
+    Effect.gen(function*() {
+      const env = { LocalAppData: "D:\\Local" }
+      assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), "D:\\Local\\xrio\\State")
+      assert.strictEqual(
+        yield* readWith(defaultBrowserDirectory("win32", home), env),
+        "D:\\Local\\xrio\\Cache\\browsers"
+      )
+      assert.strictEqual(
+        yield* readWith(defaultStateDirectory("win32", home), { localappdata: "E:\\Other", LOCALAPPDATA: "D:\\Local" }),
+        "D:\\Local\\xrio\\State"
+      )
+      // Elsewhere a name is read in its own case alone.
+      assert.strictEqual(
+        yield* readWith(defaultStateDirectory("linux", homes.linux), { xdg_data_home: "/srv/data" }),
+        "/home/u/.local/share/xrio"
+      )
+    }))
+
+  it.effect("the caches are outside the state directory, so that removing the Engine's state keeps them", () =>
+    Effect.gen(function*() {
+      // Windows reads a name whatever its case: the Engine's own cache, State\cache, is not xrio\Cache.
+      const state = (yield* readWith(defaultStateDirectory("win32", home), {})).toLowerCase()
+      const browsers = (yield* readWith(defaultBrowserDirectory("win32", home), {})).toLowerCase()
+      assert.isFalse(browsers.startsWith(`${state}\\`))
     }))
 })
 

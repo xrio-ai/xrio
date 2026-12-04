@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { layOut, pdfOf } from "@xrio-dev/content/test/Pdfs"
 import { Browser, BrowserContext } from "@xrio-dev/driver"
 import { Cost, Playbook, Site, Storage } from "@xrio-dev/engine"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { listOf, serveReleases } from "@xrio-dev/engine/test/ReleaseServer"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
@@ -560,8 +561,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       Effect.gen(function*() {
         const { origin } = yield* site
         // Two URLs the Guard refuses each on its own page: the request's refusal comes first. On Linux, the checks
-        // before the browser starts refuse no OS, and no browser here presents macOS: Xrio Browser's library has no
-        // macOS device, and any other presents this machine.
+        // before the browser starts refuse macOS, which no browser here presents.
         const ran = yield* xrio([
           "fetch",
           "http://10.0.0.1/",
@@ -574,7 +574,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
         assert.strictEqual(ran.code, exitCodes.invalid_request, ran.stderr)
         const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(ran.stdout.trim())
         assert.strictEqual(body.error.type, "invalid_request")
-        assert.match(body.error.message, /^Cannot present macos: /)
+        assert.strictEqual(body.error.message, `Cannot present macos: ${macosOnLinux}`)
       })
   )
 

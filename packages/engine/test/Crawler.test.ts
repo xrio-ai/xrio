@@ -39,6 +39,7 @@ import * as RobotsTxts from "../src/RobotsTxts.ts"
 import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import { crawlWebhooks } from "./CrawlWebhooks.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 // A Crawl over a stand-in for the Fetcher, which answers from a Site written
@@ -995,6 +996,21 @@ describe("Crawler", () => {
       assert.deepStrictEqual(errors.map((error) => error._tag), ["InvalidRequest", "InvalidRequest"])
       assert.include(errors[1]?.message ?? "", "the start URL is longer than 8000")
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(process.platform !== "linux")(
+    "refuses macOS on Linux, with why, and queues nothing",
+    () =>
+      Effect.gen(function*() {
+        const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+        const crawler = yield* crawlerWith(standIn({}).fetcher, { storage })
+        assert.deepStrictEqual(yield* submitRefused(crawler, crawlOf({ persona: { os: "macos" } })), [
+          "InvalidRequest",
+          `Cannot present macos: ${macosOnLinux}`
+        ])
+        const [counted] = yield* storage.sql<{ readonly jobs: number }>`SELECT COUNT(*) AS jobs FROM jobs`
+        assert.strictEqual(counted?.jobs, 0)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("refuses a request past one of the queue's bounds, saying which, and queues nothing", () =>
     Effect.gen(function*() {

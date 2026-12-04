@@ -7,12 +7,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./Files": "./src/Files.ts",
     "./test/ArticleSite": "./test/ArticleSite.ts",
     "./test/BingPages": "./test/BingPages.ts",
     "./test/Browsers": "./test/Browsers.ts",
     "./test/Collector": "./test/Collector.ts",
     "./test/CrawlWebhooks": "./test/CrawlWebhooks.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
+    "./test/NewerEngine": "./test/NewerEngine.ts",
+    "./test/OsRefusals": "./test/OsRefusals.ts",
     "./test/Paths": "./test/Paths.ts",
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/RequestIdentity": "./test/RequestIdentity.ts",
@@ -25,7 +28,8 @@
   },
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",
-    "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts"
+    "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts",
+    "write-release-list": "node scripts/write-release-list.ts"
   },
   "dependencies": {
     "@effect/sql-sqlite-node": "catalog:",

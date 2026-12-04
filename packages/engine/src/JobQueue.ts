@@ -31,11 +31,13 @@ import {
   keptBesideRemoval,
   keptOnFileSystem,
   neededOf,
+  type NewerDatabase,
   reasonOf,
   type Room,
   shortOf,
   sqliteCodeOf,
   Storage,
+  untilNewer,
   writtenBytesOfAddedKey,
   writtenBytesOfApartRow,
   writtenBytesOfKey,
@@ -840,6 +842,8 @@ const logWarning = (...message: ReadonlyArray<unknown>) =>
   Effect.logWarning(...message).pipe(Effect.catchCause(() => Effect.void))
 const logInfo = (...message: ReadonlyArray<unknown>) =>
   Effect.logInfo(...message).pipe(Effect.catchCause(() => Effect.void))
+const logError = (...message: ReadonlyArray<unknown>) =>
+  Effect.logError(...message).pipe(Effect.catchCause(() => Effect.void))
 
 // What `write` gives, cut to `maxAbandonedBytes` characters, as many as an
 // abandoned outcome could hold, each taking at least a byte, so that what is
@@ -1663,7 +1667,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
   Layer.effect(
     JobQueue,
     Effect.gen(function*() {
-      const { sql } = yield* Storage
+      const { sql, newer } = yield* Storage
       const leaseMillis = Duration.toMillis(options.lease ?? Duration.seconds(30))
       const renewEvery = Duration.millis(leaseMillis / 3)
       const maxAttempts = options.maxAttempts ?? 3
@@ -1689,6 +1693,19 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       // claimed one, counted as they are claimed, one claim at a time, so
       // that two item loops never both take a Site's last place or start.
       const runningOfSite = new Map<Site, number>()
+      // The items this Engine runs, from their claim until their run ends,
+      // and those whose run ended without their end written or their hand
+      // back, left to their lease, each with when that runs out, so that it
+      // can name those on their last start as it stops writing
+      // (`nameLastStarts`).
+      const claimsRunning = new Set<Claim>()
+      const leftToLease = new Map<Claim, number>()
+      // Keeps `claim` among the items left to their lease, from `now`, and
+      // drops those whose lease has run out, which any Engine may take up.
+      const leaveToLease = (claim: Claim, now: number) => {
+        for (const [left, until] of leftToLease) if (until <= now) leftToLease.delete(left)
+        leftToLease.set(claim, now + leaseMillis)
+      }
       // The streams of this Engine that follow each job's events, how many,
       // when one last took an event, and how many are inside a read, waits
       // for their caller's turn included: this Engine leaves a job they
@@ -2994,6 +3011,10 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // item with no attempt left, which that read does not count.
         let lastRead: Effect.Success<ReturnType<typeof readRoom>> | undefined
         let wroteSinceRead = false
+        // The item the transaction claims, among the held claims from within its
+        // own step, before its commit, so that the Engine names it should it
+        // stop writing at once (`nameLastStarts`).
+        let made: Claim | undefined
         const claimed = yield* transaction(Effect.gen(function*() {
           let sitesFound = 0
           let siteGiven = false
@@ -3089,7 +3110,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             yield* sql`UPDATE job_items
               SET status = 'running', lease = ${lease}, lease_expires_at = ${expires}, attempts = attempts + 1, started = 1
               WHERE job_id = ${next.job_id} AND position = ${next.position}`
-            return Option.some<Claim>({
+            made = {
               job: next.job_id,
               position: next.position,
               input: next.input,
@@ -3097,48 +3118,66 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
               attempt: next.attempts + 1,
               lease,
               site: next.site === null || next.site === "" ? undefined : next.site
-            })
+            }
+            claimsRunning.add(made)
+            return Option.some(made)
           }
-        }))
-        // A room that holds an item again, as the claim last read it, ends
-        // the last warning, whether or not an item was found to start; a
-        // claim that wrote since that read, which may have overturned it,
-        // leaves that to the next.
-        if (
-          !wroteSinceRead && floor !== undefined && lastRead?.room !== undefined &&
-          holdsOne(floor, lastRead, lastRead.room)
-        ) {
-          yield* roomReturned(floor, lastRead.room, now)
-        }
-        if (sitesLeft) yield* notify
-        if (noRoom === "wait" && floor !== undefined && (yield* markWaiting(floor, now, nowMonotonic))) {
-          roomMarked = true
-        }
-        if (abandonedAny || roomMarked) yield* notify
-        if (Option.isNone(claimed)) {
-          // Items held for room look again as an item ends, which tells the
-          // loops, or a second later, for room freed elsewhere.
-          const recheckAt = noRoom !== undefined || watchRoom
-            ? Monotonic.at(
-              Math.min(
-                Monotonic.after(nowMonotonic, Duration.toMillis(recheckRoomEvery)),
-                bounded.recheckAt ?? Infinity
+        })).pipe(
+          // Rolled back, the item was never claimed.
+          Effect.onError(() => Effect.sync(() => made !== undefined && claimsRunning.delete(made)))
+        )
+        // What follows the commit fails only on a defect; the item claimed is
+        // then left to its lease, never run, and leaves the held claims.
+        return yield* Effect.gen(function*() {
+          // A room that holds an item again, as the claim last read it, ends
+          // the last warning, whether or not an item was found to start; a
+          // claim that wrote since that read, which may have overturned it,
+          // leaves that to the next.
+          if (
+            !wroteSinceRead && floor !== undefined && lastRead?.room !== undefined &&
+            holdsOne(floor, lastRead, lastRead.room)
+          ) {
+            yield* roomReturned(floor, lastRead.room, now)
+          }
+          if (sitesLeft) yield* notify
+          if (noRoom === "wait" && floor !== undefined && (yield* markWaiting(floor, now, nowMonotonic))) {
+            roomMarked = true
+          }
+          if (abandonedAny || roomMarked) yield* notify
+          if (Option.isNone(claimed)) {
+            // Items held for room look again as an item ends, which tells the
+            // loops, or a second later, for room freed elsewhere.
+            const recheckAt = noRoom !== undefined || watchRoom
+              ? Monotonic.at(
+                Math.min(
+                  Monotonic.after(nowMonotonic, Duration.toMillis(recheckRoomEvery)),
+                  bounded.recheckAt ?? Infinity
+                )
               )
+              : bounded.recheckAt
+            return {
+              _tag: "NoneReady",
+              at: now,
+              kept: keptSites,
+              ...(recheckAt !== undefined ? { recheckAt } : {})
+            } satisfies ClaimResult
+          }
+          const { site } = claimed.value
+          if (site !== undefined) {
+            runningOfSite.set(site, (runningOfSite.get(site) ?? 0) + 1)
+            lastClaimOfSite.set(site, nowMonotonic)
+          }
+          return { _tag: "Claimed", claim: claimed.value } satisfies ClaimResult
+        }).pipe(
+          Effect.onError(() =>
+            Option.isNone(claimed) ? Effect.void : Clock.clockWith((clock) =>
+              Effect.sync(() => {
+                leaveToLease(claimed.value, clock.currentTimeMillisUnsafe())
+                claimsRunning.delete(claimed.value)
+              })
             )
-            : bounded.recheckAt
-          return {
-            _tag: "NoneReady",
-            at: now,
-            kept: keptSites,
-            ...(recheckAt !== undefined ? { recheckAt } : {})
-          } satisfies ClaimResult
-        }
-        const { site } = claimed.value
-        if (site !== undefined) {
-          runningOfSite.set(site, (runningOfSite.get(site) ?? 0) + 1)
-          lastClaimOfSite.set(site, nowMonotonic)
-        }
-        return { _tag: "Claimed", claim: claimed.value } satisfies ClaimResult
+          )
+        )
       }, (claim) => claiming.withPermit(claim))
 
       // Extends the lease of `claim`, and tells whether it still holds it.
@@ -3175,9 +3214,16 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
       const release = Effect.fn("JobQueue.release")(function*(claim: Claim) {
         yield* sql`UPDATE job_items SET status = 'queued', lease = NULL, lease_expires_at = NULL, attempts = attempts - 1
           WHERE job_id = ${claim.job} AND position = ${claim.position} AND lease = ${claim.lease}
-            AND status = 'running'`
+            AND status = 'running'`.pipe(
+          Effect.catch((error) =>
+            logWarning("A job's item could not be handed back", error).pipe(
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.map((now) => leaveToLease(claim, now))
+            )
+          )
+        )
         yield* notify
-      }, Effect.catch((error) => logWarning("A job's item could not be handed back", error)))
+      })
 
       // Ends a claimed item with `kept`, as `endItem` does. An outcome the
       // database refuses for good, as a full disk refuses a large one, gives
@@ -3367,20 +3413,40 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         yield* Effect.raceFirst(PubSub.takeAll(changed), wake)
       })
 
-      // Claims, runs and records items, one at a time, until the Layer closes.
-      // Closing it interrupts a handler or a wait, never a claim or a record
-      // half done, so no item is left to its lease while this Engine stops.
+      // Claims, runs and records items, one at a time, until the Layer closes,
+      // or until this Engine stops writing (`untilNewer`). Either interrupts
+      // a handler or a wait, never a claim or a record half done. Closing the
+      // Layer hands each item it runs back, so none is left to its lease
+      // while this Engine stops, but one whose hand back is refused for a
+      // newer version, which the close names when it was on its last start;
+      // the stop of its writing leaves each to its lease, since nothing can
+      // be written any more.
       const itemLoop = Effect.gen(function*() {
         const changed = yield* PubSub.subscribe(changes)
         return yield* Effect.uninterruptibleMask((restore) =>
           claimNext().pipe(
             Effect.flatMap((result) =>
-              result._tag === "Claimed" ? runClaimed(result.claim, restore) : restore(idle(changed, result))
+              result._tag === "Claimed"
+                ? runClaimed(result.claim, restore).pipe(
+                  // A run that failed, as on an end the database refused, left the item to its lease.
+                  Effect.onExit((exit) =>
+                    Clock.clockWith((clock) =>
+                      Effect.sync(() => {
+                        if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+                          leaveToLease(result.claim, clock.currentTimeMillisUnsafe())
+                        }
+                        claimsRunning.delete(result.claim)
+                      })
+                    )
+                  )
+                )
+                : restore(idle(changed, result))
             )
           )
         ).pipe(
           // A failure, even a defect, ends this round, not the loop; only
-          // closing the Layer ends the loop.
+          // closing the Layer, or this Engine's stop of its writing, ends the
+          // loop.
           Effect.catchCause((cause) =>
             Cause.hasInterrupts(cause)
               ? Effect.failCause(cause)
@@ -3602,15 +3668,74 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         Effect.withSpan("JobQueue.removeExpired")
       )
 
-      yield* Effect.forkScoped(watchOtherEngines)
-      yield* Effect.forkScoped(removeExpired.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
+      // Names each item on its last start that this Engine runs, or left to
+      // its lease within it, as it stops writing: its outcome can no longer
+      // be written, nor the item handed back, so it stays under its lease,
+      // as for an Engine that stopped; and the newer Engine, which takes it
+      // up once the lease runs out, gives up an item that started
+      // `maxAttempts` times. One that has starts left starts again there.
+      // Named once: as the Engine stops writing, or, should it find the newer
+      // version only as it closes, as the close ends (the finalizer before the
+      // item loops' fork). Marked and named in one step no interruption cuts,
+      // as the close's: marked and not named, the items would go unnamed.
+      let named = false
+      const nameLastStarts = (found: NewerDatabase) =>
+        Effect.uninterruptible(Effect.suspend(() => {
+          if (named) return Effect.void
+          named = true
+          return nameHeld(found)
+        }))
+      const nameHeld = (found: NewerDatabase) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.forEach(
+            // Each once, though a hand back refused as the stop came puts its claim in both.
+            [
+              ...new Set([
+                ...claimsRunning,
+                ...[...leftToLease].filter(([, until]) => until > now).map(([claim]) => claim)
+              ])
+            ]
+              .filter((claim) => claim.attempt >= maxAttempts),
+            (claim) =>
+              logError(
+                "A job's item was on its last start as the Engine stopped writing, so the newer Engine gives it up " +
+                  "once its lease runs out"
+              ).pipe(Effect.annotateLogs({ job: claim.job, position: claim.position, found: found.found })),
+            { discard: true }
+          ))
+
+      // The queue's work in the background, each until this Engine stops
+      // writing (`untilNewer`): it then looks for nothing more, removes
+      // nothing more, claims nothing more and stops the items it runs, whose
+      // outcomes could not be written, once it has named those on their
+      // last start. Each runs on its own, so that a defect of one ends no
+      // other.
+      yield* Effect.forkScoped(untilNewer(newer, watchOtherEngines))
+      yield* Effect.forkScoped(
+        untilNewer(newer, removeExpired.pipe(Effect.andThen(Effect.sleep(removeEvery)), Effect.forever))
+      )
       if (handlers.size > 0) {
-        yield* Effect.forkScoped(Effect.forEach(
-          Array.from({ length: options.concurrency }),
-          () => itemLoop,
-          { concurrency: "unbounded", discard: true }
+        // Added before the item loops' fork, so run after it ends as the
+        // queue closes: an item a loop hands back as the close stops it, the
+        // hand back the first statement refused for a newer version, is left
+        // to its lease, and named here, since the race that names the others
+        // ended with the close (`nameLastStarts`).
+        yield* Effect.addFinalizer(() =>
+          Effect.flatMap(newer.foundNow, Option.match({ onNone: () => Effect.void, onSome: nameLastStarts }))
+        )
+        yield* Effect.forkScoped(untilNewer(
+          newer,
+          Effect.forEach(Array.from({ length: options.concurrency }), () => itemLoop, {
+            concurrency: "unbounded",
+            discard: true
+          }),
+          nameLastStarts
         ))
       }
+      // Wakes each stream that follows a job's events, which waits for a
+      // change only a write of this Engine's or its look would tell of, so
+      // that its next read meets the refusal, and it ends saying why.
+      yield* Effect.forkScoped(Effect.andThen(newer.found, notify))
 
       return JobQueue.of({ submit, submitAndRead, get, kindOf, list, items, events, cancel })
     })

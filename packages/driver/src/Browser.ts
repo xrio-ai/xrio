@@ -25,11 +25,13 @@ import * as PipeTransport from "./PipeTransport.ts"
 import { releaseOnFailure } from "./Scopes.ts"
 import * as Seccomp from "./Seccomp.ts"
 import * as UserDataDir from "./UserDataDir.ts"
+import * as UserNamespaces from "./UserNamespaces.ts"
 
 /**
  * The browser could not be started, or did not answer once started. `stderr`
- * holds the browser's last lines of output, which usually say why (for
- * example, that the operating system offers no usable sandbox).
+ * holds the browser's last lines of output, which usually say why; it is
+ * empty where the message names the cause itself, as for a host that
+ * restricts the user namespaces the browser's sandbox needs.
  */
 export class BrowserLaunchError extends Schema.TaggedError<BrowserLaunchError>()("BrowserLaunchError", {
   message: Schema.String,
@@ -118,6 +120,27 @@ const stderrEndTimeout = Duration.seconds(30)
 
 /** How many of the browser's last stderr lines a launch error keeps. */
 const stderrLines = 30
+
+/**
+ * Chromium's line for a sandbox it cannot start, up to its first sentence:
+ * its log prefix, which names it fatal, and the sentence right after it. A
+ * line that only holds the words, as a loader's error naming a folder so
+ * called does, is not it.
+ */
+const noUsableSandbox = /^\[[^\]]*:FATAL:[^\]]*\] No usable sandbox!/u
+
+/**
+ * The launch error's message for a browser whose sandbox could not start
+ * because the host restricts unprivileged user namespaces with AppArmor
+ * (`UserNamespaces.restrictedByAppArmor`). It names no path and no setting's
+ * value, since the REST API and the MCP server give it to callers who may
+ * not be on the host; the command it names prints the profile, with the
+ * browser's path, when run on the host with the browser the Engine runs.
+ */
+export const userNamespacesRestricted = "The browser's sandbox could not start: this host restricts unprivileged "
+  + "user namespaces, which the sandbox needs. An administrator can allow them for the browser with an AppArmor "
+  + "profile: xrio browser apparmor-profile, run on this host with the Engine's browser settings, prints it and the "
+  + "commands that install it"
 
 const inheritedVariables = new Set([
   // Everywhere: programs, the home and temporary directories, locale and time zone.
@@ -417,6 +440,8 @@ const keepStderr = Effect.fnUntraced(function*(
   const recent = yield* Ref.make<ReadonlyArray<string>>([])
   const writeFailure = yield* Ref.make<string | undefined>(undefined)
   const readFailure = yield* Ref.make<string | undefined>(undefined)
+  // Noted as it passes: Chromium follows the line with its stack and crash keys, more lines than `recent` keeps.
+  const sandboxUnusable = yield* Ref.make(false)
   const append = (chunk: Uint8Array) =>
     file === undefined ? Effect.void : file.writeAll(chunk).pipe(
       Effect.catch((error) => Ref.update(writeFailure, (first) => first ?? error.message))
@@ -425,12 +450,18 @@ const keepStderr = Effect.fnUntraced(function*(
     Stream.tap(append),
     Stream.decodeText(),
     Stream.splitLines,
-    Stream.runForEach((line) =>
-      Effect.andThen(
-        Ref.update(recent, (lines) => [...lines.slice(1 - stderrLines), line]),
-        Effect.logDebug(line).pipe(Effect.annotateLogs("source", source))
-      )
-    ),
+    Stream.runForEach((line) => {
+      // Chromium's line for a sandbox it cannot start is kept and logged up to its first sentence. The rest points to
+      // Chromium's page on the restriction, which offers lifting it for the whole host, and ends by suggesting the
+      // browser run without its sandbox, which no launch does.
+      const unusable = noUsableSandbox.exec(line)?.[0]
+      const kept = unusable ?? line
+      return Effect.all([
+        unusable === undefined ? Effect.void : Ref.set(sandboxUnusable, true),
+        Ref.update(recent, (lines) => [...lines.slice(1 - stderrLines), kept]),
+        Effect.logDebug(kept).pipe(Effect.annotateLogs("source", source))
+      ], { discard: true })
+    }),
     Effect.catchCause((cause) => Ref.set(readFailure, String(Cause.squash(cause)))),
     Effect.forkScoped
   )
@@ -440,6 +471,8 @@ const keepStderr = Effect.fnUntraced(function*(
       Fiber.await(reader).pipe(Effect.timeout("1 second"), Effect.ignore),
       Ref.get(recent).pipe(Effect.map((lines) => lines.join("\n")))
     ),
+    /** Whether a line read so far said Chromium's sandbox could not start: read after `lastWords`. */
+    sandboxUnusable: Ref.get(sandboxUnusable),
     /** Waits until every process that holds the stderr has closed it. */
     ended: Effect.asVoid(Fiber.await(reader)),
     writeFailure: Ref.get(writeFailure),
@@ -457,7 +490,8 @@ export const stderrKeptInFull = "[xrio] stderr kept in full"
  * Keeps a browser's stderr, which must be read, in the file at `path`, as it
  * arrives: the native log lines of all its processes, renderers included. A
  * failed write leaves the reading going. Returns the browser's last lines on
- * stderr, for a launch error, and `finish`, to run once the browser has
+ * stderr, for a launch error, whether it said its sandbox could not start
+ * (`sandboxUnusable`), and `finish`, to run once the browser has
  * closed its connection, or `closeTimeout` has run out without it, and before
  * it is killed: it waits up to `stderrEndTimeout` for the last lines, an
  * assertion while shutting down among them, then ends the file with
@@ -471,7 +505,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
   const file = yield* fileSystem.open(path, { flag: "a" }).pipe(
     Effect.mapError(failed(`Could not open ${path} for the browser's stderr`))
   )
-  const { ended, lastWords, readFailure, writeFailure } = yield* keepStderr(stderr, "browser", file)
+  const { ended, lastWords, readFailure, sandboxUnusable, writeFailure } = yield* keepStderr(stderr, "browser", file)
   const finish = Effect.gen(function*() {
     const complete = yield* ended.pipe(
       Effect.as(true),
@@ -489,7 +523,7 @@ export const keepStderrIn = Effect.fn("Browser.keepStderrIn")(function*(
     // Should this write fail too, the file ends without `stderrKeptInFull` all the same.
     yield* Effect.ignore(file.writeAll(new TextEncoder().encode(`\n${last}\n`)))
   })
-  return { lastWords, finish }
+  return { lastWords, sandboxUnusable, finish }
 })
 
 /** An X server for a browser, and what puts a browser on it. */
@@ -1037,7 +1071,7 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
   )
 
   // stderr must be read: a browser whose stderr pipe fills up stops working.
-  const { finish, lastWords } = options.stderrFile === undefined
+  const { finish, lastWords, sandboxUnusable } = options.stderrFile === undefined
     ? { ...yield* keepStderr(handle.stderr, "browser"), finish: Effect.void }
     : yield* keepStderrIn(handle.stderr, options.stderrFile)
 
@@ -1054,12 +1088,20 @@ const start = Effect.fnUntraced(function*(options: LaunchOptions) {
           Effect.timeoutOption(exitCodeWait),
           Effect.map(Option.getOrElse(() => ""))
         )
-        return yield* new BrowserLaunchError({
-          message: `The browser at ${CallerText.withoutPlainTextSecrets(options.executablePath)} did not answer after `
-            + `starting${ended}`,
-          stderr,
-          cause
-        })
+        // Said only where the browser said its sandbox could not start and every sign of the host's holds. Its lines,
+        // then its stack and registers, which name its path, add nothing to the cause; the debug log keeps them.
+        const restricted = process.platform === "linux"
+          && (yield* sandboxUnusable)
+          && (yield* UserNamespaces.restrictedByAppArmor())
+        return yield* new BrowserLaunchError(
+          restricted ? { message: userNamespacesRestricted, stderr: "", cause } : {
+            message: `The browser at ${
+              CallerText.withoutPlainTextSecrets(options.executablePath)
+            } did not answer after starting${ended}`,
+            stderr,
+            cause
+          }
+        )
       })
     )
   )

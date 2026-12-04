@@ -3,16 +3,17 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest"
-import type {
-  Batcher,
-  Crawler,
-  Fetcher,
-  Jobs,
-  Mapper,
-  Playbook,
-  ReleaseCheck,
-  Searcher,
-  SessionPool
+import {
+  type Batcher,
+  type Crawler,
+  Engine,
+  type Fetcher,
+  type Jobs,
+  type Mapper,
+  type Playbook,
+  type ReleaseCheck,
+  type Searcher,
+  type SessionPool
 } from "@xrio-dev/engine"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, type Types } from "effect"
 import {
@@ -93,13 +94,14 @@ class OffLoopback extends Schema.TaggedError<OffLoopback>()("OffLoopback", {
 
 /**
  * The Engine was given a way to send jobs' results it cannot use
- * (`RestHandlers.Sending`): a number of reads at once, or a stall time, that
- * is not a whole number of at least `atLeast`, and for a stall time of at
- * most `atMost`: 1 read or more, or 1,000 to 2,147,483,647 ms, the most
- * Node's timers hold.
+ * (`RestHandlers.Sending`): a number of reads at once, a stall time, or a
+ * keep-alive interval, that is not a whole number of at least `atLeast`, and
+ * for a stall time or a keep-alive interval of at most `atMost`: 1 read or
+ * more, 1,000 to 2,147,483,647 ms, or 1 to 2,147,483,647 ms, the most Node's
+ * timers hold.
  */
 export class SendingInvalid extends Schema.TaggedError<SendingInvalid>()("SendingInvalid", {
-  setting: Schema.Literals(["atOnce", "stallMs"]),
+  setting: Schema.Literals(["atOnce", "stallMs", "keepAliveMs"]),
   value: Schema.Number,
   atLeast: Schema.Number,
   atMost: Schema.optional(Schema.Number)
@@ -751,7 +753,9 @@ export const requireAccess = (
  * and never written anywhere: not in a response, a log line or a span. A
  * request it lets in whose target the router would misread, or answer with no
  * body, is refused here, and one the router finds no route for is answered
- * `not_found` (`answerRouteNotFound`).
+ * `not_found` (`answerRouteNotFound`). Once the Engine has found its
+ * database at a newer release's version, a request it lets in is answered
+ * `engine_outdated` (`answeringOutdated`).
  */
 const authenticate = (access: Access) =>
   HttpRouter.middleware(
@@ -761,13 +765,35 @@ const authenticate = (access: Access) =>
           HttpServerRequest.HttpServerRequest,
           (request) =>
             Effect.map(
-              answerDefects(answerRouteNotFound(app, request)),
+              answeringOutdated(request, answerDefects(answerRouteNotFound(app, request)), isKeylessRoute),
               (response) => withChallenge(restSchemeOf(request), response)
             )
         )
       ),
     { global: true }
   )
+
+/**
+ * `app`'s answer to `request`, a request the access check let in, or
+ * `engine_outdated` in its place once the Engine has found its database at
+ * a newer release's version (`Engine.Outdated`), before it runs: for any
+ * request, the MCP server's among them, and a path the Engine does not
+ * serve, but one the listener `spares`: the REST API's requests to stop the
+ * Engine (`isKeylessRoute`), so that the older Engine can be stopped; the raw
+ * CDP endpoint, which serves none of them, spares none. An operation found the
+ * newer version while it ran, as when Storage refused its own statement,
+ * is answered so by its own route, under its request id (`withRequestId`).
+ */
+export const answeringOutdated = <E, R>(
+  request: HttpServerRequest.HttpServerRequest,
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  spares: (request: HttpServerRequest.HttpServerRequest) => boolean = () => false
+) =>
+  spares(request) ? app : Effect.gen(function*() {
+    const { now } = yield* Engine.Outdated
+    const found = yield* now
+    return Option.isSome(found) ? yield* answerWith(found.value) : yield* app
+  })
 
 /**
  * `response`, and a `401` with HTTP's authentication challenge (RFC 9110,
@@ -931,7 +957,9 @@ const encodeErrorBody = Schema.encodeSync(ErrorBody)
  * (`oneHost`), first; then, with the key on, `unauthorized` without a key it
  * takes, as every request; with the key off, `invalid_request` with an `Origin`
  * or a foreign `Host` (`refusalOf`); and `not_found` for one the access check
- * lets in, since the Engine is no proxy. It gives the Node listener, which runs
+ * lets in, since the Engine is no proxy, or `engine_outdated` once the Engine
+ * has found its database at a newer release's version (`Engine.Outdated`), as
+ * for every other request. It gives the Node listener, which runs
  * each answer as an Effect with the services it was made with, so that each
  * answer is logged with its method and status, as every other answer is
  * (`inServerSpan`), and traced as a span of its own, `Server.connect`, under
@@ -952,17 +980,20 @@ export const answerConnect = (
 ) =>
   Effect.map(Effect.context(), (services) => {
     const check = accessCheck(access)
-    // The answer of a request the access check runs on: `not_found` for one it lets in, its refusal otherwise.
-    const checked = (request: IncomingMessage): XrioError => {
+    // The answer of a request the access check runs on: `not_found` for one it lets in, or `outdated` once the
+    // Engine has found the newer version; its refusal otherwise.
+    const checked = (request: IncomingMessage, outdated: XrioError | undefined): XrioError => {
       const result = check(accessHeaders(request.headers, request))
       return result === "allowed"
-        ? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
+        ? outdated ?? new NotFound({ message: "The Engine serves no CONNECT: it is no proxy" })
         : refusalOf(result, request.headers["authorization"], access)
     }
     const run = Effect.runForkWith(services)
     const answer = Effect.fn("Server.connect")(function*(request: IncomingMessage, socket: Duplex) {
+      const { now } = yield* Engine.Outdated
+      const outdated = Option.getOrUndefined(yield* now)
       // The access check runs only once `refusedFirst` has given no refusal.
-      const error = refusedFirst(request) ?? checked(request)
+      const error = refusedFirst(request) ?? checked(request, outdated)
       const body = JSON.stringify(encodeErrorBody(toErrorBody(error, randomUUID())))
       const status = errorInfo[error._tag].status
       yield* Effect.sync(() =>

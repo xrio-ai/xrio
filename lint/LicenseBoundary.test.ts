@@ -19,8 +19,8 @@
  * pattern skips one of the package's files. An MIT package's source is `.ts`
  * files: the test fails on any file in one that oxlint lints and that is not
  * a `.ts` file. Its files, as git lists them, are only these: `.ts`, `.json`
- * and `.jsonc` files, any `LICENSE`, `README.md` or `CHANGELOG.md`, and a
- * `<name>.license` file beside any of these named `<name>`.
+ * and `.jsonc` files, any `LICENSE`, `NOTICE`, `README.md` or `CHANGELOG.md`,
+ * and a `<name>.license` file beside any of these named `<name>`.
  *
  * The test holds, for each MIT package, the TypeScript configurations in the
  * package's folder, those its scripts name, those anywhere in the repository
@@ -437,18 +437,18 @@ const nonTsFiles = (directory: string): ReadonlyArray<string> =>
 
 /**
  * The kinds of file an MIT package may hold: `.ts` sources, `.json` and
- * `.jsonc` manifests and configurations, and any `LICENSE`, `README.md` or
- * `CHANGELOG.md`, the last of which the release tooling writes into each
- * package's folder. Any other kind fails the test, but a `<name>.license`
- * file beside a file of the package of one of these kinds named `<name>`
- * (`isSidecar`). A `LICENSE`, `README.md`, `CHANGELOG.md` or `.license` file
- * whose text is a configuration's, or a `package.json` with none of
- * `configurationKeys` but `files`, is not taken as a configuration by its
- * name or keys. One that a script of the package names, or that a reference
- * names, is read all the same, and a held configuration's `extends` of one
- * fails (`followExtends`).
+ * `.jsonc` manifests and configurations, and any `LICENSE`, `NOTICE`,
+ * `README.md` or `CHANGELOG.md`, the last of which the release tooling writes
+ * into each package's folder. Any other kind fails the test, but a
+ * `<name>.license` file beside a file of the package of one of these kinds
+ * named `<name>` (`isSidecar`). A `LICENSE`, `NOTICE`, `README.md`,
+ * `CHANGELOG.md` or `.license` file whose text is a configuration's, or a
+ * `package.json` with none of `configurationKeys` but `files`, is not taken
+ * as a configuration by its name or keys. One that a script of the package
+ * names, or that a reference names, is read all the same, and a held
+ * configuration's `extends` of one fails (`followExtends`).
  */
-const allowedKinds = /(?:^|\/)(?:[^/]+\.(?:ts|jsonc?)|LICENSE|README\.md|CHANGELOG\.md)$/u
+const allowedKinds = /(?:^|\/)(?:[^/]+\.(?:ts|jsonc?)|LICENSE|NOTICE|README\.md|CHANGELOG\.md)$/u
 
 /**
  * The files of the package in `directory`, relative to it: those git lists,
@@ -1307,7 +1307,7 @@ describe("The license boundary", () => {
       assert.deepStrictEqual(
         unexpectedFiles(directory),
         [],
-        `${manifest.name}: an MIT package holds only .ts, .json and .jsonc files, LICENSE, README.md and CHANGELOG.md, and a <name>.license file beside any of these named <name>`
+        `${manifest.name}: an MIT package holds only .ts, .json and .jsonc files, LICENSE, NOTICE, README.md and CHANGELOG.md, and a <name>.license file beside any of these named <name>`
       )
       assert.deepStrictEqual(
         configurationFindings(directory, manifest, starts),
@@ -1486,6 +1486,7 @@ describe("The license boundary", () => {
           "b.json",
           "c.jsonc",
           "LICENSE",
+          "NOTICE",
           "README.md",
           "CHANGELOG.md",
           "check.cfg",

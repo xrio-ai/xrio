@@ -33,10 +33,12 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { FetchRequest, HttpUrl } from "xrio-contract"
 import { kind } from "../src/Batcher.ts"
+import * as Engine from "../src/Engine.ts"
 import * as JobQueue from "../src/JobQueue.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
+import { errorsLogged, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { systemPath } from "./Paths.ts"
 import { hour, steppingBy } from "./WallClock.ts"
 
@@ -1532,6 +1534,216 @@ describe("Storage, beside a lock held past its wait", () => {
       assert.strictEqual((Storage.sqliteCodeOf(error) ?? 0) & 0xff, sqliteBusy)
       other.exec("ROLLBACK")
       assert.deepStrictEqual(yield* storage.sql`SELECT value FROM notes`, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** The versions of the `NewerDatabase` Storage refused `error`'s statement for, if it did. */
+const versionsRefused = (error: SqlError) => {
+  const newer = Storage.newerOf(error)
+  return newer === undefined ? undefined : { found: newer.found, known: newer.known }
+}
+
+describe("Storage, beside a newer Engine", () => {
+  it.effect("reads and writes nothing once a newer Engine has migrated the database, and logs why once", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const logged = errorsLogged()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      yield* storage.sql`INSERT INTO notes (value) VALUES ('before')`
+      yield* migrateAsNewer(directory)
+      const statements = {
+        "a write on its own": storage.sql`INSERT INTO notes (value) VALUES ('after')`,
+        "a transaction": storage.sql.withTransaction(
+          storage.sql`INSERT INTO notes (value) VALUES ('in a transaction')`
+        ),
+        "a read": storage.sql`SELECT value FROM notes`,
+        "a write on a reserved connection": Effect.scoped(
+          Effect.flatMap(
+            storage.sql.reserve,
+            (connection) => connection.execute("INSERT INTO notes (value) VALUES ('reserved')", [], undefined)
+          )
+        )
+      }
+      for (const [what, statement] of Object.entries(statements)) {
+        const error = yield* Effect.flip(statement.pipe(Effect.provide(logged.layer)))
+        assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known }, what)
+        assert.include(Storage.reasonOf(error), refusal.message, what)
+      }
+      // A transaction begun by a statement of its own is refused as it
+      // begins, and rolled back, so that the next statement begins none.
+      const begun = yield* Effect.flip(storage.sql`BEGIN IMMEDIATE`)
+      assert.deepStrictEqual(versionsRefused(begun), { found: refusal.found, known: refusal.known })
+      const after = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('begun')`)
+      assert.deepStrictEqual(versionsRefused(after), { found: refusal.found, known: refusal.known })
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [{ value: "before" }])
+      const messages = yield* logged.messages
+      assert.strictEqual(messages.length, 1, JSON.stringify(messages))
+      assert.deepStrictEqual(messages, [refusal.message])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives the Engine the newer version at its first refusal, and stops work in the background on it, after saying what it leaves", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      const stopped = yield* Deferred.make<void>()
+      const said: Array<string> = []
+      const work = yield* Effect.forkChild(Storage.untilNewer(
+        storage.newer,
+        Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
+        (found) => Effect.sync(() => said.push(`${found.found} past ${found.known}, before the stop`))
+      ))
+      yield* storage.sql`SELECT 1`
+      yield* migrateAsNewer(directory)
+      // Nothing is found until a statement is refused for it.
+      assert.isTrue(Option.isNone(yield* storage.newer.foundNow))
+      assert.isUndefined(work.pollUnsafe())
+      yield* Effect.flip(storage.sql`SELECT 1`)
+      assert.deepStrictEqual(yield* storage.newer.foundNow, Option.some(refusal))
+      assert.deepStrictEqual(yield* storage.newer.found, refusal)
+      yield* Fiber.join(work)
+      yield* Deferred.await(stopped)
+      assert.deepStrictEqual(said, [`${refusal.found} past ${refusal.known}, before the stop`])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives the Engine the newer version even when the statement that found it is interrupted as it says why", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`SELECT 1`
+      yield* migrateAsNewer(directory)
+      // The first refusal's caller goes away as Storage logs why it stops: its fiber is interrupted from the log line.
+      const interrupting = Logger.make(({ fiber, logLevel }) => {
+        if (logLevel === "Error") fiber.interruptUnsafe()
+      })
+      const first = yield* Effect.forkChild(storage.sql`SELECT 1`.pipe(Effect.provide(Logger.layer([interrupting]))))
+      yield* Fiber.await(first)
+      // The next statement is refused too, and the Engine has the newer version, so its interfaces answer so.
+      yield* Effect.flip(storage.sql`SELECT 1`)
+      assert.deepStrictEqual(yield* storage.newer.foundNow, Option.some(refusal))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "gives the Engine the newer version once, whichever step of the first refused statement its interruption comes after",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const outdated = Engine.outdatedOf(refusal)
+        // Each step of the statement's path is one operation of its fiber, which yields after each
+        // (`MaxOpsBeforeYield`), so that the walk interrupts it after the first `step` of them, in turn, until it
+        // ends before the interruption. Two kinds of place the walk cannot reach on their own: a call into SQLite,
+        // which `node:sqlite` runs whole on the thread, so an interruption lands only before or after it; and a step
+        // inside an uninterruptible region, as Storage's mark, giving and log line of the finding and a transaction's
+        // `BEGIN` and end, where the interruption lands at the region's end, which the walk reaches.
+        let ended = false
+        let walked = 0
+        for (let step = 0; !ended && step < 5_000; step++) {
+          // Each step on a database of its own, closed before the next.
+          ended = yield* Effect.scoped(Effect.gen(function*() {
+            const directory = yield* fileSystem.makeTempDirectoryScoped()
+            const storage = yield* open(directory)
+            yield* storage.sql`SELECT 1`
+            yield* migrateAsNewer(directory)
+            const logged = errorsLogged()
+            const first = yield* Effect.forkChild(
+              storage.sql`SELECT 1`.pipe(Effect.provideService(MaxOpsBeforeYield, 1), Effect.provide(logged.layer))
+            )
+            for (let yielded = 0; yielded < step; yielded++) yield* Effect.yieldNow
+            const endedFirst = first.pollUnsafe() !== undefined
+            yield* Fiber.interrupt(first)
+            // The next statement is refused; the finding is given, and told, once; the Engine answers engine_outdated.
+            yield* Effect.flip(storage.sql`SELECT 1`.pipe(Effect.provide(logged.layer)))
+            assert.deepStrictEqual(yield* storage.newer.foundNow, Option.some(refusal), `after step ${step}`)
+            assert.deepStrictEqual(yield* logged.messages, [refusal.message], `after step ${step}`)
+            const answered = yield* Effect.exit(
+              Engine.answeringOutdated(Effect.void).pipe(
+                Effect.provide(Engine.outdatedLayer.pipe(Layer.provide(Layer.succeed(Storage.Storage, storage))))
+              )
+            )
+            assert.deepStrictEqual(answered, Exit.fail(outdated), `after step ${step}`)
+            return endedFirst
+          }))
+          walked = step
+        }
+        assert.isTrue(ended, "the statement never ended within the walk")
+        // The walk covered more than the statement's first step.
+        assert.isAbove(walked, 10, `walked ${walked} steps`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    180_000
+  )
+
+  it.effect("finds nothing of a database newer as it opens, which migrate reports, nor of one in memory", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      yield* migrateAsNewer(directory)
+      assert.strictEqual((yield* Effect.flip(open(directory)))._tag, "MigrationFailed")
+      const memory = yield* Layer.build(Storage.layerMemory).pipe(Effect.map(Context.get(Storage.Storage)))
+      yield* memory.sql`SELECT 1`
+      assert.isTrue(Option.isNone(yield* memory.newer.foundNow))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a write of a transaction whose snapshot a newer Engine's migration passed, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      // A deferred transaction, as each statement outside one runs: its
+      // check of the version fixed its snapshot before the migration.
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`SELECT value FROM notes`
+        yield* migrateAsNewer(directory)
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
+      })).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN DEFERRED"), Effect.flip)
+      assert.instanceOf(error, SqlError)
+      if (error instanceof SqlError) assert.isTrue(Storage.isLocked(error), Storage.reasonOf(error))
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+      // Tried again, it is refused for the version.
+      const again = yield* Effect.flip(storage.sql`INSERT INTO notes (value) VALUES ('after')`)
+      assert.deepStrictEqual(versionsRefused(again), { found: refusal.found, known: refusal.known })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a statement of a transaction that SQLite ended, once a newer Engine has migrated the database, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('in the transaction')`
+        // SQLite ends a transaction by itself on some failures, as on a full
+        // disk; a ROLLBACK ends it as they do, and lets the migration run.
+        yield* storage.sql`ROLLBACK`
+        yield* migrateAsNewer(directory).pipe(Effect.orDie)
+        yield* storage.sql`INSERT INTO notes (value) VALUES ('after')`
+      })).pipe(Effect.flip)
+      assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a nested transaction's statement once SQLite ended the transaction around it and a newer Engine has migrated the database, and writes nothing", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const storage = yield* open(directory)
+      yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
+      const error = yield* storage.sql.withTransaction(Effect.gen(function*() {
+        yield* storage.sql`ROLLBACK`
+        yield* migrateAsNewer(directory).pipe(Effect.orDie)
+        // A nested transaction's SAVEPOINT, with no transaction open, begins one of its own.
+        yield* storage.sql.withTransaction(storage.sql`INSERT INTO notes (value) VALUES ('nested')`)
+      })).pipe(Effect.flip)
+      assert.deepStrictEqual(versionsRefused(error), { found: refusal.found, known: refusal.known })
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT value FROM notes"), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses to open a database a newer Engine migrated, saying which versions", () =>
+    Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      yield* migrateAsNewer(directory)
+      const error = yield* Effect.flip(open(directory))
+      assert.instanceOf(error, Storage.MigrationFailed)
+      assert.strictEqual(
+        error.reason,
+        `it is at version ${refusal.found}, from a newer Engine; this one knows ${refusal.known}`
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 

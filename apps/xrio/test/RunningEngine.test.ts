@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { Effect } from "effect"
-import type { EngineSettings } from "xrio-contract"
+import { EngineOutdated, type EngineSettings } from "xrio-contract"
 import type * as EngineAsked from "../src/EngineAsked.ts"
 import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
@@ -63,6 +63,12 @@ describe("RunningEngine.settingsVerdict", () => {
   it.effect("goes on with an Engine whose settings are the command's, a newer release check's state among what it says", () =>
     Effect.gen(function*() {
       assert.strictEqual(yield* Effect.flip(verdict(said(ours))), "went on")
+    }))
+
+  it.effect("ends with the engine_outdated of an Engine older than its state directory's database", () =>
+    Effect.gen(function*() {
+      const error = new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
+      assert.strictEqual(yield* verdict({ _tag: "Outdated", error }), error)
     }))
 
   it.effect("names each setting that differs, and, for an answer with no settings this xrio reads, why", () =>

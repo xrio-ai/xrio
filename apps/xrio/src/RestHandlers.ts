@@ -3,6 +3,7 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import {
   Batcher,
   Crawler,
+  Engine,
   Fetcher,
   JobQueue,
   Jobs,
@@ -71,9 +72,10 @@ const encodeServerEvent = Schema.encodeEffect(JobServerEvent)
  * own that records the id, as their log line does: each event a result
  * under that id, and, should they fail once begun, a last event named
  * `failed` with the error in the contract's shape, its own or `internal`
- * for a defect, its cause logged first. An event the Engine made that its
- * schema refuses, a defect of the Engine's, ends the stream as `internal`
- * too.
+ * for a defect, its cause logged first, or `engine_outdated` in its place
+ * once the Engine has found its database at a newer release's version
+ * (`Engine.outdatedInPlaceOf`). An event the Engine made that its schema
+ * refuses, a defect of the Engine's, ends the stream as `internal` too.
  */
 export const serverEventsOf = (events: Stream.Stream<JobEvent, XrioError>, requestId: string) =>
   events.pipe(
@@ -86,7 +88,8 @@ export const serverEventsOf = (events: Stream.Stream<JobEvent, XrioError>, reque
       return Stream.fromEffect(
         Effect.logError("A job's events ended with a failure", cause).pipe(
           Effect.annotateLogs({ requestId }),
-          Effect.andThen(encodeServerEvent(toServerErrorEvent(toErrorBody(error, requestId)))),
+          Effect.andThen(Engine.outdatedInPlaceOf(error)),
+          Effect.flatMap((ended) => encodeServerEvent(toServerErrorEvent(toErrorBody(ended, requestId)))),
           Effect.orDie
         )
       )
@@ -280,7 +283,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
               const { challenge } = yield* decodeEngineProofRequest(yield* jsonBodyOf(request, maxEngineRequestBytes))
               const digest = proofDigest(proving.key, challenge, process.pid, proving.instance)
               return { data: { digest }, meta: { requestId } }
-            })))
+            }), { stopsTheEngine: true }))
         .handle("challenge", ({ request }) =>
           withRequestId("RestApi.challenge", (requestId) =>
             Effect.gen(function*() {
@@ -288,7 +291,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
                 return yield* new Unauthorized({ message: keylessRefusals[engineChallengePath] })
               }
               return { data: { challenge: challenges.give(yield* SteadyClock.now) }, meta: { requestId } }
-            })))
+            }), { stopsTheEngine: true }))
         .handleRaw("stop", ({ request }) =>
           withRequestId("RestApi.stop", (requestId) =>
             Effect.gen(function*() {
@@ -333,7 +336,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
                 response.once("close", stopOnce)
               }
               return { data: { status: "stopping" as const }, meta: { requestId } }
-            })))
+            }), { stopsTheEngine: true }))
         .handle("openApi", () =>
           Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
     }))
@@ -422,21 +425,32 @@ export interface Sending {
    * 2,147,483,647, the most Node's timers hold.
    */
   readonly stallMs: number
+  /**
+   * How often a stream of a job's events writes a keep-alive comment, events
+   * or not, in milliseconds: `serverEventsKeepAliveMs`, as the contract says,
+   * unless given, as a test gives a short one to see a stream begin before
+   * its job's first event. At least 1, and at most 2,147,483,647.
+   */
+  readonly keepAliveMs?: number
 }
 
 /**
- * The least of each of `Sending`'s values: one read at once, and a stall
- * time of a second, under which a client's pause, or the system's buffer
- * filling, would read as a stall.
+ * The least of each of `Sending`'s values: one read at once; a stall time
+ * of a second, under which a client's pause, or the system's buffer filling,
+ * would read as a stall; and a keep-alive interval of 1 ms.
  */
-const sendingAtLeast = { atOnce: 1, stallMs: 1_000 } as const
+const sendingAtLeast = { atOnce: 1, stallMs: 1_000, keepAliveMs: 1 } as const
 
 /**
- * The most of each of `Sending`'s values that has one: a stall time of
- * 2,147,483,647 ms, about 24.8 days, the most Node's timers hold, past which
- * Node runs a timer after 1 ms. A number of reads at once has no most.
+ * The most of each of `Sending`'s values that has one: a stall time, and a
+ * keep-alive interval, of 2,147,483,647 ms, about 24.8 days, the most Node's
+ * timers hold, past which Node runs a timer after 1 ms. A number of reads at
+ * once has no most.
  */
-const sendingAtMost: { readonly [Setting in keyof Sending]?: number } = { stallMs: 2_147_483_647 }
+const sendingAtMost: { readonly [Setting in keyof Sending]?: number } = {
+  stallMs: 2_147_483_647,
+  keepAliveMs: 2_147_483_647
+}
 
 /** The values a setting of `Sending` takes, as `sendingRefused` gives them, in words. */
 export const sendingRange = (refused: { readonly atLeast: number; readonly atMost?: number | undefined }) =>
@@ -450,8 +464,9 @@ export const sendingRange = (refused: { readonly atLeast: number; readonly atMos
  * when all are.
  */
 export const sendingRefused = (sending: Sending) =>
-  (["atOnce", "stallMs"] as const).flatMap((setting) => {
+  (["atOnce", "stallMs", "keepAliveMs"] as const).flatMap((setting) => {
     const value = sending[setting]
+    if (value === undefined) return []
     const atMost = sendingAtMost[setting]
     return Number.isInteger(value) && value >= sendingAtLeast[setting] && (atMost === undefined || value <= atMost)
       ? []
@@ -721,7 +736,7 @@ const batchGroup = HttpApiBuilder.group(RestApi, "batch", (handlers) =>
           Effect.flatMap(decodeBatchRequest),
           Effect.flatMap(batcher.submitAndRead),
           Effect.map(answeredAs(requestId))
-        )))
+        ), { commits: true }))
   }))
 
 /**
@@ -737,7 +752,7 @@ const crawlGroup = HttpApiBuilder.group(RestApi, "crawl", (handlers) =>
           Effect.flatMap(decodeCrawlRequest),
           Effect.flatMap(crawler.submitAndRead),
           Effect.map(answeredAs(requestId))
-        )))
+        ), { commits: true }))
   }))
 
 /**
@@ -803,7 +818,7 @@ const jobGroup = (sending: Sending) =>
       const jobs = yield* Jobs.Jobs
       const reading = yield* ReadTurn
       const sendingPlaces = yield* Semaphore.make(sending.atOnce)
-      const keepAlive = Stream.tick(serverEventsKeepAliveMs).pipe(
+      const keepAlive = Stream.tick(sending.keepAliveMs ?? serverEventsKeepAliveMs).pipe(
         Stream.drop(1),
         Stream.map(() => keepAliveComment)
       )

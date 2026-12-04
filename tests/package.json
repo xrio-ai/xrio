@@ -14,6 +14,7 @@
     "@xrio-dev/engine": "workspace:*",
     "effect": "catalog:",
     "semver": "catalog:",
+    "typescript": "catalog:",
     "vitest": "catalog:",
     "xrio-contract": "workspace:*",
     "yaml": "catalog:"

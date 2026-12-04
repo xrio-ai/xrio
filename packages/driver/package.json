@@ -7,7 +7,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./test/Processes": "./test/Processes.ts"
+    "./test/Processes": "./test/Processes.ts",
+    "./test/RestrictedHost": "./test/RestrictedHost.ts",
+    "./test/StandInBrowser": "./test/StandInBrowser.ts"
   },
   "scripts": {
     "generate:protocol": "node scripts/generate-protocol.ts",

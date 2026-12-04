@@ -10,6 +10,7 @@ import {
   keptBesideRemoval,
   reasonOf,
   Storage,
+  untilNewer,
   writtenBytesOfRemoval,
   writtenBytesOfScatteredRows,
   writtenBytesOfValue
@@ -391,7 +392,7 @@ const checkSettings = Effect.fn("Playbooks.checkSettings")(function*(input: Play
  */
 export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSettingsInput = {}, floor?: Floor) {
   const { forgetAfterMs, pinnedModes: pinned, probeShare } = yield* checkSettings(input)
-  const { sql } = yield* Storage
+  const { sql, newer } = yield* Storage
 
   const record = Effect.fn("Playbooks.record")(function*(attempt: Attempt) {
     const { clearedAfterMs, mode, shownCharacters, site, verdict } = yield* Schema.decodeEffect(Attempt)(attempt)
@@ -531,7 +532,8 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     Effect.withSpan("Playbooks.forget")
   )
 
-  yield* Effect.forkScoped(forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever))
+  // Until the Engine stops writing, when every forgetting would be refused.
+  yield* Effect.forkScoped(untilNewer(newer, forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever)))
 
   return Playbooks.of({ record, show, startingMode: chooseStartingMode, pinnedMode, reset })
 })

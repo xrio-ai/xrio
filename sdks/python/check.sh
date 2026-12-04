@@ -43,6 +43,8 @@ uv build --quiet --out-dir "$work/dist"
 # Each archive holds the SDK's own files and nothing else: no test, and no
 # file of a dependency, which a user's installer fetches from its own
 # publisher under its own license, so that none is ever bundled by mistake.
+# Among them are its LICENSE and NOTICE, so that an archive without either
+# fails too.
 wheel=("$work"/dist/*.whl)
 sdist=("$work"/dist/*.tar.gz)
 version=$(uv version --short)
@@ -52,12 +54,12 @@ version=$(uv version --short)
 modules=$(printf 'xrio/%s\n' __init__.py _client.py _errors.py _key_file.py _models.py _server_events.py py.typed)
 expected_wheel=$(
   echo "$modules"
-  printf '%s\n' "xrio-$version.dist-info/"{licenses/LICENSE,METADATA,RECORD,WHEEL}
+  printf '%s\n' "xrio-$version.dist-info/"{licenses/LICENSE,licenses/NOTICE,METADATA,RECORD,WHEEL}
 )
 # uv_build writes the project's pyproject.toml normalized, and keeps it as written beside it.
 expected_sdist=$(
   while read -r module; do echo "xrio-$version/src/$module"; done <<< "$modules"
-  printf '%s\n' "xrio-$version/"{LICENSE,PKG-INFO,README.md,pyproject.toml,pyproject.toml.orig}
+  printf '%s\n' "xrio-$version/"{LICENSE,NOTICE,PKG-INFO,README.md,pyproject.toml,pyproject.toml.orig}
 )
 # held <archive>: the archive's files, its directories left out, in byte order.
 held() {

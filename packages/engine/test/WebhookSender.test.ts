@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import {
   Clock,
@@ -9,6 +10,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  FileSystem,
   Layer,
   Logger,
   Option,
@@ -17,6 +19,7 @@ import {
   Stream,
   Tracer
 } from "effect"
+import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import {
   CrawlDelivery,
@@ -39,6 +42,7 @@ import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import * as WebhookPost from "../src/WebhookPost.ts"
 import * as WebhookSender from "../src/WebhookSender.ts"
+import { errorsLogged, findNewer, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, makeReceiver, signedWell } from "./WebhookReceiver.ts"
 
 // The sender on a real outbox, job queue and Crawler in memory, whose Crawls
@@ -91,7 +95,7 @@ const fetcher: Crawler.CrawlFetcher = {
  * as the Engine keeps them (`WebhookOutbox.removalHold`); the outbox with
  * `outbox`'s options; and the webhooks' post
  * opening 127.0.0.1 and `receiver.test`, resolving names with `resolve` if
- * given.
+ * given; on `storage` if given, in place of the database in memory.
  */
 const senderWith = (
   options: {
@@ -100,6 +104,7 @@ const senderWith = (
     readonly resolve?: WebhookPost.WebhookPostOptions["resolve"]
     readonly keepEndedFor?: Duration.Input
     readonly held?: boolean
+    readonly storage?: Layer.Layer<Storage.Storage, Storage.StorageUnavailable | Storage.MigrationFailed>
   } = {}
 ) =>
   Effect.gen(function*() {
@@ -121,7 +126,7 @@ const senderWith = (
       Layer.provideMerge(Crawler.layer),
       Layer.provideMerge(Layer.merge(WebhookOutbox.layer(options.outbox), post)),
       Layer.provideMerge(queue),
-      Layer.provideMerge(Storage.layerMemory),
+      Layer.provideMerge(options.storage ?? Storage.layerMemory),
       Layer.build
     )
     return {
@@ -559,6 +564,130 @@ describe("WebhookSender.send", () => {
         assert.strictEqual(quick.received[0]?.headers[webhookHeaders.id], webhookDeliveryId(other, 1))
         held.resolve(200)
       }).pipe(Effect.scoped),
+    { timeout: 30_000 }
+  )
+
+  it.live(
+    "looks no more once a newer Engine has migrated the database, and names a delivery on its last try whose end it could not write",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const errors = errorsLogged()
+        const { context, crawler, outbox, storage } = yield* senderWith({
+          runs: false,
+          storage: Storage.layer(directory).pipe(Layer.provide(NodeServices.layer))
+        })
+        const release = Promise.withResolvers<number>()
+        const holding = yield* makeReceiver(() => ({ release: release.promise }))
+        const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${holding.port}/hook`)
+        // Every try of the delivery but its last failed.
+        yield* storage.sql`UPDATE webhook_deliveries SET tries = ${WebhookOutbox.maxWebhookTries - 1}`
+        const sending = yield* Effect.forkChild(
+          WebhookSender.send.pipe(Effect.provide(Layer.merge(Layer.succeedContext(context), errors.layer)))
+        )
+        yield* until(() => holding.received.length === 1)
+        yield* migrateAsNewer(directory)
+        // The receiver takes the last try, whose end the sender cannot write: the newer Engine counts it as failed
+        // once its lease runs out, and gives the delivery up, so the sender names it. It looks no more, and ends
+        // once that try has.
+        release.resolve(200)
+        yield* Fiber.join(sending).pipe(Effect.timeout("5 seconds"))
+        // Its end, the event it sends the first, is not sent through.
+        const [row] = readAsNewer(directory, "SELECT sent_through, tries, begun FROM webhook_deliveries")
+        assert.deepStrictEqual(row, { sent_through: 0, tries: WebhookOutbox.maxWebhookTries - 1, begun: 1 })
+        const named = (yield* errors.logged).filter((error) => error.message.startsWith("A Crawl's webhook"))
+        assert.deepStrictEqual(named, [{
+          message: "A Crawl's webhook delivery was on its last try as the Engine stopped writing, so the newer " +
+            "Engine gives it up once its lease runs out",
+          annotations: { job: crawl, sequence: 1, found: refusal.found }
+        }])
+        assert.strictEqual(holding.received.length, 1)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
+
+  it.live(
+    "names a delivery on its last try that the Engine's close stopped, once a newer Engine migrated the database",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const errors = errorsLogged()
+        const { context, crawler, outbox, storage } = yield* senderWith({
+          runs: false,
+          storage: Storage.layer(directory).pipe(Layer.provide(NodeServices.layer))
+        })
+        const holding = yield* makeReceiver(() => ({ release: new Promise<number>(() => {}) }))
+        const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${holding.port}/hook`)
+        yield* storage.sql`UPDATE webhook_deliveries SET tries = ${WebhookOutbox.maxWebhookTries - 1}`
+        const sending = yield* Effect.forkChild(
+          WebhookSender.send.pipe(Effect.provide(Layer.merge(Layer.succeedContext(context), errors.layer)))
+        )
+        yield* until(() => holding.received.length === 1)
+        yield* migrateAsNewer(directory)
+        // The sender's next look is refused, and it looks no more; its last try is still held by the receiver when
+        // the Engine closes, which stops it.
+        yield* storage.newer.found.pipe(Effect.timeout("5 seconds"))
+        yield* Fiber.interrupt(sending)
+        const named = (yield* errors.logged).filter((error) => error.message.startsWith("A Crawl's webhook"))
+        assert.deepStrictEqual(named.map((error) => error.annotations), [
+          { job: crawl, sequence: 1, found: refusal.found }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
+
+  it.live(
+    "names a delivery on its last try whose end could not be written before a newer Engine migrated the database",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const errors = errorsLogged()
+        const real = yield* Storage.layer(directory).pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.build,
+          Effect.map(Context.get(Storage.Storage))
+        )
+        // The try's end meets a failure that may pass, as a lock held past the wait, before the newer Engine's
+        // migration commits: the delivery is left to its lease.
+        let refusing = false
+        const failing = new Proxy(real.sql, {
+          apply: (target, self, args: Parameters<typeof real.sql>) =>
+            refusing
+              ? Effect.fail(new SqlError({ reason: new UnknownError({ cause: new Error("the database is locked") }) }))
+              : Reflect.apply(target, self, args)
+        })
+        let unsettled = 0
+        const failures = Logger.make(({ logLevel, message }) => {
+          const first = Array.isArray(message) ? message[0] : message
+          if (logLevel === "Warn" && first === "A Crawl's webhook delivery could not be settled") unsettled++
+        })
+        const loggers = Logger.layer([failures, errors.logger])
+        // The sender's layer is built with the test's loggers, so that what it forks logs to them too.
+        const { context, crawler, outbox, storage } = yield* senderWith({
+          runs: false,
+          storage: Layer.succeed(Storage.Storage, Storage.Storage.of({ ...real, sql: failing }))
+        }).pipe(Effect.provide(loggers))
+        const taking = yield* makeReceiver(() => {
+          refusing = true
+          return 200
+        })
+        const crawl = yield* cancelledCrawlTo(crawler, outbox, `http://127.0.0.1:${taking.port}/hook`)
+        yield* storage.sql`UPDATE webhook_deliveries SET tries = ${WebhookOutbox.maxWebhookTries - 1}`
+        yield* Effect.forkChild(
+          WebhookSender.send.pipe(
+            Effect.provide(Layer.merge(Layer.succeedContext(context), loggers))
+          )
+        )
+        yield* until(() => unsettled > 0)
+        refusing = false
+        yield* findNewer(directory, real)
+        const named = () =>
+          Effect.map(errors.logged, (logged) => logged.filter((error) => error.message.startsWith("A Crawl's webhook")))
+        for (let wait = 0; (yield* named()).length === 0 && wait < 500; wait++) yield* Effect.sleep("10 millis")
+        assert.deepStrictEqual((yield* named()).map((error) => error.annotations), [
+          { job: crawl, sequence: 1, found: refusal.found }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 30_000 }
   )
 })

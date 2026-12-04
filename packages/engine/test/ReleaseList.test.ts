@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Option, Result, Schema } from "effect"
+import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
 
@@ -211,7 +211,7 @@ describe("ReleaseList", () => {
 
   it("finds a version's download for a platform among its records for each, as the update can use it, or why not", () => {
     const listUrl = new URL("https://releases.test/browsers/list.json")
-    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
     const at = (version: string, url: string) => ({
       version,
       security: true,
@@ -237,7 +237,14 @@ describe("ReleaseList", () => {
         },
         // A path that names a folder, the archive's own.
         { version: "156.0.8078.160", security: true, downloads: { "linux-x64": { ...download, executable: "./" } } },
-        { version: "156.0.8078.170", security: true, downloads: { "linux-x64": { ...download, executable: "bin/." } } }
+        { version: "156.0.8078.170", security: true, downloads: { "linux-x64": { ...download, executable: "bin/." } } },
+        // Without its build's identifier, or with one of capitals.
+        { version: "156.0.8078.180", security: true, downloads: { "linux-x64": Struct.omit(download, ["build"]) } },
+        {
+          version: "156.0.8078.190",
+          security: true,
+          downloads: { "linux-x64": { ...download, build: "0".repeat(15) + "A" } }
+        }
       ]
     }
     assert.deepStrictEqual(
@@ -250,6 +257,11 @@ describe("ReleaseList", () => {
     assert.include(Option.getOrElse(why("156.0.8078.160"), () => ""), "its executable is not a path inside its archive")
     assert.include(Option.getOrElse(why("156.0.8078.170"), () => ""), "its executable is not a path inside its archive")
     assert.include(Option.getOrElse(why("156.0.8078.100"), () => ""), "its download for linux-x64 cannot be read")
+    assert.include(Option.getOrElse(why("156.0.8078.180"), () => ""), "its download for linux-x64 cannot be read")
+    assert.include(
+      Option.getOrElse(why("156.0.8078.190"), () => ""),
+      "Expected a build identifier of 16 lowercase hexadecimal digits"
+    )
     assert.include(Option.getOrElse(why("156.0.8078.120"), () => ""), "Expected an https URL")
     // A list elsewhere may not name a download on this machine over plain http.
     assert.include(
@@ -261,7 +273,7 @@ describe("ReleaseList", () => {
 
   it("judges a version listed twice for a platform by its first record, in the update and the warning alike", () => {
     const listUrl = new URL("https://releases.test/browsers/list.json")
-    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+    const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
     // The first record of .95 for linux-x64 is one the update refuses; the second, one it would take.
     const listed = {
       builds: [

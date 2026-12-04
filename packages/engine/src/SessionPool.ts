@@ -15,11 +15,11 @@ import {
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { availableParallelism, totalmem } from "node:os"
-import { fileURLToPath } from "node:url"
 import type { CountryCode, PersonaId, PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
+import { personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import {
@@ -276,10 +276,12 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly refuseCountry: (country: CountryCode | undefined) => Effect.Effect<void, CountryUnavailable>
   /**
    * Refuses `os`, when one is asked for, where no Session could present it,
-   * as `fresh` would: by what the pool found as its browser started, whether
-   * it is Xrio Browser and which operating systems its Persona library's
-   * devices have. So a caller can refuse once, before any page starts, a
-   * request whose pages all ask for it. The module's `checkOs` refuses what a caller
+   * as `fresh` would: by the machine alone, macOS on Linux whatever the
+   * browser or its library, and any other system on macOS and Windows; and
+   * otherwise by what the pool found as its browser started, whether it is
+   * Xrio Browser and which operating systems its Persona library's devices
+   * have. So a caller can refuse once, before any page starts, a request
+   * whose pages all ask for it. The module's `checkOs` refuses what a caller
    * with no pool yet can know.
    */
   readonly refuseOs: (os: PersonaOs | undefined) => Effect.Effect<void, OsUnavailable>
@@ -329,7 +331,8 @@ export class SessionPool extends Context.Service<SessionPool, {
    * again. Releasing a browser removes its user data
    * directory, with whatever its Sessions left there. A headed Session on
    * Linux without Xvfb fails with `HeadedUnavailable` before any browser
-   * starts for it.
+   * starts for it, and then one asking for macOS on Linux with
+   * `OsUnavailable` (`refuseMacosOnLinux`).
    */
   readonly fresh: (
     options?: FreshOptions
@@ -464,12 +467,34 @@ export interface Presentation {
 }
 
 /**
+ * Why no browser on `machine` can present `os`, whatever Persona library it
+ * has: on macOS and Windows, any but the machine's own; on Linux, macOS,
+ * since a device's processor architecture must be the machine's
+ * (`PersonaSelection.eligible`), a Mac's is an Apple silicon Mac's, and
+ * Xrio Browser is built for no Linux machine of that architecture. None for
+ * an operating system some browser there may present.
+ */
+const refusalOn = (machine: PersonaOs, os: PersonaOs): string | undefined =>
+  os === machine
+    ? undefined
+    : machine !== "linux"
+    ? `Sessions present other operating systems only on Linux for now, so here they present this ${
+      osNames[machine]
+    } machine`
+    : os === "macos"
+    ? "a macOS Persona would be an Apple silicon Mac's, whose processor is arm64, and a Session presents only " +
+      "devices of its machine's processor architecture, which its pages can tell; Xrio Browser for Linux is built " +
+      "for x64 alone, so Sessions on Linux present no macOS"
+    : undefined
+
+/**
  * How a Session presents `asked`, on a `machine` whose browser presents
  * Personas of `personas` (none when it applies no Persona): with a Persona of
  * it, or else as the machine when it is the machine's own. Without `asked`,
  * a Windows Persona where there are some, and otherwise the machine.
  * Fails for an operating system it can present neither way, rather than
- * presenting another.
+ * presenting another, and for one no browser on the machine may present
+ * (`refusalOn`) whatever `personas` holds.
  */
 export const presentation = (
   asked: PersonaOs | undefined,
@@ -477,17 +502,16 @@ export const presentation = (
   personas: ReadonlyArray<PersonaOs>
 ): Effect.Effect<Presentation, OsUnavailable> => {
   const os = asked ?? (personas.includes("windows") ? "windows" : machine)
+  const refused = refusalOn(machine, os)
+  if (refused !== undefined) return Effect.fail(new OsUnavailable({ os, reason: refused }))
   if (personas.includes(os)) return Effect.succeed({ os, persona: true })
   if (os === machine) return Effect.succeed({ os, persona: false })
-  const here = `this ${osNames[machine]} machine`
   return Effect.fail(
     new OsUnavailable({
       os,
       reason: personas.length > 0
         ? `the Persona library has no ${osNames[os]} devices yet`
-        : machine === "linux"
-        ? `the browser is not Xrio Browser, so Sessions present ${here}`
-        : `Sessions present other operating systems only on Linux for now, so here they present ${here}`
+        : `the browser is not Xrio Browser, so Sessions present this ${osNames[machine]} machine`
     })
   )
 }
@@ -533,16 +557,36 @@ const osesOf = (
 
 /**
  * Refuses, before the browser starts, an operating system that no browser on
- * this machine can present: on macOS and Windows, any but the machine's own.
- * On Linux, it depends on the browser.
+ * this machine can present: on macOS and Windows, any but the machine's own;
+ * on Linux, macOS. Whether Linux presents Windows depends on the browser.
  */
-export const checkOs = (asked: PersonaOs | undefined): Effect.Effect<void, OsUnavailable> =>
-  machineOs === "linux" ? Effect.void : Effect.asVoid(presentation(asked, machineOs, []))
+export const checkOs = Effect.fn("SessionPool.checkOs")(function*(
+  asked: PersonaOs | undefined,
+  machine: PersonaOs = machineOs
+) {
+  const refused = asked === undefined ? undefined : refusalOn(machine, asked)
+  return yield* asked === undefined || refused === undefined
+    ? Effect.void
+    : Effect.fail(new OsUnavailable({ os: asked, reason: refused }))
+})
+
+/**
+ * Refuses macOS on Linux, which no Session there presents, whatever browser,
+ * Persona library or settings run it (`refusalOn`), so that a request for it
+ * is refused before anything starts for it: an Engine, a browser, or a wait
+ * for its Site's turn. On a `machine` of another system, this one's by
+ * default, it refuses nothing: its other refusals stay where they were
+ * (`checkOs`, `presentation`), so that a request for another system there
+ * still gets the error of a browser that cannot start.
+ */
+export const refuseMacosOnLinux = Effect.fn("SessionPool.refuseMacosOnLinux")(function*(
+  asked: PersonaOs | undefined,
+  machine: PersonaOs = machineOs
+) {
+  if (machine === "linux") yield* checkOs(asked, machine)
+})
 
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
-
-// The library's entries, beside the Engine's sources.
-const personasDirectory = fileURLToPath(new URL("../personas", import.meta.url))
 
 /**
  * Whether Xrio Browser presents Personas on `platform`, and so runs only the
@@ -559,7 +603,7 @@ export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platfo
  */
 export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersion")(function*() {
   const versions = new Set(
-    (yield* PersonaLibrary.read(personasDirectory)).map(([, entry]) => entry.device.browserVersion)
+    (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
   )
   const [only] = versions
   return versions.size === 1 && only !== undefined ? Option.some(only) : Option.none<string>()
@@ -605,7 +649,7 @@ const methodNotFound = -32601
  */
 export const isXrioBrowser = Effect.fn("SessionPool.isXrioBrowser")(
   function*(connection: Connection.Connection, timeout?: Duration.Input) {
-    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personasDirectory), "en-US", "light", {
+    const probe = PersonaLibrary.complete(yield* PersonaLibrary.anyDevice(personaLibraryFolder), "en-US", "light", {
       unloadBucket: 0,
       unloadRolloutPercent: 80
     })
@@ -746,7 +790,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // Xrio Browser applies Personas on Linux, each of which must then pass
     // the library's checks for the version it runs.
     const library = xrioBrowser && presentsPersonasOn(process.platform)
-      ? yield* PersonaLibrary.load(personasDirectory, browserVersion)
+      ? yield* PersonaLibrary.load(personaLibraryFolder, browserVersion)
       : undefined
     // One per connection, since it owns the browser's auto-attach there.
     // Not traced, nor is its event fiber, which sets up and supervises the
@@ -994,6 +1038,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const fresh = Effect.fn("SessionPool.fresh")(
     function*(freshOptions: FreshOptions = {}) {
       yield* refuseHeaded(freshOptions.headed === true)
+      // Before a browser is launched for it.
+      yield* refuseMacosOnLinux(freshOptions.os)
       const { connection, library, targets } = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
           new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })

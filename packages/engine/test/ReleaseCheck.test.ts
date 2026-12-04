@@ -18,14 +18,17 @@ import {
   Schema
 } from "effect"
 import { TestClock } from "effect/testing"
-import { fileURLToPath } from "node:url"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { ReleaseCheckState } from "xrio-contract"
 import * as Engine from "../src/Engine.ts"
+import { personaLibraryFolder } from "../src/Files.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
 import { makeFakeProxy } from "./Servers.ts"
 import { makeStandInBrowser } from "./StandInBrowser.ts"
@@ -72,12 +75,15 @@ const newest: ReleaseCheck.RunningBrowser = {
 const warnings = () => {
   const logged: Array<string> = []
   const versions: Array<unknown> = []
+  const reasons: Array<unknown> = []
   const logger = Logger.make((options) => {
     if (options.logLevel !== "Warn") return
     logged.push(String(options.message))
-    versions.push(options.fiber.getRef(References.CurrentLogAnnotations)["version"])
+    const annotations = options.fiber.getRef(References.CurrentLogAnnotations)
+    versions.push(annotations["version"])
+    reasons.push(annotations["reason"])
   })
-  return { logged, versions, layer: Logger.layer([logger]) }
+  return { logged, versions, reasons, layer: Logger.layer([logger]) }
 }
 
 /** What the check reports while a test runs (`ReleaseCheck.run`'s `report`), in order, and the callback that gathers it. */
@@ -490,6 +496,45 @@ describe("ReleaseCheck", () => {
       assert.deepStrictEqual(logged[1], newer)
       assert.lengthOf(server.received, 1)
     }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("reads nothing, and so claims and sends nothing, when a newer Engine migrated the database before it started", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const server = yield* serveReleases(() => [200, json, list])
+      const storage = yield* opened(Storage.layer(directory))
+      yield* migrateAsNewer(directory)
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      yield* settle
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT list FROM release_checks"), [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
+  })
+
+  it.effect("ends once Storage finds a newer Engine's version of the database, its wait cut short, and claims nothing more", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const server = yield* serveReleases(() => [200, json, list])
+      const storage = yield* opened(Storage.layer(directory))
+      const fiber = yield* checking(storage, `${server.origin}/releases.json`)
+      // Its first turn reads the list and keeps it, and it waits a day for the next.
+      yield* eventually(() => server.received.length === 1, "the first read")
+      yield* settle
+      const before = [...logged]
+      yield* migrateAsNewer(directory)
+      // Another of the Engine's statements is the first Storage refuses: the check's wait ends with it.
+      yield* Effect.flip(withStorage(storage, (sql) => sql`SELECT 1`))
+      yield* settle
+      assert.isDefined(fiber.pollUnsafe(), "the check still runs")
+      yield* TestClock.adjust(Duration.times(ReleaseCheck.interval, 2))
+      yield* settle
+      assert.lengthOf(server.received, 1)
+      assert.deepStrictEqual(logged, before)
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })
 
   it.effect("waits twice as long after each failure of its database in a row, up to a day", () => {
@@ -1088,6 +1133,32 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   })
 
+  // On the live clock, while a newer Engine's migration holds the write lock on the database file.
+  it.live("refuses its claim, and sends nothing, when a newer Engine's migration commits while the claim waits for its lock", () => {
+    const { layer, logged, reasons } = warnings()
+    return Effect.gen(function*() {
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const ours = yield* opened(Storage.layer(directory))
+      // A newer Engine, migrating the database in a transaction of its own,
+      // which holds the write lock from its start, as a migration's does.
+      const newerEngine = new DatabaseSync(join(directory, Storage.databaseFile))
+      yield* Effect.addFinalizer(() => Effect.sync(() => newerEngine.close()))
+      newerEngine.exec("BEGIN IMMEDIATE")
+      const server = yield* serveReleases(() => [200, json, list])
+      const { clock } = yield* checkingOn(ours, server)
+      // The look before the claim read the database; the claim met the lock.
+      yield* eventually(() => clock.reads > 0)
+      newerEngine.exec(`ALTER TABLE jobs ADD COLUMN newer INTEGER; PRAGMA user_version = ${refusal.found}; COMMIT`)
+      yield* eventually(() => logged.length === 1)
+      assert.deepStrictEqual(logged, ["The release check could not use its database, and tries again later"])
+      // Refused for the version, not for the lock.
+      assert.include(String(reasons[0]), refusal.message)
+      yield* pause(300)
+      assert.lengthOf(server.received, 0)
+      assert.deepStrictEqual(readAsNewer(directory, "SELECT list FROM release_checks"), [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
   // On the live clock, while another Engine holds the write lock on a database file both open.
   it.live("gives up the day's claim once another Engine's lock has been held for the wait, sending nothing", () => {
     const { layer, logged } = warnings()
@@ -1178,7 +1249,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells each Engine on a state directory of its own platform's builds, from one read of the list", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       // .95 for one processor of a Mac alone, whose download the update can use; .90 for the other, whose it cannot.
       const byPlatform = JSON.stringify({
         builds: [
@@ -1257,7 +1328,7 @@ describe("ReleaseCheck", () => {
   it.effect("names xrio browser update for a newer build only where this release can install its download", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       const installable = JSON.stringify({
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
       })
@@ -1270,7 +1341,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells a browser this release does not run of the newest build it runs, an older one too, as notMadeFor", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       for (
         const [served, installs] of [
           [list, ""],
@@ -1350,7 +1421,7 @@ describe("ReleaseCheck", () => {
 
   it.effect("names xrio browser update for no build whose download the update refuses", () =>
     Effect.gen(function*() {
-      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome" }
+      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
       for (
         const download of [
           // On this machine over plain http, from a list at another host: the update asks nothing of it.
@@ -1463,9 +1534,7 @@ describe("ReleaseCheck", () => {
       const proxy = yield* makeFakeProxy()
       // Xrio Browser, as the release check reads only for it, of the one version the Persona library is for.
       const versions = new Set(
-        (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
-          entry.device.browserVersion
-        )
+        (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
       )
       assert.strictEqual(versions.size, 1)
       const [libraryVersion = ""] = versions
@@ -1512,9 +1581,7 @@ describe("ReleaseCheck", () => {
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const [libraryVersion = ""] = new Set(
-          (yield* PersonaLibrary.read(fileURLToPath(new URL("../personas", import.meta.url)))).map(([, entry]) =>
-            entry.device.browserVersion
-          )
+          (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
         )
         // A list that cannot be read, so that no read is ever known.
         const server = yield* serveReleases(() => [500, {}, "no"])

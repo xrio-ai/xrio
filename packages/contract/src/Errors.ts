@@ -236,6 +236,35 @@ export class Internal extends Schema.TaggedError<Internal>()("Internal", {
   ...afterAttempts
 }) {}
 
+/**
+ * What the document says of `engine_outdated`, the error of an Engine older
+ * than its state directory's database (`EngineOutdated`).
+ */
+export const engineOutdatedDescription =
+  "This Engine is older than its state directory's database: an Engine of a newer release of xrio brought the " +
+  "database to a version of its schema this one does not know, so this one reads and writes nothing more there, " +
+  "and answers every request with this error until it stops, but for its proof, a challenge for its stop and its " +
+  "stop, which it answers as ever so that it can be stopped. Stop this older xrio, or start it again on the newer " +
+  "release. Not retryable: the same request sent to this Engine again ends the same way, while one sent to an " +
+  "Engine of the newer release may succeed"
+
+/**
+ * This Engine is older than its state directory's database: an Engine of a
+ * newer release, sharing the state directory, brought the database to a
+ * version of its schema this one does not know. This Engine then reads and
+ * writes nothing more there, so that none of the newer one's rows is
+ * written over or misread, stops its own work in the background, and
+ * answers every request with this error, its health check among them, but
+ * for those that stop it, until it stops (`engineOutdatedDescription`).
+ */
+export class EngineOutdated extends Schema.TaggedError<EngineOutdated>()("EngineOutdated", {
+  message: Schema.String,
+  /** The version of its schema the state directory's database is at. */
+  databaseVersion: described(Schema.Int, "The version of its schema the state directory's database is at"),
+  /** The newest version of that schema this Engine knows. */
+  knownVersion: described(Schema.Int, "The newest version of the database's schema this Engine knows")
+}) {}
+
 /** Every error an Xrio operation can fail with. */
 export const XrioError = Schema.Union([
   InvalidRequest,
@@ -247,7 +276,8 @@ export const XrioError = Schema.Union([
   NavigationFailed,
   Timeout,
   ActionFailed,
-  Internal
+  Internal,
+  EngineOutdated
 ])
 export type XrioError = typeof XrioError.Type
 
@@ -262,7 +292,8 @@ export const ErrorType = Schema.Literals([
   "navigation_failed",
   "timeout",
   "action_failed",
-  "internal"
+  "internal",
+  "engine_outdated"
 ])
 export type ErrorType = typeof ErrorType.Type
 
@@ -285,7 +316,8 @@ export const errorInfo: { readonly [Tag in XrioError["_tag"]]: ErrorInfo } = {
   NavigationFailed: { type: "navigation_failed", status: 502, retryable: true },
   Timeout: { type: "timeout", status: 504, retryable: true },
   ActionFailed: { type: "action_failed", status: 422, retryable: false },
-  Internal: { type: "internal", status: 500, retryable: false }
+  Internal: { type: "internal", status: 500, retryable: false },
+  EngineOutdated: { type: "engine_outdated", status: 503, retryable: false }
 }
 
 /** What an error's `type` is, as the document says it. */

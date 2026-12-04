@@ -139,6 +139,20 @@ class InternalError(EngineError):
     kind = "internal"
 
 
+class EngineOutdatedError(EngineError):
+    """The Engine is older than its state directory's database, and answers every request so until it stops.
+
+    It answers as ever only the requests that stop it, its proof, a challenge for its stop and its stop.
+
+    An Engine of a newer release of xrio brought the database to a version of its schema this one does not
+    know, so this one reads and writes nothing more there. Stop the older xrio, or start it again on the newer
+    release. ``details`` gives the version the database is at, ``databaseVersion``, and the newest this Engine
+    knows, ``knownVersion``.
+    """
+
+    kind = "engine_outdated"
+
+
 _by_type: dict[str, type[EngineError]] = {
     error.kind: error
     for error in (
@@ -152,6 +166,7 @@ _by_type: dict[str, type[EngineError]] = {
         RequestTimeoutError,
         ActionFailedError,
         InternalError,
+        EngineOutdatedError,
     )
 }
 
@@ -210,6 +225,7 @@ class KeyFileError(XrioError):
     given empty, or given or named by ``XRIO_STATE_DIRECTORY`` and holding a NUL character, U+FFFD, bytes
     that are not UTF-8 or an unpaired surrogate that stands for no byte, or relative and read from a
     working directory that cannot be found, or whose name holds U+FFFD or bytes that are not UTF-8; or a
-    default state directory that a relative ``HOME`` would make, or a ``HOME`` or ``XDG_DATA_HOME`` that
-    holds U+FFFD or bytes that are not UTF-8.
+    default state directory that a relative home folder would make, on Windows one not fully qualified, or
+    a ``HOME``, ``XDG_DATA_HOME``, ``USERPROFILE`` or ``LOCALAPPDATA`` that holds U+FFFD or bytes that are
+    not UTF-8, or that no home folder to be found leaves unmade.
     """

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
+import { Clock, Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
 import { gzipSync } from "node:zlib"
 import { vi } from "vitest"
 import {
@@ -24,8 +24,8 @@ import type {
 } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
-import * as RobotsTxt from "../src/RobotsTxt.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
+import { withMonotonicTime } from "./WallClock.ts"
 
 // A Map over a stand-in for the Fetcher, which answers from a Site written
 // out in each test, as the Fetcher answers: a page with its links, a
@@ -836,24 +836,18 @@ describe("Mapper", () => {
   )
 
   it.live(
-    "answers within its time, and gives no URL a robots.txt read again near its end disallows, however many it lists",
+    "ends its time in the middle of matching a robots.txt read again near its end, matches nothing past it, and gives no URL that file disallows, however many it lists",
     () =>
       Effect.gen(function*() {
         // As above, three other origins whose files let go of the start URL's once kept. Read again, as /again is
-        // judged, its file comes slowly, with rules that each take a little to match, against the 4,000 long URLs
-        // listed by then, so that on the machines measured matching them all takes past the Map's time; it
-        // disallows /private, listed after them, which is left out whether or not it was matched by then.
+        // judged, its file allows the 4,000 long URLs listed by then and disallows /private, listed after them.
         const others = ["a", "b", "c"].map((name) => `https://${name}.example.com`)
         const rules = Array.from({ length: 36_000 }, (_, rule) => `Allow:/${rule}*`).join("\n")
-        const slowRules = Array.from({ length: 26_000 }, (_, rule) => `Disallow:/*z${rule}`).join("\n")
-        const later = encode(`User-agent: *\nDisallow: /private\n${slowRules}\n`)
-        // Within the bytes a robots.txt is read to, so that every rule is read.
-        assert.isAtMost(later.length, RobotsTxt.maxBytes)
         const many = Array.from({ length: 4_000 }, (_, url) => at(`/${url}/${"p".repeat(2_000)}`))
         const site: Record<string, Answer> = {
           [at("/robots.txt")]: {
             first: robots("User-agent: *\nAllow: /\n"),
-            later: { status: 200, slowBody: () => later, delayMs: 300 }
+            later: robots("User-agent: *\nDisallow: /private\n")
           },
           [at("/sitemap.xml")]: urlset(
             ...many.map((url) => entry(url)),
@@ -863,11 +857,88 @@ describe("Mapper", () => {
           )
         }
         for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
-        const started = performance.now()
-        const response = yield* mapWith(standIn(site).fetcher, { sources: "sitemaps", limit: 10_000, timeoutMs: 2_000 })
-        const tookMs = performance.now() - started
-        assert.notInclude(response.data.urls.map(({ url }): string => url), at("/private"))
-        assert.isBelow(tookMs, 2_400)
+        const { fetcher } = standIn(site)
+        // The Map's monotonic clock stands still until the start URL's file, read again, is kept, and from then on
+        // moves 1 ms at each reading until it is 1 ms past the Map's time, where it stays: past it, since the time
+        // limit's own start is read to the microsecond, so the time it counts can be a fraction over the Map's
+        // 2,000 ms, which a clock stopped at 2,000 would never reach. Its first reading once the stand-in has handed
+        // that file over is the robots.txt store's as it keeps the file, in the one step that then asks the time
+        // before each listed URL it matches, so the time ends after the same URLs on every machine, however long
+        // the machine took to get there. A sleep on the clock that ends after the file is handed over
+        // waits for it to run, so that the Map's timer, which reads it as it wakes, cannot read it first; nothing
+        // sleeps between the hand-over and the keeping. What this gives up: the case reads no time on the machine's
+        // clock, so it does not check that this Map answers promptly in real time while it matches a file read near
+        // its end. It asserts what that rests on instead: the time asked before each URL, and the rest unlisted
+        // without being matched once it is over.
+        const timeoutMs = 2_000
+        const live = yield* Clock.Clock
+        const heldAt = live.monotonicTimeNanosUnsafe()
+        const running = Deferred.makeUnsafe<void>()
+        let handedOver = false
+        let readings: number | undefined
+        const monotonic = () => {
+          if (readings === undefined) {
+            if (!handedOver) return heldAt
+            readings = 0
+            Deferred.doneUnsafe(running, Effect.void)
+          }
+          readings = Math.min(readings + 1, timeoutMs + 1)
+          return heldAt + BigInt(readings) * 1_000_000n
+        }
+        const sleep: Clock.Clock["sleep"] = (duration) =>
+          Effect.andThen(
+            live.sleep(duration),
+            Effect.suspend(() => handedOver ? Deferred.await(running) : Effect.void)
+          )
+        const clock: Clock.Clock = Object.assign(withMonotonicTime(live, monotonic), { sleep })
+        let robotsTxtAsked = 0
+        const holding: Mapper.MapFetcher = {
+          fetch: fetcher.fetch,
+          fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
+            Effect.suspend(() =>
+              url === at("/robots.txt") && ++robotsTxtAsked === 2
+                ? Effect.tap(fetcher.fetchFile(url, options), () =>
+                  Effect.sync(() => {
+                    handedOver = true
+                  }))
+                : fetcher.fetchFile(url, options)
+            )
+        }
+        // The handler that unlists on a read builds a URL of a key only to match it, so a long URL built once the
+        // time is over is one matched past it. This rests on that: a handler that matched on a key's text, building
+        // no URL, would count none here, and the case would not see it match past the time.
+        const longUrls = new Set(many)
+        let builtPastTime = 0
+        const Native = globalThis.URL
+        class Counted extends Native {
+          constructor(url: string | URL, base?: string | URL) {
+            super(url, base)
+            if (readings === timeoutMs + 1 && longUrls.has(this.href)) builtPastTime++
+          }
+        }
+        const response = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            globalThis.URL = Counted
+          }),
+          () =>
+            mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs }).pipe(
+              Effect.provideService(Clock.Clock, clock)
+            ),
+          () =>
+            Effect.sync(() => {
+              globalThis.URL = Native
+            })
+        )
+        assert.strictEqual(builtPastTime, 0)
+        const urls = new Set(response.data.urls.map(({ url }): string => url))
+        assert.strictEqual(response.data.ended, "timeout")
+        assert.isFalse(urls.has(at("/private")))
+        // The long URLs still listed are the first ones, matched before the time ended; the file allows every one of
+        // them, so those after were unlisted without being matched.
+        const matched = many.filter((url) => urls.has(url))
+        assert.isAbove(matched.length, 0)
+        assert.isBelow(matched.length, many.length)
+        assert.deepStrictEqual(matched, many.slice(0, matched.length))
       }),
     { timeout: 120_000 }
   )

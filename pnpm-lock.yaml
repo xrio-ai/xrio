@@ -87,6 +87,9 @@ catalogs:
     publint:
       specifier: 0.3.25
       version: 0.3.25
+    rolldown:
+      specifier: 1.2.12
+      version: 1.2.12
     semver:
       specifier: 7.8.5
       version: 7.8.5
@@ -159,32 +162,10 @@ importers:
         version: 2.9.1
 
   apps/xrio:
-    dependencies:
+    devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)
-      '@xrio-dev/driver':
-        specifier: workspace:*
-        version: link:../../packages/driver
-      '@xrio-dev/engine':
-        specifier: workspace:*
-        version: link:../../packages/engine
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.4
-      semver:
-        specifier: 'catalog:'
-        version: 7.8.5
-      xrio-contract:
-        specifier: workspace:*
-        version: link:../../packages/contract
-      xrio-sdk:
-        specifier: workspace:*
-        version: link:../../packages/sdk
-      yaml:
-        specifier: 'catalog:'
-        version: 2.9.1
-    devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)(vitest@5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1)))
@@ -197,12 +178,36 @@ importers:
       '@xrio-dev/content':
         specifier: workspace:*
         version: link:../../packages/content
+      '@xrio-dev/driver':
+        specifier: workspace:*
+        version: link:../../packages/driver
+      '@xrio-dev/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.4
+      rolldown:
+        specifier: 'catalog:'
+        version: 1.2.12
+      semver:
+        specifier: 'catalog:'
+        version: 7.8.5
       vitest:
         specifier: 'catalog:'
         version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))
+      xrio-contract:
+        specifier: workspace:*
+        version: link:../../packages/contract
+      xrio-sdk:
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
   packages/content:
     dependencies:
@@ -384,6 +389,9 @@ importers:
       semver:
         specifier: 'catalog:'
         version: 7.8.5
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
       vitest:
         specifier: 'catalog:'
         version: 5.0.3(@types/node@24.19.1)(vite@8.3.2(@types/node@24.19.1)(jiti@2.7.0)(yaml@2.9.1))

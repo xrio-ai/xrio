@@ -31,6 +31,7 @@ import {
   Stream
 } from "effect"
 import { CountryCode } from "xrio-contract"
+import { personaLibraryFolder } from "../src/Files.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
@@ -40,6 +41,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browsersToCompare, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { macosOnLinux } from "./OsRefusals.ts"
 import { deviceOf, headerOf, identityOf, requestsFor } from "./RequestIdentity.ts"
 import {
   eventually,
@@ -789,13 +791,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           (p) => timezoneIn(p, origin)
         )
         assert.notStrictEqual(own, "Europe/Berlin -60")
-        // No library holds macOS devices yet, and Linux is no other machine's own.
+        // No Linux machine presents macOS, and Linux is no other machine's own.
         const unavailable = machine === "linux" ? "macos" : "linux"
         const error = yield* Effect.flip(pool.fresh({ os: unavailable }))
         assert.deepStrictEqual([error._tag, error._tag === "OsUnavailable" ? error.os : ""], [
           "OsUnavailable",
           unavailable
         ])
+        if (machine === "linux") assert.strictEqual(error._tag === "OsUnavailable" ? error.reason : "", macosOnLinux)
       })
   )
 
@@ -925,8 +928,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
         const { connection } = (yield* pool.fresh()).browserContext
         if (!(yield* isXrioBrowser(connection))) return
-        const path = yield* Path.Path
-        const device = yield* PersonaLibrary.anyDevice(path.join(import.meta.dirname, "..", "personas"))
+        const device = yield* PersonaLibrary.anyDevice(personaLibraryFolder)
         const persona = PersonaLibrary.complete(device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
         assert.isDefined(persona)
         // The connection, recording each Session command it sends.
