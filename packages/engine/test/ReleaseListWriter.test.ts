@@ -9,7 +9,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import type { IncomingMessage } from "node:http"
 import { fileURLToPath } from "node:url"
-import { archiveOf, readOpened, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
+import { archiveOf, openArchive, readOpened, releaseList, type WriteOptions } from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 
@@ -258,23 +258,38 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
       assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
     }))
 
-  it.effect("describes the archive it opened, though another is put at its path while it reads", () =>
+  it.effect("describes the archive it opened, though another is renamed onto its path while it reads", () =>
     Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
       const at = yield* folder
       const path = archiveIn(at, "browser.tar.xz")
-      const opened = readFileSync(path)
-      const file = yield* fileSystem.open(path)
+      const bytes = readFileSync(path)
+      const opened = yield* openArchive(path)
       // Another build put at the path once the archive is open, as a staging step that replaces it would.
       renameSync(archiveIn(at, "replacement.tar.xz", { build: rebuilt }), path)
-      const read = yield* readOpened(file, { platform: "linux-x64", path }, "https://releases.example/downloads/")
+      const read = yield* readOpened(opened, "linux-x64", "https://releases.example/downloads/")
       assert.deepStrictEqual(read.download, {
         url: "https://releases.example/downloads/browser.tar.xz",
-        sha256: sha256(opened),
-        size: opened.length,
+        sha256: sha256(bytes),
+        size: bytes.length,
         executable: "chrome",
         build: first
       })
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses an archive whose bytes another archive's overwrite after it was opened", () =>
+    Effect.gen(function*() {
+      const at = yield* folder
+      const path = archiveIn(at, "browser.tar.xz")
+      const opened = yield* openArchive(path)
+      // Another build copied over the file itself, as `cp` writes over one: what was read before is of one, the rest
+      // of the other. Of another length, so that the overwrite shows whatever the clock's resolution.
+      const replacement = readFileSync(
+        archiveIn(at, "replacement.tar.xz", { build: rebuilt, version: "156.0.8078.900" })
+      )
+      assert.notStrictEqual(replacement.length, readFileSync(path).length)
+      writeFileSync(path, replacement)
+      const error = yield* Effect.flip(readOpened(opened, "linux-x64", "https://releases.example/downloads/"))
+      assert.include(error.message, `${path} changed while it was read`)
     }).pipe(Effect.scoped))
 
   /** Why `releaseList` refuses a list of the archives `make` makes in a folder, with the other options given. */
@@ -419,6 +434,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("ReleaseListWriter, on 
           }]
         }),
         "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
+      ],
+      ...[
+        // The same resource, as the Engine requests it: the host's case, a default port and a fragment aside.
+        "https://RELEASES.example:443/downloads/a.tar.xz",
+        "https://releases.example/downloads/a.tar.xz#archive"
+      ].map((url) =>
+        [
+          `a list that names the archive's URL already, written ${url}`,
+          JSON.stringify({
+            builds: [{ version: "156.0.8078.70", security: true, downloads: { "linux-x64": { url, build: second } } }]
+          }),
+          "The earlier list names https://releases.example/downloads/a.tar.xz already, for 156.0.8078.70"
+        ] as const
+      ),
+      [
+        "a list with a download's URL relative to it",
+        JSON.stringify({
+          builds: [{
+            version: "156.0.8078.70",
+            security: true,
+            downloads: { "linux-x64": { url: "./downloads/a.tar.xz", build: second } }
+          }]
+        }),
+        "The earlier list gives 156.0.8078.70 a download whose URL is not whole"
       ],
       [
         "a list that fits the length the Engine reads until the build is added",
