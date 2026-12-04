@@ -63,7 +63,8 @@
     "ignoreBinaries": [
       "mkfifo",
       "perl",
-      "pgrep"
+      "pgrep",
+      "uv"
     ]
   }
 }

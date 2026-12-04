@@ -3,19 +3,24 @@
 // to them is checked on every pull request:
 // 1. vitest-except.mjs runs every file Vitest lists but those left out, and
 //    refuses a name left out that Vitest would not run, a file to run whose
-//    name Vitest's filter would match in a file left out, and nothing to run;
+//    name Vitest's filter would match in a file left out, in any case, and
+//    nothing to run; pytest-except.mjs deselects each case of a test left out
+//    and nothing else, and refuses a name that is no test's and one that would
+//    deselect another test too;
 // 2. install-windows-tools.sh installs the versions of Node, pnpm, uv and
 //    Python the runners' image pins, so that both systems test with the same;
 // 3. every job runs only under its condition: never for a draft or a fork's
 //    pull request, and for a pull request only with the label windows, and
 //    only for that label when one is added, while the repository is private;
-//    and none is named as a required check, nor is a part of ci.yml's check;
+//    and none is named as one of the checks main requires, under which its
+//    result would report;
 // 4. every file a step leaves out is a tracked file.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { idsToDeselect } from "./pytest-except.mjs"
 import { filesToRun } from "./vitest-except.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "")
@@ -56,8 +61,41 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
     shadow.problems.some((problem) => problem.startsWith("a/One.test.ts would also run b/a/One.test.ts")),
     `a name inside another: ${JSON.stringify(shadow)}`
   )
+  const cased = filesToRun(root, [`${root}/a/One.test.ts`, `${root}/b/A/one.test.ts`], ["b/A/one.test.ts"])
+  expect(
+    cased.problems.some((problem) => problem.startsWith("a/One.test.ts would also run b/A/one.test.ts")),
+    `a name inside another in another case: ${JSON.stringify(cased)}`
+  )
   const none = filesToRun(root, listed.slice(0, 1), ["a/test/One.test.ts"])
   expect(none.problems.includes("no file is left to run"), `nothing to run: ${JSON.stringify(none)}`)
+
+  const collected = [
+    "tests/test_a.py::test_one",
+    "tests/test_a.py::test_one_more",
+    "tests/test_a.py::test_two[x]",
+    "tests/test_a.py::test_two[y]",
+    "tests/test_a.py::test_three"
+  ]
+  const cases = idsToDeselect(collected, ["tests/test_a.py::test_two", "tests/test_a.py::test_three"])
+  expect(
+    same(cases, {
+      deselect: ["tests/test_a.py::test_two[x]", "tests/test_a.py::test_two[y]", "tests/test_a.py::test_three"],
+      problems: []
+    }),
+    `a parametrized test's cases: ${JSON.stringify(cases)}`
+  )
+  const prefix = idsToDeselect(collected, ["tests/test_a.py::test_one"])
+  expect(
+    prefix.problems.includes(
+      "deselecting tests/test_a.py::test_one would also deselect tests/test_a.py::test_one_more, which is not left out"
+    ),
+    `a test whose id starts another's: ${JSON.stringify(prefix)}`
+  )
+  const gone = idsToDeselect(collected, ["tests/test_a.py::test_gone"])
+  expect(
+    gone.problems.some((problem) => problem.startsWith("tests/test_a.py::test_gone is left out")),
+    `a stale test: ${JSON.stringify(gone)}`
+  )
 }
 
 // 2. The versions.
@@ -84,6 +122,8 @@ const condition = "github.event_name != 'pull_request' || "
   + "(github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft "
   + "&& contains(github.event.pull_request.labels.*.name, 'windows') "
   + "&& (github.event.action != 'labeled' || github.event.label.name == 'windows'))"
+// The checks main requires.
+const requiredChecks = new Set(["check", "dcheck", "public text"])
 const oneLine = (text) => (typeof text === "string" ? text.replace(/\s+/g, " ").trim() : text)
 const workflow = parse(read(".github/workflows/windows.yml"))
 expect(
@@ -98,13 +138,8 @@ const jobs = Object.entries(workflow.jobs ?? {})
 expect(jobs.length > 0, "jobs: none")
 for (const [id, job] of jobs) {
   expect(oneLine(job.if) === condition, `condition: ${id} runs if ${JSON.stringify(job.if)}`)
-  expect(!["check", "dcheck"].includes(oneLine(job.name)), `name: ${id} is named as a required check`)
+  expect(!requiredChecks.has(oneLine(job.name)), `name: ${id} is named as a required check`)
 }
-const ci = parse(read(".github/workflows/ci.yml"))
-expect(
-  !jobs.some(([id]) => id in (ci.jobs ?? {})),
-  "ci.yml: a Windows job's id is one of ci.yml's, whose check needs every part"
-)
 
 // 4. What the steps leave out.
 const tracked = new Set(execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" }).split("\n"))

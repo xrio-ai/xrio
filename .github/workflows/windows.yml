@@ -100,12 +100,21 @@ jobs:
             packages/engine/test/JobQueueGrowth.test.ts
             packages/engine/test/Playbook.ratio.test.ts
             packages/engine/test/RobotsTxts.test.ts
+            # Archives packed with tar -J, which Windows' tar does not make.
+            packages/engine/test/ReleaseListWriter.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios packages/engine/ --except "${left_out[@]}"
       - name: Stop the listener watch
         if: always()
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
+      # That the watch fails a job: servers on 127.0.0.2, which Windows sends to
+      # loopback but the watch counts as off it, after the job's own watch has
+      # stopped, since they would fail it.
+      - name: Check the listener watch
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: infra/ci-runner/test-watch-listeners.ps1 "$env:RUNNER_TEMP\watch-test"
 
   others:
     name: Windows, the CLI's, the contract's and the SDKs' tests
@@ -171,6 +180,9 @@ jobs:
             apps/xrio/test/CdpEndpoint.test.ts
             apps/xrio/test/EngineCommandsWait.test.ts
             apps/xrio/test/McpCommand.test.ts
+            # Past its time limit on a hosted runner's four processors, in one
+            # run of three.
+            apps/xrio/test/McpSessions.test.ts
           )
           node infra/ci-runner/vitest-except.mjs --project unit apps/xrio/ --except "${left_out[@]}"
       - name: Test the contract
@@ -186,7 +198,7 @@ jobs:
           )
           node infra/ci-runner/vitest-except.mjs --project unit packages/sdk/ --except "${left_out[@]}"
       # The Python SDK's tests that need no Engine: without a browser the
-      # others are skipped, which CI set to any value would make failures.
+      # others are skipped, which a CI that is not empty would make failures.
       - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine
         if: ${{ !cancelled() }}
         run: |
@@ -199,7 +211,7 @@ jobs:
           )
           status=0
           for python in 3.10 3.15; do
-            CI= uv run --directory sdks/python --locked --python "$python" pytest "${left_out[@]/#/--deselect=}" || status=1
+            CI= node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
           done
           exit "$status"
       - name: Stop the listener watch

@@ -21,7 +21,9 @@ import { fileURLToPath } from "node:url"
  * The files of `listed` to run, each as a path from `root` with `/`
  * between its folders, and the problems that keep them from being run: a
  * file of `excepted` that is not among `listed`, or one to run that Vitest's
- * filter, which matches any path holding it, would take for a file left out.
+ * filter would take for a file left out. That filter matches any path holding
+ * it, each made lower case as `toLocaleLowerCase` makes it, so the paths are
+ * compared so too.
  * `relativeTo` is the system's `path.relative`, which a test can give as
  * another system's.
  */
@@ -32,7 +34,7 @@ export const filesToRun = (root, listed, excepted, relativeTo = relative) => {
     .map((file) => `${file} is left out, but Vitest would not run it here: take it off the list`)
   const run = paths.filter((path) => !excepted.includes(path))
   for (const path of run) {
-    for (const file of excepted.filter((each) => each.includes(path))) {
+    for (const file of excepted.filter((each) => each.toLocaleLowerCase().includes(path.toLocaleLowerCase()))) {
       problems.push(`${path} would also run ${file}, which is left out`)
     }
   }

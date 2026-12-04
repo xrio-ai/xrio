@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Installs on a GitHub-hosted Windows runner what the Windows jobs test with,
-# at the versions the runners' image pins (Dockerfile), each archive checked
-# against a checksum pinned here: Node and pnpm with "node"; uv and the
-# Pythons the Python SDK is tested on with "python". Each is put on the PATH
-# of the job's later steps. Run by the runner's bash, Git for Windows'.
+# at the versions the runners' image pins (Dockerfile): Node and pnpm with
+# "node"; uv and the Pythons the Python SDK is tested on with "python". As in
+# the image, Node's and uv's archives are checked against a SHA-256 pinned
+# here, pnpm against the npm registry's integrity by npm, and the Pythons
+# against the list of downloads and checksums uv's release carries. Each is
+# put on the PATH of the job's later steps. Run by the runner's bash, Git for
+# Windows'.
 #
 # usage: install-windows-tools.sh node|python...
 set -euo pipefail
