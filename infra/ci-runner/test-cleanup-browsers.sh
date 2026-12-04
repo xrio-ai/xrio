@@ -81,11 +81,28 @@ own "$stubborn"
 sleep 60 &
 unrelated=$!
 own "$unrelated"
-for _ in {1..50}; do
-  [[ -f $fixture/ready ]] && break
-  sleep 0.1
-done
-test -f "$fixture/ready" || fail 'the TERM-ignoring browser fixture did not start'
+# The cleanup lists browsers by the name ps gives a process's executable, and a
+# background job is a copy of this shell, with its name, until it executes
+# its command. So the cleanup runs only once each fixture runs the executable
+# it names, and once the TERM-ignoring one has set its trap; on a busy
+# machine, a job started first can be the last to run. The bound only ends a
+# run that cannot get there.
+# Waits until running "$@" succeeds, failing with $1 after 60 s.
+wait_until() {
+  local failure=$1
+  shift
+  for _ in {1..600}; do
+    "$@" && return 0
+    sleep 0.1
+  done
+  fail "$failure"
+}
+# Succeeds once process $1 runs the executable ps names $2.
+runs() { [[ $(cat "/proc/$1/comm" 2>/dev/null) == "$2" ]]; }
+wait_until 'the browser fixture did not start' runs "$browser" chrome
+# comm holds the first 15 characters of the executable's name.
+wait_until 'the crash handler fixture did not start' runs "$crashpad" chrome_crashpad
+wait_until 'the TERM-ignoring browser fixture did not start' test -f "$fixture/ready"
 
 if ! bash "$here/cleanup-browsers.sh" > "$fixture/log" 2>&1; then
   cat "$fixture/log"
