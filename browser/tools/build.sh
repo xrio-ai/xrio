@@ -5,16 +5,21 @@
 # with: a machine that builds the browser is there to build it as fast as it
 # can. Start it with nice to leave the machine's other work the CPU first.
 #
-#   browser/tools/build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]
+#   browser/tools/build.sh [--gen-only] [--target-os win] CHROMIUM_SRC VARIANT [TARGET...]
 #
 # VARIANT names a file in browser/args, whose settings are added to
 # args/common.gn. With no TARGET, builds chrome, the Persona validator and
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
+# A build is for the system it runs on, Linux or macOS. On Linux,
+# --target-os win cross-compiles for Windows x64 instead, with args/win.gn
+# added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT. It needs a
+# checkout whose .gclient says target_os = ["win"], and Microsoft's toolchain
+# in the folder XRIO_WIN_TOOLCHAIN names (win-toolchain.sh).
 # The checkout must be on the xrio branch (import.sh), and each dependency
 # with patches on its own xrio branch. Our own code, browser/xrio, is copied
 # into the checkout first, so a build always compiles the code next to these
 # tools. A build of chrome or of the native tests also installs the fonts
-# Sessions present (fetch-fonts.sh).
+# Sessions present (fetch-fonts.sh), but for Windows.
 # --gen-only writes the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
@@ -26,12 +31,27 @@ unset CDPATH
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
+usage="usage: build.sh [--gen-only] [--target-os win] CHROMIUM_SRC VARIANT [TARGET...]"
 gen_only=false
-if [[ ${1:-} == --gen-only ]]; then
-  gen_only=true
+target_os=$(host_system)
+while (( $# > 0 )); do
+  case $1 in
+    --gen-only) gen_only=true ;;
+    --target-os)
+      (( $# >= 2 )) || die "$usage"
+      target_os=$2
+      shift
+      ;;
+    *) break ;;
+  esac
   shift
+done
+if [[ $target_os == win ]]; then
+  [[ $(host_system) == linux ]] || die "a Windows build is cross-compiled on Linux only"
+elif [[ $target_os != "$(host_system)" ]]; then
+  die "no target system '$target_os' here: $(host_system), the default, or win"
 fi
-(( $# >= 2 )) || die "usage: build.sh [--gen-only] CHROMIUM_SRC VARIANT [TARGET...]"
+(( $# >= 2 )) || die "$usage"
 src=$(chromium_src "$1")
 variant=$2
 shift 2
@@ -41,7 +61,9 @@ else
   targets=(chrome xrio/common:xrio_persona_validator_fixture content_unittests)
 fi
 
-[[ $variant =~ ^[a-z]+$ && $variant != common && -f $browser_dir/args/$variant.gn ]] ||
+# args/common.gn and the target systems' files are added to every variant,
+# and are none themselves.
+[[ $variant =~ ^[a-z]+$ && $variant != common && $variant != win && -f $browser_dir/args/$variant.gn ]] ||
   die "no build variant '$variant': see browser/args"
 version=$(pinned_version)
 actual=$(source_version "$src")
@@ -76,8 +98,14 @@ if building_for_mac; then
   [[ $sdk == "$official" ]] ||
     die "the selected Xcode's macOS SDK is $sdk, and $version builds with $official: select an Xcode that has it, as with DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer"
 fi
+if [[ $target_os == win ]]; then
+  # shellcheck source=win-toolchain.sh
+  source "$(dirname "$0")/win-toolchain.sh"
+  trap win_toolchain_release EXIT
+  win_toolchain_setup "$src"
+fi
 
-inputs_before=$(browser_input_hash "$variant")
+inputs_before=$(browser_input_hash "$variant" "$target_os")
 source_before=$(source_revisions "$src")
 copy_xrio "$src"
 persona_requested=false
@@ -110,15 +138,20 @@ if [[ -n $native_binaries ]]; then
   done <<<"$native_binaries"
 fi
 
+args=(common.gn "$variant.gn")
 out="out/xrio-$variant"
+if [[ $target_os == win ]]; then
+  args+=(win.gn)
+  out="out/xrio-win-$variant"
+fi
 mkdir -p "$src/$out"
 {
-  echo "# Written by browser/tools/build.sh from browser/args/common.gn and"
-  echo "# browser/args/$variant.gn: change those files, not this one."
-  echo
-  cat "$browser_dir/args/common.gn"
-  echo
-  cat "$browser_dir/args/$variant.gn"
+  echo "# Written by browser/tools/build.sh from ${args[*]/#/browser/args/}:"
+  echo "# change those files, not this one."
+  for file in "${args[@]}"; do
+    echo
+    cat "$browser_dir/args/$file"
+  done
 } >"$src/$out/args.gn"
 
 # GN only warns about a setting it does not know, a misspelled one for
@@ -132,8 +165,8 @@ if $gen_only; then
 fi
 rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
 # Sessions present only these fonts, so a browser or native test without them
-# would be incomplete.
-if $chrome_requested || $native_requested; then
+# would be incomplete. A Session on Windows presents the machine's own fonts.
+if [[ $target_os != win ]] && { $chrome_requested || $native_requested; }; then
   "$(dirname "$0")/fetch-fonts.sh" "$src/$out"
 fi
 if $native_requested; then
@@ -148,28 +181,29 @@ started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
 if $chrome_requested || $persona_requested || $native_requested; then
-  [[ $inputs_before == "$(browser_input_hash "$variant")" ]] || die "browser inputs changed during the build: build again"
+  [[ $inputs_before == "$(browser_input_hash "$variant" "$target_os")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(source_revisions "$src")" ]] || die "the revision of src or of a patched dependency changed during the build: build again"
   require_patched_checkout "$src" "$version"
   require_unchanged_xrio_copy "$src"
   diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die "the copied source differs from the repository: build again"
 fi
-chrome=$(chrome_executable "$src/$out")
+chrome=$(chrome_executable "$src/$out" "$target_os")
 if $chrome_requested; then
-  [[ -x $chrome ]] || die "the build produced no executable ${chrome#"$src/$out/"}"
-  chrome_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
+  built_executable "$chrome" "$target_os" || die "the build produced no executable ${chrome#"$src/$out/"}"
+  chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
   mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
 fi
 if $persona_requested; then
-  persona_validator_build_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
+  persona_validator_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
   mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
 fi
 if $native_requested; then
-  browser_native_tests_record "$src" "$src/$out" "$variant" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
+  browser_native_tests_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
   mv "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
-if [[ -x $chrome ]]; then
+# A Windows build cannot run here.
+if [[ $target_os != win && -x $chrome ]]; then
   "$chrome" --version
 fi

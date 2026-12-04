@@ -17,8 +17,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  content/browser/BUILD.gn                      | 14 ++++++++++++++
  ...der_process_host_impl_receiver_bindings.cc | 19 +++++++++++++++----
  .../browser/web_contents/web_contents_impl.cc |  3 +++
- content/test/BUILD.gn                         |  2 ++
- 4 files changed, 34 insertions(+), 4 deletions(-)
+ content/test/BUILD.gn                         |  8 ++++++++
+ 4 files changed, 40 insertions(+), 4 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
 index aedc43cdd1c318ee8b205c94d1a328f5debfe447..6f9243df5eb413974e3db3e9833783b3ac91fabd 100644
@@ -142,18 +142,24 @@ index e95d2e98e548a3dbf8b91d463cf685bf2f199b1f..d2a5d60489ff1db094ebff0f7c75cdd6
  }
  
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8894411e4897a96663fbaa75faced75c9ae70cfd..d77976b78bf1d80a7b1dfd19fea30fad255ca3c3 100644
+index 8894411e4897a96663fbaa75faced75c9ae70cfd..d1ccf56912b3f4dc186bb9ecffda65edd6c63f88 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3087,6 +3087,7 @@ test("content_unittests") {
-     "//xrio/browser/session_battery_unittest.cc",
-     "//xrio/browser/session_context_tests.inc",
-     "//xrio/browser/session_decode_history_unittest.cc",
-+    "//xrio/browser/session_fonts_unittest.cc",
-     "//xrio/browser/session_media_devices_unittest.cc",
-     "//xrio/browser/session_media_unittest.cc",
-     "//xrio/browser/session_preferences_unittest.cc",
-@@ -3456,6 +3457,7 @@ test("content_unittests") {
+@@ -3237,6 +3237,13 @@ test("content_unittests") {
+     sources += [ "../browser/accessibility/browser_accessibility_state_impl_auralinux_unittest.cc" ]
+   }
+ 
++  # Our tests of Session fonts served and drawn as on Linux: the font service
++  # and the renderer preference for system-ui's family they use exist only
++  # there.
++  if (is_linux) {
++    sources += [ "//xrio/browser/session_fonts_unittest.cc" ]
++  }
++
+   if (is_linux && enable_vr) {
+     sources += [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
+   }
+@@ -3456,6 +3463,7 @@ test("content_unittests") {
      "//xrio/common:persona",
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",

@@ -20,6 +20,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/build_config.h"
 #include "third_party/blink/public/common/font_access/font_enumeration_table.pb.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
@@ -781,7 +782,9 @@ void SessionFonts::ApplyRendererPreferences(
     // the desktop's interface font.
     const gfx::FontRenderParams settings =
         LinuxRendererTextSettings(linux_font_set_, device_scale_factor_);
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     preferences.system_font_family_name = system_ui_family_;
+#endif
     preferences.should_antialias_text = settings.antialiasing;
     preferences.hinting = settings.hinting;
     preferences.subpixel_rendering = settings.subpixel_rendering;
@@ -790,9 +793,13 @@ void SessionFonts::ApplyRendererPreferences(
     preferences.use_bitmaps = settings.use_bitmaps;
     return;
   }
+  // The renderer reads system-ui's family from its preferences only on Linux
+  // and ChromeOS; a Windows build's renderer asks the machine.
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   preferences.system_font_family_name =
       windows_ ? std::string(WindowsSystemFont(browser_locale_))
                : std::string();
+#endif
   // Windows lays text out with DirectWrite's natural advances, unrounded,
   // which Blink uses on Linux only with subpixel positioning and no hinting.
   preferences.use_subpixel_positioning = true;

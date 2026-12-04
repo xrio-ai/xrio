@@ -25,10 +25,10 @@ Verified-By: tests/parity/GpuRoutines.test.ts; content_unittests --gtest_filter=
  5 files changed, 23 insertions(+), 5 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 596cd023a0e0bd1d3ef4931f5d215ac3a731e2d7..78985f26783ae0a35bdcc7f2f8f5285ef6ef9732 100644
+index adc0946c0e9244c6ff4132882e9e2e7bafdf45cf..65919cf99c6c583284a7eb7f38beaf130bafe561 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3107,6 +3107,7 @@ test("content_unittests") {
+@@ -3105,6 +3105,7 @@ test("content_unittests") {
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
@@ -36,7 +36,7 @@ index 596cd023a0e0bd1d3ef4931f5d215ac3a731e2d7..78985f26783ae0a35bdcc7f2f8f5285e
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
-@@ -3471,6 +3472,7 @@ test("content_unittests") {
+@@ -3479,6 +3480,7 @@ test("content_unittests") {
      "//xrio/common:session_platform",
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",

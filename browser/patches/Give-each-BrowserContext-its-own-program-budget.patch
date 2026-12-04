@@ -168,10 +168,10 @@ index cddcd89f926f5f854978e24d5fd88811a0f78be4..4706f2a81c685cd700a5a0d5217dfdc4
    TRACE_EVENT_END("shutdown", perfetto::Track::FromPointer(this),
                    "browser_context_impl", static_cast<void*>(this));
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index c62699737f8d821f8002eb527d0d4b3d18f2248d..58df679a7f8e5bddc29016332be72b70f08e6e99 100644
+index 9c68d3d65698d6cc5f2b6a9a8027ad7fe39efba0..08d36085427c5f75a4aaa59f6a9220f3f46e75b0 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3106,6 +3106,7 @@ test("content_unittests") {
+@@ -3104,6 +3104,7 @@ test("content_unittests") {
      "//xrio/gpu/direct3d11_link_unittest.cc",
      "//xrio/gpu/image_limits_unittest.cc",
      "//xrio/gpu/linux_gl_unittest.cc",
@@ -179,7 +179,7 @@ index c62699737f8d821f8002eb527d0d4b3d18f2248d..58df679a7f8e5bddc29016332be72b70
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
-@@ -3469,6 +3470,7 @@ test("content_unittests") {
+@@ -3477,6 +3478,7 @@ test("content_unittests") {
      "//xrio/common:windows_log10f",
      "//xrio/gpu:angle_on_swiftshader",
      "//xrio/gpu:session_webgl",

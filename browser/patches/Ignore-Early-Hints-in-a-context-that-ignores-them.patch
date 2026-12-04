@@ -60,7 +60,7 @@ index 87d42ca64e2dc916fff088d9f5d65ebb62953a82..e2602b4199191509763cd5a5bc56279f
 +
 +#include "xrio/browser/early_hints_tests.inc"
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d4feab1e92e69e6163fe0ee686ead5a287c01adf..5dac70971784188273741c37b1ab6e63bc44b33d 100644
+index b6ab90f7df7f5b1eed0ed9b9911d880a03685dc7..1bb8d74060f2f17179a74fac0760c321c6871a17 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -3083,6 +3083,7 @@ test("content_unittests") {
@@ -69,5 +69,5 @@ index d4feab1e92e69e6163fe0ee686ead5a287c01adf..5dac70971784188273741c37b1ab6e63
      "//xrio/browser/account_list_unittest.cc",
 +    "//xrio/browser/early_hints_tests.inc",
      "//xrio/browser/field_trial_state_unittest.cc",
-     "//xrio/browser/linux_font_set_unittest.cc",
      "//xrio/browser/session_battery_unittest.cc",
+     "//xrio/browser/session_context_tests.inc",

@@ -16,8 +16,8 @@ Verified-By: tests/persona/Fonts.test.ts; content_unittests --gtest_filter=Linux
  .../services/font_data/font_data_service_impl.cc       |  5 ++++-
  components/services/font_data/font_data_service_impl.h |  2 ++
  content/browser/BUILD.gn                               | 10 +++++++++-
- content/test/BUILD.gn                                  |  1 +
- 4 files changed, 16 insertions(+), 2 deletions(-)
+ content/test/BUILD.gn                                  |  5 ++++-
+ 4 files changed, 19 insertions(+), 3 deletions(-)
 
 diff --git a/components/services/font_data/font_data_service_impl.cc b/components/services/font_data/font_data_service_impl.cc
 index bc194c483d47e75a399d5c6dca1e2b21492f2085..9962137f37d8144e0f1d4123a9ba558f342c81fe 100644
@@ -78,14 +78,18 @@ index d5e0715ba7b82d51acc0b36130ab10919a1d593c..ab96b564944801a0fd1bb807bd398b8e
        "//xrio/browser/session_font_service.h",
      ]
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index f0b61071231e202283fa76aa05cf6bbe139a3c1a..c62699737f8d821f8002eb527d0d4b3d18f2248d 100644
+index f41cc7b5e635c377857741c0225af8961c20aba8..9c68d3d65698d6cc5f2b6a9a8027ad7fe39efba0 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3084,6 +3084,7 @@ test("content_unittests") {
-     "../renderer/worker/worker_thread_registry_unittest.cc",
-     "//xrio/browser/account_list_unittest.cc",
-     "//xrio/browser/field_trial_state_unittest.cc",
-+    "//xrio/browser/linux_font_set_unittest.cc",
-     "//xrio/browser/session_battery_unittest.cc",
-     "//xrio/browser/session_context_tests.inc",
-     "//xrio/browser/session_decode_history_unittest.cc",
+@@ -3243,7 +3243,10 @@ test("content_unittests") {
+   # and the renderer preference for system-ui's family they use exist only
+   # there.
+   if (is_linux) {
+-    sources += [ "//xrio/browser/session_fonts_unittest.cc" ]
++    sources += [
++      "//xrio/browser/linux_font_set_unittest.cc",
++      "//xrio/browser/session_fonts_unittest.cc",
++    ]
+   }
+ 
+   if (is_linux && enable_vr) {

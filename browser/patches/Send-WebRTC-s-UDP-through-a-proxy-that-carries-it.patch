@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 32 insertions(+), 5 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 78985f26783ae0a35bdcc7f2f8f5285ef6ef9732..05601ab8ee52710576766f27dbc0c883a920e8ad 100644
+index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31f4b7b443 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3109,6 +3109,7 @@ test("content_unittests") {
+@@ -3107,6 +3107,7 @@ test("content_unittests") {
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/swiftshader/partition_registry_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -35,7 +35,7 @@ index 78985f26783ae0a35bdcc7f2f8f5285ef6ef9732..05601ab8ee52710576766f27dbc0c883
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
-@@ -3123,6 +3124,8 @@ test("content_unittests") {
+@@ -3121,6 +3122,8 @@ test("content_unittests") {
      "FirstPartySetFuzzer.ParsesSetsCorrectly",
      "IndexedDbLevelDbCodingFuzzTest.CompareHandlesAnyInput",
      "ClearSiteDataHandlerFuzzerTest.ParseHeader",
@@ -44,7 +44,7 @@ index 78985f26783ae0a35bdcc7f2f8f5285ef6ef9732..05601ab8ee52710576766f27dbc0c883
    ]
  
    if (is_mac) {
-@@ -3476,6 +3479,7 @@ test("content_unittests") {
+@@ -3484,6 +3487,7 @@ test("content_unittests") {
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
