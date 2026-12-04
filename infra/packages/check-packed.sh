@@ -15,13 +15,19 @@
 # the packages are published under, and to its folder's. Each package is
 # built and packed as pack.sh says. Nothing is published. With --packed, it
 # checks the packed files named instead, as its test does to files it has
-# broken, each against the names alone, since no folder is given.
+# broken, each against the names alone, since no folder is given; with
+# --packed-from, the one packed file named, against the name of the package
+# directory given, as its test does to a file packed under another's name.
+# A package directory may be given by any path to it, a link among them,
+# such as the one pnpm makes in a dependent's node_modules.
 #
 # usage: check-packed.sh <package directory>...
 #        check-packed.sh --packed <packed file>...
+#        check-packed.sh --packed-from <package directory> <packed file>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
+# Without links, as package_folder reads each package directory.
+root="$(cd "$here/../.." && pwd -P)"
 readonly here root
 # shellcheck source=pack.sh
 source "$here/pack.sh"
@@ -43,9 +49,23 @@ check() {
   node "$here/names-check.mjs" "$@" || failed=1
 }
 
+# The folder of the package directory <directory>, from the repository's
+# root, read without links, so that any path to it gives the same folder.
+#
+# usage: package_folder <directory>
+package_folder() {
+  local folder
+  folder="$(cd "$1" && pwd -P)" || { echo "no package directory $1" >&2; return 1; }
+  echo "${folder#"$root"/}"
+}
+
 if [[ ${1-} == --packed ]]; then
   shift
   for packed in "$@"; do check "$packed"; done
+  exit "$failed"
+fi
+if [[ ${1-} == --packed-from ]]; then
+  check "$3" "$(package_folder "$2")"
   exit "$failed"
 fi
 
@@ -54,7 +74,6 @@ readonly out
 trap 'rm -rf "$out"' EXIT
 for package in "$@"; do
   packed="$(pack_package "$package" "$out")"
-  folder="$(cd "$package" && pwd)"
-  check "$packed" "${folder#"$root"/}"
+  check "$packed" "$(package_folder "$package")"
 done
 exit "$failed"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { assert, describe, it } from "vitest"
 import { parse } from "yaml"
@@ -31,18 +32,46 @@ const workspace = (): ReadonlyArray<readonly [string, Manifest]> => {
     .map((folder) => [folder, JSON.parse(readFileSync(new URL(`${folder}/package.json`, root), "utf8"))] as const)
 }
 
-/**
- * The value of `key` in the `[project]` table of the pyproject.toml at
- * `text`, written as `key = "value"` on a line of its own, as the Python
- * SDK's is: enough for its name and version, which are plain strings.
- */
-const projectField = (text: string, key: string): string | undefined => {
-  const table = text.split(/^\[/mu).find((part) => part.startsWith("project]"))
-  return table?.match(new RegExp(`^${key} = "([^"]*)"$`, "mu"))?.[1]
+/** The `[project]` table of a pyproject.toml, in the fields this file reads. */
+interface Project {
+  readonly name?: string
+  readonly version?: string
+  readonly description?: string
 }
 
-/** The Python SDK's pyproject.toml, by its folder. */
-const pyproject = (folder: string): string => readFileSync(new URL(`${folder}/pyproject.toml`, root), "utf8")
+/**
+ * The `[project]` table of the pyproject.toml whose text is `text`, as
+ * Python's own TOML reader, `tomllib`, reads it, so that it is read as pip
+ * and the build read it; an empty table when it has none.
+ */
+const projectTable = (text: string): Project =>
+  JSON.parse(
+    execFileSync(
+      "python3",
+      ["-I", "-c", "import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read()).get('project', {})))"],
+      { input: text, encoding: "utf8" }
+    )
+  )
+
+/** The `[project]` table of the pyproject.toml in `folder`. */
+const project = (folder: string): Project =>
+  projectTable(readFileSync(new URL(`${folder}/pyproject.toml`, root), "utf8"))
+
+/**
+ * The workspace's packages that are released, by their folders: each under
+ * apps/ and packages/, published or not. `tests` is the workspace's folder
+ * of tests, which is never released, and so has no version of Xrio's.
+ */
+const released = (): ReadonlyArray<readonly [string, Manifest]> =>
+  workspace().filter(([folder]) => /^(apps|packages)\//u.test(folder))
+
+/**
+ * Whether the package name `pattern` of Changesets' configuration names the
+ * package `name`: by the name itself, or by a scope's `/*`, the two forms
+ * the configuration writes.
+ */
+const namedBy = (pattern: string, name: string): boolean =>
+  pattern.endsWith("/*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern
 
 describe("the packages' names", () => {
   it("are, for each package that is published, the name the list gives for its folder", () => {
@@ -52,7 +81,7 @@ describe("the packages' names", () => {
       npmNames
     )
     assert.deepStrictEqual(
-      Object.fromEntries(Object.keys(pypiNames).map((folder) => [folder, projectField(pyproject(folder), "name")])),
+      Object.fromEntries(Object.keys(pypiNames).map((folder) => [folder, project(folder).name])),
       pypiNames
     )
   })
@@ -94,11 +123,11 @@ describe("the packages' names", () => {
 })
 
 describe("the packages' versions", () => {
-  // One version for every package, released together: each workspace package's, and the Python SDK's.
-  it("are one version, the same in every workspace package and the Python SDK", () => {
+  // One version for every package, released together: each released workspace package's, and the Python SDK's.
+  it("are one version, the same in every released workspace package and the Python SDK", () => {
     const versions = [
-      ...workspace().map(([folder, manifest]) => [folder, manifest.version] as const),
-      ...Object.keys(pypiNames).map((folder) => [folder, projectField(pyproject(folder), "version")] as const)
+      ...released().map(([folder, manifest]) => [folder, manifest.version] as const),
+      ...Object.keys(pypiNames).map((folder) => [folder, project(folder).version] as const)
     ]
     assert.includeMembers(versions.map(([folder]) => folder), [...Object.keys(npmNames), ...Object.keys(pypiNames)])
     const [, first] = versions[0] ?? []
@@ -106,11 +135,41 @@ describe("the packages' versions", () => {
     assert.deepStrictEqual(versions, versions.map(([folder]) => [folder, first] as const))
   })
 
-  it("are read from a pyproject.toml's [project] table and no other", () => {
-    const text =
-      `[build-system]\nversion = "9.9.9"\n\n[project]\nname = "xrio"\nversion = "0.1.0"\n\n[tool.x]\nname = "y"\n`
-    assert.strictEqual(projectField(text, "version"), "0.1.0")
-    assert.strictEqual(projectField(text, "name"), "xrio")
-    assert.isUndefined(projectField("[tool.x]\nversion = \"1\"\n", "version"))
+  it("move together as Changesets versions them: one fixed group names every released package, and each name in a group is a package's", () => {
+    const { fixed }: { readonly fixed: ReadonlyArray<ReadonlyArray<string>> } = JSON.parse(
+      readFileSync(new URL(".changeset/config.json", root), "utf8")
+    )
+    const names = released().map(([, manifest]) => manifest.name ?? "")
+    assert.includeMembers(names, Object.values(npmNames))
+    // Changesets drops a pattern that names no package with a warning alone, so a name left behind would pass it.
+    const workspaceNames = workspace().map(([, manifest]) => manifest.name ?? "")
+    assert.deepStrictEqual(
+      fixed.flat().filter((pattern) => !workspaceNames.some((name) => namedBy(pattern, name))),
+      []
+    )
+    assert.isTrue(
+      fixed.some((group) => names.every((name) => group.some((pattern) => namedBy(pattern, name)))),
+      `no fixed group of .changeset/config.json names every released package: ${names.join(", ")}`
+    )
+  })
+
+  it("are read from a pyproject.toml's [project] table, as Python reads TOML", () => {
+    const text = [
+      "[build-system]",
+      "version = \"9.9.9\"",
+      "",
+      "[project]",
+      "name = \"xrio\"",
+      "description = \"\"\"",
+      "version = \"0.0.0\"",
+      "\"\"\"",
+      "version = \"0.1.0\" # one version for every package",
+      "",
+      "[tool.x]",
+      "name = \"y\"",
+      ""
+    ].join("\n")
+    assert.deepStrictEqual(projectTable(text), { name: "xrio", description: "version = \"0.0.0\"\n", version: "0.1.0" })
+    assert.deepStrictEqual(projectTable("[tool.x]\nversion = \"1\"\n"), {})
   })
 })
