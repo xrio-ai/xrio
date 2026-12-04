@@ -13,6 +13,10 @@ It bundles code under other licenses:
 - Chromium's locale data: the Engine's table of Chrome's interface
   languages is generated from it, and it is under Chromium's license below.
 
+The location database a release of xrio is tested with, DB-IP Lite City,
+is not in this package: a release gives it as a file of its own. It is
+licensed under CC BY 4.0, and its credit is in LOCATION_DATABASE_NOTICE.txt.
+
 ================================================================================
 Dawn's GPU table
 

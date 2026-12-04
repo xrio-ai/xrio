@@ -11,6 +11,11 @@
 #   it lies in one of those places under one of those names: a stray file
 #   named as a chunk or as a character map is what this list cannot tell
 #   from the build's own;
+# - the location database's notice gives DB-IP's credit and its license's
+#   link, which a release gives with the database;
+# - no string of its code, and no line of its skill file, names a path of
+#   the repository, which a user of the installed package does not have
+#   (repository-paths.mjs);
 # - its manifest declares no dependency of any kind and no install script,
 #   and its command is the bundle's;
 # - its name is the one the package is published under, `xrio-dev`, as
@@ -42,9 +47,9 @@ source "$here/program.sh"
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
 # as written, not as a pattern: the manifest, the third-party notices the
-# build writes, the command, the two worker scripts it starts by path, the
-# character maps' license and the skill file, and each Persona of the
-# Engine's library, added below.
+# build writes, the location database's notice, the command, the two worker
+# scripts it starts by path, the character maps' license and the skill file,
+# and each Persona of the Engine's library, added below.
 allowed=(
   'package/package\.json'
   'package/LICENSE'
@@ -58,6 +63,7 @@ allowed=(
 required=(
   package/package.json
   package/THIRD_PARTY_NOTICES.txt
+  package/LOCATION_DATABASE_NOTICE.txt
   package/dist/main.js
   package/dist/Worker.js
   package/dist/MemoryWatch.js
@@ -65,12 +71,18 @@ required=(
   package/skill/SKILL.md
 )
 for persona in "$root"/packages/engine/personas/*.json; do required+=("package/personas/${persona##*/}"); done
-readonly allowed required
+# What the location database's notice must hold, each as written: the credit
+# DB-IP asks for, with its link, and the link of the license, CC BY 4.0.
+credit=(
+  'IP Geolocation by DB-IP (https://db-ip.com)'
+  'https://creativecommons.org/licenses/by/4.0/'
+)
+readonly allowed required credit
 
-# Checks the files and the manifest of the packed file <tarball>, saying each
-# problem it finds; returns 1 if it found one.
+# Checks the files, the manifest and the code's strings of the packed file
+# <tarball>, saying each problem it finds; returns 1 if it found one.
 check_packed() {
-  local tarball=$1 listing file pattern problems=0
+  local tarball=$1 listing file pattern line notice code problems=0
   listing="$(tar -tzf "$tarball")" || { echo "$tarball cannot be read" >&2; return 1; }
   while IFS= read -r file; do
     # A folder's own entry, which pnpm's pack writes none of and tar does.
@@ -83,6 +95,25 @@ check_packed() {
   for file in "${required[@]}"; do
     grep -qxF "$file" <<< "$listing" || { echo "the package lacks $file" >&2; problems=1; }
   done
+  if grep -qxF package/LOCATION_DATABASE_NOTICE.txt <<< "$listing"; then
+    notice="$(tar -xzOf "$tarball" package/LOCATION_DATABASE_NOTICE.txt)" || notice=""
+    for line in "${credit[@]}"; do
+      [[ $notice == *"$line"* ]] || {
+        echo "package/LOCATION_DATABASE_NOTICE.txt does not give: $line" >&2
+        problems=1
+      }
+    done
+  fi
+  # What the package tells a user: its code, and its skill file, which the script reads of the files unpacked.
+  code="$(mktemp -d)" || return 1
+  if tar -xzf "$tarball" -C "$code"; then
+    # The folder above package/, so that each file is named by its path in the packed file.
+    node "$here/repository-paths.mjs" "$root" "$code" || problems=1
+  else
+    echo "the package cannot be unpacked to read its code and its skill file" >&2
+    problems=1
+  fi
+  rm -rf "$code"
   # shellcheck disable=SC2016 # the `${...}` are JavaScript's template literals, not the shell's.
   tar -xzOf "$tarball" package/package.json | node -e '
     let text = ""
