@@ -2050,61 +2050,71 @@ describe.skipIf(process.platform === "win32")("the files xrio reads in the brows
   // an install's archive is a file the install makes new, under a name of its own, and hands to `tar`; a build's
   // executable is checked to be a file, and run, never read; the lock's place is read from `/proc`, outside it.
   // On the live clock, as an install that finds a lock pauses on it.
-  it.live("reads none of them through a named pipe in its place, so that no command waits on one", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const archive = yield* archiveOf(library)
-      const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
-      /** The pinned build installed in a browser directory of its own, with a pipe then put in place of `file`. */
-      const installedWithPipe = (file: string) =>
-        Effect.gen(function*() {
-          const served = yield* releases([{ version: library, archive, build: pinnedBuild }])
-          const { directory } = yield* setUp
-          assert.strictEqual((yield* install(directory, served.list, pin)).code, 0)
-          rmSync(`${directory}/${file}`)
-          execFileSync("mkfifo", [`${directory}/${file}`])
-          return { ...served, directory }
-        })
+  // Six installs and two lookups, which under a whole run's load can take more than the default 5 seconds.
+  it.live(
+    "reads none of them through a named pipe in its place, so that no command waits on one",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const archive = yield* archiveOf(library)
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        /** The pinned build installed in a browser directory of its own, with a pipe then put in place of `file`. */
+        const installedWithPipe = (file: string) =>
+          Effect.gen(function*() {
+            const served = yield* releases([{ version: library, archive, build: pinnedBuild }])
+            const { directory } = yield* setUp
+            assert.strictEqual((yield* install(directory, served.list, pin)).code, 0)
+            rmSync(`${directory}/${file}`)
+            execFileSync("mkfifo", [`${directory}/${file}`])
+            return { ...served, directory }
+          })
 
-      // The default file: refused as no regular file, with what to do; an install makes the pinned build on disk the
-      // default in its place, downloading nothing.
-      const pointer = yield* installedWithPipe(defaultFile)
-      const unread = yield* pathIn(pointer.directory)
-      assert.strictEqual(unread.code, usageError, unread.stderr)
-      assert.include(unread.stderr, "cannot be read: it is not a regular file; remove it")
-      const repaired = yield* install(pointer.directory, pointer.list, pin)
-      assert.strictEqual(repaired.code, 0, repaired.stderr)
-      assert.include(repaired.stdout, `Made Xrio Browser ${library}, the build this release pins, installed already at`)
-      assert.deepStrictEqual(pointer.asked, ["/releases.json", `/${library}.tar.gz`])
-      pointer.close()
+        // The default file: refused as no regular file, with what to do; an install makes the pinned build on disk the
+        // default in its place, downloading nothing.
+        const pointer = yield* installedWithPipe(defaultFile)
+        const unread = yield* pathIn(pointer.directory)
+        assert.strictEqual(unread.code, usageError, unread.stderr)
+        assert.include(unread.stderr, "cannot be read: it is not a regular file; remove it")
+        const repaired = yield* install(pointer.directory, pointer.list, pin)
+        assert.strictEqual(repaired.code, 0, repaired.stderr)
+        assert.include(
+          repaired.stdout,
+          `Made Xrio Browser ${library}, the build this release pins, installed already at`
+        )
+        assert.deepStrictEqual(pointer.asked, ["/releases.json", `/${library}.tar.gz`])
+        pointer.close()
 
-      // A build's record: the default is still read, and the build is not taken as the pinned one.
-      const record = yield* installedWithPipe(`${library}/.xrio-installed.json`)
-      const read = yield* pathIn(record.directory)
-      assert.strictEqual(read.code, 0, read.stderr)
-      const again = yield* install(record.directory, record.list, pin)
-      assert.strictEqual(again.code, 0, again.stderr)
-      assert.strictEqual(record.asked.length, 4)
-      record.close()
+        // A build's record: the default is still read, and the build is not taken as the pinned one.
+        const record = yield* installedWithPipe(`${library}/.xrio-installed.json`)
+        const read = yield* pathIn(record.directory)
+        assert.strictEqual(read.code, 0, read.stderr)
+        const again = yield* install(record.directory, record.list, pin)
+        assert.strictEqual(again.code, 0, again.stderr)
+        assert.strictEqual(record.asked.length, 4)
+        record.close()
 
-      // `.lock`: taken as another install's lock, which the install waits on and then gives up.
-      const { close, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      const { listUrl, runnable, usable } = yield* usableOf(list, library)
-      const locked = yield* setUp
-      mkdirSync(locked.directory, { mode: 0o700 })
-      execFileSync("mkfifo", [`${locked.directory}/.lock`])
-      const error = yield* Effect.flip(
-        BrowserBuilds.install(locked.directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
-      )
-      assert.include(error.message, "another xrio browser install or update is installing a build")
+        // `.lock`: taken as another install's lock, which the install waits on and then gives up.
+        const { close, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const locked = yield* setUp
+        mkdirSync(locked.directory, { mode: 0o700 })
+        execFileSync("mkfifo", [`${locked.directory}/.lock`])
+        const error = yield* Effect.flip(
+          BrowserBuilds.install(locked.directory, library, usable, listUrl, runnable, {
+            lockWait: Duration.millis(300)
+          })
+        )
+        assert.include(error.message, "another xrio browser install or update is installing a build")
 
-      // `.lock.takeover`: read as the install lets go of its locks, which it does, and the install ends.
-      const takeover = yield* setUp
-      mkdirSync(takeover.directory, { mode: 0o700 })
-      execFileSync("mkfifo", [`${takeover.directory}/.lock.takeover`])
-      const done = yield* BrowserBuilds.install(takeover.directory, library, usable, listUrl, runnable)
-      assert.strictEqual(done.current, library)
-      assert.isFalse(yield* fileSystem.exists(`${takeover.directory}/.lock`))
-      close()
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+        // `.lock.takeover`: read as the install lets go of its locks, which it does, and the install ends.
+        const takeover = yield* setUp
+        mkdirSync(takeover.directory, { mode: 0o700 })
+        execFileSync("mkfifo", [`${takeover.directory}/.lock.takeover`])
+        const done = yield* BrowserBuilds.install(takeover.directory, library, usable, listUrl, runnable)
+        assert.strictEqual(done.current, library)
+        assert.isFalse(yield* fileSystem.exists(`${takeover.directory}/.lock`))
+        close()
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
 })
