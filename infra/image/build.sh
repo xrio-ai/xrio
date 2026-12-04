@@ -6,7 +6,7 @@
 # image Docker.
 #
 #   build.sh package <file>
-#   build.sh context <dir> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
+#   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
 #   build.sh image <dir> <tag> [<docker build option>...]
 #
 # package builds the xrio package from this checkout and packs it, as
@@ -18,7 +18,9 @@
 # archive, as xrio browser update installs it, and the location database,
 # each refused unless its copy has the SHA-256 given; and build-args, which
 # names each file's SHA-256 as the Dockerfile's argument for it, so that the
-# Dockerfile checks each file again before it uses it.
+# Dockerfile checks each file again before it uses it, and <commit>, the
+# commit the package was built from, which the image's labels record with
+# the sums.
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
@@ -41,7 +43,7 @@ die() {
 
 usage() {
   die "usage: build.sh package <file>
-       build.sh context <dir> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
+       build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
        build.sh image <dir> <tag> [<docker build option>...]"
 }
 
@@ -82,21 +84,25 @@ package() {
 }
 
 context() {
-  (($# == 6)) || usage
-  local dir=$1
-  [[ -f $2 ]] || die "$2 is not a file"
+  (($# == 7)) || usage
+  local dir=$1 commit=$2
+  shift 2
+  # A commit's full name, as Git gives it for SHA-1 or SHA-256 objects.
+  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
+  [[ -f $1 ]] || die "$1 is not a file"
   mkdir -- "$dir" || die "$dir cannot be made, or exists"
-  cp -- "$2" "$dir/xrio.tgz"
-  copy_checked "$3" "$dir/browser.tar.xz" "$4"
-  copy_checked "$5" "$dir/location-database.mmdb" "$6"
+  cp -- "$1" "$dir/xrio.tgz"
+  copy_checked "$2" "$dir/browser.tar.xz" "$3"
+  copy_checked "$4" "$dir/location-database.mmdb" "$5"
   cp -- "$here/Dockerfile" "$dir/"
   # Its mode set here, whatever the umask: COPY keeps it, and the image's
   # user must be able to run it.
   install -m 0755 -- "$here/start.sh" "$dir/start.sh"
   printf '%s\n' \
+    "XRIO_REVISION=$commit" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
-    "BROWSER_ARCHIVE_SHA256=$4" \
-    "LOCATION_DATABASE_SHA256=$6" > "$dir/build-args"
+    "BROWSER_ARCHIVE_SHA256=$3" \
+    "LOCATION_DATABASE_SHA256=$5" > "$dir/build-args"
 }
 
 image() {
@@ -106,7 +112,8 @@ image() {
   [[ -f $dir/build-args && -f $dir/Dockerfile ]] || die "$dir holds no context that build.sh context wrote"
   local arguments=()
   while IFS= read -r line; do
-    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ ]] || die "$dir/build-args holds a line other than NAME=<SHA-256>"
+    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ || $line =~ ^XRIO_REVISION=([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+      die "$dir/build-args holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
   docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
