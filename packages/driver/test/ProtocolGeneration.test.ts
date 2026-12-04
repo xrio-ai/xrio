@@ -47,7 +47,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
         )],
       ["a type", (text: string) => text.replace("readonly sessionId?: string", "readonly sessionId?: number")],
       // Read as text, the file would lose the mark and equal what the generator writes.
-      ["a byte order mark", (text: string) => `﻿${text}`]
+      ["a byte order mark", (text: string) => `\uFEFF${text}`]
     ] as const
   )(
     "with --check, fails on a hand edit of %s in the committed types and writes nothing",
