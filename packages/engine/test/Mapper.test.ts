@@ -869,7 +869,7 @@ describe("Mapper", () => {
         // first reading once the stand-in has handed that file over, which is the robots.txt store's as it keeps the
         // file, in the one step that then unlists what the file disallows. So the file is read within the Map's time
         // however long the machine took to get there, and the time its matching takes is counted. A sleep on the
-        // clock that ends once the file is handed over waits for it to run, so that the Map's timer, which reads it
+        // clock that ends after the file is handed over waits for it to run, so that the Map's timer, which reads it
         // as it wakes, cannot read it first; nothing sleeps between the hand-over and the keeping.
         const live = yield* Clock.Clock
         const heldAt = live.monotonicTimeNanosUnsafe()
