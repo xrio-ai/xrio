@@ -91,6 +91,7 @@ import {
   type CountryUnavailable,
   type HeadedUnavailable,
   type OsUnavailable,
+  refuseMacosOnLinux,
   type Session,
   SessionPool,
   type SessionUsage
@@ -603,8 +604,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * Refuses, with `InvalidRequest`, a request of several URLs whose pages
    * share what none of them could be fetched with, before any starts, so
    * that the request is refused as a whole, not on each page: an option the
-   * Fetcher cannot carry out (`checkPageOptions`), a country no Session can
-   * leave from, headed Mode where a headed Session cannot start, an
+   * Fetcher cannot carry out or macOS on Linux, both refused by
+   * `checkPageOptions`, a country no Session can leave from, headed Mode
+   * where a headed Session cannot start, an
    * operating system no Session here can present, and a referer a browser
    * that is not Xrio Browser cannot send, in that order. Each is refused as a Fetch of one of
    * its pages would refuse it, from what the Session Pool found as it
@@ -819,11 +821,13 @@ const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): str
  * Refuses what every page of a request shares and the Fetcher cannot carry
  * out: in `http` Mode, which renders nothing, a wait condition or actions,
  * which would have nothing to wait for or act on, or a Screenshot, which
- * would have nothing to show; and `httpInAuto` in a Mode other than `auto`,
- * which alone chooses a Mode.
+ * would have nothing to show; `httpInAuto` in a Mode other than `auto`,
+ * which alone chooses a Mode; and macOS on Linux, which no Session there
+ * presents (`SessionPool.refuseMacosOnLinux`), so that it is refused before
+ * an Engine, a browser or a wait for its Site's turn starts for it.
  */
 export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
-  function*(request: Pick<FetchRequest, "mode" | "httpInAuto" | "waitFor" | "actions" | "screenshot">) {
+  function*(request: Pick<FetchRequest, "mode" | "httpInAuto" | "waitFor" | "actions" | "screenshot" | "persona">) {
     if (request.mode !== "auto" && request.httpInAuto) {
       return yield* new InvalidRequest({
         message:
@@ -846,7 +850,7 @@ export const checkPageOptions = Effect.fn("Fetcher.checkPageOptions")(
         message: "A Screenshot needs a page the browser renders, which http Mode does not; use auto, headless or headed"
       })
     }
-    return yield* Effect.void
+    return yield* refuseMacosOnLinux(request.persona?.os).pipe(Effect.mapError(osRefused))
   }
 )
 
@@ -5857,8 +5861,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const refuseShared = Effect.fn("Fetcher.refuseShared")(function*(request: FetchUrlsRequest) {
     yield* checkPageOptions(request)
     yield* pool.refuseCountry(request.country).pipe(Effect.mapError(countryRefused))
-    // Headed Mode before the OS, in the order `xrio fetch` refuses them before its browser starts, which on
-    // Linux refuses headed Mode and no OS: both answer a request that fails both with headed Mode's refusal.
+    // macOS on Linux was refused above by `checkPageOptions`, as `xrio fetch` refuses it first. On Linux, `xrio
+    // fetch` refuses headed Mode before any other OS, so a request that fails both gets headed Mode's refusal here too.
     yield* pool.refuseHeaded(request.mode === "headed").pipe(Effect.mapError(headedRefused))
     yield* pool.refuseOs(request.persona?.os).pipe(Effect.mapError(osRefused))
     yield* checkReferer(request, pool)

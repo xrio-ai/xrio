@@ -13,6 +13,7 @@
     "./test/Collector": "./test/Collector.ts",
     "./test/CrawlWebhooks": "./test/CrawlWebhooks.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
+    "./test/OsRefusals": "./test/OsRefusals.ts",
     "./test/Paths": "./test/Paths.ts",
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/RequestIdentity": "./test/RequestIdentity.ts",

@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { exportedAt, isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { unusedPort } from "@xrio-dev/engine/test/Servers"
 import { ConfigProvider, Effect, Layer, Option, Schema } from "effect"
 import { Command, CommandSpec } from "effect/cli"
@@ -408,6 +409,15 @@ describe("xrio crawl", () => {
       assert.strictEqual(body.error.type, "invalid_request")
       assert.isString(body.error.requestId)
       assert.notInclude(httpWait.stdout, "URLSECRET4417")
+      // On Linux, macOS, which no Session there presents, with why.
+      if (process.platform === "linux") {
+        const macos = yield* xrio(["crawl", site, "--os", "macos", "--json"], { engine: absent })
+        assert.strictEqual(macos.code, exitCodes.invalid_request, macos.stderr)
+        assert.strictEqual(
+          (yield* readError(macos.stdout.trim())).error.message,
+          `Cannot present macos: ${macosOnLinux}`
+        )
+      }
       // Out of the contract's bounds, as the parser reads them: a limit, a depth, and a timeout in seconds.
       for (
         const flag of [["--limit", "0"], ["--limit", String(maxCrawlLimit + 1)], ["--max-depth", "-1"], [

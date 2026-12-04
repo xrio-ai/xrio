@@ -3,6 +3,7 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Batcher, Crawler, Guard, JobQueue, Jobs, RobotsTxts, Storage, Telemetry } from "@xrio-dev/engine"
 import { isolated, makeCollector } from "@xrio-dev/engine/test/Collector"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
+import { macosOnLinux } from "@xrio-dev/engine/test/OsRefusals"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { Ajv } from "ajv/dist/ajv.js"
 import { Context, Effect, JsonPointer, type JsonSchema, Layer, Redacted, Schema, Stream } from "effect"
@@ -21,7 +22,7 @@ import * as Mcp from "../src/Mcp.ts"
 import { cursorOf, maxCursorLength, maxPartLength } from "../src/McpParts.ts"
 import { httpUrlStart, maxJobIdLength } from "../src/McpTools.ts"
 import { webhookSecretUnset } from "../src/Settings.ts"
-import { idleEngine } from "./IdleEngine.ts"
+import { headedToLaunch, idleEngine } from "./IdleEngine.ts"
 import { openSession, post, readToEnd, type Send, stateless, textsOf, type ToolResult } from "./McpClient.ts"
 import { decoder, key, otherKey, requestOf, withHandler } from "./RestClient.ts"
 
@@ -928,3 +929,34 @@ describe("The MCP server reading long results", () => {
     )
   })
 })
+
+const headedForMcp = headedToLaunch()
+
+layer(headedForMcp.engine)(
+  "The MCP server's fetch tool with a headed browser to launch",
+  (it) => {
+    it.effect.skipIf(process.platform !== "linux")(
+      "refuses macOS on Linux, with why, before a Session is made or a browser launched for it",
+      () =>
+        headedForMcp.launchesNothing(Effect.gen(function*() {
+          // Of several, URLs the Guard refuses each on its own page: the request's refusal comes first.
+          const answered = yield* inSession((session) =>
+            Promise.all(
+              ["headed", "auto"].flatMap((mode) => [
+                session.callTool("fetch", { url: "https://example.com/", mode, persona: { os: "macos" } }),
+                session.callTool("fetch", {
+                  urls: ["http://10.0.0.1/", "http://10.0.0.2/"],
+                  mode,
+                  persona: { os: "macos" }
+                })
+              ])
+            )
+          )
+          for (const result of answered) {
+            assert.strictEqual(errorTypeOf(result), "invalid_request")
+            assert.include(textsOf(result)[0], `Cannot present macos: ${macosOnLinux}`)
+          }
+        }))
+    )
+  }
+)
