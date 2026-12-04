@@ -231,6 +231,39 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
 })
 
 /**
+ * What each interface of the on-device model answers in the browser at
+ * `executablePath`, launched as the Engine launches with Google's update
+ * server in a fixture's place, a profile on a disk with room, and the runtime
+ * features that stand in for the origin trial of `Writer`, `Rewriter` and
+ * `Proofreader`. The calls are asked together, so that those that wait cost
+ * one bound.
+ */
+const askModels = Effect.fn("ComponentUpdate.askModels")(function*(executablePath: string | undefined) {
+  assert.isDefined(executablePath, "the browser is named")
+  const fixture = yield* serve()
+  const browser = yield* launch(
+    [...fixture.googleSwitches, `--enable-blink-features=${trialModelFeatures.join(",")}`],
+    yield* profileWithRoom(),
+    {},
+    Browser.requestSettings,
+    executablePath
+  )
+  const page = yield* openRegularPage(browser, fixture.url)
+  const answers = yield* Effect.all(
+    Object.fromEntries(modelInterfaces.map((model) => [
+      model,
+      Effect.all({
+        availability: settle(page, `${model}.availability()`, false, browserEventBound),
+        create: settle(page, `${model}.create()`, true, browserEventBound)
+      }, { concurrency: "unbounded" })
+    ])),
+    { concurrency: "unbounded" }
+  )
+  yield* closeBrowser(browser)
+  return answers
+}, Effect.scoped)
+
+/**
  * Opens the page that asks for the on-device model in `browser`, which names
  * the fixture as its update server, and checks that the browser asks for the
  * missing manifest, that the page's check waits for it, and that the browser
@@ -272,44 +305,36 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const demand = yield* launch(fixture.switches, yield* profileWithRoom())
       yield* demandsManifest(demand, fixture)
     }), { timeout: 180_000 })
-  it.effect("with no server of the user's own, the on-device model is unavailable at once on a disk with room", () =>
-    Effect.gen(function*() {
-      const fixture = yield* serve()
-      // Google's server, in the fixture's place, can give no manifest: a build
-      // without this change that reached the real one read "downloadable".
-      // `Writer`, `Rewriter` and `Proofreader` share the model, and a page
-      // has them through an origin trial, which their features stand in for.
-      const browser = yield* launch(
-        [...fixture.googleSwitches, `--enable-blink-features=${trialModelFeatures.join(",")}`],
-        yield* profileWithRoom()
-      )
-      const page = yield* openRegularPage(browser, fixture.url)
-      // Chrome on such a disk waits for a manifest it cannot download; a
-      // browser that can never install the model answers as one without the
-      // disk for it. Asked together, so that the calls that wait cost one bound.
-      const answers = yield* Effect.all(
-        Object.fromEntries(modelInterfaces.map((model) => [
-          model,
-          Effect.all({
-            availability: settle(page, `${model}.availability()`, false, browserEventBound),
-            create: settle(page, `${model}.create()`, true, browserEventBound)
-          }, { concurrency: "unbounded" })
-        ])),
-        { concurrency: "unbounded" }
-      )
-      // `Proofreader`'s session is refused by its feature's own check first,
-      // since its runtime feature stands in for the trial on the page's side
-      // alone; that message is this build's, measured, and not Chrome's.
-      const proofreaderRefusal = "NotSupportedError: Model execution for this feature was not enabled."
-      assert.deepEqual(
-        answers,
-        Object.fromEntries(modelInterfaces.map((model) => [model, {
-          availability: "unavailable",
-          create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
-        }]))
-      )
-      yield* closeBrowser(browser)
-    }))
+  it.effect(
+    "with no server of the user's own, the on-device model is unavailable at once on a disk with room",
+    () =>
+      Effect.gen(function*() {
+        const reference = process.env["XRIO_REFERENCE_PATH"]
+        assert.isDefined(reference, "Chrome for Testing is named in XRIO_REFERENCE_PATH")
+        if (reference === undefined) return
+        // Chrome on such a disk waits for a manifest it cannot download; a
+        // browser that can never install the model answers as one without the
+        // disk for it. Chrome for Testing reports unlimited disk, so it waits.
+        const answers = {
+          xrio: yield* askModels(process.env["XRIO_BROWSER_PATH"]),
+          chromeForTesting: yield* askModels(reference)
+        }
+        // `Proofreader`'s session is refused by its feature's own check first,
+        // since its runtime feature stands in for the trial on the page's side
+        // alone; that message is this build's, measured, and not Chrome's.
+        const proofreaderRefusal = "NotSupportedError: Model execution for this feature was not enabled."
+        assert.deepEqual(answers, {
+          xrio: Object.fromEntries(modelInterfaces.map((model) => [model, {
+            availability: "unavailable",
+            create: model === "Proofreader" ? proofreaderRefusal : lowDiskRefusal
+          }])),
+          chromeForTesting: Object.fromEntries(
+            modelInterfaces.map((model) => [model, { availability: "pending", create: "pending" }])
+          )
+        })
+      }),
+    { timeout: 180_000 }
+  )
   it.effect(
     "with no server of the user's own, nothing a page asks for reaches Google's update server",
     () =>
