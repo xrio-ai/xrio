@@ -47,6 +47,7 @@ import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { ConfigFile, type FileRole, type Key, keyText, load, Place, roleNames, SettingProblem } from "./ConfigFile.ts"
 import {
   defaultBrowserDirectory,
+  defaultFolderVariables,
   defaultLocationDatabase,
   defaultStateDirectory,
   inHome,
@@ -485,8 +486,8 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
           + "for your own home folder"
       })
     }
-    const { home } = yield* Place
-    return yield* inHome(home, path === "~" ? [] : [path.slice(2)], Option.none()).pipe(
+    const { home, platform } = yield* Place
+    return yield* inHome(platform, home, path === "~" ? [] : [path.slice(2)], Option.none()).pipe(
       Effect.mapError((error) => new CheckFailed({ reason: `it starts with ~, and ${error.reason}` }))
     )
   }
@@ -716,9 +717,10 @@ const flaggedSettings = {
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,
-      description: "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it "
-        + "installed for this release runs when no setting names a browser: by default xrio/browsers in "
-        + "~/Library/Caches on macOS and in XDG_CACHE_HOME or ~/.cache on Linux"
+      description: "Where xrio browser update installs builds of Xrio Browser, private to this user on Linux and "
+        + "macOS; the one it installed for this release runs when no setting names a browser: by default "
+        + "xrio/browsers in ~/Library/Caches on macOS, xrio\\Cache\\browsers in LOCALAPPDATA, or in AppData\\Local "
+        + "in the profile's folder, on Windows, and xrio/browsers in XDG_CACHE_HOME or ~/.cache on Linux"
         + relativePathClause
     }
   ),
@@ -733,7 +735,8 @@ const flaggedSettings = {
       anchor: anchoredPath,
       description: "The location database, a MaxMind DB file: by default xrio/dbip-city-lite.mmdb in ~/Library/Caches "
         + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, where "
-        + "packages/engine/tools/fetch-location-database.sh saves it"
+        + "packages/engine/tools/fetch-location-database.sh saves it, and xrio\\Cache\\dbip-city-lite.mmdb in "
+        + "LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows"
         + relativePathClause
     },
     fromFolders(
@@ -752,8 +755,10 @@ const flaggedSettings = {
       schema: Path,
       anchor: anchoredPath,
       description:
-        "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user: by "
-        + "default xrio in ~/Library/Application Support on macOS and in XDG_DATA_HOME or ~/.local/share on Linux"
+        "Where the Engine keeps its state, such as Playbooks, cached pages and jobs, private to this user on Linux "
+        + "and macOS: by default xrio in ~/Library/Application Support on macOS, xrio\\State in LOCALAPPDATA, or "
+        + "in AppData\\Local in the profile's folder, on Windows, and xrio in XDG_DATA_HOME or ~/.local/share on "
+        + "Linux"
         + relativePathClause
     },
     fromFolders(
@@ -1214,7 +1219,7 @@ const referenced = (
       quotesVariable && !holdsWebhookSecret
         ? `${key} in ${path} names ${variable}, ${why}`
         : `${key} in ${path} names ${unquoted}`
-    if (shownVariables().has(variable)) {
+    if (isShown((yield* Place).platform, variable)) {
       return yield* new SettingProblem({
         message: `${refusal("a variable xrio reads for another setting or a default it shows")}: name one of its own`
       })
@@ -1658,21 +1663,30 @@ export const settingsFlags = {
 export type SettingsFlags = Command.Command.Config.Infer<typeof settingsFlags>
 
 /**
- * The variables whose values `xrio config show` shows, or builds a value it
- * shows from: each setting's that is no secret; the config file's; and the
- * home and XDG folders the default paths are made of. A secret the file
- * names, as `proxy`, `otlpHeaders` or `webhookSecret` does, may be in none
- * of them, or it would be shown there.
+ * The variables whose values `xrio config show` shows on `platform`, or
+ * builds a value it shows from: each setting's that is no secret,
+ * `XRIO_CONFIG`, and those the home folder and the default folders are read
+ * from there (`defaultFolderVariables`). A secret the file names, as
+ * `proxy`, `otlpHeaders` or `webhookSecret` does, may be in none of them, or
+ * it would be shown there. A folder's variable that `platform` does not
+ * read is still refused, as a variable the browser is given.
  */
-const shownVariables = () =>
+const shownVariables = (platform: NodeJS.Platform) =>
   new Set([
     ...allSettings.flatMap(({ names }) => names.secret || names.variable === undefined ? [] : [names.variable]),
     "XRIO_CONFIG",
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME"
+    ...defaultFolderVariables(platform)
   ])
+
+/**
+ * Whether `variable` is one `xrio config show` shows on `platform`
+ * (`shownVariables`), as `platform` reads a variable's name: on Windows
+ * whatever its case, as the default folders read `LOCALAPPDATA` there.
+ */
+const isShown = (platform: NodeJS.Platform, variable: string) =>
+  platform === "win32"
+    ? [...shownVariables(platform)].some((each) => each.toUpperCase() === variable.toUpperCase())
+    : shownVariables(platform).has(variable)
 
 /**
  * Each setting's key in `xrio.yaml` and its kind (`Kind`): which of them a

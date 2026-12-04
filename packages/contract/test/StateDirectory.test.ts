@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { Option, Result, Schema } from "effect"
+import { ConfigProvider, Effect, Option, Result, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { join, posix, win32 } from "node:path"
-import { defaultStateDirectory, isAbsoluteOn, separatorOf, type UnusableFolder } from "../src/index.ts"
+import {
+  defaultStateDirectory,
+  environmentVariable,
+  isAbsoluteOn,
+  isFullyQualifiedOn,
+  joinedAsWrittenOn,
+  separatorOf,
+  type UnusableFolder
+} from "../src/index.ts"
 
 /** What a case of the table is made from. */
 const place = {
   name: Schema.String,
   platform: Schema.String,
   home: Schema.String,
-  dataHome: Schema.NullOr(Schema.String)
+  dataHome: Schema.NullOr(Schema.String),
+  localAppData: Schema.NullOr(Schema.String)
 }
 
 /**
@@ -23,11 +32,19 @@ const place = {
 const Cases = Schema.Struct({
   description: Schema.String,
   cases: Schema.Array(Schema.Union([
-    Schema.Struct({ ...place, path: Schema.String, madeFrom: Schema.Literals(["HOME", "XDG_DATA_HOME"]) }),
+    Schema.Struct({
+      ...place,
+      path: Schema.String,
+      madeFrom: Schema.Literals(["HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA"])
+    }),
     Schema.Struct({
       ...place,
       refused: Schema.Union([
-        Schema.Struct({ _tag: Schema.Literal("RelativeHome"), insteadOf: Schema.NullOr(Schema.String) }),
+        Schema.Struct({
+          _tag: Schema.Literal("RelativeHome"),
+          variable: Schema.String,
+          insteadOf: Schema.NullOr(Schema.String)
+        }),
         Schema.Struct({
           _tag: Schema.Literal("UnreadableFolder"),
           variable: Schema.String,
@@ -48,9 +65,7 @@ const stateDirectoryCases = () =>
 /** A refusal as the file writes it, with `null` for no variable instead. */
 const written = (refusal: UnusableFolder) => {
   const insteadOf = Option.getOrNull(refusal.insteadOf)
-  return refusal._tag === "RelativeHome"
-    ? { _tag: refusal._tag, insteadOf }
-    : { _tag: refusal._tag, variable: refusal.variable, insteadOf }
+  return { _tag: refusal._tag, variable: refusal.variable, insteadOf }
 }
 
 /** A short path of the characters that decide whether a path is absolute, on Windows or elsewhere. */
@@ -62,8 +77,13 @@ describe("The default state directory", () => {
     const cases = stateDirectoryCases()
     assert.isAbove(cases.length, 20)
     for (const each of cases) {
-      const { name, platform, home, dataHome } = each
-      const made = defaultStateDirectory({ platform, home, dataHome: dataHome ?? undefined })
+      const { name, platform, home, dataHome, localAppData } = each
+      const made = defaultStateDirectory({
+        platform,
+        home,
+        dataHome: dataHome ?? undefined,
+        localAppData: localAppData ?? undefined
+      })
       if ("path" in each) {
         assert.deepStrictEqual(made, Result.succeed({ path: each.path, madeFrom: each.madeFrom }), name)
       } else {
@@ -74,17 +94,22 @@ describe("The default state directory", () => {
   })
 
   it("reads the table strictly, refusing a case of both kinds and a key no case names", () => {
-    const at = { name: "a case", platform: "linux", home: "/home/u", dataHome: null }
+    const at = { name: "a case", platform: "linux", home: "/home/u", dataHome: null, localAppData: null }
     for (
       const row of [
         {
           ...at,
           path: "/home/u/.local/share/xrio",
           madeFrom: "HOME",
-          refused: { _tag: "RelativeHome", insteadOf: null }
+          refused: { _tag: "RelativeHome", variable: "HOME", insteadOf: null }
         },
-        { ...at, path: "/home/u/.local/share/xrio", refused: { _tag: "RelativeHome", insteadOf: null } },
-        { ...at, refused: { _tag: "RelativeHome", variable: "HOME", insteadOf: null } }
+        {
+          ...at,
+          path: "/home/u/.local/share/xrio",
+          refused: { _tag: "RelativeHome", variable: "HOME", insteadOf: null }
+        },
+        { ...at, refused: { _tag: "RelativeHome", variable: "HOME", insteadOf: null, path: "/" } },
+        { ...at, refused: { _tag: "RelativeHome", insteadOf: null } }
       ]
     ) {
       assert.throws(() => decodeCases({ description: "", cases: [row] }), undefined, undefined, JSON.stringify(row))
@@ -137,5 +162,98 @@ describe("The default state directory", () => {
     const each = characters.join("")
     assert.strictEqual(isAbsoluteOn("win32", each), win32.isAbsolute(each), each)
     assert.strictEqual(isAbsoluteOn("linux", each), posix.isAbsolute(each), each)
+  })
+
+  it("takes as fully qualified on Windows a path from a drive's root or a share, and not one from the current drive", () => {
+    for (
+      const each of [
+        "C:\\",
+        "c:/srv",
+        "C:\\Users\\u",
+        "\\\\server\\share",
+        "//server/share",
+        "\\\\?\\C:\\srv",
+        "\\\\?\\UNC\\server\\share"
+      ]
+    ) {
+      assert.isTrue(isFullyQualifiedOn("win32", each), each)
+    }
+    for (
+      const each of [
+        "",
+        "C:",
+        "C:srv",
+        "\\",
+        "\\srv",
+        "/",
+        "/srv",
+        "srv",
+        "1:\\srv",
+        ":\\srv",
+        "\\\\server",
+        "\\\\server\\",
+        "\\\\?\\UNC\\server",
+        "\\\\?\\UNC\\server\\",
+        "\\\\.\\unc\\server",
+        "\\\\?\\UNC",
+        "\\\\\\srv"
+      ]
+    ) {
+      assert.isFalse(isFullyQualifiedOn("win32", each), each)
+    }
+  })
+
+  it.prop("takes as fully qualified on Windows a path whose root, as Node's path reads it, is a drive's or a share's", [
+    ShortPath
+  ], ([characters]) => {
+    const each = characters.join("")
+    // Node gives a path from the current drive's root, or from two separators with no share after them, the root
+    // `\` or `/`, and a share's path its server and name as its root. A share's path of extended length,
+    // `\\?\UNC\server`, differs from Node on purpose, as the lists above pin, and this alphabet cannot spell `UNC`.
+    const { root } = win32.parse(each)
+    const qualified = /^[A-Za-z]:[\\/]/.test(root) || (/^[\\/]{2}/.test(root) && root.length > 2)
+    assert.strictEqual(isFullyQualifiedOn("win32", each), qualified, each)
+    assert.strictEqual(isFullyQualifiedOn("linux", each), posix.isAbsolute(each), each)
+  })
+
+  it("joins as written with the system's separator, with no second one after a separator at the end", () => {
+    assert.strictEqual(joinedAsWrittenOn("win32", "C:\\", "xrio"), "C:\\xrio")
+    assert.strictEqual(joinedAsWrittenOn("win32", "D:\\link\\..", "xrio", "State"), "D:\\link\\..\\xrio\\State")
+    assert.strictEqual(joinedAsWrittenOn("linux", "/", "xrio"), "/xrio")
+    assert.strictEqual(joinedAsWrittenOn("linux", "/"), "/")
+    assert.strictEqual(joinedAsWrittenOn("win32", "C:\\"), "C:\\")
+  })
+})
+
+/** `name` as `platform` reads it from `env` alone. */
+const readIn = (platform: string, name: string, env: Record<string, string>) =>
+  Effect.runSync(
+    environmentVariable(platform, name).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
+    )
+  )
+
+describe("environmentVariable", () => {
+  it("reads a name on Windows whatever its case, its own case first, and elsewhere in its own case alone", () => {
+    assert.strictEqual(readIn("win32", "LOCALAPPDATA", { LocalAppData: "D:\\Local" }), "D:\\Local")
+    assert.strictEqual(
+      readIn("win32", "LOCALAPPDATA", { localappdata: "E:\\x", LOCALAPPDATA: "D:\\Local" }),
+      "D:\\Local"
+    )
+    assert.isUndefined(readIn("win32", "LOCALAPPDATA", {}))
+    assert.isUndefined(readIn("win32", "LOCALAPPDATA", { LOCALAPPDATA: "" }))
+    assert.isUndefined(readIn("linux", "LOCALAPPDATA", { LocalAppData: "D:\\Local" }))
+    assert.strictEqual(readIn("linux", "XDG_DATA_HOME", { XDG_DATA_HOME: "/srv" }), "/srv")
+    // A key that is only the start of longer names holds no value of its own, in either order.
+    for (
+      const env of [
+        { LocalAppData_OVERRIDE: "E:\\scratch", localappdata: "D:\\Local" },
+        { localappdata: "D:\\Local", LocalAppData_OVERRIDE: "E:\\scratch" }
+      ]
+    ) {
+      assert.strictEqual(readIn("win32", "LOCALAPPDATA", env), "D:\\Local", JSON.stringify(env))
+    }
+    // A name with `_` as written alone, on Windows too.
+    assert.strictEqual(readIn("win32", "XRIO_STATE_DIRECTORY", { XRIO_STATE_DIRECTORY: "D:\\state" }), "D:\\state")
   })
 })

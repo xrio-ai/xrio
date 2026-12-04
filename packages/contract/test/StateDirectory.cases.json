@@ -1,11 +1,12 @@
 {
-  "description": "The default state directory, as the contract's defaultStateDirectory makes it, for each place: the system as process.platform names it, the home folder, and XDG_DATA_HOME as the environment gives it, null when it is not set. Each case gives either the path and the variable whose folder it was made from, HOME or XDG_DATA_HOME, or the refusal: RelativeHome, or UnreadableFolder naming the variable, each with the variable that would have been used instead, null for none. The contract's tests read this file; it is plain JSON so that the Python SDK's tests can read the same cases.",
+  "description": "The default state directory, as the contract's defaultStateDirectory makes it, for each place: the system as process.platform names it, the home folder, XDG_DATA_HOME and LOCALAPPDATA as the environment gives them, null when one is not set. Each case gives either the path and the variable whose folder it was made from, HOME, USERPROFILE, XDG_DATA_HOME or LOCALAPPDATA, or the refusal: RelativeHome naming the home's variable, or UnreadableFolder naming the variable, each with the variable that would have been used instead, null for none. The contract's tests read this file; it is plain JSON so that the Python SDK's tests can read the same cases.",
   "cases": [
     {
       "name": "XDG_DATA_HOME, absolute",
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "/srv/data",
+      "localAppData": null,
       "path": "/srv/data/xrio",
       "madeFrom": "XDG_DATA_HOME"
     },
@@ -14,6 +15,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": null,
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -22,6 +24,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "",
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -30,6 +33,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "data",
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -38,6 +42,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "/srv/data/",
+      "localAppData": null,
       "path": "/srv/data/xrio",
       "madeFrom": "XDG_DATA_HOME"
     },
@@ -46,6 +51,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "/work/link/..",
+      "localAppData": null,
       "path": "/work/link/../xrio",
       "madeFrom": "XDG_DATA_HOME"
     },
@@ -54,6 +60,7 @@
       "platform": "linux",
       "home": "/work/link/..",
       "dataHome": null,
+      "localAppData": null,
       "path": "/work/link/../.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -62,6 +69,7 @@
       "platform": "linux",
       "home": "/",
       "dataHome": null,
+      "localAppData": null,
       "path": "/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -70,6 +78,7 @@
       "platform": "freebsd",
       "home": "/home/u",
       "dataHome": null,
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -78,6 +87,7 @@
       "platform": "freebsd",
       "home": "/home/u",
       "dataHome": "/srv/data",
+      "localAppData": null,
       "path": "/srv/data/xrio",
       "madeFrom": "XDG_DATA_HOME"
     },
@@ -86,6 +96,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "C:\\data",
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
@@ -94,6 +105,7 @@
       "platform": "darwin",
       "home": "/Users/u",
       "dataHome": null,
+      "localAppData": null,
       "path": "/Users/u/Library/Application Support/xrio",
       "madeFrom": "HOME"
     },
@@ -102,6 +114,7 @@
       "platform": "darwin",
       "home": "/Users/u",
       "dataHome": "/srv/data",
+      "localAppData": null,
       "path": "/Users/u/Library/Application Support/xrio",
       "madeFrom": "HOME"
     },
@@ -110,8 +123,10 @@
       "platform": "linux",
       "home": "",
       "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "RelativeHome",
+        "variable": "HOME",
         "insteadOf": "XDG_DATA_HOME"
       }
     },
@@ -120,8 +135,10 @@
       "platform": "linux",
       "home": "relative-home",
       "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "RelativeHome",
+        "variable": "HOME",
         "insteadOf": "XDG_DATA_HOME"
       }
     },
@@ -130,8 +147,10 @@
       "platform": "linux",
       "home": "relative-home",
       "dataHome": "data",
+      "localAppData": null,
       "refused": {
         "_tag": "RelativeHome",
+        "variable": "HOME",
         "insteadOf": "XDG_DATA_HOME"
       }
     },
@@ -140,8 +159,10 @@
       "platform": "darwin",
       "home": "relative-home",
       "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "RelativeHome",
+        "variable": "HOME",
         "insteadOf": null
       }
     },
@@ -150,6 +171,7 @@
       "platform": "linux",
       "home": "relative-home",
       "dataHome": "/srv",
+      "localAppData": null,
       "path": "/srv/xrio",
       "madeFrom": "XDG_DATA_HOME"
     },
@@ -158,6 +180,7 @@
       "platform": "linux",
       "home": "/home/\ufffd",
       "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "UnreadableFolder",
         "variable": "HOME",
@@ -169,6 +192,7 @@
       "platform": "darwin",
       "home": "/Users/\ufffd",
       "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "UnreadableFolder",
         "variable": "HOME",
@@ -180,6 +204,7 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "/srv/\ufffd",
+      "localAppData": null,
       "refused": {
         "_tag": "UnreadableFolder",
         "variable": "XDG_DATA_HOME",
@@ -191,66 +216,345 @@
       "platform": "linux",
       "home": "/home/u",
       "dataHome": "data\ufffd",
+      "localAppData": null,
       "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
     {
-      "name": "Windows, XDG_DATA_HOME unset",
-      "platform": "win32",
-      "home": "C:\\Users\\u",
+      "name": "LOCALAPPDATA is not read off Windows",
+      "platform": "linux",
+      "home": "/home/u",
       "dataHome": null,
-      "path": "C:\\Users\\u\\.local\\share\\xrio",
+      "localAppData": "/srv/local",
+      "path": "/home/u/.local/share/xrio",
       "madeFrom": "HOME"
     },
     {
-      "name": "Windows, XDG_DATA_HOME on a drive",
+      "name": "Windows, LOCALAPPDATA",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "C:\\Users\\u\\AppData\\Local",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA on another drive",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:\\Local",
+      "path": "D:\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA with a trailing separator",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:\\Local\\",
+      "path": "D:\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA with forward slashes, joined as written",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:/Local",
+      "path": "D:/Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\server\\share\\Local",
+      "path": "\\\\server\\share\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a device path",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\D:\\Local",
+      "path": "\\\\?\\D:\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA with .., joined as written",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:\\link\\..",
+      "path": "D:\\link\\..\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA unset",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": null,
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA empty",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA relative",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "Local",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA relative to a drive",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:Local",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA from the current drive's root",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\Local",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA from the current drive's root with a forward slash",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "/Local",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, whatever XDG_DATA_HOME says",
       "platform": "win32",
       "home": "C:\\Users\\u",
       "dataHome": "D:\\data",
-      "path": "D:\\data\\xrio",
-      "madeFrom": "XDG_DATA_HOME"
+      "localAppData": null,
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
     },
     {
-      "name": "Windows, XDG_DATA_HOME relative to a drive",
-      "platform": "win32",
-      "home": "C:\\Users\\u",
-      "dataHome": "D:data",
-      "path": "C:\\Users\\u\\.local\\share\\xrio",
-      "madeFrom": "HOME"
-    },
-    {
-      "name": "Windows, XDG_DATA_HOME from the root",
-      "platform": "win32",
-      "home": "C:\\Users\\u",
-      "dataHome": "/srv",
-      "path": "/srv\\xrio",
-      "madeFrom": "XDG_DATA_HOME"
-    },
-    {
-      "name": "Windows, HOME a share",
+      "name": "Windows, USERPROFILE a share",
       "platform": "win32",
       "home": "\\\\server\\share\\u",
       "dataHome": null,
-      "path": "\\\\server\\share\\u\\.local\\share\\xrio",
-      "madeFrom": "HOME"
+      "localAppData": null,
+      "path": "\\\\server\\share\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
     },
     {
-      "name": "Windows, HOME with a trailing separator",
+      "name": "Windows, USERPROFILE with a trailing separator",
       "platform": "win32",
       "home": "C:\\Users\\u\\",
       "dataHome": null,
-      "path": "C:\\Users\\u\\.local\\share\\xrio",
-      "madeFrom": "HOME"
+      "localAppData": null,
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
     },
     {
-      "name": "Windows, HOME relative",
+      "name": "Windows, USERPROFILE a drive's root",
+      "platform": "win32",
+      "home": "C:\\",
+      "dataHome": null,
+      "localAppData": null,
+      "path": "C:\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, USERPROFILE relative, LOCALAPPDATA fully qualified",
       "platform": "win32",
       "home": "Users\\u",
       "dataHome": null,
+      "localAppData": "D:\\Local",
+      "path": "D:\\Local\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, USERPROFILE relative",
+      "platform": "win32",
+      "home": "Users\\u",
+      "dataHome": null,
+      "localAppData": null,
       "refused": {
         "_tag": "RelativeHome",
-        "insteadOf": "XDG_DATA_HOME"
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
       }
+    },
+    {
+      "name": "Windows, USERPROFILE empty",
+      "platform": "win32",
+      "home": "",
+      "dataHome": null,
+      "localAppData": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
+    },
+    {
+      "name": "Windows, USERPROFILE relative to a drive",
+      "platform": "win32",
+      "home": "C:Users\\u",
+      "dataHome": null,
+      "localAppData": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
+    },
+    {
+      "name": "Windows, USERPROFILE from the current drive's root",
+      "platform": "win32",
+      "home": "\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\Local",
+      "refused": {
+        "_tag": "RelativeHome",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
+    },
+    {
+      "name": "Windows, LOCALAPPDATA holding U+FFFD",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:\\\ufffd",
+      "refused": {
+        "_tag": "UnreadableFolder",
+        "variable": "LOCALAPPDATA",
+        "insteadOf": null
+      }
+    },
+    {
+      "name": "Windows, USERPROFILE holding U+FFFD",
+      "platform": "win32",
+      "home": "C:\\Users\\\ufffd",
+      "dataHome": null,
+      "localAppData": null,
+      "refused": {
+        "_tag": "UnreadableFolder",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
+    },
+    {
+      "name": "Windows, a drive-relative LOCALAPPDATA holding U+FFFD is not read",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "D:\ufffd",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server with no share",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\fileserver",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server and a separator with no share",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\fileserver\\",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share's root",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\server\\share",
+      "path": "\\\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, USERPROFILE a server with no share",
+      "platform": "win32",
+      "home": "\\\\server",
+      "dataHome": null,
+      "localAppData": null,
+      "refused": {
+        "_tag": "RelativeHome",
+        "variable": "USERPROFILE",
+        "insteadOf": "LOCALAPPDATA"
+      }
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server alone, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\fileserver",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a server alone and a separator, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\fileserver\\",
+      "path": "C:\\Users\\u\\AppData\\Local\\xrio\\State",
+      "madeFrom": "USERPROFILE"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share, in a path of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\\server\\share",
+      "path": "\\\\?\\UNC\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a share, in a device path not of extended length",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\.\\unc\\server\\share",
+      "path": "\\\\.\\unc\\server\\share\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
+    },
+    {
+      "name": "Windows, LOCALAPPDATA a device path ending in UNC and a line feed, read as JavaScript reads it",
+      "platform": "win32",
+      "home": "C:\\Users\\u",
+      "dataHome": null,
+      "localAppData": "\\\\?\\UNC\n",
+      "path": "\\\\?\\UNC\n\\xrio\\State",
+      "madeFrom": "LOCALAPPDATA"
     }
   ]
 }

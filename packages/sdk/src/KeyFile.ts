@@ -9,18 +9,21 @@
  *
  * @module
  */
-import { Config, Effect, Option, Redacted, Result, Schema } from "effect"
+import { Effect, Redacted, Result, Schema } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { homedir } from "node:os"
 import {
   dataHomeVariable,
+  dataVariableOf,
   defaultStateDirectory as defaultStateDirectoryOf,
   EngineKey,
   engineKeyForm,
+  environmentVariable,
+  joinedAsWrittenOn,
   keyFileName,
+  localAppDataVariable,
   maxKeyFileBytes,
-  separatorOf,
   stateDirectoryVariable
 } from "xrio-contract"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
@@ -57,10 +60,6 @@ const notUtf8 = "which stands for bytes that could not be read as UTF-8"
  */
 // oxlint-disable-next-line no-control-regex -- the NUL is what it finds.
 const usablePath = /^(?:[^\u0000\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/u
-
-/** `base` and `parts` joined with `separator` as written, not normalized, as the Engine joins its folders. */
-const joinedAsWritten = (separator: string, base: string, ...parts: ReadonlyArray<string>) =>
-  [base.endsWith(separator) ? base.slice(0, -1) : base, ...parts].join(separator)
 
 /** The refusal of a state directory that cannot be found, as xrio serve refuses to start without one, and why. */
 const notFound = (reason: string) =>
@@ -100,20 +99,22 @@ const checkedGiven = (directory: string): Result.Result<string, InvalidOptions> 
 }
 
 /**
- * The state directory whose key file a client reads when it is given
- * neither a key nor a state directory, found as `xrio serve` finds its own:
- * the one `XRIO_STATE_DIRECTORY` names when it is set and not empty;
- * otherwise the contract's default (`defaultStateDirectory` of
- * `xrio-contract`): `xrio` in `~/Library/Application Support` on macOS,
- * and on any other system in `XDG_DATA_HOME`, or in `~/.local/share` when
- * that is unset, empty or relative. Joined as written, as the Engine joins it, so
- * that a `..` after a symbolic link goes up from where the link leads. It
- * cannot be found, as the Engine refuses to start, when it would be made
- * from a home folder that is not an absolute path, or from a folder whose
- * name holds U+FFFD, or when the path holds what the Engine refuses in one
- * (`usablePath`): an `InvalidOptions` naming why, instead. A state directory
- * that an Engine's `xrio.yaml` or `--state-directory` names is not found
- * here: give it to the client.
+ * The state directory whose key file a client reads when it is given neither a
+ * key nor a state directory, found as `xrio serve` finds its own: the one
+ * `XRIO_STATE_DIRECTORY` names when it is set and not empty; otherwise the
+ * contract's default (`defaultStateDirectory` of `xrio-contract`): `xrio` in
+ * `~/Library/Application Support` on macOS; `xrio\State` in `LOCALAPPDATA` on
+ * Windows, or in `AppData\Local` in the home folder when that is unset, empty
+ * or not fully qualified; and on any other system in `XDG_DATA_HOME`, or in
+ * `~/.local/share` when that is unset, empty or relative. Joined as written, as
+ * the Engine joins it, so that on Linux and macOS a `..` after a symbolic link
+ * goes up from where the link leads, as it does for the Engine. It cannot be
+ * found, as the Engine refuses to start, when it would be made from a home
+ * folder that is not an absolute path, or from a folder whose name holds
+ * U+FFFD, or when the path holds what the Engine refuses in one (`usablePath`):
+ * an `InvalidOptions` naming why, instead. A state directory that an Engine's
+ * `xrio.yaml` or `--state-directory` names is not found here: give it to the
+ * client.
  */
 export const defaultStateDirectory = (place: Place): Result.Result<string, InvalidOptions> => {
   const named = place.env[stateDirectoryVariable]
@@ -121,7 +122,8 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
   const made = defaultStateDirectoryOf({
     platform: place.platform,
     home: place.home,
-    dataHome: place.env[dataHomeVariable]
+    dataHome: place.env[dataHomeVariable],
+    localAppData: place.env[localAppDataVariable]
   })
   if (Result.isSuccess(made)) return checkedPath(made.success.path, made.success.madeFrom)
   const refusal = made.failure
@@ -133,16 +135,34 @@ export const defaultStateDirectory = (place: Place): Result.Result<string, Inval
 }
 
 /**
- * The variables the default state directory is found from, read through the
- * program's `ConfigProvider`, its environment's unless it gives another.
+ * The default state directory on `platform`, for a user whose home folder
+ * is `home`, as `defaultStateDirectory` finds it from the variables the
+ * program's `ConfigProvider` gives: `XRIO_STATE_DIRECTORY`, and the
+ * system's own folder's (`dataVariableOf` of `xrio-contract`), which on
+ * Windows is read whatever the case of its name, as the Engine reads it
+ * (`environmentVariable`). A provider that cannot give them fails it with
+ * `InvalidOptions`.
  */
-const variables = Config.all({
-  [stateDirectoryVariable]: Config.option(Config.String(stateDirectoryVariable)),
-  [dataHomeVariable]: Config.option(Config.String(dataHomeVariable))
-}).pipe(
-  Config.map((read) =>
-    Object.fromEntries(Object.entries(read).map(([name, value]) => [name, Option.getOrUndefined(value)]))
-  )
+export const defaultStateDirectoryOn = Effect.fn("KeyFile.defaultStateDirectoryOn")(
+  function*(platform: string, home: string) {
+    const folder = dataVariableOf(platform)
+    const names = folder === undefined ? [stateDirectoryVariable] : [stateDirectoryVariable, folder]
+    const env = yield* Effect.forEach(
+      names,
+      (name) => Effect.map(environmentVariable(platform, name), (value) => [name, value] as const)
+    ).pipe(
+      Effect.map(Object.fromEntries<string | undefined>),
+      Effect.mapError((error) =>
+        new InvalidOptions({
+          reason: `${names.join(" and ")} cannot be read from the program's configuration: ${error.message}`
+        })
+      )
+    )
+    return yield* Result.match(defaultStateDirectory({ platform, home, env }), {
+      onSuccess: Effect.succeed,
+      onFailure: Effect.fail
+    })
+  }
 )
 
 /**
@@ -152,29 +172,18 @@ const variables = Config.all({
  * them fails it with `InvalidOptions`, as does a directory the Engine would
  * not take as a path (`usablePath`), an empty one among them. Its name is
  * joined to the directory as written, as the Engine opens its state
- * directory, so that a `..` after a symbolic link goes up from where the
- * link leads. A relative directory, given or named by `XRIO_STATE_DIRECTORY`,
- * is read from the client's working directory, where `xrio serve` reads one
- * from its own: the two agree only when both start in the same folder.
+ * directory, so that on Linux and macOS a `..` after a symbolic link goes
+ * up from where the link leads, as it does for the Engine. A relative
+ * directory, given or named by `XRIO_STATE_DIRECTORY`, is read from the
+ * client's working directory, where `xrio serve` reads one from its own:
+ * the two agree only when both start in the same folder.
  */
 export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: string | undefined) {
-  const found = stateDirectory === undefined
-    ? defaultStateDirectory({
-      platform: process.platform,
-      home: homedir(),
-      env: yield* variables.pipe(
-        Effect.mapError((error) =>
-          new InvalidOptions({
-            reason:
-              `XRIO_STATE_DIRECTORY and XDG_DATA_HOME cannot be read from the program's configuration: ${error.message}`
-          })
-        )
-      )
-    })
-    : checkedGiven(stateDirectory)
-  const directory = yield* Result.match(found, { onSuccess: Effect.succeed, onFailure: Effect.fail })
-  // Joined as written, as the Engine opens its state directory, following a link before it reads a `..`.
-  return joinedAsWritten(separatorOf(process.platform), directory, fileName)
+  const directory = stateDirectory === undefined
+    ? yield* defaultStateDirectoryOn(process.platform, homedir())
+    : yield* Result.match(checkedGiven(stateDirectory), { onSuccess: Effect.succeed, onFailure: Effect.fail })
+  // Joined as written, as the Engine opens its state directory: on Linux and macOS a link is followed before a `..`.
+  return joinedAsWrittenOn(process.platform, directory, fileName)
 })
 
 /**
