@@ -198,7 +198,7 @@ const byName = (a: DomainDefinition, b: DomainDefinition): number =>
   a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0
 
 /** The committed protocol types differ from what the generator writes from their definitions. */
-class GeneratedProtocolMismatch
+export class GeneratedProtocolMismatch
   extends Schema.TaggedError<GeneratedProtocolMismatch>()("GeneratedProtocolMismatch", { path: Schema.String })
 {
   override get message(): string {

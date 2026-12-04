@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Path } from "effect"
 import { fileURLToPath } from "node:url"
-import { runProtocolGeneration } from "../scripts/ProtocolGeneration.ts"
+import { GeneratedProtocolMismatch, runProtocolGeneration } from "../scripts/ProtocolGeneration.ts"
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url))
 const definitions = ["browser_protocol.json", "js_protocol.json", "xrio_protocol.json"]
@@ -27,6 +27,17 @@ const copyOfPackage = Effect.fn("copyOfPackage")(function*(file: string, edit: (
     yield* fileSystem.writeFileString(path.join(directory, relative), relative === file ? edit(text) : text)
   }
   return { directory, output: path.join(directory, ...generatedFile) }
+})
+
+/** Runs the check on a copy, which must fail naming the copy's types and leave their bytes as they were. */
+const expectMismatch = Effect.fn("expectMismatch")(function*(directory: string, output: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const before = yield* fileSystem.readFile(output)
+  const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
+  assert.instanceOf(error, GeneratedProtocolMismatch)
+  assert.strictEqual(error.path, output)
+  assert.include(error.message, output)
+  assert.deepStrictEqual(yield* fileSystem.readFile(output), before)
 })
 
 const committedTypes = Effect.gen(function*() {
@@ -53,27 +64,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("runProtocolGeneration"
     "with --check, fails on a hand edit of %s in the committed types and writes nothing",
     ([, edit]) =>
       Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         const { directory, output } = yield* copyOfPackage(path.join(...generatedFile), edit)
-        const edited = yield* fileSystem.readFile(output)
-        const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
-        assert.strictEqual(error._tag, "GeneratedProtocolMismatch")
-        assert.strictEqual(error._tag === "GeneratedProtocolMismatch" ? error.path : undefined, output)
-        assert.include(error.message, output)
-        assert.deepStrictEqual(yield* fileSystem.readFile(output), edited)
+        yield* expectMismatch(directory, output)
       })
   )
 
-  it.effect("with --check, fails when a definition changes what the types would be", () =>
+  it.effect("with --check, fails when a definition changes what the types would be, and writes nothing", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const { directory } = yield* copyOfPackage(
+      const { directory, output } = yield* copyOfPackage(
         path.join("protocol", "xrio_protocol.json"),
         (text) => text.replace("Commands for the Sessions of Xrio's Engine.", "Commands of the Engine.")
       )
-      const error = yield* Effect.flip(runProtocolGeneration(["--check"], directory))
-      assert.strictEqual(error._tag, "GeneratedProtocolMismatch")
+      yield* expectMismatch(directory, output)
     }))
 
   it.effect("without --check, writes the types their definitions generate", () =>
