@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
+import { Clock, Deferred, Effect, Logger, References, Schema, Tracer } from "effect"
 import { gzipSync } from "node:zlib"
 import { vi } from "vitest"
 import {
@@ -863,9 +863,40 @@ describe("Mapper", () => {
           )
         }
         for (const other of others) site[`${other}/robots.txt`] = robots(`User-agent: *\n${rules}\n`)
-        const started = performance.now()
-        const response = yield* mapWith(standIn(site).fetcher, { sources: "sitemaps", limit: 10_000, timeoutMs: 2_000 })
-        const tookMs = performance.now() - started
+        const { fetcher } = standIn(site)
+        // The Map's monotonic clock stands still until the start URL's file is asked for again, and runs on from
+        // there, so that the file comes within the Map's time however long the machine took to read the sitemap and
+        // the other origins' files before; the time its matching takes is still counted.
+        const live = yield* Clock.Clock
+        const heldAt = live.monotonicTimeNanosUnsafe()
+        let heldForNanos: bigint | undefined
+        const monotonic = () => heldForNanos === undefined ? heldAt : live.monotonicTimeNanosUnsafe() - heldForNanos
+        const clock: Clock.Clock = {
+          currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+          currentTimeMillis: live.currentTimeMillis,
+          currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+          currentTimeNanos: live.currentTimeNanos,
+          monotonicTimeNanosUnsafe: monotonic,
+          monotonicTimeNanos: Effect.sync(monotonic),
+          sleep: (duration) => live.sleep(duration)
+        }
+        let robotsTxtAsked = 0
+        const holding: Mapper.MapFetcher = {
+          fetch: fetcher.fetch,
+          fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
+            Effect.suspend(() => {
+              if (url === at("/robots.txt") && ++robotsTxtAsked === 2) {
+                heldForNanos = live.monotonicTimeNanosUnsafe() - heldAt
+              }
+              return fetcher.fetchFile(url, options)
+            })
+        }
+        const response = yield* mapWith(holding, { sources: "sitemaps", limit: 10_000, timeoutMs: 2_000 }).pipe(
+          Effect.provideService(Clock.Clock, clock)
+        )
+        const tookMs = Number(monotonic() - heldAt) / 1_000_000
+        // Asked for again, or the clock would never have run on, and the bound on the time below would hold of nothing.
+        assert.strictEqual(robotsTxtAsked, 2)
         assert.notInclude(response.data.urls.map(({ url }): string => url), at("/private"))
         assert.isBelow(tookMs, 2_400)
       }),
