@@ -1667,6 +1667,46 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect(
+    "refuses, before downloading anything, a list unsigned, signed by another key, or changed after it was signed",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(library)
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        // Another archive of the pinned build, as one put in its place: its list's SHA-256 is its own, and its
+        // signature the one made for the pinned build's list.
+        const changed = yield* archiveOf(library, { script: `${browserScript(library)}// changed\n` })
+        const original = listText([{ version: library, archive, build: pinnedBuild }])
+        for (
+          const [served, signed, why] of [
+            [archive, (text: string) => text, "it is no signed release list: "],
+            [
+              archive,
+              (text: string) => signedList(text, [makeTestKey()]),
+              "its signature is refused: it is signed by no key this release of xrio trusts"
+            ],
+            [
+              changed,
+              (text: string) => ReleaseList.servedText(text, [testKey.sign(original)]),
+              "its signature is refused: its signature does not verify"
+            ]
+          ] as const
+        ) {
+          const { asked, close, list } = yield* releases(
+            [{ version: library, archive: served, build: pinnedBuild }],
+            signed
+          )
+          const { contents, directory } = yield* setUp
+          const ran = yield* install(directory, list, pin)
+          assert.strictEqual(ran.code, notInstalled, ran.stderr)
+          assert.include(ran.stderr, `xrio: The release list cannot be read: ${why}`)
+          assert.deepStrictEqual(asked, ["/releases.json"])
+          assert.deepStrictEqual(yield* contents(), [])
+          close()
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("installs the pinned build where it is not a security build", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(library)

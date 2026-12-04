@@ -328,6 +328,7 @@ describe("ReleaseList", () => {
     const found = (...records: ReadonlyArray<unknown>) =>
       ReleaseList.downloadOfBuild(
         {
+          issuedAt: 1,
           builds: records.map((record) => ({
             version: "156.0.8078.95",
             security: false,
