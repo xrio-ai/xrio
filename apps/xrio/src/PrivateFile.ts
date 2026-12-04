@@ -86,8 +86,11 @@ export interface WindowsAccess {
  * Why a file of the Engine's own may not be trusted, as `ownershipProblem`
  * judges its owner `uid` and its `mode`, or on Windows, where neither says
  * who may read or change it, as `AccessList.problemOf` judges its access
- * list. Its owner is not checked there: the folder it is in gives an owner
- * nothing, as `AccessList.makePrivate` sets it.
+ * list, which must also keep an owner `xrio` cannot see out, as what a
+ * folder `AccessList.makePrivate` set passes on does. There `othersMayRead`
+ * is not taken: any account may open a file by its full path through a
+ * folder it cannot list, so a file others may read is read by them, where
+ * on Linux the private folder around it keeps them out whatever its mode.
  */
 export const accessProblem = (
   access: { readonly uid: number | undefined; readonly mode: number; readonly windows: WindowsAccess | undefined },
@@ -95,27 +98,21 @@ export const accessProblem = (
 ): string | undefined =>
   access.windows === undefined
     ? ownershipProblem(access.uid, access.mode, options)
-    : AccessList.problemOf(access.windows.list, access.windows.user, options)
+    : AccessList.problemOf(access.windows.list, access.windows.user)
 
 /**
  * The access list of the file at `file`, on Windows, with this process's
- * account (`WindowsAccess`), or none on any other system. A link at `file`
- * is followed: a caller checks that the entry is still the one it read.
+ * account (`WindowsAccess`), or none on any other system. It is read by the
+ * path, so a link at `file` is followed: a caller checks that the entry is
+ * still the one it read, and only an account that may change the folder can
+ * put another in its place meanwhile, which in a private folder is this one.
  */
-export const windowsAccess = (file: string) =>
-  process.platform === "win32"
-    ? Effect.all({ list: AccessList.read(file), user: AccessList.user }).pipe(
-      Effect.mapError((error) =>
-        PlatformError.systemError({
-          _tag: "Unknown",
-          module: "PrivateFile",
-          method: "windowsAccess",
-          pathOrDescriptor: file,
-          description: error.reason
-        })
-      )
-    )
-    : Effect.succeed(undefined)
+export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
+  if (process.platform !== "win32") return undefined
+  return yield* Effect.all({ list: AccessList.read(file), user: AccessList.user }).pipe(
+    Effect.mapError(AccessList.asPlatformError("PrivateFile", "windowsAccess"))
+  )
+})
 
 /** The system's error code of `cause`, a failure of a file system call, when it has one. */
 export const codeOf = (cause: unknown) =>

@@ -115,4 +115,42 @@ describe("the Engine's private files", () => {
       assert.strictEqual(refused.path, file)
       assert.include(refused.reason, "others may change it")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses an Engine's record other users may read on Windows, where its folder does not keep them out", () =>
+    Effect.gen(function*() {
+      const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+      yield* EngineRecord.hold(directory)
+      const record = { pid: 4242, url: "http://127.0.0.1:43517" }
+      yield* EngineRecord.publish(directory, record)
+      const file = join(directory, EngineRecord.recordFileName)
+      assert.isTrue(yield* isPrivate(file))
+      openToReading(file)
+      assert.isFalse(yield* isPrivate(file))
+      if (onWindows) {
+        const refused = yield* Effect.flip(EngineRecord.look(directory))
+        assert.strictEqual(refused.path, file)
+        assert.include(refused.reason, `other users may read it (its access list lets ${users} (Users) read it)`)
+      } else {
+        // On Linux the private folder around it keeps others out of it, whatever its mode.
+        assert.deepStrictEqual(yield* EngineRecord.look(directory), { _tag: "Running", record })
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("finds a state directory others may read only once an Engine made it private, on Windows", () =>
+    Effect.gen(function*() {
+      const given = join(yield* folder, "state")
+      mkdirSync(given)
+      openToReading(given)
+      const resolved = yield* systemPath(given)
+      if (onWindows) {
+        const refused = yield* Effect.flip(Storage.findStateDirectory(given))
+        assert.include(refused.reason, `${users} (Users)`)
+        assert.include(refused.reason, "an Engine started on it makes it private")
+      } else {
+        // On Linux a look checks the folder's owner, which is this user.
+        assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
+      }
+      yield* Storage.openStateDirectory(given)
+      assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

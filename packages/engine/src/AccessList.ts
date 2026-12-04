@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, PlatformError, Schema } from "effect"
 import { execFile } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { basename, dirname, join, win32 } from "node:path"
+import { readdir } from "node:fs/promises"
+import { win32 } from "node:path"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
- * its access list, which `0700` and `0600` do not touch. This module reads
- * and sets access lists through `icacls`, which every Windows has, as the
- * Security Descriptor Definition Language writes them, and judges them as
- * Linux's checks judge mode bits.
+ * its access list, which `0700` and `0600` do not touch, and Node reports
+ * every entry's mode as `0666`, or `0444` for one marked read-only. This
+ * module reads access lists through `cacls`, sets them through `icacls`,
+ * both of which every Windows has, with no file of their own between, as
+ * the Security Descriptor Definition Language writes them, and judges them
+ * as Linux's checks judge mode bits.
  *
- * It does not read an entry's owner: no program Windows ships gives it in
- * less than about a second. The lists `makePrivate` sets give the owner
- * nothing instead (OWNER RIGHTS), so that one `xrio` does not know cannot
- * read the folder, or what it holds, nor give itself the right to.
+ * It does not read an entry's owner: no program Windows ships gives it as
+ * an identifier fit to compare in less than about a second. The lists
+ * `makePrivate` sets give any owner other than this user nothing but
+ * reading the list instead (OWNER RIGHTS), so that one `xrio` does not
+ * know can neither read the folder, or what it holds, nor give itself the
+ * right to; this user keeps its own grant. A folder's list does not keep
+ * other accounts from what it holds as a `0700` folder does on Linux:
+ * Windows lets any account open a file by its full path through folders it
+ * may not list, so each entry within is only as private as its own list.
  */
 
 /** An access list cannot be read or set: why, with the entry it is about. */
@@ -97,8 +103,13 @@ const system = "S-1-5-18"
 /** OWNER RIGHTS: an entry for it takes the place of what an owner may otherwise always do with an entry. */
 const ownerRights = "S-1-3-4"
 
-/** CREATOR OWNER and CREATOR GROUP: placeholders, passed on as the account that makes an entry in a folder. */
-const creators: ReadonlySet<string> = new Set(["S-1-3-0", "S-1-3-1"])
+/**
+ * CREATOR OWNER: a placeholder passed on as the account that makes an
+ * entry in a folder, which may write there and so is one this module
+ * already allows. CREATOR GROUP is not such a one: it is passed on as that
+ * account's primary group, which holds other accounts.
+ */
+const creatorOwner = "S-1-3-0"
 
 /** The aliases a list may write for accounts and groups that are the same on every machine. */
 const aliases: { readonly [Alias in string]?: string } = {
@@ -145,7 +156,7 @@ const administrators: ReadonlySet<string> = new Set(["S-1-5-32-544", "LA"])
 const identifierOf = (trustee: string) => aliases[trustee] ?? trustee
 
 /**
- * The list `text` holds, as `icacls /save` writes it, or `undefined` when
+ * The list `text` holds, as `cacls /S` prints it, or `undefined` when
  * it is not a list this module reads: one with an entry of a type, a flag or
  * a right it does not know, so that nothing in it is taken for less than it
  * gives.
@@ -207,8 +218,14 @@ const rightsOf = (text: string): number | undefined => {
 
 /** How `problemOf` judges a list. */
 export interface JudgeOptions {
-  /** Whether others may read the entry, as long as none may change it: so for the Engine's record and its lock. */
+  /** Whether others may read the entry, as long as none may change it. */
   readonly othersMayRead?: boolean
+  /**
+   * Whether an owner `xrio` cannot see may keep the rights an owner always
+   * has, to read and change the list: so for a folder about to be given
+   * `privateList`'s list, which takes them away.
+   */
+  readonly ownerMayChange?: boolean
 }
 
 /**
@@ -216,7 +233,8 @@ export interface JudgeOptions {
  * identifier, or `undefined` when it is: an entry allows anyone but the
  * user, the system and the administrators to read or change it, or, unless
  * `othersMayRead`, to read it; an OWNER RIGHTS entry gives the owner more
- * than reading the list; or there is no list at all. A list's entry passed
+ * than reading the list, or, unless `ownerMayChange`, none keeps the owner
+ * out (`keepsOwnerOut`); or there is no list at all. A list's entry passed
  * on to what is made in a folder counts as if it gave its rights on the
  * folder: what the folder will hold is only as private as what it hands on.
  * Entries that deny are no reason to refuse, since they only take rights
@@ -231,7 +249,7 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
     if (!entry.type.endsWith("A")) continue
     const identifier = identifierOf(entry.trustee)
     if (identifier === user || identifier === system || administrators.has(identifier)) continue
-    if (creators.has(identifier) && entry.inheritOnly) continue
+    if (identifier === creatorOwner && entry.inheritOnly) continue
     if (identifier === ownerRights) {
       if ((entry.rights & ~readControl) !== 0) changers.add("its owner")
       continue
@@ -244,77 +262,93 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
   if (readers.size > 0 && options.othersMayRead !== true) {
     return `other users may read it (its access list lets ${[...readers].join(", ")} read it)`
   }
+  if (options.ownerMayChange !== true && !keepsOwnerOut(list)) {
+    return "its owner, which xrio does not read, may change its access list, since no OWNER RIGHTS entry keeps it out"
+  }
   return undefined
 }
 
 /**
  * Whether `list` gives the owner of its entry nothing but reading the list,
  * by an OWNER RIGHTS entry that holds for the entry itself, as
- * `privateList` does: without one, an owner `xrio` cannot see could always
- * read and change the list, and so give itself any right.
+ * `privateList` does and passes on: without one, an owner `xrio` cannot see
+ * could always read and change the list, and so give itself any right.
  */
 export const keepsOwnerOut = (list: AccessList): boolean =>
   list.entries?.some((entry) => entry.type === "A" && !entry.inheritOnly && identifierOf(entry.trustee) === ownerRights)
     ?? false
 
-/**
- * The path of `name`, a program of Windows' own, in its system folder: by
- * name, `PATH` could find another first, as Git for Windows puts its own
- * `whoami` before Windows'.
- */
-const systemProgram = (name: string) => win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", name)
+/** Windows' own folder, where its programs are. */
+const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
 
-/** Runs `icacls` with `args`, giving what it printed where it failed. */
-const icacls = (path: string, args: ReadonlyArray<string>) =>
-  Effect.tryPromise({
-    try: () =>
-      new Promise<void>((resolve, reject) => {
-        execFile(systemProgram("icacls.exe"), [...args], { windowsHide: true }, (error, stdout, stderr) => {
-          if (error === null) resolve()
-          else reject(new Error(`${stdout}${stderr}`.trim() || error.message))
-        })
-      }),
-    catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
+/**
+ * Runs `name`, a program of Windows' own, with `args`, giving what it
+ * printed, or what it printed as its failure. It is run from Windows'
+ * system folder, since by name `PATH` could find another first, as Git for
+ * Windows puts its own `whoami` before Windows'; and with Windows' folder
+ * alone as its environment, which holds none of the Engine's settings,
+ * such as a proxy's credentials, for a record of a crash to keep.
+ */
+const runProgram = (path: string, name: string, args: ReadonlyArray<string>) =>
+  Effect.callback<string, AccessListUnavailable>((resume) => {
+    execFile(
+      win32.join(systemRoot(), "System32", name),
+      [...args],
+      { windowsHide: true, encoding: "latin1", env: { SystemRoot: systemRoot() } },
+      (error, stdout, stderr) =>
+        resume(
+          error === null
+            ? Effect.succeed(stdout)
+            : Effect.fail(new AccessListUnavailable({ path, reason: `${stdout}${stderr}`.trim() || error.message }))
+        )
+    )
   })
 
-const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
-
 /**
- * Runs `use` with a new folder of this user's temporary folder, which
- * `icacls` saves a list to or restores one from, and removes it after.
+ * The lists `cacls /S` printed, one entry to a line: its path, a space and
+ * its list in quotes. A path holds no quote on Windows, so each list is the
+ * line's last quoted text. A name outside ASCII prints as the console's code
+ * page writes it, which only the words of a refusal show.
  */
-const withScratch = <A>(path: string, use: (folder: string) => Effect.Effect<A, AccessListUnavailable>) =>
-  Effect.acquireUseRelease(
-    Effect.tryPromise({
-      try: () => mkdtemp(join(tmpdir(), "xrio-access-")),
-      catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
-    }),
-    use,
-    (folder) => Effect.promise(() => rm(folder, { recursive: true, force: true }))
-  )
+const listsOf = (printed: string) =>
+  printed.split(/\r?\n/u).flatMap((line) => {
+    const found = /^(.*) "([^"]*)"\s*$/u.exec(line)
+    return found === null ? [] : [{ path: found[1] ?? "", text: found[2] ?? "" }]
+  })
 
-/**
- * The access list of the file or folder at `path`, as `icacls /save`
- * writes it to a file: the entry's name on one line and its list on the
- * next, in UTF-16. A link at `path` is followed.
- */
+/** `text`, a list `cacls` printed for `path`, parsed, or the failure that it is not one this module reads. */
+const parsedAt = (path: string, text: string) => {
+  const list = parse(text)
+  return list === undefined
+    ? Effect.fail(new AccessListUnavailable({ path, reason: "its access list holds an entry xrio does not read" }))
+    : Effect.succeed(list)
+}
+
+/** The access list of the file or folder at `path`, as `cacls /S` prints it. A link at `path` is followed. */
 export const read = Effect.fn("AccessList.read")(function*(path: string) {
-  const text = yield* withScratch(path, (folder) =>
-    Effect.gen(function*() {
-      const saved = join(folder, "list")
-      yield* icacls(path, [path, "/save", saved])
-      return yield* Effect.tryPromise({
-        try: () => readFile(saved).then((bytes) => bytes.toString("utf16le")),
-        catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
-      })
-    }))
-  const lines = text.replace(/^\uFEFF/u, "").split(/\r?\n/u)
-  const list = parse(lines[1] ?? "")
-  if (list === undefined) {
-    return yield* new AccessListUnavailable({ path, reason: "its access list holds an entry xrio does not read" })
-  }
-  return list
+  const [printed] = listsOf(yield* runProgram(path, "cacls.exe", [path, "/S"]))
+  return yield* parsedAt(path, printed?.text ?? "")
 })
+
+/**
+ * The access list of each entry within the folder at `folder`, at any
+ * depth, with its path as `cacls` printed it, read in one run of
+ * `cacls <folder>\* /T /S`: none for an empty folder.
+ */
+export const readWithin = Effect.fn("AccessList.readWithin")(function*(folder: string) {
+  const names = yield* Effect.tryPromise({
+    try: () => readdir(folder),
+    catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
+  })
+  if (names.length === 0) return []
+  const printed = listsOf(yield* runProgram(folder, "cacls.exe", [win32.join(folder, "*"), "/T", "/S"]))
+  return yield* Effect.forEach(
+    printed,
+    ({ path, text }) => Effect.map(parsedAt(path, text), (list) => ({ path, list }))
+  )
+})
+
+const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
 /** The security identifier of the account this process runs as, read once. */
 let currentUser: string | undefined
@@ -322,24 +356,17 @@ let currentUser: string | undefined
 /** The security identifier of the account this process runs as, as `whoami /user` gives it. */
 export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() =>
   currentUser === undefined
-    ? Effect.tryPromise({
-      try: () =>
-        new Promise<string>((resolve, reject) => {
-          execFile(
-            systemProgram("whoami.exe"),
-            ["/user", "/fo", "csv", "/nh"],
-            { windowsHide: true },
-            (error, stdout) => {
-              const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(stdout)?.[1]
-              if (error === null && identifier !== undefined) resolve(identifier)
-              else reject(error ?? new Error("whoami gave no security identifier"))
-            }
-          )
-        }),
-      catch: (cause) => new AccessListUnavailable({ path: "whoami", reason: reasonOf(cause) })
-    }).pipe(Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier))))
+    ? runProgram("whoami", "whoami.exe", ["/user", "/fo", "csv", "/nh"]).pipe(
+      Effect.flatMap((printed) => {
+        const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(printed)?.[1]
+        return identifier === undefined
+          ? Effect.fail(new AccessListUnavailable({ path: "whoami", reason: "it gave no security identifier" }))
+          : Effect.succeed(identifier)
+      }),
+      Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
+    )
     : Effect.succeed(currentUser)
-)
+).pipe(Effect.withSpan("AccessList.user"))
 
 /**
  * Why the file or folder at `path` is not private to this account
@@ -353,33 +380,58 @@ export const privacyProblem = Effect.fn("AccessList.privacyProblem")(function*(
 })
 
 /**
+ * Why the folder at `folder` is not private to this account, with all it
+ * holds, or `undefined` when it is: its own list judged as `problemOf`
+ * judges it, then, unless `within` is false, each entry's within it, the
+ * first one not private named by its path.
+ */
+export const folderProblem = Effect.fn("AccessList.folderProblem")(function*(
+  folder: string,
+  options: { readonly within?: boolean } = {}
+) {
+  const identifier = yield* user
+  const own = problemOf(yield* read(folder), identifier)
+  if (own !== undefined || options.within === false) return own
+  for (const entry of yield* readWithin(folder)) {
+    const problem = problemOf(entry.list, identifier)
+    if (problem !== undefined) return `${entry.path} within it: ${problem}`
+  }
+  return undefined
+})
+
+/**
  * The list `makePrivate` gives a folder for the user whose security
- * identifier is `identifier`: the user and the system
- * may do anything with it and what it holds, the owner may only read the
- * list, whoever it is, and nothing above the folder is passed on to it.
+ * identifier is `identifier`: the user and the system may do anything with
+ * it and what it holds, an owner may only read the list, whoever it is,
+ * and nothing above the folder is passed on to it.
  */
 export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
 
 /**
  * Gives the folder at `folder`, as the system resolves it, `privateList`'s
- * list, in place of whatever it had, and each entry within it the part it
- * passes on, as `chmod 0700` makes a folder private on Linux. It is set as
- * `icacls /restore` sets a list saved from the folder above, whole, so that
- * no entry the folder had before is kept, as `/grant` keeps them.
+ * list, in place of whatever it had, and every entry within it only what
+ * the folder passes on, as `chmod 0700` makes a folder private on Linux:
+ * `icacls /reset /T` takes away each entry's own grants, the folder's
+ * among them, then the folder is given this user's, the system's and the
+ * owner's, and last loses what it took from above. An entry within that
+ * cannot be reset fails it. It is then read again, all it holds with it,
+ * and fails unless private, naming why.
  */
 export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder: string) {
-  const name = basename(folder)
-  if (name === "") return yield* new AccessListUnavailable({ path: folder, reason: "it is the root of a drive" })
-  const text = `\uFEFF${name}\r\n${privateList(yield* user)}\r\n`
-  return yield* withScratch(folder, (scratch) =>
-    Effect.gen(function*() {
-      const saved = join(scratch, "list")
-      yield* Effect.tryPromise({
-        try: () => writeFile(saved, Buffer.from(text, "utf16le")),
-        catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
-      })
-      yield* icacls(folder, [dirname(folder), "/restore", saved])
-    }))
+  const identifier = yield* user
+  yield* runProgram(folder, "icacls.exe", [folder, "/reset", "/T", "/Q"])
+  yield* runProgram(folder, "icacls.exe", [
+    folder,
+    "/grant:r",
+    `*${identifier}:(OI)(CI)F`,
+    `*${system}:(OI)(CI)F`,
+    `*${ownerRights}:(OI)(CI)(RC)`
+  ])
+  yield* runProgram(folder, "icacls.exe", [folder, "/inheritance:r"])
+  const problem = yield* folderProblem(folder)
+  return problem === undefined
+    ? undefined
+    : yield* new AccessListUnavailable({ path: folder, reason: `it could not be made private: ${problem}` })
 })
 
 /**
@@ -387,21 +439,34 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
  * its folder passes on to it, as `chmod 0600` does on Linux for a file in a
  * folder `makePrivate` made private.
  */
-export const inheritOnly = Effect.fn("AccessList.inheritOnly")(function*(file: string) {
-  yield* icacls(file, [file, "/reset"])
+export const resetToFolder = Effect.fn("AccessList.resetToFolder")(function*(file: string) {
+  yield* runProgram(file, "icacls.exe", [file, "/reset"])
 })
 
 /**
  * Makes the folder at `folder` private to this account, as `makePrivate`
- * does, unless it is already: no one else may read or change it
- * (`problemOf`) and its owner is kept out (`keepsOwnerOut`), as a folder
- * within one `makePrivate` made is by what it passes on. Setting a list
- * passes it on to every entry the folder holds, which takes as long as
- * the folder is large, so a folder already private is left as it is.
+ * does, unless it is already, as `folderProblem` reads it: with all it
+ * holds, unless `within` is false, as for a folder only just made in one
+ * already private. Setting a list passes it on to every entry the folder
+ * holds, which takes as long as the folder is large, so a folder already
+ * private is left as it is.
  */
-export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(folder: string) {
+export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
+  folder: string,
+  options: { readonly within?: boolean } = {}
+) {
   // A list this module cannot read is replaced as one that is not private.
-  const list = yield* Effect.option(read(folder))
-  if (Option.isSome(list) && problemOf(list.value, yield* user) === undefined && keepsOwnerOut(list.value)) return
+  const problem = yield* Effect.option(folderProblem(folder, options))
+  if (Option.isSome(problem) && problem.value === undefined) return
   yield* makePrivate(folder)
 })
+
+/** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */
+export const asPlatformError = (module: string, method: string) => (error: AccessListUnavailable) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module,
+    method,
+    pathOrDescriptor: error.path,
+    description: error.reason
+  })

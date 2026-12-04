@@ -12,7 +12,6 @@ import {
   Layer,
   Option,
   Path,
-  PlatformError,
   Ref,
   Schema,
   Scope,
@@ -1738,34 +1737,29 @@ export const privateFile = 0o600
 /** Whether this is Windows, where who may read or change an entry is its access list, not its mode. */
 const onWindows = process.platform === "win32"
 
-/** An access list that could not be read or set, as a failure of the file system, as `chmod`'s would be. */
-const accessFailure = (method: string) => (error: AccessList.AccessListUnavailable) =>
-  PlatformError.systemError({
-    _tag: "Unknown",
-    module: "AccessList",
-    method,
-    pathOrDescriptor: error.path,
-    description: error.reason
-  })
-
 /**
  * Makes the folder `directory` readable, writable and searchable by this
  * user only: mode `0700`, or on Windows an access list that gives only this
- * user and the system any right, and its owner none (`AccessList.ensurePrivate`).
+ * user and the system any right, and its owner none, and, unless `within`
+ * is false, each entry within it only what the folder passes on, since
+ * there a folder's list keeps no account from a file it may open by its
+ * full path (`AccessList.ensurePrivate`).
  */
-const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string) =>
+const restrictFolder = (fileSystem: FileSystem.FileSystem, directory: string, within: boolean) =>
   onWindows
-    ? AccessList.ensurePrivate(directory).pipe(Effect.mapError(accessFailure("ensurePrivate")))
+    ? AccessList.ensurePrivate(directory, { within }).pipe(
+      Effect.mapError(AccessList.asPlatformError("Storage", "restrictFolder"))
+    )
     : fileSystem.chmod(directory, privateDirectory)
 
 /**
  * Makes the file `file`, in a private folder, readable and writable by this
  * user only: mode `0600`, or on Windows only what its folder's access list
- * passes on to it (`AccessList.inheritOnly`).
+ * passes on to it (`AccessList.resetToFolder`).
  */
-export const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
+const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
   onWindows
-    ? AccessList.inheritOnly(file).pipe(Effect.mapError(accessFailure("inheritOnly")))
+    ? AccessList.resetToFolder(file).pipe(Effect.mapError(AccessList.asPlatformError("Storage", "restrictFile")))
     : fileSystem.chmod(file, privateFile)
 
 /**
@@ -1776,7 +1770,8 @@ export const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
 export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory })
-  yield* restrictFolder(fileSystem, directory)
+  // Only the folder itself: one of the state directory, which `openStateDirectory` made private with all it holds.
+  yield* restrictFolder(fileSystem, directory, false)
 })
 
 /** How `openStateDirectory` and `findStateDirectory` check the state directory. */
@@ -1905,14 +1900,17 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * another user's, after a folder had been created in it, and the path can be
  * written without it. The folder is then made readable, writable and
  * searchable by this user only (`restrictFolder`): on Windows, by an access
- * list that gives this user and the system every right, its owner none, and
- * no one else any, which what the folder holds takes from it.
+ * list that gives this user and the system every right, an owner other
+ * than this user only the reading of the list, and no one else any, and by
+ * giving each entry within it only what the folder passes on, where one has
+ * grants of its own, since there any account may open a file by its full
+ * path through a folder it cannot list.
  *
  * On Windows the owner is not read, since no program Windows ships gives it
- * in less than about a second, so a folder another user made, and what they
- * put in it before this user named it, is not refused as Linux refuses it.
- * Once the folder is opened, its owner can no longer read it or change its
- * list, whoever it is.
+ * as an identifier fit to compare in less than about a second, so a folder
+ * another user made, and what they put in it before this user named it, is
+ * not refused as Linux refuses it. Once the folder is opened, its owner can
+ * no longer read it, or what it holds, or change their lists, whoever it is.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
@@ -1934,17 +1932,19 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
-  yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
+  yield* restrictFolder(fileSystem, resolved, true).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
 })
 
 /**
  * Refuses `resolved`, a folder of mode `mode`, when other users may write in
- * it: by its mode, or on Windows by its access list (`AccessList.problemOf`).
+ * it: by its mode, or on Windows by its access list (`AccessList.problemOf`),
+ * whose owner is not asked about, since the list `openStateDirectory` gives
+ * it next keeps the owner out.
  */
 const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: string, mode: number) {
   const problem = onWindows
-    ? yield* AccessList.privacyProblem(resolved, { othersMayRead: true }).pipe(
+    ? yield* AccessList.privacyProblem(resolved, { othersMayRead: true, ownerMayChange: true }).pipe(
       Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
     )
     : (mode & 0o022) === 0
@@ -1953,6 +1953,24 @@ const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: strin
   return problem === undefined ? undefined : yield* new StorageUnavailable({
     path: resolved,
     reason: `${problem}, so what it holds may not be this user's: make it writable by this user alone`
+  })
+})
+
+/**
+ * On Windows, refuses `resolved`, a folder found and not opened, unless it
+ * is private as `openStateDirectory` makes it (`AccessList.folderProblem`):
+ * there no user id says whose it is, and its list is what keeps others from
+ * reading it, changing it, or putting a file of theirs in place of one it
+ * holds. Elsewhere its owner, checked already, says so.
+ */
+const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
+  if (!onWindows) return undefined
+  const problem = yield* AccessList.folderProblem(resolved, { within: false }).pipe(
+    Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
+  )
+  return problem === undefined ? undefined : yield* new StorageUnavailable({
+    path: resolved,
+    reason: `${problem}, so what it holds may not be this user's alone: an Engine started on it makes it private`
   })
 })
 
@@ -1992,8 +2010,10 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
  * `directory` as the system resolves it, as `openStateDirectory` resolves
  * it, when it exists, without creating it or changing its permissions:
  * refused unless it is a folder this user owns that no other user may write
- * in, so that what it holds was put there by this user. None when it is
- * missing. For a folder whose files `xrio` runs, as the browser directory's.
+ * in, so that what it holds was put there by this user, and on Windows
+ * unless its access list makes it private (`refuseNotPrivate`). None when
+ * it is missing. For a folder whose files `xrio` runs, as the browser
+ * directory's.
  */
 export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   directory: string,
@@ -2004,6 +2024,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return Option.none<string>()
   yield* refuseShared(resolved, info.mode)
+  yield* refuseNotPrivate(resolved)
   return Option.some(resolved)
 })
 
@@ -2011,8 +2032,9 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
  * `directory` as `openStateDirectory` resolves it, if it is there, for what
  * only looks in a state directory, such as `xrio status`: read as the system
  * reads it and checked as `openStateDirectory` checks it, an entry that is
- * not a folder and a folder another user owns refused, but neither created
- * nor its permissions changed. Gives `undefined` when there is no folder
+ * not a folder and a folder another user owns refused, and on Windows one
+ * its access list does not make private (`refuseNotPrivate`), but neither
+ * created nor its permissions changed. Gives `undefined` when there is no folder
  * there, which no Engine can hold, one gone between its resolving and its
  * check among them.
  */
@@ -2025,6 +2047,7 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return undefined
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
+  yield* refuseNotPrivate(resolved)
   return resolved
 })
 

@@ -89,12 +89,13 @@ jobs:
       - name: Test the Engine
         run: |
           left_out=(
-            # Modes and owners: a file's or a folder's mode, which Windows
-            # gives as 0666 whatever its access list; an owner by uid, which
-            # Windows gives as 0; a file kept by its folder's mode, which
-            # Windows ignores; and a folder removed while a file in it is
-            # open, which Windows refuses. Who may read the state directory
-            # and its database on Windows is tested by AccessList.test.ts.
+            # Modes and owners: a file's or a folder's mode, which Node gives
+            # as 0666 on Windows, or 0444 for one marked read-only, whatever
+            # its access list; an owner by uid, which it gives as 0; a file
+            # kept by its folder's mode, which Windows ignores; and a folder
+            # removed while a file in it is open, which Windows refuses. Who
+            # may read the state directory and its database on Windows is
+            # tested by the CLI's StatePrivacy.test.ts and AccessList.test.ts.
             packages/engine/test/Cache.test.ts
             packages/engine/test/Storage.test.ts
             # A browser's switches for WebRTC, and its failed start, are those
@@ -194,7 +195,7 @@ jobs:
             # Modes and owners, as the Engine's list says, and a file renamed
             # over one that is open, which Windows refuses. Who may read the
             # key file and the Engine's record on Windows is tested by
-            # PrivateFiles.test.ts.
+            # StatePrivacy.test.ts.
             apps/xrio/test/EngineRecord.test.ts
             apps/xrio/test/KeyFile.test.ts
             # A path in a message, which xrio writes with each backslash
