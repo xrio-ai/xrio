@@ -7,6 +7,8 @@ import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
+import { executable, sendExecutable } from "../Executable.ts"
+import { until } from "../leaks/Fixtures.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
@@ -28,12 +30,6 @@ const publicKeyHash = createHash("sha256")
   .digest("base64")
 
 /**
- * An executable's first bytes. Safe Browsing checks a download of every file
- * type it does not know to be safe, an executable's among them.
- */
-const executable = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(510, 0x41)])
-
-/**
  * A name for the site that Chromium takes for a site on the internet, under a
  * domain reserved for documentation: real-time lookups skip local and
  * private hosts, such as 127.0.0.1.
@@ -53,10 +49,7 @@ interface Received {
 /** The site: a page that links to `executable`, which it serves as a file to save. */
 const site = (request: IncomingMessage, response: ServerResponse) => {
   if (request.url === "/setup.exe") {
-    response.writeHead(200, {
-      "content-type": "application/octet-stream",
-      "content-disposition": "attachment; filename=setup.exe"
-    }).end(executable)
+    sendExecutable(response)
     return
   }
   response.writeHead(200, { "content-type": "text/html" })
@@ -65,9 +58,10 @@ const site = (request: IncomingMessage, response: ServerResponse) => {
 
 /**
  * Serves `site` on the loopback, over HTTP at 127.0.0.1 and over HTTPS as
- * `publicHost`, since Enhanced Protection turns HTTPS-First on, and answers every host in `safeBrowsingHosts` with an empty reply over HTTPS
- * on another port, recording each request. Every other name fails to resolve,
- * so that nothing the browser asks for leaves the machine.
+ * `publicHost`, since Enhanced Protection turns HTTPS-First on, and answers
+ * every host in `safeBrowsingHosts` with an empty reply over HTTPS on another
+ * port, recording each request. Every other name fails to resolve, so that
+ * nothing the browser asks for leaves the machine.
  */
 const serve = Effect.fn("SafeBrowsing.serve")(function*() {
   const received: Array<Received> = []
@@ -109,18 +103,13 @@ const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
       returnByValue: true
     })
     assert.strictEqual(evaluation.result.value, "fetched", `The page could not fetch from ${host}`)
-    yield* until(() => received.some((request) => request.host === host && request.path === controlPath))
+    yield* until(
+      () => received.some((request) => request.host === host && request.path === controlPath),
+      `the page's fetch from ${host}`,
+      browserEventBound
+    )
   }
 )
-
-/** Waits until `ready` returns true, for at most the suite's `browserEventBound`. */
-const until = Effect.fn("SafeBrowsing.until")(function*(ready: () => boolean | Effect.Effect<boolean>) {
-  while (true) {
-    const answer = ready()
-    if (typeof answer === "boolean" ? answer : yield* answer) return
-    yield* Effect.sleep("100 millis")
-  }
-}, Effect.timeout(browserEventBound))
 
 /**
  * Clicks `page`'s link to `executable` and waits until the regular profile
@@ -131,11 +120,13 @@ const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, u
   const fileSystem = yield* FileSystem.FileSystem
   yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
   const downloaded = `${userDataDir}/Downloads/setup.exe`
-  yield* until(() =>
+  yield* until(
     fileSystem.stat(downloaded).pipe(
       Effect.map((info) => Number(info.size) === executable.length),
       Effect.orElseSucceed(() => false)
-    )
+    ),
+    "the download, saved whole",
+    browserEventBound
   )
   yield* Effect.sleep(afterDownload)
 })
