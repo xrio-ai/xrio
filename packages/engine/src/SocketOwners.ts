@@ -2,7 +2,7 @@
 import { type Context, Deferred, Effect, Schema } from "effect"
 import type { Endpoint } from "./Address.ts"
 
-// What every system's way of finding who holds a connection's socket shares:
+// What every system's way of finding the user of a connection's socket shares:
 // the Relay's interface to it, its errors, and the reads shared by the
 // lookups that wait.
 
@@ -67,15 +67,22 @@ export const sharedRead = <A, E>(
   })
 }
 
+/**
+ * An operating-system user: by its number on Linux and macOS, and on Windows
+ * by its account's security identifier, written as `S-1-5-21-...`.
+ */
+export type User = number | string
+
 /** Who holds the sockets of connections on this machine. */
 export interface Owners {
   /**
-   * The user, by its number, whose process holds the socket at `client`'s
-   * end of a TCP connection to `server`. Fails with {@link OwnerUnknown} when
-   * that user cannot be read, and with {@link ConnectionClosed} when the
+   * The user of the socket at `client`'s end of a TCP connection to
+   * `server`: on Linux and Windows that of the process that made it, and on
+   * macOS that of a process that holds it. Fails with {@link OwnerUnknown}
+   * when that user cannot be read, and with {@link ConnectionClosed} when the
    * connection was closed at `client`'s end before it could be, which each
    * system's lookup decides by what it can read: on macOS a reset only, since
    * a client's close cannot be told from another user's half-close there.
    */
-  readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<number, OwnerUnknown | ConnectionClosed>
+  readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<User, OwnerUnknown | ConnectionClosed>
 }

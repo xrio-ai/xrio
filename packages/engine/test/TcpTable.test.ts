@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schedule } from "effect"
+import * as SocketCalls from "../src/SocketCalls.ts"
+import {
+  NodeWithoutFfi,
+  type ProcessAccount,
+  SocketCallsUnavailable,
+  type TcpTableRow,
+  type WindowsCalls
+} from "../src/SocketCalls.ts"
+import { OwnerUnknown } from "../src/SocketOwners.ts"
+import * as TcpTable from "../src/TcpTable.ts"
+import { canRunAs, connectFromChild, connectFromHere, holdingServer, otherWindowsAccount } from "./LoopbackClients.ts"
+import { checkAs } from "./OwnerCheckProcess.ts"
+
+const ownAccount = "S-1-5-21-1004336348-1177238915-682003330-1001"
+const otherAccount = "S-1-5-21-1004336348-1177238915-682003330-1002"
+const relay = { host: "127.0.0.1", port: 36803 }
+const client = (port: number) => ({ host: "127.0.0.1", port })
+
+/** The row of the browser's end of a connection to the Relay from `port`, made by `pid` at `made`. */
+const browserEnd = (port: number, pid: number, made = 1_000n): TcpTableRow => ({
+  local: client(port),
+  remote: relay,
+  pid,
+  made
+})
+
+/** The row of the Engine's own end of a connection from `port`, made by this process. */
+const engineEnd = (port: number): TcpTableRow => ({
+  local: relay,
+  remote: client(port),
+  pid: process.pid,
+  made: 1_000n
+})
+
+/**
+ * Calls whose tables list `tables`' rows, or refuse when a family's are
+ * undefined, and whose processes run as `accounts` says, started at time
+ * 500 unless it says otherwise; with how many times each table was read.
+ */
+const standIn = (
+  tables: { readonly IPv4?: ReadonlyArray<TcpTableRow> | undefined; readonly IPv6?: ReadonlyArray<TcpTableRow> },
+  accounts: Readonly<Record<number, ProcessAccount | undefined>> = { 10: { account: ownAccount, started: 500n } }
+) => {
+  const reads = { IPv4: 0, IPv6: 0 }
+  const calls: WindowsCalls = {
+    connectionsOf: (family) => {
+      reads[family] += 1
+      return family in tables ? tables[family] : []
+    },
+    accountOf: (pid) => accounts[pid],
+    ownAccount
+  }
+  return { calls, reads }
+}
+
+const makeOwners = (calls: WindowsCalls) =>
+  Effect.map(TcpTable.makeOwners(undefined, Effect.succeed(calls)), ({ owners }) => owners)
+
+describe("TcpTable.find", () => {
+  it("matches a row by both its ends, and takes one a process holds over one none holds", () => {
+    const closed = browserEnd(50001, 0, 0n)
+    const held = browserEnd(50001, 10)
+    const rows = [
+      { ...held, remote: { host: "127.0.0.1", port: relay.port + 1 } },
+      { ...held, local: { host: "127.0.0.2", port: 50001 } },
+      { ...held, local: relay, remote: client(50001) },
+      closed
+    ]
+    assert.strictEqual(TcpTable.find(rows, client(50001), relay), closed)
+    assert.strictEqual(TcpTable.find([...rows, held], client(50001), relay), held)
+    assert.isUndefined(TcpTable.find(rows.slice(0, 3), client(50001), relay))
+  })
+})
+
+// The calls stand in for Windows' own, the system's edge, which holds no
+// decision of the check's; the tests in "TcpTable.makeOwners on Windows" below
+// and in `SocketCalls.test.ts` run the same paths with the system's own
+// answers. Each case names the behavior of Windows it copies and where it
+// was observed, or says that it is a fallback for an answer not observed.
+describe("TcpTable.makeOwners", () => {
+  // The table names the process that made each socket, and its token its
+  // account: "TcpTable.makeOwners on Windows", for this account and another.
+  it.effect("finds the account of the process that made a socket, an IPv4 end asked for in IPv6 form too", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn({ IPv4: [browserEnd(50001, 10), browserEnd(50002, 11)] }, {
+        10: { account: ownAccount, started: 500n },
+        11: { account: otherAccount, started: 500n }
+      })
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), ownAccount)
+      assert.strictEqual(yield* owners.ownerOf({ host: "::ffff:127.0.0.1", port: 50001 }, relay), ownAccount)
+      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), otherAccount)
+    }))
+
+  // A socket of IPv6 connected to an IPv4 address is listed with IPv4 ends,
+  // in one table or the other: "SocketCalls.windows on Windows".
+  it.effect("reads the IPv6 table only for a socket the IPv4 one does not list", () =>
+    Effect.gen(function*() {
+      const { calls, reads } = standIn({ IPv4: [browserEnd(50001, 10)], IPv6: [browserEnd(50002, 10)] })
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), ownAccount)
+      assert.deepStrictEqual(reads, { IPv4: 1, IPv6: 0 })
+      assert.strictEqual(yield* owners.ownerOf(client(50002), relay), ownAccount)
+      assert.deepStrictEqual(reads, { IPv4: 2, IPv6: 1 })
+    }))
+
+  // A fallback: no such row was observed.
+  it.effect("cannot read the account of a socket neither table lists beside the Engine's end, and says so", () =>
+    Effect.gen(function*() {
+      for (const tables of [{ IPv4: [engineEnd(50001)] }, { IPv6: [engineEnd(50001)] }]) {
+        const owners = yield* makeOwners(standIn(tables).calls)
+        assert.deepStrictEqual(
+          yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+          new OwnerUnknown({ reason: "the system's TCP tables do not list it" })
+        )
+      }
+    }))
+
+  // Ends in TIME_WAIT are listed with process 0 and no time, as observed on
+  // Windows Server 2025; a reset leaves neither end listed, as "TcpTable.makeOwners
+  // on Windows" shows.
+  it.effect("says a connection was closed when its end is listed with no process holding it, or neither end is", () =>
+    Effect.gen(function*() {
+      const owners = yield* makeOwners(standIn({ IPv4: [browserEnd(50001, 0, 0n), browserEnd(50002, 10)] }).calls)
+      assert.strictEqual((yield* Effect.flip(owners.ownerOf(client(50001), relay)))._tag, "ConnectionClosed")
+      // A reset connection, its ends no longer listed.
+      assert.strictEqual((yield* Effect.flip(owners.ownerOf(client(50003), relay)))._tag, "ConnectionClosed")
+    }))
+
+  // A process that has ended, which nothing holds open, can no longer be
+  // opened, as observed on Windows Server 2025; "SocketCalls.windows on
+  // Windows" reads no account for id 0, which no process has. An account
+  // whose records are closed to the Engine is a fallback not observed.
+  it.effect("cannot read the account of a socket whose maker has ended, or whose account is closed to it", () =>
+    Effect.gen(function*() {
+      const owners = yield* makeOwners(standIn({ IPv4: [browserEnd(50001, 12)] }).calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the process that made it has ended, or its account cannot be read" })
+      )
+    }))
+
+  // The table goes on naming a socket's maker, with the time it made it, after
+  // the maker ended and another process connected it: "SocketCalls.windows on
+  // Windows". Windows gives a freed id to a new process, which no test can
+  // bring about on demand.
+  it.effect("takes no account from a process its maker's id names that started after the socket was made", () =>
+    Effect.gen(function*() {
+      // Process 10 made the socket at time 1,000; a process of the Engine's
+      // account given its id once it ended started at 1,001, or within the
+      // same count, at 1,000. Process 12 started a count before its socket.
+      const { calls } = standIn({
+        IPv4: [browserEnd(50001, 10, 1_000n), browserEnd(50002, 11, 1_000n), browserEnd(50003, 12, 1_000n)]
+      }, {
+        10: { account: ownAccount, started: 1_001n },
+        11: { account: ownAccount, started: 1_000n },
+        12: { account: ownAccount, started: 999n }
+      })
+      const owners = yield* makeOwners(calls)
+      for (const port of [50001, 50002]) {
+        assert.deepStrictEqual(
+          yield* Effect.flip(owners.ownerOf(client(port), relay)),
+          new OwnerUnknown({ reason: "the process that made it has ended, and its id names a process started since" })
+        )
+      }
+      assert.strictEqual(yield* owners.ownerOf(client(50003), relay), ownAccount)
+    }))
+
+  // A fallback: every row a process held had a time in the runs on Windows
+  // Server 2025.
+  it.effect("cannot read the account of a socket the table gives no time for", () =>
+    Effect.gen(function*() {
+      const owners = yield* makeOwners(standIn({ IPv4: [browserEnd(50001, 10, 0n)] }).calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the system's TCP table gives no time it was made" })
+      )
+    }))
+
+  // A fallback for calls that fail or throw, which no run observed.
+  it.effect("cannot read an account when a table cannot be read, or a call fails, and says why", () =>
+    Effect.gen(function*() {
+      const unread = yield* makeOwners(standIn({ IPv4: undefined }).calls)
+      assert.deepStrictEqual(
+        yield* Effect.flip(unread.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the system's IPv4 TCP table could not be read" })
+      )
+      const failing = yield* makeOwners({
+        ...standIn({ IPv4: [browserEnd(50001, 10)] }).calls,
+        accountOf: () => {
+          throw new RangeError("out of range")
+        }
+      })
+      assert.deepStrictEqual(
+        yield* Effect.flip(failing.ownerOf(client(50001), relay)),
+        new OwnerUnknown({ reason: "the system's records could not be read: RangeError: out of range" })
+      )
+    }))
+
+  it.effect("reads each table once for every lookup waiting", () =>
+    Effect.gen(function*() {
+      const { calls, reads } = standIn({ IPv4: [browserEnd(50001, 10)] })
+      const owners = yield* makeOwners(calls)
+      const lookups = Array.from({ length: 10 }, (_, index) =>
+        Effect.result(owners.ownerOf(client(50001 + index), relay)))
+      yield* Effect.all(lookups, { concurrency: "unbounded" })
+      // The first lookup's read, and one for every lookup that asked while it
+      // was under way; the nine the IPv4 table does not list, the same in IPv6.
+      assert.deepStrictEqual(reads, { IPv4: 2, IPv6: 2 })
+    }))
+
+  it.effect("checks for the account it is given, or else for the Engine's own", () =>
+    Effect.gen(function*() {
+      const { calls } = standIn({})
+      assert.strictEqual((yield* TcpTable.makeOwners(undefined, Effect.succeed(calls))).account, ownAccount)
+      assert.strictEqual((yield* TcpTable.makeOwners(otherAccount, Effect.succeed(calls))).account, otherAccount)
+    }))
+
+  // As when the IP Helper library cannot be opened.
+  it.effect("cannot read an account when the system's libraries cannot be opened, and says why", () =>
+    Effect.gen(function*() {
+      const { account, owners } = yield* TcpTable.makeOwners(
+        undefined,
+        Effect.fail(new SocketCallsUnavailable({ reason: "iphlpapi.dll could not be opened" }))
+      )
+      assert.isUndefined(account)
+      assert.deepStrictEqual(
+        yield* Effect.flip(owners.ownerOf(client(50001), relay)),
+        new OwnerUnknown({
+          reason: "the system's TCP table or process records cannot be read: iphlpapi.dll could not be opened"
+        })
+      )
+    }))
+
+  // A Relay that cannot check a connection's user would serve no Session, so
+  // it does not start, as the Relay's tests show.
+  it.effect("fails on a Node without the calls", () =>
+    Effect.gen(function*() {
+      const missing = new NodeWithoutFfi({ system: "Windows", version: "v24.22.1" })
+      assert.deepStrictEqual(yield* Effect.flip(TcpTable.makeOwners(undefined, Effect.fail(missing))), missing)
+    }))
+})
+
+// The system's own answers, which only Windows gives.
+describe.runIf(process.platform === "win32")("TcpTable.makeOwners on Windows", () => {
+  const check = TcpTable.makeOwners(undefined, SocketCalls.windows())
+
+  it.live("finds the account of a connection from this process, and from a process it started", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const relayEnd = { host: "127.0.0.1", port: server.port }
+      const { account, owners } = yield* check
+      const here = yield* connectFromHere(server.port)
+      yield* server.acceptedFrom(here.localPort ?? 0)
+      assert.strictEqual(yield* owners.ownerOf(client(here.localPort ?? 0), relayEnd), account)
+      const child = yield* connectFromChild(server.port)
+      yield* server.acceptedFrom(child.port)
+      assert.strictEqual(yield* owners.ownerOf(client(child.port), relayEnd), account)
+    }))
+
+  it.live("says a connection was closed when its client reset it before its lookup", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const { owners } = yield* check
+      const here = yield* connectFromHere(server.port)
+      const port = here.localPort ?? 0
+      yield* server.acceptedFrom(port)
+      here.resetAndDestroy()
+      const error = yield* Effect.flip(owners.ownerOf(client(port), { host: "127.0.0.1", port: server.port })).pipe(
+        Effect.repeat({
+          until: (failure) => failure._tag === "ConnectionClosed",
+          schedule: Schedule.spaced("10 millis"),
+          times: 100
+        })
+      )
+      assert.strictEqual(error._tag, "ConnectionClosed")
+    }))
+
+  // The account a Windows test job makes to stand in for another user.
+  const other = otherWindowsAccount
+  const canRunAsOther = other !== undefined && canRunAs(other)
+
+  it.live.runIf(canRunAsOther)("finds another account's connection to be that account's", () =>
+    Effect.gen(function*() {
+      const server = yield* holdingServer
+      const { account, owners } = yield* check
+      const connection = yield* connectFromChild(server.port, { user: other ?? "" })
+      yield* server.acceptedFrom(connection.port)
+      const found = yield* owners.ownerOf(client(connection.port), { host: "127.0.0.1", port: server.port })
+      assert.match(String(found), /^S-1-5-21-/)
+      assert.notStrictEqual(found, account)
+    }))
+
+  it.live.runIf(canRunAsOther)(
+    "run as another account, finds that account's connection and this one's apart",
+    () =>
+      Effect.gen(function*() {
+        const { account } = yield* check
+        const otherCheck = yield* checkAs(other ?? "")
+        assert.notStrictEqual(otherCheck.user, account)
+        yield* connectFromChild(otherCheck.port, { user: other ?? "" })
+        assert.deepStrictEqual(yield* otherCheck.next, { _tag: "Found", user: otherCheck.user })
+        yield* connectFromHere(otherCheck.port)
+        assert.deepStrictEqual(yield* otherCheck.next, { _tag: "Found", user: account ?? "" })
+      })
+  )
+})
+
+// Loading it tells whether this Node has it: Node 26.1 added it.
+const hasFfi = process.getBuiltinModule("node:ffi") !== undefined
+
+describe("TcpTable.makeOwners without the IP Helper", () => {
+  it.effect.runIf(hasFfi && process.platform === "win32")(
+    "cannot read an account when the IP Helper cannot be opened, and says why",
+    () =>
+      Effect.gen(function*() {
+        const { owners } = yield* TcpTable.makeOwners(undefined, SocketCalls.windows("C:\\nonexistent\\iphlpapi.dll"))
+        const error = yield* Effect.flip(owners.ownerOf(client(50001), relay))
+        assert.include(
+          error._tag === "OwnerUnknown" ? error.reason : "",
+          "the system's TCP table or process records cannot be read: C:\\nonexistent\\iphlpapi.dll could not be opened: "
+        )
+      })
+  )
+
+  it.effect.runIf(!hasFfi)("fails on a Node without node:ffi", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(TcpTable.makeOwners(undefined, SocketCalls.windows()))
+      assert.strictEqual(error._tag, "NodeWithoutFfi")
+      assert.strictEqual(error._tag === "NodeWithoutFfi" ? error.version : "", process.version)
+    }))
+})
