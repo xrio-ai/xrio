@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
-import { readPin, writePin } from "../scripts/PinnedBuildWriter.ts"
+import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
 /** The version of Xrio Browser the Persona library is for, the one build this release runs on Linux. */
@@ -72,7 +72,7 @@ const withFirst = (fields: Record<string, unknown>) => ({
 })
 
 /**
- * The pin of `list`, written as a file, read (`readPin`) and written
+ * The pin of `list`, written as a file, read (`pinOfListFile`) and written
  * (`writePin`) as the package's build does, into a folder of its own: its
  * exit, and the pin's file.
  */
@@ -83,7 +83,7 @@ const pinFrom = (list: unknown) =>
     const listFile = `${folder}/releases.json`
     yield* fileSystem.writeFileString(listFile, typeof list === "string" ? list : JSON.stringify(list))
     const pinFile = `${folder}/${PinnedBuild.pinFileName}`
-    const exit = yield* Effect.exit(Effect.flatMap(readPin(listFile), (pin) => writePin(pin, pinFile)))
+    const exit = yield* Effect.exit(Effect.flatMap(pinOfListFile(listFile), (pin) => writePin(pin, pinFile)))
     return { exit, pinFile }
   })
 
@@ -232,7 +232,7 @@ describe("PinnedBuildWriter", () => {
       const folder = yield* fileSystem.makeTempDirectoryScoped()
       const [listFile, pinFile] = [`${folder}/releases.json`, `${folder}/${PinnedBuild.pinFileName}`]
       yield* fileSystem.writeFileString(listFile, JSON.stringify(written))
-      const pin = yield* readPin(listFile)
+      const pin = yield* pinOfListFile(listFile)
       yield* fileSystem.remove(listFile)
       yield* writePin(pin, pinFile)
       assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
@@ -245,7 +245,7 @@ describe("PinnedBuildWriter", () => {
       const [listFile, pinFile] = [`${folder}/releases.json`, `${folder}/${PinnedBuild.pinFileName}`]
       yield* fileSystem.writeFileString(listFile, JSON.stringify(written))
       yield* fileSystem.writeFileString(pinFile, "earlier\n")
-      const exit = yield* Effect.exit(Effect.flatMap(readPin(listFile), (pin) => writePin(pin, pinFile)))
+      const exit = yield* Effect.exit(Effect.flatMap(pinOfListFile(listFile), (pin) => writePin(pin, pinFile)))
       assert.isTrue(Exit.isFailure(exit))
       if (Exit.isFailure(exit)) assert.include(String(exit.cause), `${pinFile} cannot be written`)
       assert.strictEqual(yield* fileSystem.readFileString(pinFile), "earlier\n")

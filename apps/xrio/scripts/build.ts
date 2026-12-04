@@ -28,8 +28,8 @@
  *   build, and neither does the checkout it is built in, from which `xrio`
  *   reads the same file when run from its source.
  *
- * Every output is removed first, so that nothing of an earlier build is
- * packed.
+ * Every output is removed before the build writes it, so that nothing of an
+ * earlier build is packed.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import { pinFileName } from "../src/PinnedBuild.ts"
 import * as BundledFiles from "./BundledFiles.ts"
-import { readPin, writePin } from "./PinnedBuildWriter.ts"
+import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
 import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
 /** The bundler failed, or its output is not the bundle this build makes. */
@@ -128,7 +128,7 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
   const path = yield* Path.Path
   // Read and checked first, so that a list among the outputs is read before they are removed, and a list that
   // cannot be pinned leaves the earlier build as it was.
-  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, readPin))
+  const pin = yield* Effect.transposeOption(Option.map(input.releaseList, pinOfListFile))
   for (const output of outputs) {
     yield* fileSystem.remove(path.join(packageFolder, output), { recursive: true, force: true })
   }

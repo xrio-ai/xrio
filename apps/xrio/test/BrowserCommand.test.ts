@@ -1581,13 +1581,14 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       })
       assert.strictEqual(noList.code, usageError, noList.stderr)
       assert.include(noList.stderr, "Name the release list to install from: --release-list, XRIO_RELEASE_LIST")
-      // The test helper's own pin file, which does not exist, as for xrio run from its source.
+      // The test helper's own pin file, which does not exist, as for xrio run from a checkout where no build was
+      // given a release list.
       const noPin = yield* install(directory, list, undefined)
       assert.strictEqual(noPin.code, notInstalled)
       assert.strictEqual(
         noPin.stderr,
-        "xrio: This release of xrio pins no build of Xrio Browser, as xrio run from a checkout with no pin written "
-          + "does not: install the newest build it runs with xrio browser update\n"
+        "xrio: This release of xrio pins no build of Xrio Browser, as xrio run from a checkout where no build was "
+          + "given a release list does not: install the newest build it runs with xrio browser update\n"
       )
       const elsewhere = platform === "linux-x64" ? "darwin-arm64" : "linux-x64"
       const otherPlatform = yield* install(

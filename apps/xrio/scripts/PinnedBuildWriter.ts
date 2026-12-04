@@ -35,9 +35,9 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * Why `url`, a download's URL in the build to pin, may not be pinned, or
  * none: it must be an `https` URL without a user name or password, as
  * `ReleaseList.releaseUrlProblem` asks of an `https` one, written exactly as
- * the URL Standard's parser writes it back. Such a URL names its scheme and host itself, so
- * `xrio browser install` reads it alike, and takes it, whatever address
- * the list is served from, as the Engine reads a list's address
+ * the URL Standard's parser writes it back. Such a URL names its scheme and
+ * host itself, so `xrio browser install` reads it alike, and takes it,
+ * whatever address the list is served from, as the Engine reads a list's address
  * (`ReleaseList.ReleaseListUrl`): a URL relative to the list, or of plain
  * http, which `install` takes only from a list on this machine, would make
  * the pin depend on where the list is.
@@ -132,7 +132,7 @@ const systemOf = (platform: string): NodeJS.Platform | undefined =>
  * (`SessionPool.runnableBuilds`) is refused, since `xrio browser install`
  * would refuse to install it there.
  */
-export const readPin = Effect.fn("PinnedBuildWriter.readPin")(function*(listFile: string) {
+export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(function*(listFile: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const bytes = yield* fileSystem.readFile(listFile).pipe(
     Effect.mapError((error) => notWritten(`The release list cannot be read: ${error.message}`))
@@ -170,7 +170,7 @@ export const readPin = Effect.fn("PinnedBuildWriter.readPin")(function*(listFile
   return pin.success
 })
 
-/** Writes `pin`, as `readPin` gives it, to `pinFile`, a file that must not exist. */
+/** Writes `pin`, as `pinOfListFile` gives it, to `pinFile`, a file that must not exist. */
 export const writePin = Effect.fn("PinnedBuildWriter.writePin")(function*(
   pin: PinnedBuild.PinnedBuild,
   pinFile: string

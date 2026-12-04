@@ -32,8 +32,9 @@ readonly here root fixture
 # The pin a build given a release list leaves in the package's folder, which the source's command would read too,
 # and the list put among the build's outputs below, should the build not have removed it.
 list="$root/apps/xrio/personas/releases.json"
-readonly list
-trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json" "$list"' EXIT
+in_dist="$root/apps/xrio/dist/releases.json"
+readonly list in_dist
+trap 'rm -rf "$fixture"; rm -f "$root/apps/xrio/pinned-build.json" "$list" "$in_dist"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # shellcheck source=pack.sh
@@ -76,6 +77,24 @@ node -e "
   deepStrictEqual(packed, expected)
 " "$fixture/packed-pin.json" "$fixture/expected-pin.json" || fail 'the packed pin is not the first build of the release list'
 echo "ok: the xrio package, packed with a release list, holds the pin of its first build and passes the check"
+
+# A list in dist/, which pack_package removes before the build runs, is refused before anything is removed, named
+# by its full path, from the package's folder, or after the = of --release-list=, through a .. too.
+for given in "--release-list|$in_dist" "--release-list|dist/releases.json" "--release-list=../xrio/dist/releases.json|"; do
+  IFS='|' read -r flag path <<< "$given"
+  mkdir -p "${in_dist%/*}"
+  printf '{"builds":[]}\n' > "$in_dist"
+  arguments=("$flag")
+  [[ -z $path ]] || arguments+=("$path")
+  if pack_package "$root/apps/xrio" "$fixture" "${arguments[@]}" > "$fixture/in-dist.log" 2>&1; then
+    cat "$fixture/in-dist.log"
+    fail "pack_package packs with a release list in dist/ (${arguments[*]})"
+  fi
+  says in-dist "$fixture/in-dist.log" "names a path in" "pack_package given a release list in dist/"
+  [[ -f $in_dist ]] || fail "pack_package removed the release list in dist/ it was given (${arguments[*]})"
+  echo "ok: pack_package refuses a release list in dist/ given as ${arguments[*]}, and removes nothing"
+done
+rm -f "$in_dist"
 
 # Built with none, as below, it removes that pin and holds none.
 command="$(pack_package "$root/apps/xrio" "$fixture")" || fail 'the xrio package does not pack'
