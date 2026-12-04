@@ -167,6 +167,7 @@ jobs:
             apps/xrio/test/RunningEngine.test.ts
             apps/xrio/test/SearchCommand.test.ts
             apps/xrio/test/ServeCommand.test.ts
+            apps/xrio/test/Server.test.ts
             # Paths: joined with / where Windows writes \, and a home such as
             # /home/user, which Windows does not read as absolute.
             apps/xrio/test/ConfigFile.test.ts
