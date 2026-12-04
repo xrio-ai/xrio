@@ -30,3 +30,6 @@ __pycache__/
 
 # OS files
 .DS_Store
+
+# The on-device model cases keep a profile on the working directory's disk.
+/xrio-parity-model-room-*/

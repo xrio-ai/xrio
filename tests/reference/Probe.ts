@@ -189,23 +189,26 @@ export const askUserMedia = `(mediaDevices, constraints, bound) =>
   ])`
 
 /**
- * What the on-device model answers, as source text: a function of the
- * `LanguageModel` interface and a bound in milliseconds. It asks for the
- * model's availability and for a session, with no user activation, and
- * resolves each to its answer, to the name of the error it rejects with, or
- * to "pending" once the bound passes without one, as when a browser waits for
- * a model manifest it cannot download.
+ * What an interface of the on-device model answers, as source text: a
+ * function of the interface, such as `LanguageModel` or `Summarizer`, and a
+ * bound in milliseconds. It asks for the model's availability and for a
+ * session, with no user activation, and resolves each to its answer, to
+ * "created", to the name and message of the error it rejects with, to the
+ * same after "threw" when the call throws instead, or to "pending" once the
+ * bound passes without one, as when a browser waits for a model manifest it
+ * cannot download.
  */
 export const askOnDeviceModel = `(model, bound) => {
+  const describe = (error) => error.name + ": " + error.message
   const within = (start) => {
     let answer
     try {
       answer = Promise.resolve(start())
     } catch (error) {
-      answer = Promise.reject(error)
+      return Promise.resolve("threw " + describe(error))
     }
     return Promise.race([
-      answer.then((value) => typeof value === "string" ? value : "created", (error) => error.name),
+      answer.then((value) => typeof value === "string" ? value : "created", describe),
       new Promise((resolve) => setTimeout(() => resolve("pending"), bound))
     ])
   }
@@ -515,10 +518,13 @@ const read = `async () => {
   const userMedia = inWindow
     ? { audio: await askUserMedia(n.mediaDevices, { audio: true }, 5000), video: await askUserMedia(n.mediaDevices, { video: true }, 5000) }
     : null
-  // What the on-device model answers within five seconds, in each window.
+  // What the on-device model answers within five seconds, in each window,
+  // through two of the interfaces that share it, asked together.
   const askOnDeviceModel = ${askOnDeviceModel}
-  const onDeviceModel = inWindow && typeof LanguageModel === "function"
-    ? await askOnDeviceModel(LanguageModel, 5000)
+  const onDeviceModel = inWindow
+    ? Object.fromEntries(await Promise.all([["languageModel", g.LanguageModel], ["summarizer", g.Summarizer]].map(
+      async ([name, model]) => [name, typeof model === "function" ? await askOnDeviceModel(model, 5000) : null]
+    )))
     : null
   const battery = typeof n.getBattery === "function" ? await n.getBattery() : null
   const surfaceOf = (width, height) =>

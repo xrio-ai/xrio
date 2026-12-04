@@ -25,9 +25,12 @@ reports no free disk in that case, which is Chromium's own path for a
 machine short of disk: the model APIs answer "unavailable", and create()
 rejects with NotSupportedError, at once, as Chrome does on such a
 machine, so the answer no longer depends on this machine's free disk.
+A model installed earlier from a server the user named is then removed,
+as Chrome removes one when the disk runs short, and the uninstall ping
+that would follow has no URL either.
 
 License: AGPL-3.0-only
-Verified-By: tests/parity/ComponentUpdate.test.ts
+Verified-By: tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, the on-device model is unavailable at once on a disk with room"; tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, nothing a page asks for reaches Google's update server"; tests/parity/ComponentUpdate.test.ts, "with no server of the user's own, a browser started without the Engine's switch makes no scheduled check"; tests/reference/Parity.test.ts, "finds nothing a page or server sees that tells Xrio Browser from Chrome of the same version, but what it allows"
 ---
  chrome/browser/component_updater/BUILD.gn         |  1 +
  .../chrome_component_updater_configurator.cc      | 15 +++++++++++++++

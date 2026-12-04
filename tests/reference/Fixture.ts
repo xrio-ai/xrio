@@ -109,7 +109,10 @@ const ScopeReading = Schema.Struct({
     render: Schema.Struct({ canvas: Schema.String, webgl: Schema.NullOr(Schema.String) }),
     media: Schema.Record(Schema.String, Schema.Unknown),
     userMedia: Schema.NullOr(Schema.Struct({ audio: Schema.String, video: Schema.String })),
-    onDeviceModel: Schema.NullOr(Schema.Struct({ availability: Schema.String, create: Schema.String })),
+    onDeviceModel: Schema.NullOr(Schema.Record(
+      Schema.String,
+      Schema.NullOr(Schema.Struct({ availability: Schema.String, create: Schema.String }))
+    )),
     keySystems: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
     sound: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
     permissions: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),

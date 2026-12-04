@@ -6,6 +6,7 @@ import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync, statfsSync } from "node:fs"
 import { createServer } from "node:https"
+import { createSecureContext } from "node:tls"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
@@ -57,8 +58,15 @@ const profileWithRoom = Effect.fn("ComponentUpdate.profileWithRoom")(function*()
 })
 
 /**
+ * How long a case watches the fixture after a page's call, and waits for the
+ * call's answer: in Chrome, each call it makes asks the update server at once.
+ */
+const observation = "15 seconds"
+
+/**
  * What `expression`, a promise, gives in `page`: its value as a string, the
- * name of the error it rejects with, or "pending" once `bound` passes.
+ * name and message of the error it rejects with, the same after "threw" when
+ * it throws instead, or "pending" once `bound` passes.
  */
 const settle = Effect.fn("ComponentUpdate.settle")(function*(
   page: Effect.Success<ReturnType<typeof openRegularPage>>,
@@ -66,25 +74,56 @@ const settle = Effect.fn("ComponentUpdate.settle")(function*(
   userGesture: boolean,
   bound: Duration.Input
 ) {
-  const reading = yield* page.send("Runtime.evaluate", {
-    expression: `Promise.race([
-      Promise.resolve().then(() => ${expression}).then((value) => String(value), (error) => error.name),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), ${Duration.toMillis(bound)}))
-    ])`,
-    awaitPromise: true,
-    returnByValue: true,
-    userGesture
-    // The page's own bound gives the answer, so the call outlasts it.
-  }, { timeout: Duration.toMillis(bound) + Duration.toMillis(browserEventBound) })
+  const reading = yield* page.send(
+    "Runtime.evaluate",
+    {
+      expression: `(() => {
+      let answer
+      try {
+        answer = Promise.resolve(${expression})
+      } catch (error) {
+        return "threw " + error.name + ": " + error.message
+      }
+      return Promise.race([
+        answer.then((value) => String(value), (error) => error.name + ": " + error.message),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), ${Duration.toMillis(bound)}))
+      ])
+    })()`,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture
+    }, // The page's own bound gives the answer, so the call outlasts it.
+    { timeout: Duration.toMillis(bound) + Duration.toMillis(browserEventBound) }
+  )
   return yield* Schema.decodeUnknownEffect(Schema.String)(reading.result.value)
 })
+
+/** Reads `found` every 100 ms until it gives a value, for as long as `browserEventBound`. */
+const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effect.Effect<A | undefined, E, R>) {
+  while (true) {
+    const value = yield* found
+    if (value !== undefined) return value
+    yield* Effect.sleep("100 millis")
+  }
+}, Effect.timeout(browserEventBound))
 
 const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const started = performance.now()
   const requests: Array<{ body: string; elapsedMs: number }> = []
   let pageRequests = 0
+  let googleConnections = 0
   let failedHandshakes = 0
-  const server = createServer({ key: certificate, cert: certificate }, (request, response) => {
+  const context = createSecureContext({ key: certificate, cert: certificate })
+  const server = createServer({
+    key: certificate,
+    cert: certificate,
+    // Counted by the name the browser asks for, before it judges the
+    // certificate: a build that sends to Google's name may refuse this one.
+    SNICallback: (name, done) => {
+      if (name === googleUpdateHost) googleConnections++
+      done(null, context)
+    }
+  }, (request, response) => {
     if (request.url?.startsWith("/update") === true || request.url === googleUpdatePath) {
       const chunks: Array<Buffer> = []
       request.on("data", (chunk: Buffer) => chunks.push(chunk))
@@ -124,7 +163,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     }
   })
   // The updater's plain HTTP fallback to Google's host reaches this TLS
-  // server too, and is counted here.
+  // server too, and fails here.
   server.on("tlsClientError", () => failedHandshakes++)
   const port = yield* Effect.acquireRelease(
     Effect.callback<number>((resume) => {
@@ -154,7 +193,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     return receivedManifests
   })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
-  const updaterContacts = () => ({ requests: requests.length, failedHandshakes })
+  const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   return {
     url: `https://127.0.0.1:${port}/`,
     /** Names the fixture as the user's own update server. */
@@ -162,24 +201,19 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     /** Puts the fixture in the place of Google's update server, by its name. */
     googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
     /**
-     * The updater's requests, and the handshakes that failed, which its plain
-     * HTTP fallback makes, and on `main`'s build its connections to Google's
-     * name made too, before any request could be read.
+     * What the updater sent the fixture: the requests it read, the
+     * connections that named Google's host, whether or not the browser took
+     * the certificate, and the handshakes that failed, as its plain HTTP
+     * fallback's do.
      */
     updaterContacts,
-    firstContact: Effect.fn("ComponentUpdate.firstContact")(function*() {
-      while (updaterContacts().requests + updaterContacts().failedHandshakes === 0) {
-        yield* Effect.sleep("100 millis")
-      }
-    }, Effect.timeout(browserEventBound)),
+    firstContact: () =>
+      until(Effect.sync(() => {
+        const contacts = updaterContacts()
+        return contacts.requests + contacts.googleConnections + contacts.failedHandshakes > 0 ? contacts : undefined
+      })),
     manifestRequests: readManifestRequests,
-    firstManifestRequest: Effect.fn("ComponentUpdate.firstManifestRequest")(function*() {
-      while (true) {
-        const first = (yield* readManifestRequests())[0]
-        if (first !== undefined) return first
-        yield* Effect.sleep("100 millis")
-      }
-    }, Effect.timeout(browserEventBound)),
+    firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests
   }
 })
@@ -229,22 +263,29 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   it.effect("with no server of the user's own, the on-device model is unavailable at once on a disk with room", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()
-      // Google's server, in the fixture's place, can give no manifest: a run
-      // of `main`'s build that reached the real one read "downloadable".
+      // Google's server, in the fixture's place, can give no manifest: a build
+      // without this change that reached the real one read "downloadable".
       const browser = yield* launch(fixture.googleSwitches, yield* profileWithRoom())
       const page = yield* openRegularPage(browser, fixture.url)
       // Chrome on such a disk waits for a manifest it cannot download; a
       // browser that can never install the model answers as one without the
       // disk for it.
-      const answers = {
-        languageModel: yield* settle(page, "LanguageModel.availability()", false, browserEventBound),
-        summarizer: yield* settle(page, "Summarizer.availability()", false, browserEventBound),
-        create: yield* settle(page, "LanguageModel.create()", true, browserEventBound)
-      }
+      // Asked together, so that four calls that wait cost one bound.
+      const answers = yield* Effect.all({
+        languageModel: settle(page, "LanguageModel.availability()", false, browserEventBound),
+        summarizer: settle(page, "Summarizer.availability()", false, browserEventBound),
+        languageModelCreate: settle(page, "LanguageModel.create()", true, browserEventBound),
+        summarizerCreate: settle(page, "Summarizer.create()", true, browserEventBound)
+      }, { concurrency: "unbounded" })
+      // Chrome's answer on a machine short of disk, measured in Chrome.
+      const lowDisk =
+        "NotSupportedError: The model was available but there was not an execution config available for " +
+        "the feature."
       assert.deepEqual(answers, {
         languageModel: "unavailable",
         summarizer: "unavailable",
-        create: "NotSupportedError"
+        languageModelCreate: lowDisk,
+        summarizerCreate: lowDisk
       })
       yield* closeBrowser(browser)
     }))
@@ -252,21 +293,42 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "with no server of the user's own, nothing a page asks for reaches Google's update server",
     () =>
       Effect.gen(function*() {
-        const fixture = yield* serve()
-        const browser = yield* launch(fixture.googleSwitches)
-        const page = yield* openRegularPage(browser, fixture.url)
-        // In Chrome each asks the update server for a component: the model's
-        // manifest with no activation, and SODA and TranslateKit with it.
-        yield* settle(page, "LanguageModel.availability()", false, "2 seconds")
-        yield* settle(page, "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })", true, "2 seconds")
-        yield* settle(page, "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })", true, "2 seconds")
-        // Past the scheduler's first check, a minute after a component registers.
-        yield* Effect.sleep("65 seconds")
-        assert.isAbove(fixture.pageRequests(), 0, "the local page reached its server")
-        assert.deepEqual(fixture.updaterContacts(), { requests: 0, failedHandshakes: 0 })
-        yield* closeBrowser(browser)
+        // Each in a browser of its own, so that a contact is the call's. The
+        // answers are those Chrome gives when Google's update server cannot be
+        // reached, measured in Chrome for each.
+        const calls = [
+          { expression: "LanguageModel.availability()", userGesture: false },
+          { expression: "SpeechRecognition.available({ langs: ['en-US'], processLocally: true })", userGesture: false },
+          { expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })", userGesture: true },
+          { expression: "Translator.availability({ sourceLanguage: 'en', targetLanguage: 'es' })", userGesture: false },
+          { expression: "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })", userGesture: true }
+        ]
+        const readings = yield* Effect.forEach(calls, (call) =>
+          Effect.scoped(Effect.gen(function*() {
+            const fixture = yield* serve()
+            const browser = yield* launch(fixture.googleSwitches)
+            const page = yield* openRegularPage(browser, fixture.url)
+            const asked = performance.now()
+            const answer = yield* settle(page, call.expression, call.userGesture, observation)
+            // A call that answers at once is still watched for the whole time.
+            yield* Effect.sleep(Math.max(0, Duration.toMillis(observation) - (performance.now() - asked)))
+            const contacts = fixture.updaterContacts()
+            yield* closeBrowser(browser)
+            return [call.expression, { answer, contacts }] as const
+          })))
+        const none = { requests: 0, googleConnections: 0, failedHandshakes: 0 }
+        assert.deepEqual(
+          Object.fromEntries(readings),
+          Object.fromEntries(calls.map((call, index) => [
+            call.expression,
+            { answer: ["unavailable", "downloadable", "false", "downloadable", "pending"][index], contacts: none }
+          ])),
+          // Each call's contacts, which the comparison's summary leaves out.
+          JSON.stringify(readings)
+        )
         // The control: named as the user's own server, the same host is
         // reached, so the silence above is not the mapping's.
+        const fixture = yield* serve()
         const named = yield* launch([
           ...fixture.googleSwitches,
           `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
@@ -274,7 +336,46 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         yield* openRegularPage(named, `${fixture.url}availability`)
         yield* fixture.firstContact()
       }),
-    { timeout: 180_000 }
+    { timeout: 240_000 }
+  )
+  it.effect(
+    "with no server of the user's own, a browser started without the Engine's switch makes no scheduled check",
+    () =>
+      Effect.gen(function*() {
+        // As a user starts it, the browser registers its components at
+        // startup, and the scheduler checks them all a minute later.
+        const fixture = yield* serve()
+        const browser = yield* launch(
+          fixture.googleSwitches,
+          undefined,
+          {},
+          Browser.requestSettings,
+          undefined,
+          true,
+          undefined,
+          [
+            "--disable-component-update"
+          ]
+        )
+        yield* Effect.sleep("65 seconds")
+        assert.deepEqual(fixture.updaterContacts(), { requests: 0, googleConnections: 0, failedHandshakes: 0 })
+        yield* closeBrowser(browser)
+        // The control: the user's own server, on the same host, is checked.
+        const named = yield* launch(
+          [...fixture.googleSwitches, `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`],
+          undefined,
+          {},
+          Browser.requestSettings,
+          undefined,
+          true,
+          undefined,
+          ["--disable-component-update"]
+        )
+        yield* Effect.sleep("65 seconds")
+        assert.isAbove(fixture.updaterContacts().googleConnections, 0, "the scheduled check reached the user's server")
+        yield* closeBrowser(named)
+      }),
+    { timeout: 240_000 }
   )
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
