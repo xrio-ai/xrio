@@ -713,6 +713,17 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           "a database whose build time is an empty string",
           databaseBytes({ buildEpoch: "" }),
           "'s metadata gives a build time before 2000, 1970-01-01T00:00:00.000Z"
+        ],
+        // The reader reads it as no number.
+        [
+          "a database whose build time is a word",
+          databaseBytes({ buildEpoch: "soon" }),
+          "'s metadata gives no build time"
+        ],
+        [
+          "a database whose build time is no whole number of seconds",
+          databaseBytes({ buildEpoch: 1_764_547_200.5 }),
+          "'s metadata gives no build time"
         ]
       ] as const
     )("refuses a location database that is %s", ([, bytes, why]) =>

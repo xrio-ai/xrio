@@ -117,8 +117,9 @@ export interface Facts {
   readonly ipVersion: 4 | 6
   /**
    * When it was built, in whole seconds since 1970 UTC, or undefined where
-   * the metadata's value is no whole number of seconds. The reader reads the
-   * value as a number, so one that is no number, as an empty string, is 0.
+   * the metadata's value is no whole number of seconds. The reader converts
+   * the value to a number: an empty string is 0, and a word such as `soon`
+   * no number, so undefined.
    */
   readonly buildEpoch: number | undefined
 }
