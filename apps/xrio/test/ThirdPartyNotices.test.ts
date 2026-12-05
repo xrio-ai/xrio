@@ -177,7 +177,7 @@ const projectCodeAddress = `${projectAddress}/blob/1234/src/x.js#L1-L9`
 const fromProject = (name: string, notice: AdaptedCode["notice"]): AdaptedCode => ({
   package: name,
   origin: "project",
-  found: { _tag: "Address", addresses: [projectCodeAddress] },
+  found: { _tag: "Address", form: "adapted from", addresses: [projectCodeAddress] },
   notice
 })
 
@@ -789,6 +789,32 @@ describe("writeThirdPartyNotices", () => {
       )
     }))
 
+  it.effect("fails on a marker that says its code came otherwise than the list says, at a listed address", () =>
+    Effect.gen(function*() {
+      const idea: AdaptedCode = {
+        ...fromProject("lender", { _tag: "None", reason: "it names an idea" }),
+        found: { _tag: "Address", form: "based on", addresses: [projectCodeAddress] }
+      }
+      const ideaOnly = yield* notices(
+        lenderSaying(`// Based on ${projectCodeAddress}\nexport {}\n`),
+        borrowedModules("lender"),
+        { record: adaptedRecord([idea]) }
+      )
+      assert.deepStrictEqual(listedIn(ideaOnly.text), ["lender 1.0.0"])
+      const copied = yield* failure(
+        lenderSaying(`// Copied from ${projectCodeAddress}\nexport {}\n`),
+        borrowedModules("lender"),
+        {
+          record: adaptedRecord([idea])
+        }
+      )
+      assert.instanceOf(copied, NoticesProblem)
+      assert.include(
+        copied?.message,
+        `, line 1, says its code is Copied from ${projectCodeAddress}, which adaptedCode lists`
+      )
+    }))
+
   it.effect("fails on each address of a marker that names two origins, where the list lacks either", () =>
     Effect.gen(function*() {
       const other = "https://example.com/another/origin"
@@ -807,7 +833,7 @@ describe("writeThirdPartyNotices", () => {
       const record = adaptedRecord([{
         package: "lender",
         origin: "project",
-        found: { _tag: "File", file: "lib/borrowed.js", says: "Copied from project 1.0." },
+        found: { _tag: "File", file: "lib/borrowed.js", says: "Copied from project 1.0" },
         notice: projectNotice()
       }])
       const said = lenderSaying("// Copied from project 1.0.\nexport {}\n")
@@ -815,18 +841,21 @@ describe("writeThirdPartyNotices", () => {
       assert.deepStrictEqual(listedIn(bundled.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
       const other = yield* notices(said, (root) => [storedModule(root, "lender", "1.0.0")], { record })
       assert.deepStrictEqual(listedIn(other.text), ["lender 1.0.0"])
-      // A release whose file names another version of the project.
-      let module = ""
-      const changed = yield* failure(lenderSaying("// Copied from project 2.0.\nexport {}\n"), (root) => {
-        const modules = borrowedModules("lender")(root)
-        module = modules[0] ?? ""
-        return modules
-      }, { record })
-      assert.instanceOf(changed, NoticesProblem)
-      assert.strictEqual(
-        changed?.message,
-        `${module}, which adaptedCode names for project's code, no longer says "Copied from project 1.0.": read it again, and list what it holds now in adaptedCode`
-      )
+      // A release whose file names another version of the project, whose
+      // words start or end as the listed ones do.
+      for (const version of ["2.0", "1.0.1", "1.0-rc.1", "11.0"]) {
+        let module = ""
+        const changed = yield* failure(lenderSaying(`// Copied from project ${version}.\nexport {}\n`), (root) => {
+          const modules = borrowedModules("lender")(root)
+          module = modules[0] ?? ""
+          return modules
+        }, { record })
+        assert.instanceOf(changed, NoticesProblem, version)
+        assert.strictEqual(
+          changed?.message,
+          `${module}, which adaptedCode names for project's code, no longer says "Copied from project 1.0": read it again, and list what it holds now in adaptedCode`
+        )
+      }
     }))
 
   it.effect("holds an origin's notice to the list of licenses, to holding text, and to being one notice", () =>
@@ -1347,6 +1376,58 @@ describe("adaptedMarkersOf", () => {
       ),
       [{ line: 1, form: "adapted from", address: `${projectAddress}/a.js` }]
     )
+  })
+
+  it("takes no source map's directive as the comment's next line", () => {
+    for (const directive of ["//# sourceMappingURL=", "//@ sourceMappingURL=", "//# sourceURL="]) {
+      assert.deepStrictEqual(
+        adaptedMarkersOf(`// scored based on link density\n${directive}https://cdn.example/x.js.map\n`),
+        []
+      )
+    }
+  })
+
+  it("reads the next line's addresses too where the line leaves its sentence open after its last one", () => {
+    for (const open of [" and", " or", ",", " &"]) {
+      assert.deepStrictEqual(
+        adaptedMarkersOf(`// Adapted from ${projectAddress}/a.js${open}\n// ${projectAddress}/b.js\n`).map((
+          { address }
+        ) => address),
+        [`${projectAddress}/a.js`, `${projectAddress}/b.js`]
+      )
+    }
+    assert.deepStrictEqual(
+      adaptedMarkersOf(`// Adapted from ${projectAddress}/a.js.\n// ${projectAddress}/b.js\n`).map(({ address }) =>
+        address
+      ),
+      [`${projectAddress}/a.js`]
+    )
+  })
+
+  it("ends an address at the end of its block comment", () => {
+    assert.deepStrictEqual(adaptedMarkersOf(`/* Adapted from ${projectAddress}*/ const x = 1`), [
+      { line: 1, form: "Adapted from", address: projectAddress }
+    ])
+  })
+
+  it("reads a leading form only as a comment's first word, right before an address", () => {
+    for (const mark of ["//", " *", "/*", "#"]) {
+      assert.deepStrictEqual(adaptedMarkersOf(`${mark} From ${projectAddress}/a.js#L1\n`), [
+        { line: 1, form: "From", address: `${projectAddress}/a.js#L1` }
+      ])
+    }
+    assert.deepStrictEqual(adaptedMarkersOf(` * Source: ${projectAddress}/tree/1\n`), [
+      { line: 1, form: "Source:", address: `${projectAddress}/tree/1` }
+    ])
+    for (
+      const none of [
+        `const x = from ${projectAddress}`,
+        `// read from ${projectAddress}`,
+        `// From the spec, ${projectAddress}`
+      ]
+    ) {
+      assert.deepStrictEqual(adaptedMarkersOf(none), [], none)
+    }
   })
 
   it("reads no form inside a longer word, and no address that is not a web address", () => {

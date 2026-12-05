@@ -232,6 +232,20 @@ const literal = (text: string): string => text.replaceAll(/[.*+?^${}()|[\]\\]/g,
 const markerForm = new RegExp(`\\b(?:${adaptedMarkerForms.map(literal).join("|")})\\b`, "gi")
 
 /**
+ * The ways a comment says where its code came from by its first word alone,
+ * as "// From https://..." does: each a form only there, and only with an
+ * address right after it, since the word alone says nothing of the kind
+ * anywhere else.
+ */
+export const adaptedLeadingForms: ReadonlyArray<string> = ["from", "source:"]
+
+/** A comment whose first word is one of `adaptedLeadingForms`, right before an address; its form is the group. */
+const leadingForm = new RegExp(
+  `^\\s*(?:\\/\\/+|\\/?\\*+|#)\\s*(${adaptedLeadingForms.map(literal).join("|")})(?=\\s+https?:\\/\\/)`,
+  "i"
+)
+
+/**
  * An address as a marker writes it: a URL up to whitespace, a quote, an
  * angle bracket or a backslash, which ends it where the marker is inside a
  * string, as in a bundle that a build wrote as one.
@@ -242,11 +256,14 @@ const markerAddress = /https?:\/\/[^\s"'`<>\\]+/gi
 const countOf = (text: string, character: string): number => text.split(character).length - 1
 
 /**
- * `found` without what ends the sentence or the brackets around it: a stop,
- * a comma, a semicolon or a colon at its end, or a closing bracket it does
- * not open, as in "(https://example.com/project)."
+ * `found` without what ends the sentence, the brackets or the comment around
+ * it: a stop, a comma, a semicolon or a colon at its end, a closing bracket
+ * it does not open, as in "(https://example.com/project).", and the end of a
+ * block comment and all after it.
  */
 const trimmedAddress = (found: string): string => {
+  const closed = found.indexOf("*/")
+  if (closed !== -1) return trimmedAddress(found.slice(0, closed))
   const last = found.at(-1) ?? ""
   const opening = last === ")" ? "(" : last === "]" ? "[" : undefined
   const unopened = opening !== undefined && countOf(found, last) > countOf(found, opening)
@@ -260,16 +277,32 @@ const addressesIn = (text: string): ReadonlyArray<string> =>
 /**
  * Whether `line` goes on with the comment before it: it starts with a
  * comment's mark, `//`, `*` or `#`, or holds an address and nothing else, as
- * in a block comment that writes none.
+ * in a block comment that writes none; but not a source map's or a source's
+ * own directive, `//# sourceMappingURL=` or `//@ sourceURL=`, which says
+ * nothing of where code came from.
  */
 const continuesComment = (line: string): boolean =>
-  /^\s*(?:\/\/|\*|#)/.test(line) || /^\s*https?:\/\/\S+\s*$/.test(line)
+  !/^\s*\/\/[#@]\s*source(?:Mapping)?URL=/.test(line) &&
+  (/^\s*(?:\/\/|\*|#)/.test(line) || /^\s*https?:\/\/\S+\s*$/.test(line))
+
+/** Whether a line's text after its last address leaves its sentence open for another, as "and", "or", "&" or a comma does. */
+const leavesOpen = (text: string): boolean => /(?:\band|\bor|&|,)\s*$/i.test(text)
+
+/** The forms on `part`, a line: each of `adaptedMarkerForms`, and a leading form, by where each starts. */
+const formsOn = (part: string): ReadonlyArray<{ readonly form: string; readonly index: number }> => {
+  const leading = leadingForm.exec(part)
+  const forms = [...part.matchAll(markerForm)].map((match) => ({ form: match[0], index: match.index }))
+  const first = leading?.[1]
+  return first === undefined || leading === null
+    ? forms
+    : [{ form: first, index: leading.index + leading[0].length - first.length }, ...forms]
+}
 
 /** An address a line of a file gives, saying that its code came from another project. */
 export interface AdaptedMarker {
   /** Its line, counted from 1. */
   readonly line: number
-  /** The form of `adaptedMarkerForms` it says it with, as the file writes it. */
+  /** The form of `adaptedMarkerForms` or `adaptedLeadingForms` it says it with, as the file writes it. */
   readonly form: string
   /** The address it gives. */
   readonly address: string
@@ -277,28 +310,36 @@ export interface AdaptedMarker {
 
 /**
  * Each address that a line of `text` gives after a form of
- * `adaptedMarkerForms`: those after the form on its line and before any
- * other form there, each a marker of its own, since one sentence may name two
- * projects; or, for the last form of a line that has none after it, those on
- * the next line, where that line goes on with the comment and holds no form
- * of its own, as a comment that wraps its sentence before the address does.
- * A form that gives no address there is none, since the check cannot tell
- * where its code came from. A bundle that a build wrote as a string writes
- * its source's lines as `\n` escapes, which are read as lines too, each
- * counted as the line of the file that holds it.
+ * `adaptedMarkerForms`, or of `adaptedLeadingForms` where a comment starts
+ * with it: those after the form on its line and before any other form there,
+ * each a marker of its own, since one sentence may name two projects; and,
+ * for the last form of a line, those on the next line too, where the line
+ * gives none after the form or leaves its sentence open after its last one
+ * ("... and"), and the next line goes on with the comment and holds no form
+ * of its own, as a comment that wraps its sentence does. A form that gives no
+ * address there is none, since the check cannot tell where its code came
+ * from. A bundle that a build wrote as a string writes its source's lines as
+ * `\n` escapes, which are read as lines too, each counted as the line of the
+ * file that holds it.
  */
 export const adaptedMarkersOf = (text: string): ReadonlyArray<AdaptedMarker> => {
   const lines = text.split("\n").flatMap((written, index) =>
     written.split("\\n").map((part) => ({ line: index + 1, part }))
   )
   return lines.flatMap(({ line, part }, index) => {
-    const forms = [...part.matchAll(markerForm)]
-    return forms.flatMap((form, at) => {
-      const onLine = addressesIn(part.slice(form.index + form[0].length, forms[at + 1]?.index))
+    const forms = formsOn(part)
+    return forms.flatMap(({ form, index: start }, at) => {
+      const after = part.slice(start + form.length, forms[at + 1]?.index)
+      const onLine = addressesIn(after)
+      // Where the last address ends as read, so that what `trimmedAddress` drops, as a comma, is the sentence's.
+      const lastEnd = [...after.matchAll(markerAddress)].reduce(
+        (_, match) => match.index + trimmedAddress(match[0]).length,
+        0
+      )
       const next = lines[index + 1]?.part ?? ""
-      const wraps = onLine.length === 0 && at === forms.length - 1 && continuesComment(next) &&
-        next.search(markerForm) === -1
-      return (wraps ? addressesIn(next) : onLine).map((address) => ({ line, form: form[0], address }))
+      const wraps = at === forms.length - 1 && (onLine.length === 0 || leavesOpen(after.slice(lastEnd))) &&
+        continuesComment(next) && formsOn(next).length === 0
+      return [...onLine, ...(wraps ? addressesIn(next) : [])].map((address) => ({ line, form, address }))
     })
   })
 }
@@ -309,17 +350,22 @@ export interface AdaptedCode {
   readonly package: string
   /** The project it came from, as its notice is headed. */
   readonly origin: string
+  /** How the package's files say so: by their markers' form and addresses, or by a file and its words. */
   readonly found: FoundByAddress | FoundByFile
+  /** The notice it gets: a kept text, or none, with why. */
   readonly notice: KeptNotice | NoNotice
 }
 
 /**
- * Code the package's markers give the address of: each address, exactly as
- * the markers give it, so that a release whose marker names another commit
- * or another file of the project fails until it is read again.
+ * Code the package's markers give the address of: the form they say it with,
+ * in lower case, and each address, exactly as the markers give it, so that a
+ * release whose marker names another commit or another file of the project,
+ * or says it otherwise, as "copied from" where an idea was "based on" it,
+ * fails until it is read again.
  */
-interface FoundByAddress {
+export interface FoundByAddress {
   readonly _tag: "Address"
+  readonly form: string
   readonly addresses: ReadonlyArray<string>
 }
 
@@ -330,7 +376,7 @@ interface FoundByAddress {
  * bundled, so that a release whose words name another version of the project
  * fails until it is read again.
  */
-interface FoundByFile {
+export interface FoundByFile {
   readonly _tag: "File"
   readonly file: string
   readonly says: string
@@ -340,7 +386,7 @@ interface FoundByFile {
  * A notice this repository keeps, as `<origin's folder>/<file>` in
  * `embedded/adapted/`, under its license, with where it was taken from.
  */
-interface KeptNotice {
+export interface KeptNotice {
   readonly _tag: "Kept"
   readonly license: string
   readonly kept: string
@@ -348,13 +394,17 @@ interface KeptNotice {
 }
 
 /** No notice, with the reason none is needed. */
-interface NoNotice {
+export interface NoNotice {
   readonly _tag: "None"
   readonly reason: string
 }
 
-/** Code found by `addresses`, as `FoundByAddress` says. */
-const byAddress = (...addresses: ReadonlyArray<string>): FoundByAddress => ({ _tag: "Address", addresses })
+/** Code found by markers that say `form` and give `addresses`, as `FoundByAddress` says. */
+const byMarker = (form: string, ...addresses: ReadonlyArray<string>): FoundByAddress => ({
+  _tag: "Address",
+  form,
+  addresses
+})
 
 /** Code found by `file` and the words it `says`, as `FoundByFile` says. */
 const byFile = (file: string, says: string): FoundByFile => ({ _tag: "File", file, says })
@@ -375,7 +425,8 @@ const he = keptNotice(
   "he/LICENSE-MIT.txt",
   "https://github.com/mathiasbynens/he/blob/36afe179392226cf1b6ccdb16ebbb7a5a844d93a/LICENSE-MIT.txt"
 )
-const heCode = byAddress(
+const heCode = byMarker(
+  "adapted from",
   "https://github.com/mathiasbynens/he/blob/36afe179392226cf1b6ccdb16ebbb7a5a844d93a/src/he.js#L106-L134"
 )
 const nodeJs = keptNotice(
@@ -388,13 +439,14 @@ const sizzle = keptNotice(
   "sizzle/LICENSE.txt",
   "https://github.com/jquery/sizzle/blob/aec9caa8a4e545b28db63ea0e212b46e53a4cf89/LICENSE.txt"
 )
-const sizzleCode = byAddress("https://github.com/jquery/sizzle/blob/master/src/sizzle.js#L152")
+const sizzleCode = byMarker("taken from", "https://github.com/jquery/sizzle/blob/master/src/sizzle.js#L152")
 const xregexp = keptNotice(
   "MIT",
   "xregexp/LICENSE",
   "https://github.com/slevithan/xregexp/blob/95eeebeb8fac8754d54eafe2b4743661ac1cf028/LICENSE"
 )
-const xregexpCode = byAddress(
+const xregexpCode = byMarker(
+  "taken from",
   "https://github.com/slevithan/xregexp/blob/95eeebeb8fac8754d54eafe2b4743661ac1cf028/src/xregexp.js#L794"
 )
 
@@ -425,7 +477,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "effect",
     origin: "fastify-cookie",
-    found: byAddress("https://github.com/fastify/fastify-cookie"),
+    found: byMarker("adapted from", "https://github.com/fastify/fastify-cookie"),
     notice: keptNotice(
       "MIT",
       "fastify-cookie/LICENSE",
@@ -435,7 +487,8 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "effect",
     origin: "secure-json-parse",
-    found: byAddress(
+    found: byMarker(
+      "adapted from",
       "https://github.com/fastify/secure-json-parse/blob/783fcb1b5434709466759847cec974381939673a/index.js"
     ),
     notice: keptNotice(
@@ -447,7 +500,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "effect",
     origin: "fast-querystring",
-    found: byAddress("https://github.com/anonrig/fast-querystring"),
+    found: byMarker("taken from", "https://github.com/anonrig/fast-querystring"),
     notice: keptNotice(
       "MIT",
       "fast-querystring/LICENSE",
@@ -457,7 +510,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "effect",
     origin: "fast-content-type-parse",
-    found: byAddress("https://github.com/fastify/fast-content-type-parse"),
+    found: byMarker("taken from", "https://github.com/fastify/fast-content-type-parse"),
     notice: keptNotice(
       "MIT",
       "fast-content-type-parse/LICENSE",
@@ -467,28 +520,31 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "effect",
     origin: "Node.js",
-    found: byAddress(
-      "https://github.com/nodejs/node/blob/main/lib/internal/querystring.js",
-      "https://github.com/nodejs/node/blob/main/lib/internal/url.js"
-    ),
+    found: byMarker("taken from", "https://github.com/nodejs/node/blob/main/lib/internal/querystring.js"),
+    notice: nodeJs
+  },
+  {
+    package: "effect",
+    origin: "Node.js",
+    found: byMarker("adapted from", "https://github.com/nodejs/node/blob/main/lib/internal/url.js"),
     notice: nodeJs
   },
   {
     package: "mmdb-lib",
     origin: "Node.js",
-    found: byAddress("https://github.com/nodejs/node/blob/main/lib/internal/net.js"),
+    found: byMarker("borrowed from", "https://github.com/nodejs/node/blob/main/lib/internal/net.js"),
     notice: nodeJs
   },
   {
     package: "undici",
     origin: "Node.js",
-    found: byAddress("https://github.com/nodejs/node/blob/main/lib/_http_common.js"),
+    found: byMarker("lifted from", "https://github.com/nodejs/node/blob/main/lib/_http_common.js"),
     notice: nodeJs
   },
   {
     package: "effect",
     origin: "isaac.js",
-    found: byAddress("https://github.com/rubycon/isaac.js"),
+    found: byMarker("original work", "https://github.com/rubycon/isaac.js"),
     notice: keptNotice(
       "MIT",
       "isaac.js/NOTICE",
@@ -525,7 +581,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "@mozilla/readability",
     origin: "Arc90's readability.js",
-    found: byAddress("http://code.google.com/p/arc90labs-readability"),
+    found: byMarker("based on", "http://code.google.com/p/arc90labs-readability"),
     notice: keptNotice(
       "Apache-2.0",
       "arc90-readability/NOTICE",
@@ -535,7 +591,8 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "proposal-math-sum",
-    found: byAddress(
+    found: byMarker(
+      "adapted from",
       "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/polyfill.mjs"
     ),
     notice: keptNotice(
@@ -547,7 +604,8 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "open-in-browser, by Rob Wu",
-    found: byAddress(
+    found: byMarker(
+      "adapted from",
       "https://github.com/Rob--W/open-in-browser/blob/7e2e35a38b8b4e981b11da7b2f01df0149049e92/extension/content-disposition.js"
     ),
     notice: keptNotice(
@@ -559,7 +617,8 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "Shumway",
-    found: byAddress(
+    found: byMarker(
+      "copied from",
       "https://github.com/mozilla/shumway/blob/16451d8836fa85f4b16eeda8b4bda2fa9e2b22b0/src/avm2/natives/xml.ts"
     ),
     notice: keptNotice(
@@ -571,7 +630,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "jpgjs",
-    found: byAddress("https://github.com/notmasteryet/jpgjs"),
+    found: byMarker("forked from", "https://github.com/notmasteryet/jpgjs"),
     notice: keptNotice(
       "Apache-2.0",
       "jpgjs/LICENSE",
@@ -581,19 +640,20 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "MurmurHash3",
-    found: byAddress("https://code.google.com/p/smhasher/wiki/MurmurHash3"),
+    found: byMarker("based on", "https://code.google.com/p/smhasher/wiki/MurmurHash3"),
     notice: anIdea("MurmurHash3, the hash function, whose page pdf.js's own implementation is based on")
   },
   {
     package: "pdfjs-dist",
     origin: "Google Ink",
-    found: byAddress("https://github.com/google/ink"),
+    found: byMarker("based on", "https://github.com/google/ink"),
     notice: anIdea("Google Ink's sliding window input model, which pdf.js's input smoother follows")
   },
   {
     package: "pdfjs-dist",
     origin: "Suzuki and Abe's border following",
-    found: byAddress(
+    found: byMarker(
+      "based on",
       "https://web.archive.org/web/20231213161741/https://www.nevis.columbia.edu/~vgenty/public/suzuki_et_al.pdf"
     ),
     notice: anIdea("the paper on border following that pdf.js's signature drawing implements")
@@ -601,19 +661,63 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "pdfjs-dist",
     origin: "the Ramer-Douglas-Peucker algorithm",
-    found: byAddress("https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm"),
+    found: byMarker("based on", "https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm"),
     notice: anIdea("Wikipedia's article on the algorithm that pdf.js's signature drawing implements")
   },
   {
     package: "pdfjs-dist",
     origin: "Adobe's black point compensation",
-    found: byAddress("http://www.adobe.com/content/dam/Adobe/en/devnet/photoshop/sdk/"),
+    found: byMarker("based on", "http://www.adobe.com/content/dam/Adobe/en/devnet/photoshop/sdk/"),
     notice: anIdea("Adobe's document whose calculations pdf.js's color spaces follow")
+  },
+  {
+    package: "pdfjs-dist",
+    origin: "Snap.svg",
+    found: byMarker(
+      "from",
+      "https://github.com/adobe-webplatform/Snap.svg/blob/b365287722a72526000ac4bfcf0ce4cac2faa015/src/path.js#L852"
+    ),
+    notice: keptNotice(
+      "Apache-2.0",
+      "snap.svg/NOTICE",
+      "the header of https://github.com/adobe-webplatform/Snap.svg/blob/b365287722a72526000ac4bfcf0ce4cac2faa015/src/path.js, which holds its copyright line"
+    )
+  },
+  {
+    package: "pdfjs-dist",
+    origin: "MathML's safe list",
+    found: byMarker("from", "https://w3c.github.io/mathml-docs/mathml-safe-list"),
+    notice: anIdea("the W3C's document that lists the MathML elements and attributes pdf.js's viewer keeps")
+  },
+  {
+    package: "pdfjs-dist",
+    origin: "RFC 2616",
+    found: byMarker("from", "http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.35.2"),
+    notice: anIdea("the HTTP specification's grammar of a byte range, which pdf.js's network code reads")
+  },
+  {
+    package: "undici",
+    origin: "MDN's page on URL",
+    found: byMarker("from", "https://developer.mozilla.org/en-US/docs/Web/API/URL/URL"),
+    notice: anIdea("MDN's description of the URL constructor, which undici's check follows")
+  },
+  {
+    package: "effect",
+    origin: "kubernetes-types",
+    found: byMarker(
+      "source:",
+      "https://github.com/silverlyra/kubernetes-types/tree/a46eb94629404af98a6758cd843b31816237d7d0"
+    ),
+    notice: keptNotice(
+      "Apache-2.0",
+      "kubernetes-types/NOTICE",
+      "the comment of effect 4.1.4's dist/cluster/K8sTypes.js that carries it, since kubernetes-types keeps no license file and its package.json declares Apache-2.0"
+    )
   },
   {
     package: "ws",
     origin: "async-limiter",
-    found: byAddress("https://github.com/STRML/async-limiter"),
+    found: byMarker("adapted from", "https://github.com/STRML/async-limiter"),
     notice: keptNotice(
       "MIT",
       "async-limiter/LICENSE",
@@ -623,7 +727,7 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
   {
     package: "ws",
     origin: "utf8_check.c, by Markus Kuhn",
-    found: byAddress("https://www.cl.cam.ac.uk/%7Emgk25/ucs/utf8_check.c"),
+    found: byMarker("ported from", "https://www.cl.cam.ac.uk/%7Emgk25/ucs/utf8_check.c"),
     notice: keptNotice(
       "MIT",
       "utf8_check/NOTICE",
@@ -1338,10 +1442,11 @@ interface MarkedText {
 
 /**
  * The entries of `record.adapted` that `module`, a module of the package
- * `host`, needs: the one of `host`'s that lists the address of each marker
- * (`adaptedMarkersOf`) in the module's text or in a source's its map holds;
- * and each of `host`'s found by the module's file, when the module still says
- * what that entry says. Fails on a marker that no entry of `host`'s lists,
+ * `host`, needs: the one of `host`'s that lists the form and the address of
+ * each marker (`adaptedMarkersOf`) in the module's text or in a source's its
+ * map holds; and each of `host`'s found by the module's file, when the module
+ * still says that entry's words whole. Fails on a marker that no entry of
+ * `host`'s lists,
  * naming its file, or its map's source, and its line; and on a module found
  * by a file whose words it no longer holds.
  */
@@ -1367,7 +1472,10 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
   const needed = new Set<AdaptedCode>()
   for (const { text, where } of texts) {
     for (const marker of adaptedMarkersOf(text)) {
-      const entry = entries.find(({ found }) => found._tag === "Address" && found.addresses.includes(marker.address))
+      const entry = entries.find(({ found }) =>
+        found._tag === "Address" && found.form === marker.form.toLowerCase() &&
+        found.addresses.includes(marker.address)
+      )
       if (entry === undefined) {
         return yield* new NoticesProblem({
           message: `${
@@ -1381,7 +1489,7 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
   const file = path.relative(host.folder, module.path).split(path.sep).join("/")
   for (const entry of entries) {
     if (entry.found._tag !== "File" || entry.found.file !== file) continue
-    if (!module.text.includes(entry.found.says)) {
+    if (!says(module.text, entry.found.says)) {
       return yield* new NoticesProblem({
         message:
           `${module.path}, which adaptedCode names for ${entry.origin}'s code, no longer says "${entry.found.says}": read it again, and list what it holds now in adaptedCode`
@@ -1391,6 +1499,14 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
   }
   return needed
 })
+
+/**
+ * Whether `text` says `words` whole: not as the start of longer words, as
+ * "copied from mime 4.1.0" is of "copied from mime 4.1.0-rc.1", nor as their
+ * end.
+ */
+const says = (text: string, words: string): boolean =>
+  new RegExp(`(?<![\\w-])${literal(words)}(?![\\w-]|\\.\\w)`).test(text)
 
 /** Whether two notices of adapted code say the same: both none, or both the same kept text, license and source. */
 const sameNotice = (a: AdaptedCode["notice"], b: AdaptedCode["notice"]): boolean =>
@@ -1404,8 +1520,9 @@ const sameNotice = (a: AdaptedCode["notice"], b: AdaptedCode["notice"]): boolean
  * that need it: one for each origin with a kept notice, from the text
  * `record` keeps for it, naming every such package; none for an origin that
  * needs none. Fails when two entries of one origin give it different notices,
- * a kept one beside none among them, on a license off the list, and on a kept
- * text with no text in it.
+ * two kept ones that differ or a kept one beside none, on a license off the
+ * list, and on a kept text with no text in it. Two entries that each need
+ * none agree, whatever their reasons, since neither writes anything.
  */
 const readAdapted = Effect.fn("ThirdPartyNotices.readAdapted")(function*(
   adapted: ReadonlyMap<AdaptedCode, ReadonlySet<string>>,
