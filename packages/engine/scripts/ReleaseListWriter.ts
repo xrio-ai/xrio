@@ -39,8 +39,8 @@ const layoutOf = (platform: string) => Object.hasOwn(platforms, platform) ? plat
 const noArchives = (platform: string) =>
   `No archive of Xrio Browser is made for ${platform}: expected one of ${Object.keys(platforms).join(", ")}`
 
-// All of what an archive's `xrio-build.json` gives: what the list takes, and the variant of its build, since CI
-// stages DCHECK builds from archives too, which no user may be given.
+// The fields of `ReleaseList.BuildFile`: what the list takes, and the variant of its build, since CI stages DCHECK
+// builds from archives too, which no user may be given.
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseList.BuildFile))
 
 /** One archive to list: the platform it is for, as Node names it, such as `linux-x64`, and its file. */

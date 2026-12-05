@@ -314,11 +314,15 @@ export const BuildIdentifier = ContractBuildIdentifier
 export const PersonaSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
 
 /**
- * What a build's archive says of the build in its `xrio-build.json`
- * (`Files.buildFileName`), as `browser/tools/pack.py` writes it: the
+ * The fields of a build's `xrio-build.json` (`Files.buildFileName`), as
+ * `browser/tools/pack.py` writes them, that the Engine's scripts read: the
  * build's version, its identifier, its variant, by which no DCHECK build
- * reaches a user, and the Persona schema its library is in. One shape for
- * every reader of the file, each of which decodes the fields it needs.
+ * reaches a user, and the Persona schema its library is in. The list's
+ * writer and the library's check each decode the fields they need from this
+ * one shape. Two shell tools read the file for themselves:
+ * `infra/release/release-files.sh` its version and the build's inputs, which
+ * the packer also writes and no script here reads, and
+ * `infra/ci-runner/stage-browser.sh` its identifier.
  */
 export const BuildFile = Schema.Struct({
   version: BuildVersion,
