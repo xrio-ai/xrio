@@ -757,14 +757,26 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           } within it: other users may read it (its access list lets S-1-5-32-545 (Users) read it)`
         )
         rmSync(join(parent, "a b"), { recursive: true })
+        // One folder down, so that each is named by its whole path, read through the extended form.
+        const inner = join(parent, "inner")
+        mkdirSync(inner)
         const outside = mkdtempSync(join(tmpdir(), "access-list-outside-"))
         try {
-          symlinkSync(outside, join(parent, "link"), "junction")
-          assert.include(yield* AccessList.problemWithin(parent), "is a link or a junction")
+          symlinkSync(outside, join(inner, "link"), "junction")
+          assert.include(
+            yield* AccessList.problemWithin(parent),
+            `${join(inner, "link")} within it is a link or a junction`
+          )
         } finally {
-          rmSync(join(parent, "link"), { force: true })
+          rmSync(join(inner, "link"), { force: true })
           rmSync(outside, { recursive: true, force: true })
         }
+        writeFileSync(win32.toNamespacedPath(join(inner, "key.")), "x")
+        assert.include(
+          yield* AccessList.problemWithin(parent),
+          `${join(inner, "key.")} within it has a name that ends in a period or a space`
+        )
+        rmSync(win32.toNamespacedPath(join(inner, "key.")))
       })
     ))
 

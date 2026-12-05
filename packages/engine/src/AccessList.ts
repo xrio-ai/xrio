@@ -690,7 +690,7 @@ const present = (path: string) =>
  * name outside the folder changes this one's too. An entry removed
  * meanwhile, as a running Engine removes what it caches, is passed over.
  */
-const unheldProblem = Effect.fn("AccessList.unheldProblem")(function*(entry: Dirent, path: string) {
+const nameOrKindProblem = Effect.fn("AccessList.nameOrKindProblem")(function*(entry: Dirent, path: string) {
   if (/[. ]$/u.test(entry.name)) {
     return `${path} within it has a name that ends in a period or a space, which Windows reads by an ordinary path `
       + `as another name: remove it by its extended path, ${win32.toNamespacedPath(path)}`
@@ -712,7 +712,10 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
     catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
   })
   for (const entry of entries) {
-    const problem = yield* unheldProblem(entry, win32.join(folder, entry.parentPath.slice(extended.length), entry.name))
+    const problem = yield* nameOrKindProblem(
+      entry,
+      win32.join(folder, entry.parentPath.slice(extended.length), entry.name)
+    )
     if (problem !== undefined) return { _tag: "Judged", problem } satisfies Walk
   }
   if (entries.length === 0) return { _tag: "Judged", problem: undefined } satisfies Walk
@@ -769,7 +772,7 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
  * Why an entry within the folder at `folder`, at any depth, is not one a
  * private folder may hold, or `undefined` when none is: the first one found,
  * named by its path, with what to do. Each entry is first judged by its name
- * and kind, with no list read (`unheldProblem`); then each entry's list is
+ * and kind, with no list read (`nameOrKindProblem`); then each entry's list is
  * read in one run of `cacls <folder>\* /T /S`, which ends at the first entry
  * not private (`entryProblem`), however many the folder holds, and a line of
  * its output that is not an entry's list is a failure, so that no entry goes

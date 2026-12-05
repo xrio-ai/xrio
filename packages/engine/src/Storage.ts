@@ -1762,9 +1762,11 @@ const restrictFile = (fileSystem: FileSystem.FileSystem, file: string) =>
   onWindows ? Effect.void : fileSystem.chmod(file, privateFile)
 
 /**
- * Creates `directory`, with its parents, if it is missing, and makes it
- * readable, writable and searchable by this user only, tightening it if it
- * is looser (`restrictFolder`): the state directory, or a folder of it.
+ * Creates `directory`, with its parents, if it is missing, and, on Linux and
+ * macOS, makes it readable, writable and searchable by this user only,
+ * tightening it if it is looser (`restrictFolder`): the state directory, or
+ * a folder of it. On Windows it changes no list: a folder made in a folder
+ * opened private takes that folder's list.
  */
 export const makePrivateDirectory = Effect.fn("Storage.makePrivateDirectory")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -1783,7 +1785,8 @@ export interface StateDirectoryOptions {
    * write in it, before its permissions are changed, so that what it already
    * holds is never made private, and so trusted, as the browser directory
    * is. A folder `openStateDirectory` makes is not, since it holds nothing
-   * yet.
+   * yet. On Windows it asks nothing more: a folder that was there is never
+   * changed there, and is refused unless it is private already.
    */
   readonly refuseShared?: boolean | undefined
 }

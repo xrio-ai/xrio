@@ -605,9 +605,11 @@ export interface InstallOptions {
  * (`Storage.openStateDirectory`): refused when it exists and is not this
  * user's own, or other users may write in it, before its permissions are
  * changed, so that an install never makes what it holds private, and so
- * trusted; then made, with any folder above it that is missing, and made
- * private. Gives its resolved path. What opening it made or changed stays,
- * whatever the install does next: an empty folder, or one made private.
+ * trusted; then made, with any folder above it that is missing, and, on
+ * Linux and macOS, made private. On Windows a folder that was there is
+ * never changed, and is refused unless it is private already. Gives its
+ * resolved path. What opening it made or changed stays, whatever the
+ * install does next: an empty folder, or one made private.
  */
 const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directory: string) {
   return yield* Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
@@ -794,7 +796,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
-  // Resolved once: refused if others may write in it, before it is made private.
+  // Resolved once: refused if others may write in it, before it is made private, or on Windows unless it is.
   const resolved = yield* openForBuilds(directory)
   const archive = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
   const unpacked = joinedAsWritten(resolved, OwnFiles.scratchName("installing"))

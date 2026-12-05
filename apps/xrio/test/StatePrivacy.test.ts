@@ -74,7 +74,7 @@ const folder = Effect.flatMap(
 )
 
 describe("the Engine's private files", () => {
-  it.effect("makes a state directory this user made private on Linux, and on Windows once the commands its refusal gives have", () =>
+  it.effect("makes a state directory this user made private on Linux, and on Windows once the commands its refusal gives have run", () =>
     Effect.gen(function*() {
       const given = join(yield* folder, "state")
       mkdirSync(given)
