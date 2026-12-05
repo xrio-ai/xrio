@@ -141,7 +141,7 @@ const earlierProblem = (read: ReleaseList.Verified, earlier: ReleaseList.Verifie
  * refused: no longer than an Engine reads (`ReleaseList.maxListBytes`), and
  * opened by a key this release trusts (`ReleaseList.opened`).
  */
-const openedOf = (what: string, served: Uint8Array, keys: ReadonlyArray<ReleaseKeys.TrustedKey>) => {
+export const openedOf = (what: string, served: Uint8Array, keys: ReadonlyArray<ReleaseKeys.TrustedKey>) => {
   if (served.length > ReleaseList.maxListBytes) {
     return Result.fail(
       `${what} is ${served.length} bytes long, past the ${ReleaseList.maxListBytes} an Engine reads`
