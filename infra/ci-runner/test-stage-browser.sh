@@ -773,10 +773,11 @@ grep -qx "unpacked from its archive, build $archived_build" "$staged/STAGED.txt"
   { echo "STAGED.txt does not name the archive's build" >&2; exit 1; }
 # Files an earlier build left in the output directory, which gn does not
 # name: the installer's management service, which the archive leaves out
-# whatever gn names, an artifact it ships if the build has it, a folder only
-# an earlier Chromium made, and a pseudo-locale's pack, which the installer
-# lists by what the folder holds. The build stages as one without them.
-leftovers=(chrome_management_service libqt6_shim.so PrivacySandboxAttestationsPreloaded/manifest.json
+# whatever gn names, a folder only an earlier Chromium made, which no list
+# names, and a pseudo-locale's pack, which the installer lists by what the
+# folder holds and the packer leaves out by name. The build stages as one
+# without them.
+leftovers=(chrome_management_service PrivacySandboxAttestationsPreloaded/manifest.json
   PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat locales/en-XA.pak)
 mkdir -p "$fixture_out/PrivacySandboxAttestationsPreloaded"
 for leftover in "${leftovers[@]}"; do cp /bin/true "$fixture_out/$leftover"; done
@@ -786,6 +787,11 @@ staged_files() { (cd "$1" && find . -type f ! -name STAGED.txt | LC_ALL=C sort);
   { echo "Files an earlier build left were staged" >&2; exit 1; }
 [[ ! -e $work/leftover-ci/builds/$release_inputs/locales/en-XA.pak ]] || { echo "A pseudo-locale's pack was staged" >&2; exit 1; }
 for leftover in "${leftovers[@]}"; do rm "$fixture_out/$leftover"; done
+# An artifact the installer lists, which the build would ship had it made
+# it, left by an earlier build: refused by its name.
+cp /bin/true "$fixture_out/libqt6_shim.so"
+reject "a listed file chrome's runtime dependencies do not name" "so this build did not make them: ['libqt6_shim.so']"
+rm "$fixture_out/libqt6_shim.so"
 # A pseudo-locale's pack this build made, and settings written after it.
 cp /bin/true "$fixture_out/locales/en-XA_FEMININE.pak"
 cp "$work/runtime_deps.txt" "$work/runtime_deps.built"
@@ -899,5 +905,5 @@ rm "$work/ci/current"
 echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were, beside a stopped staging's folder; under the font lock; the stage a path through a link and .. leads to removed, not its namesake beside the link; a link to a stage, a builds folder outside a CI directory, a list with one non-stage, stages of two CI directories, a stage's path with a newline after it, a stage given twice, with a slash after it or by another path, and ${#odd_names[@]} names that are not a stage's, each in a path and alone, refused, each by its own refusal, removing nothing"
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
-echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
+echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a listed file an earlier build left, a pseudo-locale's pack the build made and settings written after the build refused"
 echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"

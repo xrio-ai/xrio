@@ -22,7 +22,8 @@ one path in OUT per line, for a build of any variant, and writes nothing.
 It chooses them as below, and of the checks below runs those of the choice
 alone: build.sh's record names inputs and a chrome, its settings are no
 newer than it, the files the installer requires are among what the build
-made, and the build made no pseudo-locale pack. The rest, the inputs,
+made, every other file the list names is one too or one the packer names
+as left out, and the build made no pseudo-locale pack. The rest, the inputs,
 chrome's checksum and each file's time, are the packing's. Staging lists
 the files to hold them to its own checks while it runs the build's native
 tests, before it packs the build.
@@ -66,24 +67,31 @@ it among what chrome needs to run. gn answers that by evaluating SRC's
 build files again with OUT's args.gn, so it names what this build made only
 while SRC is the checkout as it was built and args.gn the build's own: it
 and build.ninja, which gn gen writes from it, must be no newer than the
-record. So a file an earlier build left in OUT, which the installer would
-find there, stays out, and an output directory with such files packs as
-one without them; and settings written again since the build, as
-`build.sh --gen-only` writes them, which may name such a file, are refused.
-Of those files, it leaves out what LEFT_OUT names and the setuid sandbox,
-which an archive a user unpacks cannot install with its owner and mode. So
-on a host that restricts unprivileged user namespaces, as Ubuntu 23.10 and
-later do with AppArmor, the archive's browser does not start until an
-AppArmor profile allows it, which `xrio browser apparmor-profile` writes for
-the browser xrio runs, with the two commands an administrator runs to
-install and load it. A pseudo-locale's pack the build made refuses the
-build: Chromium makes them to test its translations, Google Chrome's Linux
-package ships none, and it is the build that leaves them out, with
-enable_pseudolocales set to false, not the list. To those files it adds
-Xrio's own, as XRIO_OWN names them: libffmpeg.so only if gn names it too,
-and the fonts of xrio_fonts exactly as browser/fonts/sources.txt lists
-them, with their checksums, which build.sh holds that folder to. Nothing
-else of the output directory goes in.
+record: settings written again since the build, as `build.sh --gen-only`
+writes them, may name files that build did not make. A file the installer
+lists that gn does not name is no file this build made, as one an earlier
+build left in OUT, which the installer would find there: it refuses the
+build, by name, before anything is copied, unless LEFT_OUT_ON_LINUX names
+it with why, as it names the pseudo-locales' packs, which an output
+directory may still hold from a build made before they were turned off.
+So no file the list names is left out without a word, and none an earlier
+build left goes in. An artifact the installer marks optional that OUT
+lacks is passed over, as the installer passes over it, and a required one
+OUT lacks is refused. Of the files the installer lists, the archive also
+leaves out what LEFT_OUT names and the setuid sandbox, which an archive a
+user unpacks cannot install with its owner and mode. So on a host that
+restricts unprivileged user namespaces, as Ubuntu 23.10 and later do with
+AppArmor, the archive's browser does not start until an AppArmor profile
+allows it, which `xrio browser apparmor-profile` writes for the browser
+xrio runs, with the two commands an administrator runs to install and load
+it. A pseudo-locale's pack the build made refuses the build: Chromium makes
+them to test its translations, Google Chrome's Linux package ships none,
+and it is the build that leaves them out, with enable_pseudolocales set to
+false, not the list. To those files it adds Xrio's own, as XRIO_OWN names
+them: libffmpeg.so only if gn names it too, and the fonts of xrio_fonts
+exactly as browser/fonts/sources.txt lists them, with their checksums,
+which build.sh holds that folder to. Nothing else of the output directory
+goes in.
 
 A Windows build, whose record names target_os win, is packed by Chromium's
 Windows installer list instead, Chromium's chrome/installer/mini_installer/
@@ -92,10 +100,19 @@ for this build, as gn gen wrote that step's command line in OUT's
 toolchain.ninja; of their files, those chrome's runtime dependencies name,
 which gn gen writes for that step, as the Linux list is held to what gn
 names; and of those, all but what LEFT_OUT_ON_WINDOWS names, each with why.
-A file both name that OUT lacks is refused. No gn runs, since on a Windows
-output it would evaluate the build files again, which needs Microsoft's
-toolchain set up and copies its files into OUT once more: toolchain.ninja,
-like args.gn and build.ninja, and the runtime dependencies must be no newer
+A file of OUT the list names that the dependencies do not refuses the
+build, by name, unless LEFT_OUT_ON_WINDOWS names it, by the one function
+that holds the Linux list to the same rule; and a file both name that OUT
+lacks is refused. A name of those sections that matches no file of OUT and
+nothing the dependencies name refuses the build too, unless
+NOT_MADE_ON_WINDOWS names it, with why no Windows build of Xrio Browser
+makes it, or LEFT_OUT_ON_WINDOWS does, since the archive goes without it
+either way: the list marks none of its names as optional, as the Linux
+installer marks its artifacts, and Chromium's own step passes over such a
+name. A wildcard may match nothing. No gn runs, since on a Windows output
+it would evaluate the build files again, which needs Microsoft's toolchain
+set up and copies its files into OUT once more: toolchain.ninja, like
+args.gn and build.ninja, and the runtime dependencies must be no newer
 than the record. The archive keeps the build's own layout, every file where
 the build wrote it, as chrome.exe finds chrome.dll beside it when it has no
 folder named for its version. Its binaries are taken as built, since the
@@ -184,6 +201,20 @@ LEFT_OUT_ON_WINDOWS = {
     "installer writes points to: an archive has no installer",
 }
 
+# The names of Chromium's Windows installer list that no Windows build of
+# Xrio Browser makes, which therefore match no file, with why. The list marks
+# none of its names as optional, as the Linux installer marks its artifacts,
+# and Chromium's own archive step passes over a name that matches nothing.
+NOT_MADE_ON_WINDOWS = {
+    "chrome_child.dll": "a library of earlier Chromium versions, which no target of Chromium builds any more",
+    "chrome_renderer.dll": "made only with enable_separate_renderer_binary, false by default "
+    "(content/public/common/features.gni), as Xrio Browser's settings leave it",
+    "libLiteRtWebGpuAccelerator.dll": "made only with enable_ml_internal, which needs "
+    "build_with_internal_optimization_guide (services/on_device_model/on_device_model.gni)",
+    "optimization_guide_internal.dll": "made only with build_with_internal_optimization_guide, which is "
+    "is_chrome_branded, Google Chrome's own builds (components/optimization_guide/features.gni)",
+}
+
 # The files Chromium's build copies into a Windows output from Microsoft's
 # toolchain, by their names in lower case: the shader compiler, the
 # debugger's and the C++ runtime's.
@@ -204,6 +235,18 @@ REQUIRED_LOCALE = "locales/en-US.pak"
 # packs it makes, with a gendered form of each, as en-XA_FEMININE.pak, unless
 # enable_pseudolocales is false.
 PSEUDO_LOCALES = ("ar-XB", "en-XA")
+GENDERED_FORMS = ("", "_FEMININE", "_MASCULINE", "_NEUTER")
+
+# What Chromium's Linux installer lists that chrome's runtime dependencies do
+# not name and the archive leaves out, by its path in the output directory,
+# with why. Beside LEFT_OUT, which names what the archive leaves out whatever
+# gn names, by the name the installer installs it under.
+LEFT_OUT_ON_LINUX = {
+    f"locales/{locale}{form}.pak": "a pseudo-locale's pack, which no build of Xrio Browser makes, with "
+    "enable_pseudolocales set to false: one in an output directory is an earlier build's leftover"
+    for locale in PSEUDO_LOCALES
+    for form in GENDERED_FORMS
+}
 
 EXECUTABLE = 0o755
 FOLDER = 0o755
@@ -356,44 +399,109 @@ def matches(pattern, name):
     )
 
 
+def found_in(out, pattern):
+    """The files of OUT that PATTERN, a name of the installer list with /
+    for \\, matches as matches() does, by their paths there, as the archive
+    step globs the list's names in the build's folder: found folder by
+    folder, so that only the folders the pattern reaches are read."""
+    found = [""]
+    parts = pattern.split("/")
+    for depth, part in enumerate(parts):
+        last = depth == len(parts) - 1
+        reached = []
+        for folder in found:
+            try:
+                with os.scandir(out / folder) as entries:
+                    for entry in entries:
+                        if matches(part, entry.name) and (entry.is_file() if last else entry.is_dir()):
+                            reached.append(f"{folder}/{entry.name}" if folder else entry.name)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        found = reached
+    return found
+
+
 def windows_files(src, out, record):
     """The files of the Windows build in OUT, whose record is RECORD, that
-    chrome's runtime dependencies name and Chromium's Windows installer list
-    in SRC, as the build compiled it, names in the sections its archive step
-    takes, without what LEFT_OUT_ON_WINDOWS names: the path of each in OUT,
-    which is its path in the archive, and its File. Such a file that OUT
-    lacks, or a missing chrome.exe, chrome.dll or English locale, is an
-    error."""
+    Chromium's Windows installer list in SRC, as the build compiled it,
+    names in the sections its archive step takes, as taken_of_list takes
+    them with LEFT_OUT_ON_WINDOWS: the path of each in OUT, which is its
+    path in the archive, and its File. Such a file that OUT lacks, a name
+    of those sections that matches nothing in OUT or the dependencies and
+    that neither NOT_MADE_ON_WINDOWS nor LEFT_OUT_ON_WINDOWS names, or a
+    missing chrome.exe, chrome.dll or English locale, is an error."""
     step = archive_step(out, record.written)
     try:
         made = made_of(generated_lines(out / step.chrome_runtime_deps, record.written))
     except FileNotFoundError:
         raise PackError(f"{out} has no {step.chrome_runtime_deps}: build chrome with build.sh") from None
-    listed = configparser.ConfigParser(interpolation=None)
-    listed.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
-    files = {}
-    for section in sections_of(step, listed):
-        for option in listed.options(section):
+    release_list = configparser.ConfigParser(interpolation=None)
+    release_list.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
+    # Names the archive goes without whether or not the build made them, by
+    # pattern: the list's parser gives its names in lower case.
+    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS} | {name.lower() for name in LEFT_OUT_ON_WINDOWS}
+    listed = set()
+    unmatched = []
+    for section in sections_of(step, release_list):
+        for option in release_list.options(section):
             # A build with ANGLE linked in makes its libraries for tests alone.
             if step.use_static_angle == "True" and option in ("libegl.dll", "libglesv2.dll"):
                 continue
             pattern = option.replace("\\", "/")
-            for name in sorted(name for name in made if matches(pattern, name)):
-                if name in LEFT_OUT_ON_WINDOWS:
-                    continue
-                path = out / name
-                if not path.is_file():
-                    raise PackError(f"{out} has no {name}, which this build makes and Chromium's installer list names")
-                if name.startswith("locales/") and pseudo_locale(name):
-                    raise PackError(
-                        f"{name} is a pseudo-locale's pack, which Chrome does not ship: "
-                        "build with enable_pseudolocales = false, as browser/args/common.gn sets it"
-                    )
-                files[name] = File(path, EXECUTABLE if name.endswith((".exe", ".dll")) else REGULAR)
+            found = set(found_in(out, pattern)) | {name for name in made if matches(pattern, name)}
+            # A wildcard names a folder's or a version's files, which may be
+            # none; a name names one file.
+            if not found and not any(character in option for character in "*?[") and pattern not in not_made:
+                unmatched.append(f"{option} in {section}")
+            listed |= found
+    if unmatched:
+        raise PackError(
+            f"Chromium's installer list names files that are neither in {out} nor named by chrome's runtime "
+            f"dependencies: {sorted(unmatched)}: build chrome with build.sh, or name each, with why, among what pack.py "
+            "knows no Windows build of Xrio Browser makes"
+        )
+    files = {}
+    for name in taken_of_list(listed, made, LEFT_OUT_ON_WINDOWS):
+        path = out / name
+        if not path.is_file():
+            raise PackError(f"{out} has no {name}, which this build makes and Chromium's installer list names")
+        files[name] = File(path, EXECUTABLE if name.endswith((".exe", ".dll")) else REGULAR)
+    # A list that names chrome.exe and chrome.dll has either refused above
+    # when it lacks one; this holds for the English locale, which a wildcard
+    # names, and for a list that stops naming either.
     for required in ("chrome.exe", "chrome.dll", REQUIRED_LOCALE):
         if required not in files:
             raise PackError(f"{required}, which Chromium's installer list names, is not a file this build makes")
     return files
+
+
+def taken_of_list(listed, made, left_out):
+    """What an archive takes of LISTED, the paths in an output directory of
+    the files an installer's list names there, on either system: the listed
+    files MADE names, less those LEFT_OUT names, sorted, where MADE is what
+    chrome's runtime dependencies name there. A listed file MADE does not
+    name is no file this build made, as one an earlier build left, or one a
+    later Chromium's dependencies stop naming: it stays out only where
+    LEFT_OUT names it, with why, and any other refuses the list, by name,
+    before anything is copied, so that no file the list names is left out
+    without a word. A pseudo-locale's pack MADE names refuses the build:
+    Chromium makes them to test its translations, Chrome ships none, and it
+    is the build that leaves them out, with enable_pseudolocales set to
+    false, not the list."""
+    for name in sorted(listed):
+        if name in made and name.startswith("locales/") and pseudo_locale(name):
+            raise PackError(
+                f"{name} is a pseudo-locale's pack, which Chrome does not ship: "
+                "build with enable_pseudolocales = false, as browser/args/common.gn sets it"
+            )
+    unnamed = sorted(name for name in listed if name not in made and name not in left_out)
+    if unnamed:
+        raise PackError(
+            f"the installer's list names files that chrome's runtime dependencies do not, so this build did not "
+            f"make them: {unnamed}: pack a build whose output directory holds none of them, or name each, with "
+            "why, among what pack.py leaves out"
+        )
+    return sorted(name for name in listed if name in made and name not in left_out)
 
 
 def pseudo_locale(path):
@@ -405,13 +513,14 @@ def pseudo_locale(path):
 def installer_files(installer, out, made):
     """What the installer installs in Chrome's folder for the build in OUT,
     as its InstallerConfig lists it for an unbranded build, without the
-    setuid sandbox and what LEFT_OUT names, and of it only what MADE, the
-    files this build makes, names: the archive path of each file, and its
-    File. An optional artifact the build lacks or did not make is left out,
-    and so is a locale pack it did not make, which the installer lists by
-    what OUT holds; a required one it lacks or did not make is an error. A
-    binary the installer takes as its stripped copy, NAME.stripped, which
-    only its own targets build, is taken as NAME and stripped here."""
+    setuid sandbox and what LEFT_OUT names, as taken_of_list takes it with
+    MADE, the files this build makes, and LEFT_OUT_ON_LINUX: the archive
+    path of each file, and its File. An optional artifact the build lacks is
+    left out; a required one it lacks, or a required folder that holds
+    nothing this build makes, is an error. The installer lists locale packs
+    by what OUT holds. A binary the installer takes as its stripped copy,
+    NAME.stripped, which only its own targets build, is taken as NAME and
+    stripped here."""
     config = installer.InstallerConfig(
         output_dir=out,
         staging_dir=Path("."),
@@ -424,7 +533,10 @@ def installer_files(installer, out, made):
         info_vars={"PROGNAME": "chrome"},
         include_setuid_sandbox=False,
     )
-    files = {}
+    # Each listed file by its path in OUT: its path in the archive, and its
+    # File.
+    listed = {}
+    required_folders = []
     for artifact in config.get_binary_artifacts() + config.get_resource_artifacts():
         destination = PurePosixPath(artifact.dst)
         if str(destination) in LEFT_OUT:
@@ -435,7 +547,6 @@ def installer_files(installer, out, made):
             source = source[: -len(".stripped")]
             strip = True
         path = out / source
-        listed_by_folder = destination.parts[0] == "locales"
         if not path.exists():
             if artifact.is_optional:
                 continue
@@ -443,28 +554,27 @@ def installer_files(installer, out, made):
         if artifact.artifact_type == installer.ArtifactType.DIRECTORY:
             # As the installer sets them: a library executable, any other file
             # readable.
-            taken = [p for p in sorted(path.rglob("*")) if p.is_file() and p.relative_to(out).as_posix() in made]
-            if not taken and not artifact.is_optional:
-                raise PackError(f"{source}, which Chromium's installer requires, holds nothing this build makes")
-            for found in taken:
-                name = found.name
-                library = name.endswith(".so") or ".so." in name
-                files[str(destination / found.relative_to(path).as_posix())] = File(
-                    found, EXECUTABLE if library else REGULAR
+            for found in (p for p in sorted(path.rglob("*")) if p.is_file()):
+                library = found.name.endswith(".so") or ".so." in found.name
+                listed[found.relative_to(out).as_posix()] = (
+                    str(destination / found.relative_to(path).as_posix()),
+                    File(found, EXECUTABLE if library else REGULAR),
                 )
-        elif source in made:
-            if listed_by_folder and pseudo_locale(source):
-                raise PackError(
-                    f"{source} is a pseudo-locale's pack, which Chrome does not ship: "
-                    "build with enable_pseudolocales = false, as browser/args/common.gn sets it"
-                )
-            files[str(destination)] = File(path, artifact.mode, strip)
-        elif not artifact.is_optional and not listed_by_folder:
-            raise PackError(f"{source}, which Chromium's installer requires, is not a file this build makes")
+            if not artifact.is_optional:
+                required_folders.append(source)
+        else:
+            listed[source] = (str(destination), File(path, artifact.mode, strip))
+    taken = taken_of_list(listed, made, LEFT_OUT_ON_LINUX)
+    for folder in required_folders:
+        if not any(name.startswith(f"{folder}/") for name in taken):
+            raise PackError(f"{folder}, which Chromium's installer requires, holds nothing this build makes")
+    files = dict(listed[name] for name in taken)
     if REQUIRED_LOCALE not in files:
         if not (out / REQUIRED_LOCALE).exists():
             raise PackError(f"{out} has no {REQUIRED_LOCALE}, which Chromium's installer requires")
-        raise PackError(f"{REQUIRED_LOCALE}, which Chromium's installer requires, is not a file this build makes")
+        # The installer lists locale packs by what OUT holds, so one there is
+        # taken or already refused: this holds only if it stops doing so.
+        raise PackError(f"Chromium's installer does not list {REQUIRED_LOCALE}, which it requires")
     return files
 
 

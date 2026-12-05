@@ -43,9 +43,12 @@
 # build was staged, which a later commit of the same browser inputs may
 # change without staging again: CI runs the stage's browser with the commit's
 # library in place of the stage's (find-browsers.sh). A file an earlier build
-# left in <out-dir> is not staged, and a build that made a pseudo-locale's
-# pack is refused. Each staged font is linked from one shared copy, with the
-# bytes the archive holds, read-only. Beside the archive's files goes the
+# left in <out-dir> that no installer list names is not staged, and neither
+# is a pseudo-locale's pack an earlier build left; any other a list names,
+# but what pack.py leaves out whatever gn names, refuses the build, as
+# pack.py says, and so does a pseudo-locale's pack the build made. Each
+# staged font is linked from one shared copy, with the bytes the archive
+# holds, read-only. Beside the archive's files goes the
 # test-only native Persona fixture, as built, when the repository includes its
 # source.
 # A build goes under a new name, never over one a job may be using; a stage
