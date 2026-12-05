@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
-import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { buildEpoch, maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
 import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
 import {
@@ -25,6 +25,7 @@ import {
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
+import { gzipSync } from "node:zlib"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
@@ -72,18 +73,33 @@ const readOf = <A>(
 
 /**
  * The settings `withAutoUpdate` reads, as `readSettings` gives them:
- * autoUpdate as `on`, and the browser named by `--browser` where `named`,
- * or else the default build of `directory`, found by this release's default
- * file there.
+ * autoUpdate as `on`; the browser named by `--browser` where `named`, or
+ * else the default build of `directory`, found by this release's default
+ * file there; and the location database at its default place `database`
+ * where given, which an install fetches, or else a file of the user's own,
+ * named by `--location-database`, which it leaves alone.
  */
-const readsOf = (on: boolean, directory: string, named = false): Pick<Reads, "autoUpdate" | "browser"> => {
+const readsOf = (
+  on: boolean,
+  directory: string,
+  named = false,
+  database?: string
+): Pick<Reads, "autoUpdate" | "browser" | "locationDatabase"> => {
   const names: Omit<SettingNames, "secret" | "kind"> = {
     key: ["browser"],
     flag: "browser",
     variable: "XRIO_BROWSER_PATH"
   }
+  const databaseNames: Omit<SettingNames, "secret" | "kind"> = {
+    key: ["locationDatabase"],
+    flag: "location-database",
+    variable: "XRIO_LOCATION_DATABASE"
+  }
   return {
     autoUpdate: readOf({ key: ["autoUpdate"], flag: "auto-update", variable: "XRIO_AUTO_UPDATE" }, on),
+    locationDatabase: database === undefined
+      ? readOf(databaseNames, "/nonexistent/xrio.mmdb", { _tag: "Flag" })
+      : readOf(databaseNames, database),
     browser: named
       ? readOf(names, Option.some("/opt/xrio/chrome"), { _tag: "Flag" })
       : {
@@ -250,6 +266,21 @@ const serving = (directory: string, list: string, state?: string) =>
       xrio(args, { env, place, connection, ...(until === undefined ? {} : { interruptedAtStderr: until }) })
   })
 
+/** A location database built at `epoch`, and the file a list serves of it, compressed with gzip. */
+const databaseOf = (epoch = buildEpoch) => {
+  const bytes = Buffer.from(maxMindDb([], { buildEpoch: epoch }))
+  return { bytes, packed: gzipSync(bytes) }
+}
+
+/** A database's build time, in whole seconds since 1970 UTC, as the day a line names it by. */
+const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
+
+/** The location database's default place in a folder of the test's own, with no file there yet. */
+const databaseFolder = Effect.map(
+  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
+  (folder) => `${folder}/dbip-city-lite.mmdb`
+)
+
 /** Waits, on the live clock, until `holds` gives true, looking every 50 ms for 30 s, naming `what` it waited for. */
 const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
   Effect.flatMap(holds, (held) => held ? Effect.void : Effect.fail(`${what} has not happened`)).pipe(
@@ -296,6 +327,123 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.include(asked, `/${library}.tar.gz`)
       // The build xrio ran, which an Engine may still run, is as it was.
       assert.deepStrictEqual(yield* filesOf(folder), before)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect(
+    "fetches the location database the list gives the build it installed, and logs it after the install",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const database = databaseOf()
+        // Asked for after the archive: the database is the one of the build that install made the default.
+        const order: Array<string> = []
+        const { list } = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          asked: () => order.push("archive"),
+          database: { packed: database.packed, asked: () => order.push("database") }
+        }])
+        const file = yield* databaseFolder
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.deepStrictEqual(order, ["archive", "database"])
+        assert.deepStrictEqual(readFileSync(file), database.bytes)
+        const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
+          ?.executablePath ?? ""
+        assert.deepStrictEqual(logged, [
+          `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+          + "from the next Engine that starts",
+          `autoUpdate installed the location database of Xrio Browser ${library}'s release, built ${
+            dayOf(buildEpoch)
+          }, at ${file}`
+        ])
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "keeps the build it installed, and the database there, where the database fails its check, and says why",
+    () => {
+      const { annotations, layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        // What the server sends is the list's file with one bit changed: its length, and not its SHA-256.
+        const { packed } = databaseOf()
+        const altered = Buffer.from(packed)
+        altered[altered.length - 1] = (altered.at(-1) ?? 0) ^ 1
+        const { asked, list } = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          database: { packed, sent: altered }
+        }])
+        // A database of a day before, there already.
+        const before = databaseOf(buildEpoch - 24 * 60 * 60)
+        const file = yield* databaseFolder
+        yield* (yield* FileSystem.FileSystem).writeFile(file, before.bytes)
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.include(asked, "/dbip-city-lite.mmdb.gz")
+        // The build is installed and the default, as autoUpdate made it, whatever the database's step did.
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          library
+        )
+        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
+        assert.deepStrictEqual(readFileSync(file), before.bytes)
+        assert.strictEqual(logged.length, 2)
+        assert.strictEqual(logged[1], `autoUpdate fetched no location database, and ${file} is as it was`)
+        assert.strictEqual(annotations[1]?.["version"], library)
+        assert.strictEqual(annotations[1]?.["reason"], "its SHA-256 is not the one the list gives")
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  it.effect(
+    "downloads no location database where the one there is newer than the build's, and logs that it kept it",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const { asked, list } = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          database: { packed: databaseOf().packed }
+        }])
+        const file = yield* databaseFolder
+        // A file no fetch put there, as one the user put in the default place, is kept where it is built later.
+        const builtLater = buildEpoch + 24 * 60 * 60
+        yield* (yield* FileSystem.FileSystem).writeFile(file, databaseOf(builtLater).bytes)
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+        assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+        assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
+        assert.strictEqual(
+          logged[1],
+          `autoUpdate kept the location database at ${file}, built ${dayOf(builtLater)}, as new as the one of Xrio `
+            + `Browser ${library}'s release`
+        )
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  it.effect("fetches no location database where a setting names one, a file of the user's own", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed: databaseOf().packed }
+      }])
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.include(asked, `/${library}.tar.gz`)
+      assert.notInclude(asked, "/dbip-city-lite.mmdb.gz")
+      assert.strictEqual(logged.length, 1)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 

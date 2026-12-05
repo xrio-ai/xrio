@@ -382,7 +382,7 @@ describe("the JSON Schema of xrio.yaml", () => {
     assert.include(
       description,
       "a MaxMind DB file with city records: by default the one xrio browser install fetches, which this release was "
-        + "tested with, or the one xrio browser update fetches for a newer build it installs, at "
+        + "tested with, or the one xrio browser update or autoUpdate fetches for a newer build it installs, at "
         + "xrio/dbip-city-lite.mmdb"
     )
     assert.include(description, "on Windows; or any other of your own, under its own terms; a relative path")

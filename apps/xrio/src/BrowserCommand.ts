@@ -105,34 +105,6 @@ const stillWins = (browser: Reads["browser"]) =>
     ? ""
     : `; ${describeSource(browser.names, browser.source)} still names the browser xrio runs, which wins over it`
 
-/** A database's build time, in whole seconds since 1970 UTC, as its day: such as `2025-10-04`. */
-const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
-
-/**
- * Why the database's step fetched nothing (`LocationDatabaseStep.Skip`), in
- * words, or none where the database is the user's own, which needs none:
- * `browser` is the setting naming the browser `xrio` runs.
- */
-const whySkipped = (
-  why: LocationDatabaseStep.Skip,
-  browser: Pick<Reads["browser"], "names" | "source">
-): string | undefined =>
-  Match.valueTags(why, {
-    OwnFile: () => undefined,
-    NamedBrowser: () =>
-      `${describeSource(browser.names, browser.source)} names the browser xrio runs, which is not the build this `
-      + "release runs by default, and this update installed none, so no build's database stands for it",
-    BuildsUnreadable: ({ message }) => message,
-    NoBuild: () => "no build of Xrio Browser is installed for this release",
-    UnknownIdentifier: ({ version }) =>
-      `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
-      + "does not give it",
-    NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`,
-    Replaced: ({ version }) =>
-      `another xrio browser install or update made Xrio Browser ${version} the default meanwhile, which is not the `
-      + "build this release pins"
-  })
-
 /**
  * Says what the database's step did (`LocationDatabaseStep.take`), as
  * `xrio browser install` and `update` say it once they have said what they
@@ -147,7 +119,7 @@ export const sayDatabaseStep = (
 ) =>
   Match.valueTags(step, {
     Skipped: ({ why }) => {
-      const words = whySkipped(why, browser)
+      const words = LocationDatabaseStep.whySkipped(why, browser)
       return words === undefined ? Effect.void : warn(`The location database was not fetched: ${words}`)
     },
     Failed: ({ file, why }) =>
@@ -157,13 +129,13 @@ export const sayDatabaseStep = (
       ),
     Fetched: ({ buildEpoch, file, version }) =>
       writeOwnOutput(
-        `Installed the location database of Xrio Browser ${version}'s release, built ${dayOf(buildEpoch)}, at `
-          + printableLine(file)
+        `Installed the location database of Xrio Browser ${version}'s release, built `
+          + `${LocationDatabaseStep.dayOf(buildEpoch)}, at ${printableLine(file)}`
       ),
     AsNew: ({ buildEpoch, file, version }) =>
       writeOwnOutput(
-        `The location database at ${printableLine(file)}, built ${dayOf(buildEpoch)}, is as new as the one of Xrio `
-          + `Browser ${version}'s release`
+        `The location database at ${printableLine(file)}, built ${LocationDatabaseStep.dayOf(buildEpoch)}, is as `
+          + `new as the one of Xrio Browser ${version}'s release`
       )
   })
 

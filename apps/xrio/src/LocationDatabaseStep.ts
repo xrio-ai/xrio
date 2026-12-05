@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The location database's step, which `xrio browser install` and `update`
- * take once the browser's step has ended, and which an Engine's automatic
- * update can take after it installs a build: where no setting names the
- * database, it fetches the one the release list gives the build this release
- * runs by default, unless the one in the setting's default place is as new
+ * take once the browser's step has ended, and which `autoUpdate` takes after
+ * it installs a build: where no setting names the database, it fetches the
+ * one the release list gives the build this release runs by default, unless
+ * the one in the setting's default place is as new
  * (`LocationDatabaseFetch`). It says nothing itself: it gives what it did
- * (`Step`), which each caller puts into its own words and exit code.
+ * (`Step`), which each caller puts into its own lines and outcome, with the
+ * words they share for why it fetched nothing (`whySkipped`).
  */
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
-import { Effect, Option, Result, Schema } from "effect"
+import { Effect, Match, Option, Result, Schema } from "effect"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
 import * as PinnedBuild from "./PinnedBuild.ts"
-import type { Reads } from "./Settings.ts"
+import { describeSource, type Reads } from "./Settings.ts"
 
 /**
  * The release list the step fetches from could not be read, and why, in the
@@ -93,6 +94,34 @@ export interface Pinned {
   /** The database the pin names for it, none where the pin names none. */
   readonly database: PinnedBuild.PinnedDatabase | undefined
 }
+
+/** A database's build time, in whole seconds since 1970 UTC, as its day: such as `2025-10-04`. */
+export const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
+
+/**
+ * Why the step fetched nothing (`Skip`), in words, or none where the
+ * database is the user's own, which needs none: `browser` is the setting
+ * naming the browser `xrio` runs.
+ */
+export const whySkipped = (
+  why: Skip,
+  browser: Pick<Reads["browser"], "names" | "source">
+): string | undefined =>
+  Match.valueTags(why, {
+    OwnFile: () => undefined,
+    NamedBrowser: () =>
+      `${describeSource(browser.names, browser.source)} names the browser xrio runs, which is not the build this `
+      + "release runs by default, and this update installed none, so no build's database stands for it",
+    BuildsUnreadable: ({ message }) => message,
+    NoBuild: () => "no build of Xrio Browser is installed for this release",
+    UnknownIdentifier: ({ version }) =>
+      `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
+      + "does not give it",
+    NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`,
+    Replaced: ({ version }) =>
+      `another xrio browser install or update made Xrio Browser ${version} the default meanwhile, which is not the `
+      + "build this release pins"
+  })
 
 const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
 

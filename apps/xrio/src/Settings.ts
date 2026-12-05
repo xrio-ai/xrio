@@ -768,12 +768,13 @@ const flaggedSettings = {
       anchor: anchoredPath,
       // What fetches the default comes first, since a user of the installed package has no checkout and no script of
       // the repository's to fetch one with, then a file of their own. `install` fetches the database this release
-      // pins; `update`, that of the build it leaves as the default, which may be newer (`LocationDatabaseStep`).
+      // pins; `update` and `autoUpdate`, that of the build they leave as the default, which may be newer
+      // (`LocationDatabaseStep`).
       description: "The location database, a MaxMind DB file with city records: by default the one xrio browser "
-        + "install fetches, which this release was tested with, or the one xrio browser update fetches for a newer "
-        + "build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or "
-        + "~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in AppData\\Local in the "
-        + "profile's folder, on Windows; or any other of your own, under its own terms"
+        + "install fetches, which this release was tested with, or the one xrio browser update or autoUpdate fetches "
+        + "for a newer build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in "
+        + "XDG_CACHE_HOME or ~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in "
+        + "AppData\\Local in the profile's folder, on Windows; or any other of your own, under its own terms"
         + relativePathClause
     },
     fromFolders(
@@ -950,7 +951,9 @@ const flaggedSettings = {
       + "false by default; it needs the release check on. The Engine and its Sessions keep the build they run, and "
       + "xrio runs the new one from the next Engine that starts. An Engine xrio fetch runs in its own process installs "
       + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
-      + "this release can use, which it loads before anything is installed"
+      + "this release can use, which it loads before anything is installed. Once it has installed one, it fetches "
+      + "the location database the list gives that build, as xrio browser update does, where no setting names the "
+      + "location database; a database it cannot fetch leaves the build installed"
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
