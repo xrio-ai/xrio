@@ -167,19 +167,23 @@ const adaptedRecord = (adapted: ReadonlyArray<AdaptedCode>) => (root: string): E
   keptFolder: join(root, "kept")
 })
 
-/** The address every marker of the fixtures' origin, `project`, gives, or gives under it. */
+/** Where the fixtures' origin, `project`, is. */
 const projectAddress = "https://example.com/origin/project"
 
-/** An entry for code `name`'s files hold from `project`, found by its address, with `notice`. */
+/** The address `adaptedModule`'s marker gives, of a file of `project` at a commit. */
+const projectCodeAddress = `${projectAddress}/blob/1234/src/x.js#L1-L9`
+
+/** An entry for code `name`'s files hold from `project`, found by `projectCodeAddress`, with `notice`. */
 const fromProject = (name: string, notice: AdaptedCode["notice"]): AdaptedCode => ({
   package: name,
   origin: "project",
-  found: { address: projectAddress },
+  found: { _tag: "Address", addresses: [projectCodeAddress] },
   notice
 })
 
 /** The notice `adaptedRecord` keeps for `project`, under `license`. */
 const projectNotice = (license = "MIT"): AdaptedCode["notice"] => ({
+  _tag: "Kept",
   license,
   kept: "project/LICENSE",
   takenFrom: `${projectAddress}/blob/1234/LICENSE`
@@ -194,13 +198,29 @@ const borrowedModules = (...names: ReadonlyArray<string>) => (root: string) =>
   names.map((name) => storedModule(root, name, "1.0.0", "lib/borrowed.js"))
 
 /** A module that says, on its second line, that its code was adapted from `project`. */
-const adaptedModule = `'use strict'\n// Adapted from ${projectAddress}/blob/1234/src/x.js#L1-L9\nexport {}\n`
+const adaptedModule = `'use strict'\n// Adapted from ${projectCodeAddress}\nexport {}\n`
 
 /** `lender` and `borrower` at 1.0.0, each with `adaptedModule`, and `kept` as the notice `adaptedRecord` keeps for `project`. */
 const twoBorrowers = (kept: string): Files => ({
   ...borrower("lender", "1.0.0", adaptedModule),
   ...borrower("borrower", "1.0.0", adaptedModule),
   "kept/adapted/project/LICENSE": kept
+})
+
+/** `lender` 1.0.0, whose module `lib/borrowed.js` names a map that holds `content` as its one source's, with the notice `adaptedRecord` keeps for `project`. */
+const mappedLender = (content: string): Files => ({
+  ...borrower("lender", "1.0.0", "export {}\n//# sourceMappingURL=borrowed.js.map\n"),
+  ...stored("lender", "1.0.0", "MIT", {
+    LICENSE: "MIT\n",
+    "lib/borrowed.js.map": JSON.stringify({ sources: ["../src/borrowed.ts"], sourcesContent: [content] })
+  }),
+  "kept/adapted/project/LICENSE": "Project's MIT\n"
+})
+
+/** `lender` 1.0.0, whose module `lib/borrowed.js` is `code`, with the notice `adaptedRecord` keeps for `project`. */
+const lenderSaying = (code: string): Files => ({
+  ...borrower("lender", "1.0.0", code),
+  "kept/adapted/project/LICENSE": "Project's MIT\n"
 })
 
 /** `outer`, whose module's map names `sources` under `sourceRoot`, with the text `outerRecord` keeps for its work. */
@@ -683,8 +703,9 @@ describe("writeThirdPartyNotices", () => {
         [],
         // Listed for another package only.
         [fromProject("borrower", projectNotice())],
-        // Listed for an origin whose address is only the start of this one's.
-        [{ ...fromProject("lender", projectNotice()), found: { address: "https://example.com/origin/proj" } }]
+        // Listed for this package at another address of the project, as a
+        // release's marker that names another commit or file gives.
+        [fromProject("lender", projectNotice())]
       ]
       for (const adapted of records) {
         for (const code of marked) {
@@ -739,32 +760,73 @@ describe("writeThirdPartyNotices", () => {
       const { result, text } = yield* notices(
         borrower("lender", "1.0.0", adaptedModule),
         (root) => [storedModule(root, "lender", "1.0.0", "lib/borrowed.js")],
-        { record: adaptedRecord([fromProject("lender", { none: "the origin is lender's own repository" })]) }
+        {
+          record: adaptedRecord([
+            fromProject("lender", { _tag: "None", reason: "the origin is lender's own repository" })
+          ])
+        }
       )
       assert.strictEqual(result._tag, "Success")
       assert.deepStrictEqual(listedIn(text), ["lender 1.0.0"])
     }))
 
-  it.effect("lists an origin found by the file of a marker with no address only when that file is bundled", () =>
+  it.effect("reads the sources a bundled module's map holds for markers, as it reads the module", () =>
     Effect.gen(function*() {
-      const files = {
-        ...borrower("lender", "1.0.0", "// Copied from project 1.0.\nexport {}\n"),
-        "kept/adapted/project/LICENSE": "Project's MIT\n"
-      }
+      const listed = yield* notices(mappedLender(adaptedModule), borrowedModules("lender"), {
+        record: adaptedRecord([fromProject("lender", projectNotice())])
+      })
+      assert.deepStrictEqual(listedIn(listed.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
+      let module = ""
+      const failed = yield* failure(mappedLender(adaptedModule), (root) => {
+        const modules = borrowedModules("lender")(root)
+        module = modules[0] ?? ""
+        return modules
+      }, { record: adaptedRecord([]) })
+      assert.instanceOf(failed, NoticesProblem)
+      assert.include(
+        failed?.message,
+        `the source map of ${module} holds ../src/borrowed.ts, whose line 2 says its code is Adapted from ${projectCodeAddress}, which adaptedCode lists for no origin of lender's`
+      )
+    }))
+
+  it.effect("fails on each address of a marker that names two origins, where the list lacks either", () =>
+    Effect.gen(function*() {
+      const other = "https://example.com/another/origin"
+      const code = `// Adapted from ${projectCodeAddress} and ${other}/a.js\nexport {}\n`
+      const failed = yield* failure(
+        { ...borrower("lender", "1.0.0", code), "kept/adapted/project/LICENSE": "Project's MIT\n" },
+        borrowedModules("lender"),
+        { record: adaptedRecord([fromProject("lender", projectNotice())]) }
+      )
+      assert.instanceOf(failed, NoticesProblem)
+      assert.include(failed?.message, `, line 1, says its code is Adapted from ${other}/a.js, which adaptedCode lists`)
+    }))
+
+  it.effect("lists an origin found by the file of a marker with no address only when that file is bundled, and still says so", () =>
+    Effect.gen(function*() {
       const record = adaptedRecord([{
         package: "lender",
         origin: "project",
-        found: { file: "lib/borrowed.js" },
+        found: { _tag: "File", file: "lib/borrowed.js", says: "Copied from project 1.0." },
         notice: projectNotice()
       }])
-      const bundled = yield* notices(
-        files,
-        (root) => [storedModule(root, "lender", "1.0.0", "lib/borrowed.js")],
-        { record }
-      )
+      const said = lenderSaying("// Copied from project 1.0.\nexport {}\n")
+      const bundled = yield* notices(said, borrowedModules("lender"), { record })
       assert.deepStrictEqual(listedIn(bundled.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
-      const other = yield* notices(files, (root) => [storedModule(root, "lender", "1.0.0")], { record })
+      const other = yield* notices(said, (root) => [storedModule(root, "lender", "1.0.0")], { record })
       assert.deepStrictEqual(listedIn(other.text), ["lender 1.0.0"])
+      // A release whose file names another version of the project.
+      let module = ""
+      const changed = yield* failure(lenderSaying("// Copied from project 2.0.\nexport {}\n"), (root) => {
+        const modules = borrowedModules("lender")(root)
+        module = modules[0] ?? ""
+        return modules
+      }, { record })
+      assert.instanceOf(changed, NoticesProblem)
+      assert.strictEqual(
+        changed?.message,
+        `${module}, which adaptedCode names for project's code, no longer says "Copied from project 1.0.": read it again, and list what it holds now in adaptedCode`
+      )
     }))
 
   it.effect("holds an origin's notice to the list of licenses, to holding text, and to being one notice", () =>
@@ -787,11 +849,17 @@ describe("writeThirdPartyNotices", () => {
       assert.instanceOf(blank, NoticesProblem)
       assert.include(blank?.message, "the license text of project, adapted in borrower 1.0.0, lender 1.0.0, ")
       assert.include(blank?.message, "/kept/adapted/project/LICENSE, holds no text")
-      const twoNotices = yield* failure(twoBorrowers("Project's MIT\n"), modules, {
-        record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", projectNotice("ISC"))])
-      })
-      assert.instanceOf(twoNotices, NoticesProblem)
-      assert.strictEqual(twoNotices?.message, "adaptedCode gives project two different notices")
+      const otherNotices: ReadonlyArray<AdaptedCode["notice"]> = [
+        projectNotice("ISC"),
+        { _tag: "None", reason: "the origin is borrower's own repository" }
+      ]
+      for (const other of otherNotices) {
+        const twoNotices = yield* failure(twoBorrowers("Project's MIT\n"), modules, {
+          record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", other)])
+        })
+        assert.instanceOf(twoNotices, NoticesProblem)
+        assert.strictEqual(twoNotices?.message, "adaptedCode gives project two different notices")
+      }
     }))
 
   it.effect("reads a source named by a URL as the URL it resolves to, under its sourceRoot with or without a slash", () =>
@@ -1183,43 +1251,102 @@ describe("sourceLocationOf and placeInTree", () => {
   )
 })
 
+/** A form of `adaptedMarkerForms`, by its place in the list. */
+const FormAt = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: adaptedMarkerForms.length - 1 }))
+/** How a form's letters are written. */
+const LetterCase = Schema.Literals(["lower", "upper", "first"])
+/** A web address, of URL characters, that ends in none of what `adaptedMarkersOf` drops from an address's end. */
+const Address = Schema.String.check(
+  Schema.isPattern(/^https?:\/\/[a-z0-9-]{1,10}\.[a-z]{2,4}(?:\/[A-Za-z0-9_~%.,;:=&?#+-]{0,8}[A-Za-z0-9_~%=&?#+-])?$/)
+)
+/** Words before a form, of letters that spell no form, and no address. */
+const Before = Schema.String.check(Schema.isPattern(/^[xyz ]{0,16}$/))
+/** What may end an address: a sentence's end, a closing bracket, a quote, an angle bracket or a backslash. */
+const Ending = Schema.Literals(["", ". Then", ", then", ";", ":", ").", ")", "]", "\" +", "' +", "` +", ">", "\\n"])
+/** Text of comments, of letters that spell no form of `adaptedMarkerForms`. */
+const NoForm = Schema.String.check(Schema.isPattern(/^[xyz0-9 ./:\n*#]{0,40}$/))
+
+/** `form`, written in `letters`. */
+const written = (form: string, letters: typeof LetterCase.Type): string =>
+  letters === "upper"
+    ? form.toUpperCase()
+    : letters === "first"
+    ? `${form.slice(0, 1).toUpperCase()}${form.slice(1)}`
+    : form
+
 describe("adaptedMarkersOf", () => {
-  it("reads each form, in any case, for the address on its line, or on the next where its line gives none after it", () => {
-    for (const form of adaptedMarkerForms) {
-      const upper = form.toUpperCase()
-      assert.deepStrictEqual(adaptedMarkersOf(`a\n// ${upper} ${projectAddress}/x.js under MIT\n`), [
-        { line: 2, form: upper, address: `${projectAddress}/x.js` }
+  it.prop(
+    "reads a form in any letter case for the address after it on its line, ended as a sentence or a string ends it",
+    [Before, FormAt, LetterCase, Address, Ending],
+    ([before, at, letters, address, ending]) => {
+      const form = written(adaptedMarkerForms[at] ?? "", letters)
+      assert.deepStrictEqual(adaptedMarkersOf(`code\n// ${before} ${form} ${address}${ending}\n`), [
+        { line: 2, form, address }
       ])
-      assert.deepStrictEqual(adaptedMarkersOf(` * Code ${form}\n * ${projectAddress}/x.js\n`), [
-        { line: 1, form, address: `${projectAddress}/x.js` }
-      ])
-      assert.deepStrictEqual(adaptedMarkersOf(` * Code ${form} a paper.\n * More of it.\n * ${projectAddress}\n`), [])
     }
+  )
+
+  it.prop(
+    "reads the address on the comment's next line for a form with none after it on its own",
+    [Before, FormAt, LetterCase, Address, Schema.Literals([" * ", "// ", "# ", ""])],
+    ([before, at, letters, address, mark]) => {
+      const form = written(adaptedMarkerForms[at] ?? "", letters)
+      assert.deepStrictEqual(adaptedMarkersOf(` * ${before} ${form} it\n${mark}${address}\n`), [
+        { line: 1, form, address }
+      ])
+    }
+  )
+
+  it.prop("reads no marker in text with no form", [NoForm, Address], ([text, address]) => {
+    assert.deepStrictEqual(adaptedMarkersOf(`${text} ${address}\n${address}`), [])
   })
 
-  it("ends an address before a sentence's stop, a quote, a bracket or a backslash, as in a bundle written as a string", () => {
-    const ends = [". Then", ", then", "; then", ": then", "\" +", "' +", "` +", ">", "\\nvar x", ".\n"]
-    for (const end of ends) {
-      assert.deepStrictEqual(
-        adaptedMarkersOf(`// taken from ${projectAddress}/x.js${end}`).map(({ address }) => address),
-        [`${projectAddress}/x.js`]
-      )
+  it.prop(
+    "gives no address holding whitespace, a quote, an angle bracket or a backslash, nor ending a sentence",
+    [Schema.String.check(Schema.isMaxLength(80)), FormAt],
+    ([noise, at]) => {
+      for (const { address } of adaptedMarkersOf(`// ${adaptedMarkerForms[at]} https://a.b/${noise}`)) {
+        assert.notMatch(address, /[\s"'`<>\\]/)
+        assert.notMatch(address, /[.,;:]$/)
+      }
     }
+  )
+
+  it("takes the next line's address only where that line goes on with the comment and holds no form of its own", () => {
+    assert.deepStrictEqual(adaptedMarkersOf(`// scored based on link density\nconst home = "${projectAddress}"\n`), [])
+    assert.deepStrictEqual(adaptedMarkersOf(`// based on an algorithm\n// adapted from ${projectAddress}/a.js\n`), [
+      { line: 2, form: "adapted from", address: `${projectAddress}/a.js` }
+    ])
+    assert.deepStrictEqual(adaptedMarkersOf(`/* Original work by A.\n${projectAddress}\n*/\n`), [
+      { line: 1, form: "Original work", address: projectAddress }
+    ])
   })
 
-  it("gives each form of a line the address after it, before the next form, and the next line's to its last only", () => {
+  it("drops a closing bracket the address does not open, and keeps one it does", () => {
+    assert.deepStrictEqual(adaptedMarkersOf(`// Adapted from it (${projectAddress}).`).map(({ address }) => address), [
+      projectAddress
+    ])
     assert.deepStrictEqual(
-      adaptedMarkersOf(
-        `// based on an idea, adapted from ${projectAddress}/a.js\\n// borrowed from ${projectAddress}/b.js\n`
-      ),
+      adaptedMarkersOf(`// Based on https://en.wikipedia.org/wiki/A_(b)`).map(({ address }) => address),
       [
-        { line: 1, form: "adapted from", address: `${projectAddress}/a.js` },
-        { line: 1, form: "borrowed from", address: `${projectAddress}/b.js` }
+        "https://en.wikipedia.org/wiki/A_(b)"
       ]
     )
-    assert.deepStrictEqual(adaptedMarkersOf(`// based on an idea, adapted from it\n// ${projectAddress}/a.js\n`), [
-      { line: 1, form: "adapted from", address: `${projectAddress}/a.js` }
-    ])
+  })
+
+  it("gives each address of one form, and each form of a line its own, reading a string's escaped lines as lines", () => {
+    assert.deepStrictEqual(
+      adaptedMarkersOf(`// adapted from ${projectAddress}/a.js and ${projectAddress}/b.js\n`).map(({ address }) =>
+        address
+      ),
+      [`${projectAddress}/a.js`, `${projectAddress}/b.js`]
+    )
+    assert.deepStrictEqual(
+      adaptedMarkersOf(
+        `x("// based on an idea\\n// adapted from ${projectAddress}/a.js\\nvar y = 'https://other.example'")\n`
+      ),
+      [{ line: 1, form: "adapted from", address: `${projectAddress}/a.js` }]
+    )
   })
 
   it("reads no form inside a longer word, and no address that is not a web address", () => {
@@ -1473,7 +1600,7 @@ describe("the xrio command's dependencies", () => {
       // here: a marker's file changed, or a file named for one with no address
       // moved.
       const installedNames = new Set(folders.map((folder) => manifestOf(folder).name))
-      const kept = adaptedCode.filter((entry) => "kept" in entry.notice)
+      const kept = adaptedCode.filter((entry) => entry.notice._tag === "Kept")
       const adapted = listed.filter((line) => kept.some(({ origin }) => line.startsWith(`${origin}, adapted in `)))
       assert.lengthOf(adapted, new Set(kept.map(({ origin }) => origin)).size)
       for (const entry of kept) {
