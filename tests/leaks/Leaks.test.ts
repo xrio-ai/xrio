@@ -21,7 +21,7 @@ import {
   startAsTheEngine,
   typed
 } from "./Fixtures.ts"
-import { type Machine, machineHere, machineRunsHere, type WitnessError } from "./Machine.ts"
+import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere, type WitnessError } from "./Machine.ts"
 import { asFindings, scopedPolling, type StartPolls } from "./Poll.ts"
 import { described } from "./Sockets.ts"
 
@@ -482,7 +482,7 @@ layer(
     { timeout: 180_000 }
   )
 
-  it.effect.skipIf(!machineRunsHere)(
+  it.effect.skipIf(!machineRunsHere || !webRtcControlsRunHere)(
     "a browser without the WebRTC policy sends STUN, resolves a peer's names on the machine, reveals its addresses and listens off the loopback",
     () =>
       Effect.gen(function*() {

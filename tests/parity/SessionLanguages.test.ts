@@ -13,7 +13,7 @@ import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { onLinux, personasHere, skipUnless, withoutLangLocale, withoutPersonas } from "./Skips.ts"
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
 const publicKeyHash = createHash("sha256")
@@ -456,7 +456,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("native language packs localize ordinary contexts", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      skipUnless(test, onLinux, withoutLangLocale)
       yield* nativeText("en_US.UTF-8", "Please fill out this field.")
       yield* nativeText("de_DE.UTF-8", "Fülle dieses Feld aus.")
     }).pipe(Effect.scoped))

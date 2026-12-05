@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
-import { delimiter, dirname, join, sep } from "node:path"
+import { delimiter, dirname, join, resolve, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
   BatchRequest,
@@ -272,7 +272,8 @@ const startedThroughLink = (namedBy: "name" | "path") =>
     const startedFile = yield* endsStartedEngines(where)
     const folder = yield* fileSystem.makeTempDirectoryScoped()
     const link = join(folder, "xrio-named-browser")
-    yield* fileSystem.symlink(executablePath ?? "", link)
+    // A link's target is read from the link's own folder, so a relative path to the browser is made absolute first.
+    yield* fileSystem.symlink(resolve(executablePath ?? ""), link)
     const ran = yield* runToEnd(
       where,
       FinderProcess.path,
@@ -813,7 +814,7 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
   )
 
   it.live(
-    "gives in GET /v1/engine the browser a client names alone as the executable PATH finds, as the client makes its own",
+    "starts the browser a client names alone, by the link PATH holds, and gives in GET /v1/engine the file it launched",
     () => startedThroughLink("name")
   )
 

@@ -41,6 +41,14 @@ export const withoutHostSpeech =
 export const withoutTrustStore =
   "a local certificate authority is trusted through an NSS store on Linux alone; elsewhere the trust is the machine's, which no test changes"
 
+/**
+ * Why a case that sets the browser's language through `LANG` and `LC_ALL`
+ * skips off Linux: the browser takes its interface language from them on
+ * Linux, and on macOS from the user's language settings, which no test changes.
+ */
+export const withoutLangLocale =
+  "the browser takes its interface language from LANG and LC_ALL on Linux alone; on macOS it takes the user's language settings, which no test changes"
+
 /** Why a case that times the GPU process's SwiftShader routines skips where it runs another GL. */
 export const withoutSwiftShader = "the GPU process here does not run SwiftShader, whose routines this case times"
 

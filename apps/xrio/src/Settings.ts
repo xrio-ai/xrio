@@ -2146,10 +2146,10 @@ export const browserFileOf = (
 /**
  * `file`, a browser's, as the Engine launches it on the system `xrio` runs
  * on (`Place`): as the system resolves it (`systemPathOf`). Where its own
- * name is a link, the two systems read it apart. On macOS the link is
- * resolved too, since a Chromium build there loads its framework from
- * beside the path it was started by, so that started by a link outside its
- * app it finds none and ends. Elsewhere the link stays, in its folder as
+ * name is a link, macOS reads it apart from every other system: there the
+ * link is resolved too, since a Chromium build there loads its framework
+ * from beside the path it was started by, so that started by a link outside
+ * its app it finds none and ends. Elsewhere the link stays, in its folder as
  * resolved and by its own name, since a program that a link names can read
  * the name it was started by to know what to run, as a snap's does, so that
  * two such names stay two browsers. A path the system cannot resolve, as a

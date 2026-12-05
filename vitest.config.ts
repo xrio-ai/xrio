@@ -139,8 +139,10 @@ const integrationTest = {
 // Xrio Browser in XRIO_BROWSER_PATH. Both also run on macOS, on the Mac's
 // own network, where they read the whole Mac, and are skipped where tcpdump
 // cannot run through sudo without a password; there the controls that open
-// WebRTC's sockets on every interface, and the case of a proxy that carries
-// UDP, are skipped, each saying why. With XRIO_NETLOG_DIR,
+// WebRTC's sockets on every interface run only where XRIO_TEST_HOST_WEBRTC is
+// allowed, which a machine's owner sets for a run under a watch of its
+// listeners, and the case of a proxy that carries UDP is skipped, each saying
+// why. With XRIO_NETLOG_DIR,
 // the check keeps each browser's NetLog there, which CI does not set, since a
 // NetLog holds the machine's DNS settings. CI runs every project, against the build of
 // Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,

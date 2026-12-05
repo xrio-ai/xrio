@@ -139,15 +139,24 @@ const settledBound = Duration.seconds(15)
  * Whether the leak tests and the phone-home check run here: on Linux, in
  * the namespace `network.sh` gives them; on macOS, where `tcpdump` runs
  * through `sudo` without a password, as on a build machine whose user has
- * it; nowhere else. The controls that start a browser without the Engine's
- * WebRTC policy open WebRTC's sockets on every interface of the machine but
- * the loopback, and let its mDNS responder announce a name on them: on
- * Linux, in the namespace, whose devices lead nowhere; on macOS, on the
- * Mac's own network, any VPN's or tailnet's interface among them, which a
- * Mac that runs these tests allows.
+ * it; nowhere else.
  */
 export const machineRunsHere = process.platform === "linux" ||
   (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0)
+
+/**
+ * Whether the controls that start a browser without the Engine's WebRTC
+ * policy run here. Each opens WebRTC's sockets on every interface of the
+ * machine but the loopback, and lets its mDNS responder announce a name on
+ * them: on Linux, in the test's network namespace, whose devices lead
+ * nowhere; elsewhere, on the machine's own network, any VPN's or tailnet's
+ * interface among them, which only the machine's owner can allow. So off
+ * Linux they run only where `XRIO_TEST_HOST_WEBRTC` is `allowed`, which such
+ * an owner sets for a run under a watch of the machine's listeners. The
+ * driver's case of the default WebRTC policy reads the same variable.
+ */
+export const webRtcControlsRunHere = process.platform === "linux" ||
+  process.env["XRIO_TEST_HOST_WEBRTC"] === "allowed"
 
 /** Each line of `lines` once, with how many times it was there. */
 const tallied = (lines: ReadonlyArray<string>) => {

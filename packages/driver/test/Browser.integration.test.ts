@@ -72,7 +72,7 @@ const unattachable =
   "no debugger may attach to a build signed with the hardened runtime and without get-task-allow, and on macOS only a debugger reads another process's limits"
 
 /** Whether the core size limit's cases can read the browser's processes here (`attachable`). */
-const limitsReadable = process.platform !== "darwin" || !xrioBrowserOnMac || attachable(executablePath ?? "")
+const limitsReadable = !xrioBrowserOnMac || attachable(executablePath ?? "")
 
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
@@ -544,8 +544,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // In Xrio Browser alone, on Linux and, where `lldb` runs as root, on macOS:
-  // Chrome keeps the limit it inherits. CI's runner containers start every
+  // In Xrio Browser alone, on Linux and, where `lldb` runs as root, on macOS
+  // for a build a debugger may attach to (`limitsReadable`): Chrome keeps the
+  // limit it inherits. CI's runner containers start every
   // process with an unlimited core size limit, from their Docker daemon,
   // which a crashing process would otherwise use. The limit is 1 byte, not 0,
   // so that a core pattern piping to a collector starts none (`do_coredump`).
