@@ -269,7 +269,7 @@ mkdir -p "$work/ci/builds/$inputs"
 # its files copied and stripped by staging itself: refused, to be removed and
 # staged again; one unpacked from the archive counts.
 printf 'External cached-build fixture\n' >"$work/ci/builds/$inputs/STAGED.txt"
-reject "a cached stage not unpacked from its archive" "was not unpacked from its archive: remove $work/ci/builds/$inputs"
+reject "a cached stage not unpacked from its archive" "was not unpacked from its archive: when no job uses it, remove it with $here/remove-stage.sh $work/ci/builds/$inputs"
 printf 'External cached-build fixture\nunpacked from its archive, build 0123456789abcdef\n' >"$work/ci/builds/$inputs/STAGED.txt"
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
