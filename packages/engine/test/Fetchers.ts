@@ -448,7 +448,9 @@ export const site = makeTextSite({
   "/read-slowly": html(200, page(`<article><h1>Read slowly</h1><p>${paragraph}</p></article>`)),
   "/read-slowly-held": html(200, page(`<article><h1>Read slowly, held</h1><p>${paragraph}</p></article>`)),
   // Pages that say what their scripts read of how they were reached, one for each test that reads its request.
-  ...Object.fromEntries(["/arrival-asked", "/arrival-diagnosed", "/arrival-default"].map((path) => [path, arrival])),
+  ...Object.fromEntries(
+    ["/arrival-asked", "/arrival-same-origin", "/arrival-diagnosed", "/arrival-default"].map((path) => [path, arrival])
+  ),
   "/diagnostic-refusal": html(403, page("<h1>Request refused</h1>")),
   "/diagnostic-late-redirect": html(
     403,

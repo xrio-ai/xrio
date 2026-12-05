@@ -218,6 +218,28 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
+      it.effect("arrives from a page of its own origin with its whole URL, as a link on that page does, in Xrio Browser alone", () =>
+        Effect.gen(function*() {
+          const { origin, received } = yield* LocalSite
+          const referer = `${origin}/results?q=rivers`
+          const fetched = yield* Effect.result(
+            fetchPath("/arrival-same-origin", { referer, formats: ["text"], fullPage: true })
+          )
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) {
+            assert.isTrue(Result.isFailure(fetched) && fetched.failure._tag === "InvalidRequest")
+            assert.isEmpty(received.filter(({ line }) => line.startsWith("GET /arrival-same-origin ")))
+            return
+          }
+          // What Chrome's default referrer policy keeps for the same origin: the whole URL.
+          assert.include(
+            Result.isSuccess(fetched) ? fetched.success.data.text : "",
+            `Arrived from (${referer}) as page 1 of its tab`
+          )
+          const headers = headersOf(received, "/arrival-same-origin")
+          assert.include(headers, `referer: ${referer}`)
+          assert.include(headers, "sec-fetch-site: same-origin")
+        }))
+
       it.effect("arrives from Google's results at an http page too, under the results page's policy, in Xrio Browser alone", () =>
         Effect.gen(function*() {
           const { received } = yield* LocalSite

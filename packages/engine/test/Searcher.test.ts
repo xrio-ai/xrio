@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
+import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import {
   Blocked,
@@ -20,11 +20,11 @@ import {
   SearchRequest,
   SearchResponse
 } from "xrio-contract"
-import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
+import { Fetcher, type FetchError, type FetchOptions, type RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
-import type { SessionPool } from "../src/SessionPool.ts"
+import { SessionPool } from "../src/SessionPool.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
@@ -137,9 +137,60 @@ const refusedPageMeta: FailureMeta = {
   cost: { bytes: 10_485_760, browserMs: 40, price: 0.2 }
 }
 
+/** A part of a stand-in service that a Search never reaches, which ends the test where it is reached. */
+const unreached = () => Effect.die("A Search reached a part of the Engine it does not use")
+
+/**
+ * The Searcher as the Engine builds it (`Searcher.layer`), over a stand-in
+ * Session Pool whose browser is Xrio Browser or not as `xrioBrowser` says,
+ * and a stand-in Fetcher whose Fetch is `fetch`.
+ */
+const layerSearcher = (fetch: Searcher.FetchPage, xrioBrowser: boolean) =>
+  Searcher.layer().pipe(Layer.provide(Layer.mergeAll(
+    Layer.succeed(Fetcher)(Fetcher.of({
+      fetch,
+      fetchUnlessHeld: unreached,
+      fetchFile: unreached,
+      fetchUrls: unreached,
+      refuseShared: unreached,
+      diagnose: unreached
+    })),
+    Layer.succeed(SessionPool)(SessionPool.of({
+      xrioBrowser,
+      browserVersion: "156.0.8078.80",
+      browserProduct: "HeadlessChrome/156.0.8078.80",
+      browserBuild: undefined,
+      presentsPersonas: xrioBrowser,
+      direct: true,
+      headedOutOfSight: false,
+      refuseHeaded: () => Effect.void,
+      refuseCountry: () => Effect.void,
+      refuseOs: () => Effect.void,
+      fresh: unreached
+    }))
+  )))
+
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
   new SearchRequest({ query: "night trains", backend: "bing", ...fields })
+
+/**
+ * The referer of each results page's request in a Search on the Bing backend
+ * by the Searcher as the Engine builds it (`layerSearcher`), its Session
+ * Pool's browser Xrio Browser or not as `xrioBrowser` says.
+ */
+const referersThroughLayer = (xrioBrowser: boolean) =>
+  Effect.gen(function*() {
+    const requests: Array<FetchRequest> = []
+    yield* Effect.gen(function*() {
+      const searcher = yield* Searcher.Searcher
+      return yield* searcher.search(search())
+    }).pipe(Effect.provide(layerSearcher((request) => {
+      requests.push(request)
+      return Effect.succeed(answered(request, bingPage({ results: results(10) })))
+    }, xrioBrowser)))
+    return requests.map((request): string | null | undefined => request.referer)
+  })
 
 /**
  * A Searcher whose first Fetch of a results page answers, at a redirected
@@ -378,6 +429,12 @@ describe("Searcher", () => {
         xrioBrowser
       ).search(search({ backend: "duckduckgo" }))
       assert.deepStrictEqual(duckDuckGo.map((request) => request.referer), [null])
+    }))
+
+  it.effect("is built by the Engine to arrive from the backend's page where its Session Pool's browser is Xrio Browser", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* referersThroughLayer(true), ["https://www.bing.com/"])
+      assert.deepStrictEqual(yield* referersThroughLayer(false), [null])
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
