@@ -95,14 +95,12 @@ all_releases() { # <owner/name> <out>
   rm -f "$page_file"
 }
 
-# The one release of <tag> in <releases>, as all_releases joins them, which
-# must be a draft, as JSON; it fails for none, more than one, or one
-# published.
-draft_of() { # <releases> <tag>
-  json '
-    const found = value.filter((release) => release.tag_name === args[0])
-    return found.length === 1 && found[0].draft === true ? JSON.stringify(found[0]) : undefined
-  ' "$2" <"$1"
+# Uploads <file> as <name> to the release whose upload address, as GitHub
+# gives it with its {?name,label} template, is <uploads>, streamed rather
+# than read whole into memory as --data-binary would.
+upload_asset() { # <uploads> <file> <name>
+  github --fail-with-body -X POST --header "Content-Type: application/octet-stream" --upload-file "$2" \
+    "${1%%\{*}?name=$3" >/dev/null
 }
 
 # The browser releases of <releases>, as all_releases joins them, in its

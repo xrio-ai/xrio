@@ -21,7 +21,9 @@
 # - FAKE_ASSET, the file an asset's download gives, or FAKE_ASSETS_DIR,
 #   whose file named by the asset's id is the one it gives; FAKE_ASSET_FAILS,
 #   set when the download fails;
-# - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs.
+# - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
+# - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
+#   404 when it is unset, as for a release removed.
 set -euo pipefail
 {
   echo "--"
@@ -99,6 +101,13 @@ case "$method $url" in
     fi
     echo "${url##*/}" >>"$FAKE_LOG/downloaded"
     if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
+    ;;
+  "GET https://api.example/repos/o/r/releases/"[0-9]*)
+    if [[ -z ${FAKE_RELEASE:-} ]]; then
+      echo '{"message": "Not Found"}' | answer
+      exit 22
+    fi
+    printf '%s\n' "$FAKE_RELEASE" | answer
     ;;
   "GET "*/actions/runs/*/jobs\?per_page=100)
     printf '%s\n' "$FAKE_JOBS" | answer

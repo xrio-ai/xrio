@@ -28,7 +28,9 @@
 # see before publishing.
 # Each file is uploaded under its own name, which must be of letters,
 # digits, dots, dashes and underscores alone, as GitHub keeps it. It prints
-# the draft's address.
+# the draft's id on standard output, for the job that uploads the signed
+# list to this draft and no other; what it did, and the draft's address, go
+# to standard error.
 #
 # It talks to GitHub's REST API through github-api.sh, which keeps the token
 # out of curl's arguments; nothing printed holds it.
@@ -92,21 +94,19 @@ node -e '
 release=$(github --fail-with-body -X POST --data-binary "@$draft_request" "$api/repos/$repository/releases") ||
   die "the draft of $tag cannot be made"
 id=$(field id <<<"$release") || die "GitHub's answer names no release"
+[[ $id =~ ^[0-9]+$ ]] || die "GitHub's answer names the release $id, which is no release's id"
 json 'return value.draft === true ? "draft" : undefined' <<<"$release" >/dev/null ||
   die "the release $id of $tag is not a draft: unpublish it by hand before anyone reads it"
 uploads=$(field upload_url <<<"$release") || die "GitHub's answer names no address for uploads"
 address=$(field html_url <<<"$release") || die "GitHub's answer names no address"
-# The answer's upload address is a template, ending in {?name,label}.
-uploads=${uploads%%\{*}
 
-# Each file is streamed, not read whole into memory as --data-binary would.
 for file in "$@"; do
-  github --fail-with-body -X POST --header "Content-Type: application/octet-stream" --upload-file "$file" \
-    "$uploads?name=${file##*/}" >/dev/null || die "${file##*/} was not uploaded to the draft $id"
-  echo "Uploaded ${file##*/}"
+  upload_asset "$uploads" "$file" "${file##*/}" || die "${file##*/} was not uploaded to the draft $id"
+  echo "Uploaded ${file##*/}" >&2
 done
 named_now "after the upload: remove the draft $address"
 releases=$(browser_releases "$repository" "$tag") ||
   die "the releases of $repository cannot be read after the upload: remove the draft $address"
 still_newest "$releases" "remove the draft $address, then run the release again"
-echo "The draft release of $tag, which a person publishes: $address"
+echo "The draft release of $tag, which a person publishes: $address" >&2
+echo "$id"

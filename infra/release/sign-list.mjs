@@ -67,8 +67,9 @@ try {
 }
 let text
 try {
-  // The Engine reads the served list as UTF-8 that no byte breaks, and signs
-  // nothing else: a broken sequence would be read as another character.
+  // The Engine reads the served list only as UTF-8 that no byte breaks, so
+  // this signs nothing else: a broken sequence would be read as another
+  // character, and the bytes signed would not be the text read.
   text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
 } catch {
   refuse(`${textPath} is not UTF-8 text`)

@@ -35,18 +35,24 @@
 //    checkout, of sign-list.mjs alone, and the two that move artifacts, and
 //    signs only once the list's text checks against the SHA-256 files gave:
 //    with the release's key while the repository is public, and otherwise
-//    with a throwaway key, by one step each, so that a run signs once;
+//    with a throwaway key, by one step each, so that a run signs once; and no
+//    job or step of the workflow goes on past its own failure
+//    (continue-on-error), so that a failed check stops the run;
 // 9. the list's text goes from files to sign as the artifact
 //    release-list-text, with its SHA-256 as files' output list, and the
 //    signed list from sign to upload-list as release-list-signed; upload-list
-//    runs after both on a runner GitHub hosts and gives the draft the signed
-//    list through upload-signed-list.sh, with that SHA-256;
-// 10. no other workflow of the repository names the signing key, in any case
-//    or form, passes every secret to a workflow it calls (secrets: inherit),
-//    or reads every secret at once (toJSON(secrets)), so that release.yml's
+//    runs after both on a runner GitHub hosts and gives the signed list
+//    through upload-signed-list.sh, with that SHA-256, to the draft files
+//    made, named by the id upload-draft.sh printed, files' output draft;
+// 10. no other workflow of the repository names the signing key, passes
+//    every secret to a workflow it calls (secrets: inherit), or reads every
+//    secret at once (toJSON(secrets)), each in any letter case, in its text
+//    or as YAML reads it, quotes and escapes undone, so that release.yml's
 //    one step stays the only place a run reaches the key. It guards against
-//    a slip: anyone who can write a workflow can still name the secret.
-// Each rule fails here when an edit below breaks it.
+//    a slip: anyone who can write a workflow can still name the secret, as
+//    by an expression that builds its name.
+// Rules 1 to 9 each fail here when an edit below breaks them, and rule 10
+// when a slip below is written into a workflow.
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -104,6 +110,15 @@ const tagsLeft = [
   "browser-150.0.7800.12-"
 ]
 
+// Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
+const stringsOf = (value) => {
+  if (typeof value === "string") return [value]
+  if (Array.isArray(value)) return value.flatMap(stringsOf)
+  if (value !== null && typeof value === "object") {
+    return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsOf(inner)])
+  }
+  return []
+}
 // Whether <job> runs on a runner GitHub hosts, used for one job and discarded.
 const hosted = (job) => typeof job?.["runs-on"] === "string" && /^ubuntu-[0-9.]+$/u.test(job["runs-on"])
 // The steps of <job> that <action>, upload or download, the run's artifact <name>.
@@ -198,7 +213,10 @@ const problems = (text) => {
     found.push("5: a secret reaches another step than sign's one step that signs with the release's key")
   }
   // GitHub reads a context's name in any case, and as secrets[...] or toJSON(secrets) as well as secrets.<name>.
-  if ((text.match(/\bsecrets\b/giu) ?? []).length !== 1) found.push("5: a secret is named outside that step's env")
+  const named = (read) => (read.match(/\bsecrets\b/giu) ?? []).length
+  if (named(text) !== 1 || named(stringsOf(workflow).join("\n")) !== 1) {
+    found.push("5: a secret is named outside that step's env")
+  }
   if (JSON.stringify(workflow.env ?? {}).includes("secrets.")) {
     found.push("5: the workflow gives a secret to every step")
   }
@@ -242,7 +260,7 @@ const problems = (text) => {
     found.push("6: the list is not written among the release's files as its unsigned text")
   }
   const upload = (jobs.files?.steps ?? []).filter((step) => (step.run ?? "").includes("infra/release/upload-draft.sh"))
-  if (upload.length !== 1 || !upload[0].run.trim().endsWith(" \"$RUNNER_TEMP/release\"/*")) {
+  if (upload.length !== 1 || !upload[0].run.includes(" \"$RUNNER_TEMP/release\"/* >\"$RUNNER_TEMP/draft\"\n")) {
     found.push("6: not every gathered file is uploaded")
   }
   if (upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$(<\"$RUNNER_TEMP/earlier\")\"")) {
@@ -278,6 +296,11 @@ const problems = (text) => {
       "8: sign runs more than sign-list.mjs, or signs a text it has not checked against the SHA-256 files gave"
     )
   }
+  for (const [name, job] of Object.entries(jobs)) {
+    if ("continue-on-error" in job || (job.steps ?? []).some((step) => "continue-on-error" in step)) {
+      found.push(`8: ${name} goes on past a failure`)
+    }
+  }
   const throwaway = signRuns.find((step) => step.run.trim() === throwawayRun) ?? {}
   if (throwaway.if !== isPrivate || JSON.stringify(throwaway).includes("secrets.")) {
     found.push("8: sign does not sign with a throwaway key alone while the repository is private")
@@ -297,6 +320,14 @@ const problems = (text) => {
     found.push("9: files does not give the list's text and its SHA-256 to sign")
   }
   if (
+    files.outputs?.draft !== "${{ steps.upload.outputs.draft }}"
+    || !(fileSteps.find((step) => step.id === "upload")?.run ?? "").includes(
+      "\necho \"draft=$(<\"$RUNNER_TEMP/draft\")\" >>\"$GITHUB_OUTPUT\""
+    )
+  ) {
+    found.push("9: files does not give the id of the draft it made")
+  }
+  if (
     artifact(sign, "download", "release-list-text").length !== 1
     || artifact(sign, "upload", "release-list-signed").length !== 1
   ) {
@@ -308,20 +339,38 @@ const problems = (text) => {
     !hosted(uploadList) || JSON.stringify(uploadList.needs) !== JSON.stringify(["files", "sign"])
     || artifact(uploadList, "download", "release-list-signed").length !== 1 || uploadRun.length !== 1
     || uploadRun[0].env?.SHA256 !== "${{ needs.files.outputs.list }}"
-    || !uploadRun[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$SHA256\"")
+    || uploadRun[0].env?.DRAFT !== "${{ needs.files.outputs.draft }}"
+    || !uploadRun[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"")
   ) {
-    found.push("9: upload-list does not give the draft the signed list, checked against the SHA-256 files gave")
+    found.push("9: upload-list does not give files' draft the signed list, checked against the SHA-256 files gave")
   }
   return found
 }
 
-// 10. What a workflow other than release.yml must not hold, each in any case.
+// 10. What a workflow other than release.yml must not hold, each in any
+// letter case, read in its text and in every key and string YAML reads in
+// it, so that a quote or an escape hides nothing.
 const keyForms = [
   [/RELEASE_LIST_SIGNING_KEY/iu, "names the signing key"],
   [/secrets\s*:\s*inherit/iu, "passes every secret on with secrets: inherit"],
   [/toJSON\s*\(\s*secrets\s*\)/iu, "reads every secret with toJSON(secrets)"]
 ]
-const otherProblems = (name, text) => keyForms.flatMap(([form, what]) => form.test(text) ? [`10: ${name} ${what}`] : [])
+const otherProblems = (name, text) => {
+  let workflow
+  try {
+    workflow = parse(text)
+  } catch {
+    return [`10: ${name} cannot be read as YAML`]
+  }
+  const read = [text, ...stringsOf(workflow)].join("\n")
+  const inherits = Object.values(workflow?.jobs ?? {}).some((job) =>
+    typeof job?.secrets === "string" && job.secrets.trim().toLowerCase() === "inherit"
+  )
+  const found = keyForms.flatMap(([form, what]) => form.test(read) ? [`10: ${name} ${what}`] : [])
+  return inherits && found.every((problem) => !problem.includes("inherit"))
+    ? [...found, `10: ${name} passes every secret on with secrets: inherit`]
+    : found
+}
 const folder = dirname(path)
 const others = readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name) && name !== "release.yml")
 
@@ -387,6 +436,7 @@ const edits = [
   ],
   ["5", "  sign:\n", "  sign:\n    env:\n      OTHER: ${{ secrets.OTHER }}\n"],
   ["5", "          SUMS: ${{ needs.files.outputs.sums }}", "          SUMS: ${{ toJSON(secrets) }}"],
+  ["5", "          SUMS: ${{ needs.files.outputs.sums }}", "          SUMS: \"${{ toJSON(\\x73ecrets) }}\""],
   [
     "5",
     "          SUMS: ${{ needs.files.outputs.sums }}",
@@ -449,7 +499,17 @@ const edits = [
     "          name: release-list-other\n          path: ${{ runner.temp }}/release-list.json"
   ],
   ["9", "    needs: [files, sign]\n", "    needs: files\n"],
-  ["9", "\"$GITHUB_SHA\" \"$SHA256\"", "\"$GITHUB_SHA\" \"\""],
+  ["9", "\"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"", "\"$GITHUB_SHA\" \"$DRAFT\" \"\""],
+  ["9", "\"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"", "\"$GITHUB_SHA\" \"\" \"$SHA256\""],
+  ["9", "      draft: ${{ steps.upload.outputs.draft }}\n", ""],
+  ["9", "          DRAFT: ${{ needs.files.outputs.draft }}", "          DRAFT: ${{ needs.files.outputs.list }}"],
+  ["9", "\n          echo \"draft=$(<\"$RUNNER_TEMP/draft\")\" >>\"$GITHUB_OUTPUT\"", ""],
+  [
+    "8",
+    "      - name: Check the list's text against the SHA-256 files gave\n",
+    "      - name: Check the list's text against the SHA-256 files gave\n        continue-on-error: true\n"
+  ],
+  ["8", "  upload-list:\n", "  upload-list:\n    continue-on-error: true\n"],
   [
     "9",
     "    needs: [files, sign]\n    runs-on: ubuntu-24.04",
@@ -468,27 +528,48 @@ for (const [index, [rule, from, to]] of edits.entries()) {
     failures.push(`${named}: it passes, though it breaks the rule`)
   }
 }
-if (!others.includes("ci.yml")) {
-  failures.push("10: ci.yml, the workflow its forms are tried in, is not beside release.yml")
-}
 for (const name of others) {
   failures.push(
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
 }
-// Each form, written into ci.yml as a workflow would hold it, fails rule 10.
-const ci = others.includes("ci.yml") ? readFileSync(join(folder, "ci.yml"), "utf8") : ""
+// A workflow that calls another and runs a step, with <job> among the
+// calling job's keys and <variable> in the step's env.
+const workflowWith = ({ job = "", variable = "          KEY: plain" }) =>
+  [
+    "on: push",
+    "jobs:",
+    "  call:",
+    "    uses: ./.github/workflows/other.yml",
+    ...(job ? [job] : []),
+    "  run:",
+    "    runs-on: ubuntu-24.04",
+    "    steps:",
+    "      - run: echo",
+    "        env:",
+    variable,
+    ""
+  ].join("\n")
+// Each slip fails rule 10; another secret, and none, pass it.
 const slips = [
-  "          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}",
-  "          KEY: ${{ secrets['release_list_signing_key'] }}",
-  "    secrets: inherit",
-  "          ALL: ${{ toJSON( secrets ) }}"
+  { variable: "          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}" },
+  { variable: "          KEY: ${{ secrets['release_list_signing_key'] }}" },
+  { variable: "          KEY: \"${{ secrets.RELEASE_LIST_\\x53IGNING_KEY }}\"" },
+  { variable: "          ALL: ${{ toJSON( secrets ) }}" },
+  { variable: "          ALL: \"${{ to\\x4aSON(secrets) }}\"" },
+  { job: "    secrets: inherit" },
+  { job: "    secrets: \"inherit\"" },
+  { job: "    \"secrets\": inherit" },
+  { job: "    \"secr\\x65ts\": 'inherit'" }
 ]
 for (const slip of slips) {
-  if (otherProblems("ci.yml", `${ci}\n${slip}\n`).length === 0) failures.push(`10: ci.yml with "${slip}" passes`)
+  if (otherProblems("a workflow", workflowWith(slip)).length === 0) {
+    failures.push(`10: a workflow with ${JSON.stringify(slip)} passes`)
+  }
 }
-if (otherProblems("ci.yml", `${ci}\n          KEY: \${{ secrets.ANOTHER_KEY }}\n`).length > 0) {
-  failures.push("10: ci.yml naming another secret fails")
+for (const fine of [{}, { variable: "          KEY: ${{ secrets.ANOTHER_KEY }}" }]) {
+  const problems = otherProblems("a workflow", workflowWith(fine))
+  if (problems.length > 0) failures.push(`10: a workflow with ${JSON.stringify(fine)} fails: ${problems.join(", ")}`)
 }
 
 if (failures.length > 0) {

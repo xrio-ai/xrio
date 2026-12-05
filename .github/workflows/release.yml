@@ -19,8 +19,10 @@ name: Release
 # release-list.json, that text signed by a job of its own on a runner
 # GitHub hosts. That job alone holds the release's signing key, and only
 # while the repository is public: before then every run is a rehearsal,
-# which signs with a key made in the job and lost with it, so that no list
-# signed with the release's key exists before the first public release.
+# which signs with a key made in the job and lost with it, so that the
+# release's key signs nothing while the repository is private. The first
+# list it signs is that of the first release made once the repository is
+# public, while that release is still a draft.
 # test-release-workflow.mjs holds the workflow to these rules.
 on:
   push:
@@ -60,6 +62,7 @@ jobs:
     outputs:
       sums: ${{ steps.gather.outputs.sums }}
       list: ${{ steps.list.outputs.sha256 }}
+      draft: ${{ steps.upload.outputs.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,13 +115,17 @@ jobs:
           path: ${{ runner.temp }}/release/release-list.unsigned.json
           if-no-files-found: error
           retention-days: 1
+      # The draft's id goes to upload-list, so that the signed list goes to
+      # this draft alone, never to one made again under the same tag.
       - name: Upload the files to a draft release
+        id: upload
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$(<"$RUNNER_TEMP/earlier")" \
-            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/*
+            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/* >"$RUNNER_TEMP/draft"
+          echo "draft=$(<"$RUNNER_TEMP/draft")" >>"$GITHUB_OUTPUT"
       # GitHub makes artifact attestations for a private repository only on a
       # plan this organization is not on, so while the repository is private
       # the job attest does not run, and this says so, with the visibility it
@@ -209,10 +216,12 @@ jobs:
 
   # The signed list, uploaded to the draft beside the text it signs, by a
   # job of its own on a runner GitHub hosts, which can write the repository
-  # and holds no key. upload-signed-list.sh refuses a list that does not sign
-  # the text files wrote, and a draft whose release-list.unsigned.json is
-  # another text. The job's token goes to that script alone, in its env, and
-  # to actions/checkout through its input.
+  # and holds no key. upload-signed-list.sh uploads to the draft files made,
+  # by its id, and refuses a list that carries another text than the one
+  # files wrote, and a draft whose release-list.unsigned.json is another
+  # text; the list's signature is verified by check-draft.sh before anyone
+  # publishes the release. The job's token goes to that script alone, in its
+  # env, and to actions/checkout through its input.
   upload-list:
     name: the signed list, uploaded to the draft release
     needs: [files, sign]
@@ -233,8 +242,9 @@ jobs:
       - name: Upload the signed list to the draft release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          DRAFT: ${{ needs.files.outputs.draft }}
           SHA256: ${{ needs.files.outputs.list }}
           TAG: ${{ github.ref_name }}
         run: |
-          bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$SHA256" \
+          bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"

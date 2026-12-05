@@ -85,6 +85,16 @@ release_lines() { # <releases> <out>
   browser_lines "$1" | awk 'NF' | LC_ALL=C sort >"$2"
 }
 
+# The one release of <tag> in <releases>, as all_releases joins them, which
+# must be a draft, as JSON; it fails for none, more than one, or one
+# published.
+draft_of() { # <releases> <tag>
+  json '
+    const found = value.filter((release) => release.tag_name === args[0])
+    return found.length === 1 && found[0].draft === true ? JSON.stringify(found[0]) : undefined
+  ' "$2" <"$1"
+}
+
 # The release's id, then each file's id and name, of the release on
 # standard input as draft_of gives it, a line each, so that a release made
 # again, or a file uploaded again, is told from the one checked by its id.

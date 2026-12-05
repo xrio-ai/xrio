@@ -100,7 +100,8 @@ node -e '
 printf '%s\n' xrio-browser-150.0.7800.12-linux-x64.tar.xz SHA256SUMS >"$work/expected"
 cmp -s "$work/expected" "$work/log/uploaded" || fail "The files were not uploaded under their names"
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read before the draft and after the upload"
-grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stdout" || fail "The draft's address was not printed"
+grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stderr" || fail "The draft's address was not printed"
+[[ $(<"$work/stdout") == 7 ]] || fail "The draft's id was not printed alone on standard output"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.
