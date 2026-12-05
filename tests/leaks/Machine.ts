@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
+import { Clock, Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
@@ -116,9 +116,24 @@ export interface Machine {
   readonly gathersOverIpv6: boolean
   /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
   readonly cutsOff: boolean
+  /**
+   * Waits until what a control's browser left the machine to send has been
+   * sent, so that a later watch does not count it: on Linux, until no packet
+   * has left the namespace for `settledAfter`, within `settledBound`, since
+   * the kernel reports a group's leave again some time after the process
+   * that left it has exited; on macOS nothing, where the capture tells each
+   * packet's process.
+   */
+  readonly settled: Effect.Effect<void, WitnessError, Requirements>
   /** The findings of a run in which nothing was seen. */
   readonly quiet: Findings
 }
+
+/** How long no packet may leave the namespace for `Machine.settled` to take it as settled. */
+const settledAfter = Duration.seconds(3)
+
+/** How long `Machine.settled` waits for the namespace to settle. */
+const settledBound = Duration.seconds(15)
 
 /**
  * Whether the leak tests and the phone-home check run here: on Linux, in
@@ -207,6 +222,31 @@ const linux: Machine = {
   seesEveryJoin: true,
   gathersOverIpv6: true,
   cutsOff: true,
+  settled: Effect.gen(function*() {
+    const sentNow = Effect.map(sentOffLoopback(), (now) => sentBetween(new Map(), now).join())
+    let last = yield* sentNow
+    let quietSince = yield* Clock.currentTimeMillis
+    const quietLongEnough = Effect.gen(function*() {
+      yield* Effect.sleep("250 millis")
+      const sent = yield* sentNow
+      const now = yield* Clock.currentTimeMillis
+      if (sent !== last) {
+        last = sent
+        quietSince = now
+      }
+      return now - quietSince >= Duration.toMillis(settledAfter)
+    })
+    const quiet = yield* quietLongEnough.pipe(
+      Effect.repeat({ until: (done) => done }),
+      Effect.timeoutOption(settledBound)
+    )
+    if (quiet._tag === "None") {
+      return yield* new LeakSetupError({
+        message: `Packets went on leaving the namespace for ${Duration.format(settledBound)} after a control`
+      })
+    }
+    return quiet.value
+  }).pipe(Effect.asVoid),
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
 
@@ -535,6 +575,7 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
     seesEveryJoin: false,
     gathersOverIpv6: false,
     cutsOff: false,
+    settled: Effect.void,
     quiet: { lookups: [], sent: [], joined: [], downloadSessions: [] }
   } satisfies Machine
 })

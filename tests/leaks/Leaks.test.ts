@@ -569,6 +569,9 @@ layer(
             "The control that hides local addresses behind names listened on no mDNS socket"
           )
         }
+        // The controls joined groups, whose leave the kernel reports again
+        // after their browsers have exited: sent before the next file's watch.
+        yield* machine.settled
       }).pipe(Effect.scoped),
     { timeout: 180_000 }
   )
