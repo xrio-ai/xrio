@@ -17,12 +17,15 @@
  * container and no browser.
  *
  * - It passes the prepared image, making each container under the seccomp
- *   profile beside it, and leaves no container and no folder of its own.
- * - It refuses one broken input for each of its checks, saying what it says
- *   today: the packed package; the image's user; its tools; each license
- *   text; the Engine without a server's key, at a hard core size limit of 0,
- *   and as it serves. A packed package whose notices list no bundled
- *   package is `ThirdPartyNoticesCheck.unit.test.ts`'s.
+ *   profile beside it, and leaves no container and no folder of its own. A
+ *   container made without a core size limit of its own runs at 0, which the
+ *   image refuses, so the pass holds the limits the script asks for.
+ * - It refuses one broken input for each of its refusals, saying what it
+ *   says today: the packed package; the image's user; its tools; each
+ *   license text; the Engine without a server's key, at a hard core size
+ *   limit of 0, and as it serves. A packed package whose notices list no
+ *   bundled package is `ThirdPartyNoticesCheck.unit.test.ts`'s, and a call
+ *   without its two arguments is no check of an image.
  */
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -68,7 +71,11 @@ type Program = (typeof programs)[number]
  * once it ended, and `running` while it serves, which the image's `xrio`
  * writes. A container runs when it starts, to its end, so `docker wait` on
  * one that still runs fails at once, as `timeout` ends it after 60 s with
- * Docker. It refuses a call or an option it does not know.
+ * Docker. A container made without a core size limit of its own gets 0, as
+ * a daemon's default-ulimits can set for every container, so that the check
+ * holds only by the limits it asks for. It refuses a call or an option it
+ * does not know, and a call on a container it did not make, or, for
+ * `docker exec`, one that no longer runs.
  */
 const standIn = (bash: string) =>
   `#!${bash}
@@ -89,6 +96,11 @@ in_root() {
     text=\${text//"$prefix"/"$root$prefix"}
   done
   printf '%s' "$text"
+}
+
+# Refuses, as Docker does, a container it did not make.
+made() {
+  [[ -e $containers/$1.command ]] || { echo "Error: No such container: $1" >&2; exit 1; }
 }
 
 # Runs the arguments as a container of the image runs them: with the
@@ -117,7 +129,7 @@ case $1 in
     ;;
   create)
     shift
-    env=() core='' interactive='' entrypoint=''
+    env=() core=0 interactive='' entrypoint=''
     while (($#)); do
       case $1 in
         --name | --security-opt | --shm-size | --tmpfs) shift 2 ;;
@@ -157,8 +169,9 @@ case $1 in
       esac
       shift
     done
+    (($# == 1)) || refuse "a call it does not know: start $*"
     id=$1
-    [[ -e $containers/$id.command ]] || { echo "Error: No such container: $id" >&2; exit 1; }
+    made "$id"
     if [[ -n $attach && -n $interactive && -e $containers/$id.interactive ]]; then
       in_root "$("$XRIO_FIXTURE_CAT")" | run "$id"
     elif [[ -n $attach ]]; then
@@ -171,17 +184,25 @@ case $1 in
     fi
     ;;
   wait)
+    (($# == 2)) || refuse "a call it does not know: $*"
+    made "$2"
     [[ ! -e $containers/$2.running ]] || { echo "docker stand-in: $2 still runs" >&2; exit 1; }
     "$XRIO_FIXTURE_CAT" "$containers/$2.status"
     ;;
   logs)
+    (($# == 2)) || refuse "a call it does not know: $*"
+    made "$2"
     "$XRIO_FIXTURE_CAT" "$containers/$2.logs"
     ;;
   inspect)
-    [[ $2 == --format && $3 == '{{.State.Running}}' ]] || refuse "a call it does not know: $*"
+    (($# == 4)) && [[ $2 == --format && $3 == '{{.State.Running}}' ]] || refuse "a call it does not know: $*"
+    made "$4"
     if [[ -e $containers/$4.running ]]; then echo true; else echo false; fi
     ;;
   exec)
+    (($# >= 3)) && [[ $2 != -* ]] || refuse "a call it does not know: $*"
+    made "$2"
+    [[ -e $containers/$2.running ]] || { echo "Error response from daemon: container $2 is not running" >&2; exit 1; }
     shift 2
     args=()
     for arg; do args+=("$(in_root "$arg")"); done
@@ -264,6 +285,8 @@ describe("check-image.sh", () => {
   const pathOf = (...parts: ReadonlyArray<string>) => join(folder, ...parts)
   const root = () => pathOf("image", "root")
   const packed = () => pathOf("xrio.tgz")
+  /** Whether a run packs `package/` first, or gives the script the file at `xrio.tgz` as it is. */
+  let packs = true
 
   /** Writes `text` to the file `path` under the test's folder, with its folders, and the mode given. */
   const put = (path: string, text: string | Buffer, mode = 0o644) => {
@@ -300,8 +323,12 @@ describe("check-image.sh", () => {
 
   /** Runs the script on the image and the packed package, the stand-in first on PATH. */
   const run = () => {
-    const tar = spawnSync(realPath("tar"), ["-czf", packed(), "-C", pathOf("package"), "package"], { encoding: "utf8" })
-    assert.strictEqual(tar.status, 0, tar.stderr)
+    if (packs) {
+      const tar = spawnSync(realPath("tar"), ["-czf", packed(), "-C", pathOf("package"), "package"], {
+        encoding: "utf8"
+      })
+      assert.strictEqual(tar.status, 0, tar.stderr)
+    }
     const ran = spawnSync(realPath("bash"), [pathOf("tree", "infra", "image", "check-image.sh"), imageName, packed()], {
       encoding: "utf8",
       env: {
@@ -338,6 +365,7 @@ describe("check-image.sh", () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "xrio-check-image-"))
+    packs = true
     // The stand-in writes the prepared root into the image's shell commands as it is.
     assert.match(root(), /^[\w/-]+$/)
     for (const path of copied) {
@@ -393,6 +421,8 @@ describe("check-image.sh", () => {
     engineProcess("10001", "1                    1")
 
     put("bin/docker", standIn(realPath("bash")), 0o755)
+    // So that the script's wait of up to 60 s, a second at a time, for the Engine to say it listens takes no time.
+    put("bin/sleep", `#!${realPath("sh")}\nexit 0\n`, 0o755)
     put("state/count", "0\n")
     mkdirSync(pathOf("state", "containers"))
     mkdirSync(pathOf("state", "home"))
@@ -423,6 +453,14 @@ describe("check-image.sh", () => {
       name: "a packed package without its NOTICE",
       breaks: () => rmSync(pathOf("package/package/NOTICE")),
       says: () => `${packed()} holds no package/NOTICE, or it is empty, which the xrio package holds`
+    },
+    {
+      name: "a packed package that is no archive",
+      breaks: () => {
+        packs = false
+        put("xrio.tgz", "not an archive\n")
+      },
+      says: () => `${packed()} cannot be unpacked`
     },
     {
       name: "a packed package with character maps and without their license",
@@ -471,6 +509,11 @@ describe("check-image.sh", () => {
       says: () => "the browser's credits are missing: "
     },
     {
+      name: "a font list that names no file",
+      breaks: () => put("tree/browser/fonts/sources.txt", "# The fonts the image's browser carries.\n"),
+      says: () => "browser/fonts/sources.txt names no file"
+    },
+    {
       name: "a browser font that is not the file the list names",
       breaks: () => put("image/root/opt/xrio/browser/xrio_fonts/OFL.txt", "Another license.\n"),
       says: () => "the browser's fonts are not each file browser/fonts/sources.txt names: "
@@ -496,6 +539,11 @@ describe("check-image.sh", () => {
       says: () => "xrio serve without a server's key had not ended after 60 s"
     },
     {
+      name: "an Engine that ends with 0 without a server's key",
+      breaks: () => xrio(`echo "xrio serve: XRIO_API_KEY is not set"; exit 0`, serves),
+      says: () => "xrio serve started on 0.0.0.0 without a server's key"
+    },
+    {
       name: "an Engine that ends without a server's key, naming no variable",
       breaks: () => xrio(`echo "xrio serve: refused" >&2; exit 1`, serves),
       says: () => "xrio serve without a server's key ended with 1, without naming XRIO_API_KEY: "
@@ -510,6 +558,21 @@ describe("check-image.sh", () => {
       breaks: () => program("usr/local/bin/xrio-start", `prlimit --core=1:1 || exit 1\nexec xrio "$@"`),
       // It wrote nothing, so the line ends at the colon.
       says: () => "the image at a hard core size limit of 0 ended with 1, without asking for --ulimit core=1:"
+    },
+    {
+      name: "an entry point that starts xrio serve at a hard core size limit of 0, and then asks for another",
+      breaks: () =>
+        program(
+          "usr/local/bin/xrio-start",
+          `if prlimit --core=1:1; then exec xrio "$@"; fi\necho "http://0.0.0.0:8080"\n`
+            + `echo "start the container with --ulimit core=1" >&2\nexit 1`
+        ),
+      says: () => "the image at a hard core size limit of 0 started xrio serve"
+    },
+    {
+      name: "an Engine that runs and never says it listens",
+      breaks: () => xrio(refusesWithoutKey, `echo "xrio serve: starting"\n: > "$XRIO_FIXTURE_CONTAINER.running"`),
+      says: () => "xrio serve did not say it listens on 0.0.0.0:8080 within 60 s: xrio serve: starting"
     },
     {
       name: "an Engine that ends with a server's key",
