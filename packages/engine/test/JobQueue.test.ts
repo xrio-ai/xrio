@@ -23,7 +23,8 @@ import {
   Schema,
   SchemaTransformation,
   Scope,
-  Stream
+  Stream,
+  Tracer
 } from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -4577,31 +4578,45 @@ describe("JobQueue", () => {
     () =>
       Effect.gen(function*() {
         const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-        const storage = yield* diskStorage(directory)
+        // Storage's first checkpoint, which it runs in a fiber of its own as
+        // it opens, ends before anything is measured: told by the end of its
+        // span. Its next comes each minute of the test's clock, which does not
+        // move, and SQLite's own checkpoint is off, so nothing empties the log
+        // while the case measures.
+        const checkpointed = yield* Deferred.make<void>()
+        const tracer = Tracer.make({
+          span(options) {
+            const span = Tracer.nativeTracer.span(options)
+            if (options.name === "Storage.checkpointWriteAheadLog") {
+              const end = span.end.bind(span)
+              span.end = (endTime, exit) => {
+                end(endTime, exit)
+                Deferred.doneUnsafe(checkpointed, Effect.void)
+              }
+            }
+            return span
+          }
+        })
+        const storage = yield* diskStorage(directory).pipe(Effect.provideService(Tracer.Tracer, tracer))
         const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
         yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+        yield* Deferred.await(checkpointed)
         const logFile = join(directory, `${Storage.databaseFile}-wal`)
         // A request of 380 bytes, with its Site, submitted 1,500 times, each
         // measured by the frames it adds to the log: the log's header of 32
-        // bytes, written again with the first frame each time the log starts
-        // anew, is no submit's. SQLite's own checkpoint is off, and Storage's
-        // comes as it opens and then each minute of the test's clock, which
-        // does not move; so the log is emptied once at most while the case
-        // runs, by that first checkpoint. A submit whose log shrank across it
-        // is measured again; one across it whose log did not shrink reads less
-        // than it wrote, never more. Emptying the log before each submit, as
-        // this case once did, took two thirds of its time on a Windows runner,
-        // each emptying a flush to the disk.
+        // bytes, written with the first frame when the log starts empty, is no
+        // submit's. Emptying the log before each submit, as this case once
+        // did, took two thirds of its time on a Windows runner, each emptying a
+        // flush to the disk.
         const word = "x".repeat(378)
         const allowed = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify(word)) + maxSiteBytes, 1)
         let most = 0
-        for (let measured = 0; measured < 1_500;) {
+        for (let job = 0; job < 1_500; job++) {
           const before = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
           yield* queue.submit(Sited, [word])
           const after = statSync(logFile).size
-          if (after < before) continue
+          assert.isAtLeast(after, before, "nothing empties the log while the case measures")
           most = Math.max(most, after - Math.max(before, 32))
-          measured++
         }
         assert.isAtMost(most, allowed)
         // Past what a fresh database's first job writes: some submits split.

@@ -660,7 +660,8 @@ const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
 
 describe("VerifiedLists properties", () => {
-  // On the live clock, by which Storage waits for the lock.
+  // On the live clock, by which Storage waits for the lock, but for a step that waits behind the other Engine's
+  // lock, which runs on `tellingLocks`.
   it.live.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
