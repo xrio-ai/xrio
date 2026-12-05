@@ -276,12 +276,14 @@ const contentsOf = (kernel: SecurityFunctions["kernel"], handle: bigint, limit: 
  * which for an account whose backup privilege is enabled, as an
  * administrator's elevated process may have, reads its list whatever it
  * says. A file that opens only so is refused, as one whose list this user
- * may not read. Where `limit` is given, the handle also reads data, and a
- * regular file's bytes come from it (`contentsOf`), so that what is judged
- * of the entry and what is read of it are one file's. `undefined` where
- * nothing is there: an entry that could not be opened and that the system
- * says is not there (`missing`); one that could not be opened and is still
- * there, or of which that cannot be read, is refused.
+ * may not read, or, where its contents were asked for, whose list or
+ * contents, as either may be what is denied. Where `limit` is given, the
+ * handle also reads data, and a regular file's bytes come from it
+ * (`contentsOf`), so that what is judged of the entry and what is read of it
+ * are one file's. `undefined` where nothing is there: an entry that could
+ * not be opened and that the system says is not there (`missing`); one that
+ * could not be opened and is still there, or of which that cannot be read,
+ * is refused.
  */
 export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   functions: SecurityFunctions,

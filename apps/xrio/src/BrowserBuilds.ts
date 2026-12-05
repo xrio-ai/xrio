@@ -223,6 +223,28 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
 })
 
 /**
+ * On Windows, `true` where the build folder `build`, in the browser
+ * directory `directory`, is private with all it holds, as the walk judges a
+ * folder held in a private one (`AccessList.heldFolderProblem`), `false`
+ * where it is not there, or a refusal naming the entry that is not private
+ * and what to do, or the read that failed: another account may reach any
+ * file of the build by its full path, so a build that is not private is not
+ * run.
+ */
+const privateBuild = Effect.fn("BrowserBuilds.privateBuild")(function*(directory: string, build: string) {
+  // A build folder that is not there holds nothing to use: its executable's resolution says so.
+  if (!(yield* (yield* FileSystem.FileSystem).exists(build).pipe(Effect.orElseSucceed(() => true)))) return false
+  const held = yield* AccessList.heldFolderProblem(build).pipe(
+    Effect.mapError((error) =>
+      problem(`The browser directory ${directory} cannot be used: ${error.path}: ${error.reason}`)
+    )
+  )
+  return held === undefined
+    ? true
+    : yield* problem(`The browser directory ${directory} cannot be used: ${held}`)
+})
+
+/**
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
@@ -272,11 +294,16 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     Effect.mapError(() => problem(`${file} does not name a build xrio installed: ${repair}`))
   )
   const build = joinedAsWritten(folder.value, found.folder ?? found.version)
+  // On Windows another account may reach any file of the build by its full path, so a build not private by its lists
+  // is refused before anything of it is resolved or run.
+  if (process.platform === "win32") yield* privateBuild(folder.value, build)
   const executablePath = yield* runnableIn(build, found.executable).pipe(
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
   if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
-  const alone = yield* isOwnPrivateFolder(build)
+  // On Windows the build was found private above, or refused; on Linux and macOS its folder's mode says whether it is
+  // this user's alone, by which its record is trusted.
+  const alone = process.platform === "win32" || (yield* isOwnPrivateFolder(build))
   const record = yield* readRecord(build)
   const recorded = Option.isSome(record) && record.value.version === found.version
     && record.value.build === found.build && record.value.sha256 === found.sha256

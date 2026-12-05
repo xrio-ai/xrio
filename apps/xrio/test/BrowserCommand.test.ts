@@ -3657,6 +3657,30 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
       assert.include(granted.message, `${file} within it: other users may read it`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses a default build that holds a file with a grant of its own, by name, to a lookup and to the browser's resolution", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = win32.join(parent, "browsers")
+      yield* Storage.openStateDirectory(directory, { refuseShared: true })
+      // A build made in the private browser directory, which takes its list, named by a default file that does too;
+      // one file within it lets Users read it by a grant of its own.
+      const buildFolder = win32.join(directory, library)
+      mkdirSync(buildFolder)
+      writeFileSync(win32.join(buildFolder, "chrome.exe"), "x")
+      const loose = win32.join(buildFolder, "notes.txt")
+      writeFileSync(loose, "x")
+      icacls(loose, "/grant", "*S-1-5-32-545:(R)")
+      writeFileSync(win32.join(directory, defaultFile), JSON.stringify({ version: library, executable: "chrome.exe" }))
+      const named = `${loose} within it: other users may read it`
+      const refused = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
+      assert.include(refused.message, named)
+      // The resolution of the browser no setting names, as every command that starts one makes it.
+      const shown = yield* xrio(["config", "show", "--browser-directory", directory])
+      assert.notStrictEqual(shown.code, 0, shown.stdout)
+      assert.include(shown.stderr, named)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a link at a build's record's name through the reader every such file goes through", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

@@ -1826,12 +1826,13 @@ const realPathOf = (path: string) =>
 const notUtf8 = Symbol("not UTF-8")
 
 /**
- * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\` before
- * it, that is `.` or `..`, if one is, between either separator, `\` or `/`,
- * as the path module splits it: Windows and the path module do not read such
- * a part alike there, as the path module drops it where Windows may keep it,
- * so `xrio` refuses it, and one reading of the path holds everywhere. On
- * Windows alone: elsewhere such a text is an ordinary name.
+ * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\`
+ * before it, that is `.` or `..`, if one is, between either separator, `\`
+ * or `/`, as the path module splits it: Windows and the path module do not
+ * read such a part alike there, as the path module drops it where Windows
+ * may keep it, so `xrio` refuses it, and every place that reads the path
+ * reads it alike. On Windows alone: elsewhere such a text is an ordinary
+ * name.
  */
 const dotInExtended = (path: string) =>
   onWindows && /^\\\\[?.]\\/u.test(path)
@@ -1848,12 +1849,13 @@ const dotInExtended = (path: string) =>
  * path's `..` by the path's text before it looks up any entry, so there
  * `new\..` reaches the folder above whether `new` exists or not, and is
  * among the parts still missing only where the folder it leads to by the
- * text is missing too, as `new\gone\..\other` with `new` missing is. A path
- * given in Windows' extended form with a `.` or `..` part is refused first,
- * by that part (`dotInExtended`), before any part is read or dropped, so
- * that neither the open nor a setting resolved through `systemPath` reads it
- * as the folder itself or the one above. Only a missing entry counts as
- * missing; any other failure of the system's is the path's refusal.
+ * text is missing too, as `new\gone\..\other` with `new` missing is. On
+ * Windows, a path given in its extended form with a `.` or `..` part is
+ * refused first, by that part (`dotInExtended`), before any part is read or
+ * dropped, so that neither the open nor a setting resolved through
+ * `systemPath` reads it as the folder itself or the one above. Only a
+ * missing entry counts as missing; any other failure of the system's is the
+ * path's refusal.
  */
 const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   const paths = yield* Path.Path
