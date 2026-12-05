@@ -95,9 +95,13 @@ const forms = {
  * network, and holds a peer connection open with the ICE servers it is given;
  * `prompted`, which, with user activation, reads how Remote Playback's prompt
  * answers; `started`, which, with user activation, starts a presentation,
- * whose device picker in Chromium starts discovery too; and a link to an
+ * whose device picker in Chromium starts discovery too; a link to an
  * executable, which the test clicks, and whose download Chromium's Safe
- * Browsing would check with Google's servers.
+ * Browsing would check with Google's servers; and an embedded PDF whose page
+ * holds only an image, for which Chromium's viewer asks for its text
+ * recognition library as it loads the document, with `readPdf`, which waits
+ * for the viewer's reply to a scripting message, a reply the viewer gives only
+ * once it has loaded the document.
  */
 const formsPage = (_port: number, session: string) =>
   `<!doctype html><title>Forms</title>
@@ -111,8 +115,19 @@ const formsPage = (_port: number, session: string) =>
 <textarea id="typed" spellcheck="true"></textarea>
 <a id="download" href="/setup.exe?session=${session}">Download</a>
 <video id="media" src="/silence.wav" preload="auto"></video>
+<embed id="pdf" src="/image.pdf?session=${session}" type="application/pdf" width="400" height="300">
 <script>
 const media = document.getElementById("media")
+// The viewer holds a scripting message until the document has loaded. Its
+// bound is shorter than the call's, so that a viewer that never replies is
+// named as such.
+window.readPdf = () => new Promise((resolve) => {
+  addEventListener("message", (message) => {
+    if (message.data?.type === "getSelectedTextReply") resolve(message.data.selectedText)
+  })
+  document.getElementById("pdf").postMessage({ type: "getSelectedText" })
+  setTimeout(() => resolve("no reply"), 25000)
+})
 window.discover = async (iceServers) => {
   const read = async (ask) => { try { return await ask() } catch (error) { return error.name } }
   const presentation = await read(async () => (await new PresentationRequest("/receiver").getAvailability()).value)
@@ -191,6 +206,13 @@ const typeInto = Effect.fn("PhoneHome.typeInto")(
 const submitted = (requests: ReadonlyArray<EchoRequest>, session: string) => (form: string) =>
   requests.some((request) => request.session === session && request.path === "/submitted" && request.via === form)
 
+/**
+ * What `readPdf` must read: the viewer's reply, which it gives only once it
+ * has loaded the document, with the selected text, empty, as nothing is
+ * selected.
+ */
+const PdfText = Schema.Literal("")
+
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
   requests.some((request) => request.session === session && request.path === "/setup.exe")
@@ -200,10 +222,10 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * would: fills in the address form and submits it, then the password form,
  * each on a fresh load of the page, then types into the spell-checked field
  * and runs `discover`, which leaves the page open with its peer connection,
- * `prompted` and `started`, and downloads the executable. In the regular
- * profile the download is saved; in a Session, Chromium's headless browser
- * cancels the save prompt it shows every off-the-record profile, once the
- * file is fetched.
+ * `prompted` and `started`, waits for the embedded PDF's viewer to reply, and
+ * downloads the executable. In the regular profile the download is saved; in
+ * a Session, Chromium's headless browser cancels the save prompt it shows
+ * every off-the-record profile, once the file is fetched.
  */
 const usePage = Effect.fn("PhoneHome.usePage")(function*(
   connection: Connection.Connection,
@@ -231,9 +253,10 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const discovered = yield* Schema.decodeUnknownEffect(Discovered)(yield* evaluate(page, "window.discover([])"))
   const prompted = yield* Schema.decodeUnknownEffect(Prompted)(yield* evaluate(page, "window.prompted()", true))
   const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
+  const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
   yield* evaluate(page, `document.getElementById("download").click()`)
   yield* until(downloaded(requests, session), "the executable's download")
-  return { ...discovered, prompted, started }
+  return { ...discovered, prompted, started, pdfText }
 })
 
 /**
@@ -404,11 +427,11 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * Whether the browser contacts any host of its own accord: an idle browser,
  * and one whose page, in a Session on a public host or in the regular profile
  * on a local one, is used as a person would use it, a file downloaded from it
- * among that, and then fails to load a page whose TLS fails and a page whose
- * name does not resolve, may contact no host but the page's. Each browser is
- * launched as the Engine launches it, in a network namespace from
- * `network.sh`, and several witnesses watch it, each of which a control shows
- * can fail:
+ * and a PDF of only an image opened in it among that, and then fails to load
+ * a page whose TLS fails and a page whose name does not resolve, may contact
+ * no host but the page's. Each browser is launched as the Engine launches it,
+ * in a network namespace from `network.sh`, and several witnesses watch it,
+ * each of which a control shows can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked

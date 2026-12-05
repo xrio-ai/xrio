@@ -1939,3 +1939,341 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })
 })
+
+/** A download for `linux-x64` that `xrio browser update` can install, as `ReleaseList.foundIn` judges it. */
+const installable = (version: string) => ({
+  url: `${version}.tar.gz`,
+  sha256: "0".repeat(64),
+  size: 1,
+  executable: "chrome",
+  build: "0".repeat(16)
+})
+
+/**
+ * A list, signed by `key`, the test key by default, that names the security
+ * builds `versions` for `linux-x64`, each installable unless `unusable`
+ * names it, and a newer build that fixes no security issue, which nothing
+ * installs.
+ */
+const installableList = (
+  versions: ReadonlyArray<string>,
+  unusable: ReadonlyArray<string> = [],
+  key: TestKey = testKey
+) =>
+  signedList({
+    issuedAt: 1,
+    builds: [
+      ...versions.map((version) => ({
+        version,
+        security: true,
+        downloads: { "linux-x64": unusable.includes(version) ? {} : installable(version) }
+      })),
+      { version: "156.0.8078.199", security: false, downloads: { "linux-x64": installable("156.0.8078.199") } }
+    ]
+  }, [key])
+
+/**
+ * The check of the list at `url` on `storage`, as `checking` runs it, given
+ * `autoUpdate`, which records each build it is handed, and runs `install`
+ * for it, which gives the build the next Engine that starts runs in its
+ * place: by default at once, none, as an install that failed.
+ */
+const updating = (
+  storage: Layer.Layer<Storage.Storage>,
+  url: string,
+  browser = running,
+  install: Effect.Effect<string | undefined> = Effect.succeed(undefined)
+) =>
+  Effect.gen(function*() {
+    const handed: Array<ReleaseCheck.Update> = []
+    const autoUpdate = (update: ReleaseCheck.Update) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          handed.push(update)
+        }),
+        install
+      )
+    const fiber = yield* Effect.forkScoped(
+      ReleaseCheck.run({ list: urlOf(url), autoUpdate }, browser, "linux-x64").pipe(
+        trusting(),
+        Effect.provide(storage)
+      )
+    )
+    yield* Effect.addFinalizer(() => stop(fiber))
+    return { handed, fiber }
+  })
+
+/** A list, signed by the test key and issued at `issuedAt`, that names the installable security build `version` alone. */
+const listing = (issuedAt: number, version: string) =>
+  signedList({
+    issuedAt,
+    builds: [{ version, security: true, downloads: { "linux-x64": installable(version) } }]
+  })
+
+/** Keeps `served`, a signed list as read from `url`, as a read of a release that trusts the test key keeps it. */
+const keepServed = (url: string, served: string) =>
+  Effect.gen(function*() {
+    const read = Result.getOrThrow(ReleaseList.opened(Buffer.from(served), [testKey.trusted]))
+    const refused = yield* VerifiedLists.keepNewer(urlOf(url), read).pipe(trusting())
+    if (refused !== undefined) assert.fail(`the list to keep was refused: ${refused}`)
+  })
+
+describe("ReleaseCheck's autoUpdate", () => {
+  it.effect("is handed the newest newer security build this release runs, from the list it read, once a day", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const served = installableList(["156.0.8078.80", "156.0.8078.90", "156.0.8078.95", "157.0.8100.10"])
+      const { server, storage } = yield* setUp(() => [200, json, served])
+      const url = `${server.origin}/releases.json`
+      const { handed } = yield* updating(storage, url)
+      yield* eventually(() => handed.length === 1, "the build handed")
+      const [update] = handed
+      assert.strictEqual(update?.version, "156.0.8078.95")
+      assert.strictEqual(update?.replaces, "156.0.8078.80")
+      assert.strictEqual(update?.platform, "linux-x64")
+      assert.strictEqual(update?.listUrl.href, url)
+      // The claim it is handed under, this Engine's own read's.
+      const [row] = yield* withStorage(
+        storage,
+        (sql) => sql<{ readonly checked_at: number }>`SELECT checked_at FROM release_checks`
+      )
+      assert.strictEqual(update?.claim, row?.checked_at)
+      assert.strictEqual(update?.listKey, VerifiedLists.keyOf(urlOf(url)))
+      // The list as the check verified and kept it, which its download is read from.
+      assert.deepStrictEqual(update?.list.builds.map(({ version }) => version), [
+        "156.0.8078.80",
+        "156.0.8078.90",
+        "156.0.8078.95",
+        "157.0.8100.10",
+        "156.0.8078.199"
+      ])
+      // Once that day, however long the Engine runs: the turns of the day hand it no more.
+      yield* TestClock.adjust("23 hours")
+      yield* settle
+      assert.lengthOf(handed, 1)
+      // Handed again the next day, at its turn, so that an install that failed is tried again.
+      yield* TestClock.adjust(Duration.subtract(claimApart, Duration.hours(23)))
+      yield* eventually(() => handed.length === 2, "the next day's build")
+      assert.strictEqual(handed[1]?.version, "156.0.8078.95")
+      assert.lengthOf(server.received, 2)
+      assert.lengthOf(logged, 2)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("is handed a build another Engine's read kept, with no read of its own", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+      const url = `${server.origin}/releases.json`
+      // Another Engine read the list today, and kept it.
+      const first = yield* updating(storage, url)
+      yield* eventually(() => first.handed.length === 1, "the first Engine's build")
+      const second = yield* updating(storage, url)
+      yield* eventually(() => second.handed.length === 1, "the second Engine's build")
+      assert.strictEqual(second.handed[0]?.version, "156.0.8078.95")
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("is handed nothing that replaces no browser, needs another release, cannot be installed, or is on a list it does not trust", () => {
+    const cases: ReadonlyArray<readonly [string, string, ReleaseCheck.RunningBrowser]> = [
+      ["the newest build of all, as new", installableList(["156.0.8078.95"]), runningAt("156.0.8078.95")],
+      ["a later major version's build alone", installableList(["157.0.8100.10"]), running],
+      ["a build whose download cannot be installed", installableList(["156.0.8078.95"], ["156.0.8078.95"]), running],
+      [
+        "an installable build older than the newest, whose download cannot be",
+        installableList(["156.0.8078.90", "156.0.8078.95"], ["156.0.8078.95"]),
+        running
+      ],
+      ["a list signed by a key it does not trust", installableList(["156.0.8078.95"], [], makeTestKey()), running]
+    ]
+    return Effect.gen(function*() {
+      for (const [what, served, browser] of cases) {
+        const { layer } = warnings()
+        yield* Effect.gen(function*() {
+          const { server, storage } = yield* setUp(() => [200, json, served])
+          const { handed } = yield* updating(storage, `${server.origin}/releases.json`, browser)
+          yield* eventually(() => server.received.length === 1, `the read, for ${what}`)
+          yield* settle
+          assert.deepStrictEqual(handed, [], what)
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    })
+  })
+
+  it.effect("runs the install it was handed beside its turns, handed nothing more while it runs, and a close interrupts it", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+      let interrupted = false
+      const { fiber, handed } = yield* updating(
+        storage,
+        `${server.origin}/releases.json`,
+        running,
+        Effect.never.pipe(Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            interrupted = true
+          })
+        ))
+      )
+      yield* eventually(() => handed.length === 1, "the build handed")
+      // The next day's claim comes when it is due while it installs, and hands nothing while it does.
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => server.received.length === 2, "the next day's read")
+      yield* settle
+      assert.lengthOf(handed, 1)
+      yield* stop(fiber)
+      assert.isTrue(interrupted)
+    }).pipe(Effect.scoped))
+
+  it.effect("hands one build once for each claim, a turn while another Engine's read is under way included", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+      const url = `${server.origin}/releases.json`
+      // An earlier day's read kept the list; today another Engine has claimed the day's read, under way.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, installableList(["156.0.8078.95"])),
+          sql`INSERT INTO release_checks (list, checked_at) VALUES (${VerifiedLists.keyOf(urlOf(url))}, 0)`
+        ))
+      const { handed } = yield* updating(storage, url)
+      // Handed from the list kept before, while that read is under way; the install fails.
+      yield* eventually(() => handed.length === 1, "the build handed")
+      // That read is kept, and the next turn finds it: under the same claim, nothing more is handed.
+      yield* withStorage(storage, (sql) => sql`UPDATE release_checks SET read_claim = checked_at`)
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      assert.lengthOf(handed, 1)
+      assert.lengthOf(server.received, 0)
+      // The next day's claim, this Engine's own read, hands it again.
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => handed.length === 2, "the next day's build")
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps the next day's claim due while an install runs past it, and hands the build again once it has ended", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+      const { handed } = yield* updating(
+        storage,
+        `${server.origin}/releases.json`,
+        running,
+        Effect.as(Effect.sleep("30 hours"), undefined)
+      )
+      yield* eventually(() => handed.length === 1, "the build handed")
+      // Due a day and the lock's wait after the claim, while the install still runs.
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => server.received.length === 2, "the next day's read")
+      assert.lengthOf(handed, 1)
+      // Once it has ended, the next turn hands the build under that day's claim.
+      yield* TestClock.adjust("6 hours")
+      yield* settle
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => handed.length === 2, "the build handed under the next claim")
+    }).pipe(Effect.scoped))
+
+  it.effect("warns, once a build that stands for it is the default, that it was made the default, as done", () => {
+    return Effect.gen(function*() {
+      // As autoUpdate installed it, and as another install made a newer one the default already.
+      for (const current of ["156.0.8078.95", "156.0.8078.99"]) {
+        const { layer, logged } = warnings()
+        yield* Effect.gen(function*() {
+          const { report, reported } = reports()
+          const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+          const url = `${server.origin}/releases.json`
+          const fiber = yield* Effect.forkScoped(
+            ReleaseCheck.run(
+              { list: urlOf(url), autoUpdate: () => Effect.succeed(current) },
+              running,
+              "linux-x64",
+              report
+            ).pipe(trusting(), Effect.provide(storage))
+          )
+          yield* Effect.addFinalizer(() => stop(fiber))
+          const installed = `${newer}, and Xrio Browser ${current} was made the default for the Engines that start `
+            + "after it: xrio browser path names the default now"
+          yield* eventually(() => logged.length === 2, "the warning of the build installed")
+          assert.deepStrictEqual(logged, [`${newer}, and xrio browser update installs it`, installed])
+          assert.deepStrictEqual(reported.at(-1), { state: "newer", version: "156.0.8078.95", warning: installed })
+        }).pipe(Effect.scoped, Effect.provide(layer))
+      }
+    })
+  })
+
+  it.effect("warns of a defect of the install, and goes on checking", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.95"])])
+      const { handed } = yield* updating(storage, `${server.origin}/releases.json`, running, Effect.die("broken"))
+      yield* eventually(() => logged.includes("autoUpdate failed, and the release check goes on"), "the warning")
+      yield* TestClock.adjust(claimApart)
+      yield* eventually(() => server.received.length === 2, "the next day's read")
+      yield* eventually(() => handed.length === 2, "the next day's build")
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("hands no build twice under one claim, whichever lists name it between", () =>
+    Effect.gen(function*() {
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.90"])])
+      const url = `${server.origin}/releases.json`
+      // An earlier day's read kept a list naming .90; today another Engine has claimed the day's read, under way.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, installableList(["156.0.8078.90"])),
+          sql`INSERT INTO release_checks (list, checked_at) VALUES (${VerifiedLists.keyOf(urlOf(url))}, 0)`
+        ))
+      const { handed } = yield* updating(storage, url)
+      yield* eventually(() => handed.length === 1, "the first build handed")
+      // A later list names .95, as an update kept meanwhile; then a later one names .90 alone again.
+      yield* withStorage(storage, () => keepServed(url, listing(2, "156.0.8078.95")))
+      yield* TestClock.adjust("5 seconds")
+      yield* eventually(() => handed.length === 2, "the second build handed")
+      yield* withStorage(storage, () => keepServed(url, listing(3, "156.0.8078.90")))
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      yield* TestClock.adjust("5 seconds")
+      yield* settle
+      assert.deepStrictEqual(handed.map(({ version }) => version), ["156.0.8078.90", "156.0.8078.95"])
+    }).pipe(Effect.scoped))
+
+  it.effect("tells, once an install has ended, what the list kept since it began names, not the one it was handed from", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.90"])])
+      const url = `${server.origin}/releases.json`
+      // An earlier day's read kept a list naming .90; today another Engine has claimed the day's read, under way.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, installableList(["156.0.8078.90"])),
+          sql`INSERT INTO release_checks (list, checked_at) VALUES (${VerifiedLists.keyOf(urlOf(url))}, 0)`
+        ))
+      const ends = yield* Deferred.make<string | undefined>()
+      const handed: Array<string> = []
+      const autoUpdate = (update: ReleaseCheck.Update) =>
+        Effect.andThen(Effect.sync(() => handed.push(update.version)), Deferred.await(ends))
+      const fiber = yield* Effect.forkScoped(
+        ReleaseCheck.run({ list: urlOf(url), autoUpdate }, running, "linux-x64", report).pipe(
+          trusting(),
+          Effect.provide(storage)
+        )
+      )
+      yield* Effect.addFinalizer(() => stop(fiber))
+      yield* eventually(() => handed.length === 1, "the build handed")
+      // While it installs, that read is kept, naming .95 alone, and the next turn tells of it.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, listing(2, "156.0.8078.95")),
+          sql`UPDATE release_checks SET read_claim = checked_at`
+        ))
+      yield* TestClock.adjust("5 seconds")
+      const later = `${newer}, and xrio browser update installs it`
+      yield* eventually(() => logged.at(-1) === later, "the later list's warning")
+      // The install of .90 ends: what is told stays the later list's.
+      yield* Deferred.succeed(ends, "156.0.8078.90")
+      yield* settle
+      assert.strictEqual(logged.at(-1), later)
+      assert.deepStrictEqual(reported.at(-1), { state: "newer", version: "156.0.8078.95", warning: later })
+      assert.deepStrictEqual(handed, ["156.0.8078.90"])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+})

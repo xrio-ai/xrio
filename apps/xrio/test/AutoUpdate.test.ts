@@ -1,0 +1,764 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
+import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
+import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
+import {
+  Context,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  PlatformError,
+  References,
+  Schedule,
+  Schema
+} from "effect"
+import { createHash, randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { withAutoUpdate } from "../src/AutoUpdate.ts"
+import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { connection } from "../src/RunningEngine.ts"
+import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
+import { archiveOf, platform, releases } from "./ServedBuilds.ts"
+import { xrio } from "./Xrio.ts"
+
+/**
+ * The version of Xrio Browser the Persona library is for, the one build this
+ * release runs where Sessions present Personas; the tests' builds are made
+ * around it, so that they hold whatever version the library moves to.
+ */
+const library = Option.getOrThrow(
+  await Effect.runPromise(SessionPool.personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
+)
+const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
+
+/** A build older than the library's version, of its major version. */
+const older = `${major}.${minor}.${build - 1}.${patch}`
+
+/** A newer build than the library's version, of its major version. */
+const later = `${major}.${minor}.${build}.${patch + 1}`
+
+/** The builds this release runs here. */
+const releaseRuns = await Effect.runPromise(
+  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+)
+
+const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
+
+/** A setting as `readSettings` reads it, of `value`, from `source`: its default, unless given. */
+const readOf = <A>(
+  names: Omit<SettingNames, "secret" | "kind">,
+  value: A,
+  source: Source = { _tag: "Default" }
+): Read<A> => ({
+  names: { ...names, secret: false, kind: "program" },
+  value,
+  source
+})
+
+/** The settings `withAutoUpdate` reads: autoUpdate as `on`, the browser the default unless named, in `directory`. */
+const readsOf = (
+  on: boolean,
+  directory: string,
+  named = false
+): Pick<Reads, "autoUpdate" | "browser" | "browserDirectory"> => ({
+  autoUpdate: readOf({ key: ["autoUpdate"], flag: "auto-update", variable: "XRIO_AUTO_UPDATE" }, on),
+  browser: readOf(
+    { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH" },
+    Option.some("/opt/xrio/chrome"),
+    named ? { _tag: "Flag" } : { _tag: "Default" }
+  ),
+  browserDirectory: readOf(
+    { key: ["browserDirectory"], flag: "browser-directory", variable: "XRIO_BROWSER_DIRECTORY" },
+    Option.some(directory)
+  )
+})
+
+/** An Engine's options, with its release check on, reading `list`. */
+const optionsOf = (list: string, executablePath = "/opt/xrio/chrome"): Engine.EngineOptions => ({
+  browser: { executablePath, screen: { width: 1920, height: 1080 }, environment: {} },
+  locationDatabase: "/nonexistent/xrio.mmdb",
+  stateDirectory: "/nonexistent/xrio-state",
+  allow: [],
+  releaseCheck: { list: urlOf(list) }
+})
+
+/** The warnings logged while a test runs, by their messages, with their annotations. */
+const warnings = () => {
+  const logged: Array<string> = []
+  const annotations: Array<Readonly<Record<string, unknown>>> = []
+  const logger = Logger.make((options) => {
+    if (options.logLevel !== "Warn") return
+    logged.push(String(options.message))
+    annotations.push({ ...options.fiber.getRef(References.CurrentLogAnnotations) })
+  })
+  return { logged, annotations, layer: Logger.layer([logger]) }
+}
+
+/**
+ * The list at `url`, read and verified as the release check reads it, and
+ * what it hands `autoUpdate` of `version` under the day's claim `claim`.
+ */
+const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
+  Effect.map(
+    ReleaseList.read(urlOf(url)).pipe(trusting()),
+    ({ list }): ReleaseCheck.Update => ({
+      version,
+      replaces,
+      list,
+      listUrl: new URL(url),
+      platform,
+      claim,
+      listKey: VerifiedLists.keyOf(urlOf(url))
+    })
+  )
+
+/** The name of the attempt file of `version` under `claim` of the list at `url`, as an install makes it. */
+const attemptOf = (url: string, claim: number, version: string) =>
+  `.auto-update-attempt-${
+    createHash("sha256").update(VerifiedLists.keyOf(urlOf(url))).digest("hex")
+  }-${claim}-${version}`
+
+/** The attempt files in `state`, the state directory, sorted. */
+const attemptsIn = (state: string) =>
+  Effect.map(
+    Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.readDirectory(state)),
+    (names) => names.filter((name) => name.startsWith(".auto-update-attempt-")).toSorted()
+  )
+
+/** The build autoUpdate made the default in `directory`, while it is, as its default file says. */
+const lastInstall = (directory: string) => BrowserBuilds.lastAutoUpdate(directory, releaseRuns)
+
+/** A call of the file system's `method` refused, as a full disk or a scanner holding a file refuses one. */
+const refused = (method: string) =>
+  Effect.fail(
+    PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, description: "refused" })
+  )
+
+/** A file system whose `fails` calls fail (`refused`). */
+const failingWhere = (
+  fileSystem: FileSystem.FileSystem,
+  fails: { readonly writeFileString?: (path: string) => boolean; readonly rename?: (to: string) => boolean }
+): FileSystem.FileSystem => {
+  return {
+    ...fileSystem,
+    writeFileString: (path, data, options) =>
+      fails.writeFileString?.(path) === true
+        ? refused("writeFileString")
+        : fileSystem.writeFileString(path, data, options),
+    rename: (from, to) => fails.rename?.(to) === true ? refused("rename") : fileSystem.rename(from, to)
+  }
+}
+
+/** `options`' `autoUpdate`, which the test fails without. */
+const autoUpdateOf = (options: Engine.EngineOptions) =>
+  options.releaseCheck?.autoUpdate ?? assert.fail("no autoUpdate was given to the release check")
+
+/** A state directory of the test's own, private, as the Engine's Storage opens one. */
+const stateFolder = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = `${yield* fileSystem.makeTempDirectoryScoped()}/state`
+  yield* fileSystem.makeDirectory(folder, { mode: 0o700 })
+  return folder
+})
+
+/** `options`' `autoUpdate` given `stateDirectory`, as the release check gives it the Engine's. */
+const autoUpdateIn = (options: Engine.EngineOptions, stateDirectory: string) => (update: ReleaseCheck.Update) =>
+  autoUpdateOf(options)(update).pipe(Effect.provideService(Storage.StateDirectory, { path: stateDirectory }))
+
+/** The build identifier the list at `list` gives `version`'s download for this platform. */
+const buildOf = (list: string, version: string) =>
+  Effect.map(ReleaseList.read(urlOf(list)).pipe(trusting()), ({ list: read }) => {
+    const usable = ReleaseList.downloadOf(read, new URL(list), version, platform)
+    return usable._tag === "Success" ? usable.success.download.build : assert.fail(usable.failure)
+  })
+
+/** The bytes of every file of a build's folder, by name, to tell whether anything in it changed. */
+const filesOf = (folder: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const names = (yield* fileSystem.readDirectory(folder)).toSorted()
+    return names.map((name) => [name, readFileSync(`${folder}/${name}`).toString("base64")])
+  })
+
+/** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
+const withDefault = (version: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/browsers`
+    const served = yield* releases([{ version, archive: yield* archiveOf(version) }])
+    const listUrl = new URL(served.list)
+    const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
+    const usable = ReleaseList.downloadOf(list, listUrl, version, platform)
+    if (usable._tag !== "Success") return assert.fail(usable.failure)
+    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, releaseRuns, {
+      keeps: () => false
+    })
+    return { directory, folder: `${directory}/${version}`, executablePath: done.executablePath }
+  })
+
+/**
+ * A runner of `xrio` in this process against the browser directory
+ * `directory`, whose default is a stand-in browser, and the list at `list`,
+ * served on 127.0.0.1: with the release check and `autoUpdate` on, a state
+ * directory, `state`, which is given, a location database and a home folder
+ * of the test's own, so that no developer's file is read, and the running
+ * Engine reached as `xrio` reaches it. The runner takes the command line
+ * and, if given, what standard error says once the run is to be interrupted.
+ */
+const serving = (directory: string, list: string, state?: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const env = {
+      XRIO_BROWSER_PATH: undefined,
+      XRIO_STATE_DIRECTORY: state ?? `${folder}/state`,
+      XRIO_BROWSER_DIRECTORY: directory,
+      XRIO_LOCATION_DATABASE: yield* temporaryFile(maxMindDb([])),
+      XRIO_RELEASE_CHECK: "true",
+      XRIO_RELEASE_LIST: list,
+      XRIO_AUTO_UPDATE: "true"
+    }
+    const place = { workingDirectory: folder, platform: process.platform, home: folder }
+    // The connection a command reaches the running Engine by, as `xrio` makes it, which a test gives itself.
+    return (args: ReadonlyArray<string>, until?: string) =>
+      xrio(args, { env, place, connection, ...(until === undefined ? {} : { interruptedAtStderr: until }) })
+  })
+
+/** Waits, on the live clock, until `holds` gives true, looking every 50 ms for 30 s, naming `what` it waited for. */
+const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
+  Effect.flatMap(holds, (held) => held ? Effect.void : Effect.fail(`${what} has not happened`)).pipe(
+    Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 }),
+    Effect.catch((error) => Effect.sync(() => assert.fail(String(error))))
+  )
+
+describe.skipIf(process.platform === "win32")("autoUpdate", () => {
+  // On the live clock, so that the time the default file says is compared with when the archive was asked for.
+  it.live("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory, folder } = yield* withDefault(older)
+      const before = yield* filesOf(folder)
+      // The time the archive is asked for: the switch, and the time it says, come after it.
+      let archiveAsked = DateTime.makeUnsafe(0)
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        asked: () => {
+          archiveAsked = DateTime.nowUnsafe()
+        }
+      }])
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+      const state = yield* stateFolder
+      // The attempt of this build under an earlier claim, as an Engine killed while it installed leaves: the next
+      // claim installs all the same, and its begin removes that file.
+      yield* (yield* FileSystem.FileSystem).writeFileString(`${state}/${attemptOf(list, 0, library)}`, "")
+      assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
+      assert.deepStrictEqual(yield* attemptsIn(state), [attemptOf(list, 1, library)])
+      // Said by the default file, by its version, its build's identifier and when it was made the default.
+      const made = Option.getOrUndefined(yield* lastInstall(directory))
+      assert.strictEqual(made?.version, library)
+      assert.strictEqual(made?.build, yield* buildOf(list, library))
+      assert.isTrue(made !== undefined && DateTime.isGreaterThanOrEqualTo(made.installedAt, archiveAsked))
+      const now = yield* BrowserBuilds.current(directory, releaseRuns)
+      assert.strictEqual(Option.getOrUndefined(now)?.version, library)
+      const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
+      assert.deepStrictEqual(logged, [
+        `autoUpdate installed Xrio Browser ${library}, which replaces ${older}, at ${executablePath}: xrio runs it `
+        + "from the next Engine that starts"
+      ])
+      assert.deepStrictEqual(annotations[0], { version: library, replacedVersion: older })
+      assert.include(asked, `/${library}.tar.gz`)
+      // The build xrio ran, which an Engine may still run, is as it was.
+      assert.deepStrictEqual(yield* filesOf(folder), before)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      // The default stands for the build handed: the library's own, as another install made it.
+      const { directory } = yield* withDefault(library)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const state = yield* stateFolder
+      // The default stands for it, which the next Engine that starts runs.
+      assert.strictEqual(
+        yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
+          yield* updateOf(list, library)
+        ),
+        library
+      )
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
+      assert.deepStrictEqual(logged, [])
+      // autoUpdate installed nothing, so nothing records it: the build there was installed by another.
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory, folder } = yield* withDefault(older)
+      const archive = yield* archiveOf(library)
+      // The list's SHA-256 is the archive's; what the server sends is another build's.
+      const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
+      const state = yield* stateFolder
+      assert.isUndefined(
+        yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(
+          yield* updateOf(list, library)
+        )
+      )
+      // An install that failed records nothing.
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.strictEqual(annotations[0]?.["version"], library)
+      assert.match(
+        String(annotations[0]?.["reason"]),
+        new RegExp(`^Xrio Browser ${library.replaceAll(".", "\\.")} was not installed`)
+      )
+      const now = yield* BrowserBuilds.current(directory, releaseRuns)
+      assert.strictEqual(Option.getOrUndefined(now)?.version, older)
+      assert.deepStrictEqual(
+        (yield* (yield* FileSystem.FileSystem).readDirectory(directory)).filter((name) =>
+          !name.startsWith(".") && !name.startsWith("current-")
+        ),
+        [older]
+      )
+      assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(folder))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.live("reports no install while its switch is pending, and leaves no folder and no record where it fails", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const state = yield* stateFolder
+      const fileSystem = yield* FileSystem.FileSystem
+      // The default file's rename is held once the build's folder is placed, then fails, as a scanner holding the
+      // file fails one.
+      const reached = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const holding: FileSystem.FileSystem = {
+        ...fileSystem,
+        rename: (from, to) =>
+          to.endsWith(".json") && to.includes("current-")
+            ? Effect.andThen(
+              Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release)),
+              refused("rename")
+            )
+            : fileSystem.rename(from, to)
+      }
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+        Effect.provideService(FileSystem.FileSystem, holding)
+      )
+      const installing = yield* Effect.forkChild(
+        Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
+      )
+      yield* Deferred.await(reached)
+      // The build's folder is in place, and its switch pending: nothing reports an install.
+      assert.isTrue(yield* fileSystem.exists(`${directory}/${library}`))
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+      yield* Deferred.succeed(release, undefined)
+      assert.isUndefined(yield* Fiber.join(installing))
+      // Downloaded and checked, so that what failed is the switch.
+      assert.include(asked, `/${library}.tar.gz`)
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+      assert.deepStrictEqual(
+        (yield* (yield* FileSystem.FileSystem).readDirectory(directory)).filter((name) =>
+          !name.startsWith(".") && !name.startsWith("current-")
+        ),
+        [older]
+      )
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.match(String(annotations[0]?.["reason"]), /was not installed/u)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("keeps each list's attempts apart, so that another list's claim between asks for no archive again", () => {
+    const { layer } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      // Two lists on one state directory, each naming the build, whose archive fails its check.
+      const sent = yield* archiveOf(older)
+      const first = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
+      const second = yield* releases([{ version: library, archive: yield* archiveOf(library), sent }])
+      const state = yield* stateFolder
+      const install = (list: string, claim: number) =>
+        Effect.flatMap(
+          withAutoUpdate(optionsOf(list), readsOf(true, directory)),
+          (options) => Effect.flatMap(updateOf(list, library, older, claim), autoUpdateIn(options, state))
+        )
+      // The first list's claim, then the second's, a later one, then the first's again, as Engines switching lists.
+      assert.isUndefined(yield* install(first.list, 7))
+      assert.isUndefined(yield* install(second.list, 9))
+      assert.isUndefined(yield* install(first.list, 7))
+      assert.strictEqual(first.asked.filter((path) => path.endsWith(".tar.gz")).length, 1)
+      assert.strictEqual(second.asked.filter((path) => path.endsWith(".tar.gz")).length, 1)
+      assert.deepStrictEqual(
+        yield* attemptsIn(state),
+        [attemptOf(first.list, 7, library), attemptOf(second.list, 9, library)].toSorted()
+      )
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const state = yield* stateFolder
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          failingWhere(yield* FileSystem.FileSystem, {
+            writeFileString: (path) => path.startsWith(`${state}/.auto-update-attempt-`)
+          })
+        )
+      )
+      assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)))
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.match(String(annotations[0]?.["reason"]), /the state directory cannot record its attempt/u)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect(
+    "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
+    () => {
+      const { layer } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        // Each served as another build's archive, so that each install fails its check.
+        const sent = yield* archiveOf(older)
+        const { asked, list } = yield* releases([
+          { version: library, archive: yield* archiveOf(library), sent },
+          { version: later, archive: yield* archiveOf(later), sent }
+        ])
+        const archivesOf = (version: string) => asked.filter((path) => path === `/${version}.tar.gz`).length
+        const state = yield* stateFolder
+        // A, then B, then A under one claim, each by an installer of its own, as three Engines one after the other.
+        for (const version of [library, later, library]) {
+          const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+          assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, version, older, 7)))
+        }
+        assert.strictEqual(archivesOf(library), 1)
+        assert.strictEqual(archivesOf(later), 1)
+        // Two installers handed one build under another claim at the same moment: one goes on.
+        const [first, second] = yield* Effect.all(
+          [0, 1].map(() =>
+            Effect.flatMap(
+              withAutoUpdate(optionsOf(list), readsOf(true, directory)),
+              (options) => Effect.flatMap(updateOf(list, library, older, 8), autoUpdateIn(options, state))
+            )
+          ),
+          { concurrency: 2 }
+        )
+        assert.isUndefined(first)
+        assert.isUndefined(second)
+        assert.strictEqual(archivesOf(library), 2)
+        // The earlier claim's attempts are gone.
+        assert.deepStrictEqual(yield* attemptsIn(state), [attemptOf(list, 8, library)])
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, two release checks one after the other on one state directory, as two Engines run them.
+  it.live(
+    "downloads a build that fails once for each claim, however many Engines are handed it under that claim",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        // The list's SHA-256 is the archive's; what the server sends is another build's, so that each install fails.
+        const { asked, list } = yield* releases([
+          { version: library, archive: yield* archiveOf(library), sent: yield* archiveOf(older) }
+        ])
+        const archives = () => asked.filter((path) => path.endsWith(".tar.gz")).length
+        const state = yield* stateFolder
+        const storage = Storage.layer(state)
+        const handed: Array<number> = []
+        const ended: Array<string | undefined> = []
+        const checked = (options: Engine.EngineOptions) =>
+          ReleaseCheck.run(
+            {
+              list: urlOf(list),
+              autoUpdate: (update) =>
+                Effect.andThen(Effect.sync(() => handed.push(update.claim)), autoUpdateIn(options, state)(update)).pipe(
+                  Effect.tap((result) => Effect.sync(() => ended.push(result)))
+                )
+            },
+            { xrioBrowser: true, version: older, runnable: releaseRuns },
+            platform
+          ).pipe(Effect.provide(storage), trusting())
+        const failed = "autoUpdate installed nothing, and the build xrio ran is kept"
+        const first = yield* Effect.forkChild(checked(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))))
+        yield* until(Effect.sync(() => logged.includes(failed)), "the first Engine's install")
+        yield* Fiber.interrupt(first)
+        assert.strictEqual(archives(), 1)
+        // Another Engine, started under the same claim, is handed the build and asks for no archive.
+        const second = yield* Effect.forkChild(
+          checked(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))
+        )
+        yield* until(Effect.sync(() => ended.length === 2), "the second Engine's install")
+        yield* Fiber.interrupt(second)
+        assert.strictEqual(handed[0], handed[1])
+        assert.strictEqual(archives(), 1)
+        assert.lengthOf(logged.filter((line) => line === failed), 1)
+        // The next day's claim tries it again.
+        const claim = handed[0] ?? assert.fail("no claim handed")
+        const next = yield* updateOf(list, library, older, claim + Duration.toMillis(ReleaseCheck.interval))
+        assert.isUndefined(
+          yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(next)
+        )
+        assert.strictEqual(archives(), 2)
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, with a whole Engine whose browser is a stand-in for the default build. The build installed
+  // is the library's own, the one build an Engine can open a Session on wherever Sessions present Personas, so the
+  // install is handed a later build directly, which the release check hands only where this release runs it.
+  it.live(
+    "installs while a Session is open on the Engine's build, which the Engine and the Session keep running",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const { directory, executablePath, folder } = yield* withDefault(library)
+        const before = yield* filesOf(folder)
+        const { list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        // Xrio Browser of the build installed, which reads the IP echo endpoint's page as it reads `ip=1.1.1.1`.
+        const browser = yield* makeStandInBrowser(
+          (command, standIn) =>
+            command.method === "Xrio.createSessionContext"
+              ? Effect.succeed({ browserContextId: "persona" })
+              : echoing("ip=1.1.1.1")(command, standIn),
+          { product: `HeadlessChrome/${library}` }
+        )
+        const options = yield* withAutoUpdate({
+          ...optionsOf(list, executablePath),
+          launch: browser.launch,
+          locationDatabase: yield* temporaryFile(maxMindDb([])),
+          stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+          allow: [],
+          jobs: { concurrency: 0 },
+          echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+          // Never checked while the test runs, so that the stand-in's health is no part of it.
+          browserLimits: { checkIntervalMs: 3_600_000 }
+        }, readsOf(true, directory))
+        const { releaseCheck: _handedDirectly, ...engine } = options
+        const built = yield* Layer.build(Engine.layer(engine))
+        const pool = Context.get(built, SessionPool.SessionPool)
+        const { path: state } = Context.get(built, Storage.StateDirectory)
+        const session = yield* pool.fresh()
+        assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, later, library)), later)
+        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
+        assert.isTrue(
+          logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
+          String(logged)
+        )
+        // The default is the new build, for the next Engine that starts.
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          later
+        )
+        // This Engine still runs its own build, which it launched once and never closed, and its Session still
+        // opens a page.
+        assert.strictEqual(pool.browserVersion, library)
+        assert.notInclude(browser.received().map(({ method }) => method), "Browser.close")
+        yield* session.openPage
+        // The build the Session runs on is as it was.
+        assert.deepStrictEqual(yield* filesOf(folder), before)
+      }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, the release check of a browser older than the build this release is made for, as an Engine
+  // runs it, whose own read hands the build to the installer `xrio serve` gives it.
+  it.live(
+    "installs the build its release check hands from a signed list, and asks nothing of a list unsigned or signed by a key it does not trust",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        // Served signed by the tests' key, which the release trusts; by another; and with no signature, the list alone.
+        const servings: ReadonlyArray<readonly [boolean, (text: string) => string]> = [
+          [true, signedList],
+          [false, (text) => signedList(text, [makeTestKey()])],
+          [false, (text) => text]
+        ]
+        for (const [trusted, signing] of servings) {
+          const { directory, folder } = yield* withDefault(older)
+          const before = yield* filesOf(folder)
+          const { asked, list } = yield* releases(
+            [{ version: library, archive: yield* archiveOf(library) }],
+            signing
+          )
+          const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+          const state = yield* stateFolder
+          const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, state) }
+          const checked = yield* Effect.forkChild(
+            ReleaseCheck.run(releaseCheck, { xrioBrowser: true, version: older, runnable: releaseRuns }, platform).pipe(
+              Effect.provide(Storage.layerMemory),
+              trusting()
+            )
+          )
+          yield* until(Effect.sync(() => asked.includes("/releases.json")), "the list's read")
+          if (trusted) {
+            yield* until(
+              Effect.map(
+                BrowserBuilds.current(directory, releaseRuns),
+                (now) => Option.getOrUndefined(now)?.version === library
+              ),
+              "the install"
+            )
+            const made = `Xrio Browser ${library} was made the default for the Engines that start after it: xrio `
+              + "browser path names the default now"
+            yield* until(Effect.sync(() => logged.some((line) => line.endsWith(made))), "the warning")
+            assert.include(asked, `/${library}.tar.gz`)
+            assert.isTrue(logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)))
+            assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
+            // The build xrio ran made the default again by hand: what the warning says stays true, and the default
+            // is the user's own doing, of which autoUpdate says nothing.
+            const found = yield* BrowserBuilds.findInstalled(directory, ({ version }) => version === older)
+            yield* BrowserBuilds.select(directory, Option.getOrThrow(found), releaseRuns, { keeps: () => false })
+            assert.strictEqual(
+              Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+              older
+            )
+            assert.isFalse(logged.some((line) => line.includes("is now the default")), String(logged))
+            assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+          } else {
+            yield* until(
+              Effect.sync(() => logged.includes("The release check could not read the release list")),
+              "the refusal"
+            )
+            // A moment for anything it would still ask for.
+            yield* Effect.sleep("200 millis")
+            assert.deepStrictEqual(asked, ["/releases.json"])
+            assert.strictEqual(
+              Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+              older
+            )
+            assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+          }
+          assert.deepStrictEqual(yield* filesOf(folder), before)
+          yield* Fiber.interrupt(checked)
+          logged.length = 0
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, as `xrio` runs: `xrio serve` in this process, on a stand-in browser.
+  it.live(
+    "has xrio serve, with autoUpdate on and a setting naming its browser, say at its start that it installs nothing",
+    () =>
+      Effect.gen(function*() {
+        const { directory, executablePath } = yield* withDefault(library)
+        const run = yield* serving(directory, (yield* releases([])).list)
+        const said =
+          "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the "
+          + "build xrio installs"
+        // Bounded, so that an Engine that never says it is stopped.
+        const served = yield* run(["serve", "--port", "0", "--browser", executablePath], said).pipe(
+          Effect.timeoutOption("30 seconds")
+        )
+        assert.include(Option.getOrUndefined(served)?.stderr ?? "it said nothing within 30 seconds", said)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.live(
+    "keeps a command using the running Engine once another build is the default, which the next Engine runs",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* withDefault(library)
+        const run = yield* serving(directory, (yield* releases([])).list)
+        const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
+        yield* until(Effect.map(run(["status"]), ({ code }) => code === 0), "the Engine's start")
+        // Another build made the default, as autoUpdate or xrio browser update makes one while the Engine runs.
+        const { list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        const { list: read } = yield* ReleaseList.read(urlOf(list)).pipe(trusting())
+        const usable = ReleaseList.downloadOf(read, new URL(list), later, platform)
+        if (usable._tag !== "Success") assert.fail(usable.failure)
+        const made = yield* BrowserBuilds.install(directory, later, usable.success, new URL(list), releaseRuns)
+        // A command with the same settings still uses the Engine: the browser is still the default for both.
+        const shown = yield* run(["job", "show", randomUUID()])
+        assert.notInclude(shown.stderr, "settings", shown.stderr)
+        assert.include(shown.stderr, "not_found", shown.stderr)
+        // The next Engine that starts runs the new build.
+        const path = yield* run(["browser", "path"])
+        assert.strictEqual(path.stdout.trim(), made.executablePath)
+        // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
+        yield* Fiber.interrupt(engine)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.live(
+    "has GET /v1/engine and xrio status give the last install autoUpdate made, after the check has turned current",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const state = yield* stateFolder
+        const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+        assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
+        const made = Option.getOrThrow(yield* lastInstall(directory))
+        // A later Engine on that state directory, whose release check reads a list that names nothing newer.
+        const run = yield* serving(directory, (yield* releases([])).list, state)
+        const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
+        const current = "the release check finds no newer security build"
+        yield* until(Effect.map(run(["status"]), ({ stdout }) => stdout.includes(current)), "the check's read")
+        const { stdout } = yield* run(["status"])
+        assert.include(
+          stdout,
+          `${current}; autoUpdate made Xrio Browser ${library}, build ${made.build}, the default at `
+            + DateTime.formatIso(made.installedAt),
+          stdout
+        )
+        yield* Fiber.interrupt(engine)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.effect("is given only with the setting on, the release check on, and no setting naming the browser", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const list = "http://127.0.0.1:9/releases.json"
+      const options = optionsOf(list)
+      // Off: the options as they were.
+      assert.strictEqual(yield* withAutoUpdate(options, readsOf(false, "/nonexistent/browsers")), options)
+      const { releaseCheck: _off, ...unchecked } = options
+      assert.strictEqual(yield* withAutoUpdate(unchecked, readsOf(true, "/nonexistent/browsers")), unchecked)
+      assert.deepStrictEqual(logged, [])
+      // A browser a setting names wins over the build installed, so this Engine installs nothing, and says so.
+      assert.strictEqual(yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers", true)), options)
+      assert.deepStrictEqual(logged, [
+        "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the build "
+        + "xrio installs"
+      ])
+      // On, with the default build: given.
+      assert.isFunction(
+        (yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers"))).releaseCheck?.autoUpdate
+      )
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+})

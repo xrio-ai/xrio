@@ -4,9 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseCheck } from "@xrio-dev/engine"
-import { Effect, Layer, Redacted, Schema } from "effect"
+import { DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from "effect"
 import { HttpServer } from "effect/http"
-import { EngineDescriptionResponse, type EngineSettings, makeEngineKey } from "xrio-contract"
+import { type AutoUpdateInstall, EngineDescriptionResponse, type EngineSettings, makeEngineKey } from "xrio-contract"
 import * as RestHandlers from "../src/RestHandlers.ts"
 import * as Server from "../src/Server.ts"
 import { idleEngine, idleEngineWith } from "./IdleEngine.ts"
@@ -105,6 +105,29 @@ describe("GET /v1/engine", () => {
       )
       assert.strictEqual(answer.status, 200)
       assert.deepStrictEqual(decodeDescription(answer.text).data, { browser: itself.browser, releaseCheck: newer })
+    }))
+
+  // On the live clock, since it listens on a socket.
+  it.live("gives the last install autoUpdate made, as read for each request, and nothing where it has made none", () =>
+    Effect.gen(function*() {
+      const made = {
+        version: "156.0.8078.95",
+        build: "0123456789abcdef",
+        installedAt: DateTime.makeUnsafe("2026-12-05T01:02:03.004Z")
+      }
+      const recorded = yield* Ref.make(Option.none<AutoUpdateInstall>())
+      const answers = yield* servedWith(
+        { host: "127.0.0.1", port: 0, key: Redacted.make(key), lastAutoUpdate: Ref.get(recorded) },
+        Effect.gen(function*() {
+          const before = yield* description("127.0.0.1", `Bearer ${key}`)
+          yield* Ref.set(recorded, Option.some(made))
+          return [before, yield* description("127.0.0.1", `Bearer ${key}`)] as const
+        })
+      )
+      const [before, after] = answers
+      assert.notProperty(decodeDescription(before.text).data, "lastAutoUpdate")
+      assert.deepStrictEqual(decodeDescription(after.text).data.lastAutoUpdate, made)
+      assert.include(after.text, `"installedAt":"2026-12-05T01:02:03.004Z"`)
     }))
 
   // On the live clock, since it listens on a socket.

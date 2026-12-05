@@ -44,9 +44,11 @@ import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
 // What `xrio` tells a user with no location database to do, which no cut of the line may take away.
-const locationDatabaseAdvice = "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, "
-  + "unpacked, at its path, or anywhere and name it with --location-database, which takes any MaxMind DB file with "
-  + "city records, one of your own too."
+const locationDatabaseAdvice = "No location database. Where no setting names one, xrio browser install fetches the "
+  + "one this release was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or "
+  + "releaseList in xrio.yaml, and makes the build this release pins the default browser. After an xrio browser "
+  + "update that installed a newer build, run xrio browser update again instead, which fetches that build's and "
+  + "keeps it. Or name any MaxMind DB file with city records with --location-database."
 
 // Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
 const headedStarts = process.platform !== "linux" || await Effect.runPromise(
@@ -1227,6 +1229,35 @@ describe("xrio's settings", () => {
       }
     }))
 
+  it.effect("reads autoUpdate as true or false by flag, variable or xrio.yaml, off by default, and refuses it on with the release check off", () =>
+    Effect.gen(function*() {
+      const on = ["--release-check", "true", "--release-list", "https://releases.test/browsers.json"]
+      const shown = yield* xrio(["config", "show", ...on])
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(shownRow(shown.stdout, "autoUpdate"), { source: "default", value: "false" })
+      const byVariable = yield* xrio(["config", "show", ...on], { env: { XRIO_AUTO_UPDATE: "true" } })
+      assert.deepStrictEqual(shownRow(byVariable.stdout, "autoUpdate"), { source: "XRIO_AUTO_UPDATE", value: "true" })
+      const byFlag = yield* xrio(["config", "show", ...on, "--auto-update", "true"])
+      assert.deepStrictEqual(shownRow(byFlag.stdout, "autoUpdate"), { source: "--auto-update", value: "true" })
+      const file = yield* configFile("autoUpdate: true\n")
+      const byFile = yield* xrio(["config", "show", ...on, "--config", file])
+      assert.strictEqual(shownRow(byFile.stdout, "autoUpdate")?.value, "true")
+      for (const value of ["yes", "1", "TRUE"]) {
+        const ran = yield* xrio(["config", "show", ...on, "--auto-update", value])
+        assert.strictEqual(ran.code, usageError, value)
+        assert.include(ran.stderr, "--auto-update cannot be used: Expected \"true\" | \"false\"")
+      }
+      for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
+        const ran = yield* xrio([...args, "--auto-update", "true"])
+        assert.strictEqual(ran.code, usageError)
+        assert.include(
+          ran.stderr,
+          "--auto-update turns autoUpdate on, and the release check, whose finding it installs, is off: turn it on "
+            + "with --release-check true, XRIO_RELEASE_CHECK or releaseCheck in xrio.yaml"
+        )
+      }
+    }))
+
   it.effect("refuses a release list in plain http but on this machine's loopback address, or with credentials", () =>
     Effect.gen(function*() {
       for (
@@ -1412,6 +1443,8 @@ describe("xrio's settings", () => {
             "names a place data is sent, or whether it is sent",
             "--release-check, XRIO_RELEASE_CHECK"
           ],
+          // Nor autoUpdate, which installs the browser the next Engine runs.
+          ["autoUpdate: false\n", "autoUpdate", "names a program to run", "--auto-update, XRIO_AUTO_UPDATE"],
           [
             "releaseList: https://releases.test/browsers.json\n",
             "releaseList",
@@ -2491,9 +2524,11 @@ describe("xrio fetch's messages of what it was given", () => {
       const help = yield* xrio(["fetch", "--help"])
       assert.include(
         help.stdout,
-        "--location-database string             The location database, a MaxMind DB file with city records: DB-IP "
-          + "Lite City, from db-ip.com and unpacked, or any other of your own, under its own terms; by default"
+        "--location-database string             The location database, a MaxMind DB file with city records: by "
+          + "default the one xrio browser install fetches, which this release was tested with, or the one xrio "
+          + "browser update fetches for a newer build it installs, at xrio/dbip-city-lite.mmdb"
       )
+      assert.include(help.stdout, "on Windows; or any other of your own, under its own terms; a relative path")
     }))
 
   it.effect("takes a MaxMind DB file with city records other than DB-IP's as its location database", () =>

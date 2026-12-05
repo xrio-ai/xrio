@@ -32,6 +32,7 @@ import { createServer, IncomingMessage, maxHeaderSize, STATUS_CODES } from "node
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import {
+  type AutoUpdateInstall,
   bearerScheme,
   EngineKey,
   engineKeyForm,
@@ -890,29 +891,32 @@ const routerConfig = {
 export const serveOptions = { disableLogger: true, routerConfig } as const
 
 /**
- * What the Engine serves, to whom `options` admits (`authenticate`): the REST API
- * (`RestApi`), its health and its OpenAPI document among its operations,
+ * What the Engine serves, to whom `options` admits (`authenticate`): the REST
+ * API (`RestApi`), its health and its OpenAPI document among its operations,
  * which answer once the Engine has started; its MCP server at `/mcp`
- * (`Mcp.layer`), whose answers are the Model Context Protocol's; and a `HEAD` of each that takes a
- * `GET` as that `GET`, with no body (`answerRouteNotFound`); `not_found` for
- * any other path or method, a path read as `routerConfig` says, one holding a
- * `;` included (`authenticate`); and `invalid_request` for a path that does not
- * decode, or a request the REST API cannot decode. Served with
- * `routerConfig`, and run with the Engine's Fetcher, Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks,
- * Session Pool and release check's status (`EngineServices`), reads of
- * jobs' results, parts' answers and followers' events, sent as `sending`
- * says (`RestHandlers.Sending`), its default unless given, and the settings
- * it runs with, `options.settings`, in `GET /v1/engine`'s answer to a
- * request `fromThisMachine` admits; its proof that it holds the key file's
+ * (`Mcp.layer`), whose answers are the Model Context Protocol's; and a `HEAD`
+ * of each that takes a `GET` as that `GET`, with no body
+ * (`answerRouteNotFound`); `not_found` for any other path or method, a path
+ * read as `routerConfig` says, one holding a `;` included (`authenticate`); and
+ * `invalid_request` for a path that does not decode, or a request the REST API
+ * cannot decode. Served with `routerConfig`, and run with the Engine's Fetcher,
+ * Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks, Session Pool and release
+ * check's status (`EngineServices`), reads of jobs' results, parts' answers and
+ * followers' events, sent as `sending` says (`RestHandlers.Sending`), its
+ * default unless given, and the settings it runs with, `options.settings`, in
+ * `GET /v1/engine`'s answer to a request `fromThisMachine` admits, which gives
+ * every request it answers the build `autoUpdate` made the default, as
+ * `options.lastAutoUpdate` reads it; its proof that it holds the key file's
  * key, to any request on loopback (`isKeylessRequest`); and its stop,
- * `options.stop`, to a request on loopback made with that key for its
- * process (`RestHandlers.Proving`). The MCP server's crawl tool signs a
- * webhook's deliveries with `options.webhookSecret`, and refuses one without it.
+ * `options.stop`, to a request on loopback made with that key for its process
+ * (`RestHandlers.Proving`). The MCP server's crawl tool signs a webhook's
+ * deliveries with `options.webhookSecret`, and refuses one without it.
  */
 export const routes = (
   options: Access & {
     readonly sending?: RestHandlers.Sending
     readonly settings?: EngineSettings
+    readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
     readonly webhookSecret?: WebhookSecret | undefined
     readonly stop?: Effect.Effect<void>
     readonly instance?: string | undefined
@@ -926,7 +930,11 @@ export const routes = (
         Layer.provide([
           RestHandlers.layer({
             sending: options.sending,
-            describing: { settings: options.settings, showsSettings: fromThisMachine(options) },
+            describing: {
+              settings: options.settings,
+              showsSettings: fromThisMachine(options),
+              lastAutoUpdate: options.lastAutoUpdate
+            },
             proving: {
               key: options.key,
               // A test's listener with no record proves the empty instance, as a record with none is read.
@@ -1145,6 +1153,13 @@ export type ServerOptions = Access & {
   readonly sending?: RestHandlers.Sending
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
+  /**
+   * A read of the build `autoUpdate` made the default in the browser
+   * directory the Engine's settings name, while it is the default
+   * (`BrowserBuilds.lastAutoUpdate`), made for each `GET /v1/engine`, which
+   * gives it; none unless given.
+   */
+  readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**
    * The secret the MCP server's crawl tool signs a Crawl's webhook
    * deliveries with, the settings' own; with none, the tool refuses a webhook.

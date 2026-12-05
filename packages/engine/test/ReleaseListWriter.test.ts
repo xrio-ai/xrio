@@ -4,19 +4,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Result, Schema } from "effect"
-import { execFileSync, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import {
-  appendFileSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync
-} from "node:fs"
+import { appendFileSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import type { IncomingMessage } from "node:http"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -31,98 +21,28 @@ import {
 } from "../scripts/ReleaseListWriter.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
-import { buildEpoch, maxMindDb, type WriteOptions as DatabaseOptions } from "./MaxMindDb.ts"
+import { buildEpoch } from "./MaxMindDb.ts"
+import {
+  archiveIn,
+  archiveVersion,
+  arm64,
+  type Contents,
+  databaseBytes,
+  databaseIn,
+  databaseName,
+  firstBuild,
+  x64
+} from "./ReleaseFiles.ts"
 import { serveReleases } from "./ReleaseServer.ts"
 import { makeTestKey, signedList, testKey } from "./ReleaseSigning.ts"
 
-const version = "156.0.8078.80"
-const [first, second, rebuilt] = ["0123456789abcdef", "fedcba9876543210", "00112233aabbccdd"]
-
-/** The ELF machines of the two Linux platforms: x86-64 and AArch64. */
-const [x64, arm64] = [62, 183]
+const version = archiveVersion
+const [first, second, rebuilt] = [firstBuild, "fedcba9876543210", "00112233aabbccdd"]
 
 const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 const decodeList = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseList.ReleaseList))
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
-/** The start of a 64-bit little-endian ELF executable for `machine`, as far as the writer reads one. */
-const elfFor = (machine: number) => {
-  const header = Buffer.alloc(64)
-  header.write("\u007fELF", 0, "latin1")
-  header.set([2, 1, 1], 4)
-  header.writeUInt16LE(2, 16)
-  header.writeUInt16LE(machine, 18)
-  return header
-}
-
-/** How a test's archive differs from one the packing tool makes. */
-interface Contents {
-  /** Its build's version: `version` by default. */
-  readonly version?: string
-  /** Its build's identifier: `first` by default. */
-  readonly build?: string
-  /** Its build's variant: `release` by default. */
-  readonly variant?: string
-  /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
-  readonly buildFile?: string | null
-  /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
-  readonly buildFileInFolder?: boolean
-  /** The ELF machine its `chrome` is built for: x86-64 by default. */
-  readonly machine?: number
-  /**
-   * Its `chrome`: by default, an ELF executable its user may run; one that
-   * may not be run; a script; a link; a folder holding an executable; two
-   * executables of that name; or none.
-   */
-  readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
-}
-
-/**
- * An archive, `name` in `folder`, as the packing tool makes one: an
- * `xrio-build.json` that names its build, a `chrome` its user may run and a
- * file of its resources at its top, compressed with xz.
- */
-const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
-  const tree = `${folder}/${name}.tree`
-  mkdirSync(tree, { recursive: true })
-  const entries = ["resources.pak"]
-  writeFileSync(`${tree}/resources.pak`, `resources of ${name}`)
-  const buildFile = contents.buildFile === undefined
-    ? JSON.stringify({
-      version: contents.version ?? version,
-      build: contents.build ?? first,
-      variant: contents.variant ?? "release",
-      inputs: "1".repeat(64)
-    })
-    : contents.buildFile
-  if (buildFile !== null) {
-    const inFolder = contents.buildFileInFolder === true
-    if (inFolder) mkdirSync(`${tree}/xrio-build.json`)
-    const at = inFolder ? "xrio-build.json/xrio-build.json" : "xrio-build.json"
-    writeFileSync(`${tree}/${at}`, buildFile)
-    entries.push(at)
-  }
-  const chrome = contents.chrome ?? "runnable"
-  const elf = elfFor(contents.machine ?? x64)
-  if (chrome === "link") symlinkSync("resources.pak", `${tree}/chrome`)
-  else if (chrome === "folder") {
-    mkdirSync(`${tree}/chrome`)
-    writeFileSync(`${tree}/chrome/chrome`, elf, { mode: 0o755 })
-  } else if (chrome !== "none") {
-    writeFileSync(`${tree}/chrome`, chrome === "script" ? "#!/bin/sh\n" : elf, {
-      mode: chrome === "not runnable" ? 0o644 : 0o755
-    })
-  }
-  // A folder's file alone, with no entry for the folder, as an archive may hold it.
-  if (chrome === "folder") entries.push("chrome/chrome")
-  else if (chrome !== "none") entries.push("chrome")
-  const archive = `${folder}/${name}`
-  // Named twice, `chrome` goes in twice, each a file of its own rather than a link to the first.
-  const [options, again] = chrome === "twice" ? [["--hard-dereference"], ["chrome"]] : [[], []]
-  execFileSync("tar", [...options, "-cJf", archive, "-C", tree, ...entries, ...again])
-  return archive
-}
 
 /**
  * Makes the archives at `a` and `b` one length: the shorter gets zero bytes
@@ -135,29 +55,6 @@ const ofOneLength = (a: string, b: string) => {
   const [shorter, by] = lengthOfA < lengthOfB ? [a, lengthOfB - lengthOfA] : [b, lengthOfA - lengthOfB]
   assert.strictEqual(by % 4, 0)
   appendFileSync(shorter, Buffer.alloc(by))
-}
-
-/** The name of the location database's file, as DB-IP names this month's. */
-const databaseName = "dbip-city-lite-2026-12.mmdb.gz"
-
-/**
- * A location database as DB-IP publishes DB-IP Lite City: a MaxMind DB file
- * of city records, of its database type, compressed with gzip; otherwise as
- * `options` say.
- */
-const databaseBytes = (options: DatabaseOptions = {}) =>
-  gzipSync(
-    maxMindDb([["203.0.113.0/24", { city: { names: { en: "Berlin" } } }]], {
-      databaseType: "DBIP-City-Lite",
-      ...options
-    })
-  )
-
-/** A location database, `name` in `folder`, of `bytes`: one of city records by default (`databaseBytes`). */
-const databaseIn = (folder: string, name = databaseName, bytes: Uint8Array = databaseBytes()) => {
-  mkdirSync(folder, { recursive: true })
-  writeFileSync(`${folder}/${name}`, bytes)
-  return `${folder}/${name}`
 }
 
 /** What the list gives the location database at `path`, downloaded from `downloadsAt`. */
