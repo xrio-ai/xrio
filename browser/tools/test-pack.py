@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Check pack.py on a stand-in build: an output directory with what
-Chromium's installer installs and more, a stand-in for the installer's
-module with the same interface, and a copy of this repository's files the
-packing reads, with build.sh's record of the build. Its binaries are a
-system ELF file given a symbol table, so that stripping can be seen. The
-readers of ELF section headers and of browser/fonts/sources.txt are also
-checked on generated input."""
+"""Check pack.py on a stand-in build of each system, each with a fixture of
+its own: an output directory with what the system's list takes and more, a
+checkout with a stand-in for that list where it has one, and a copy of this
+repository's files the packing reads, with build.sh's record of the build. A
+Linux build's binaries are a system ELF file given a symbol table, and a
+macOS build's generated Mach-O files with local symbols, which a stand-in
+for the checkout's llvm-strip removes, so that stripping can be seen. The
+readers of ELF section headers, of Mach-O load commands and of
+browser/fonts/sources.txt are also checked on generated input."""
 
 import contextlib
 import errno
@@ -59,60 +61,55 @@ def sha256(data):
 
 
 class Fixture:
-    """An output directory with build.sh's record of its chrome, a copy of
-    this repository's browser/ and of what else packing reads, and a
-    checkout's src, a Git repository with its installer module committed,
-    whose last commit the record names as the build's source, in a
-    temporary folder; and in the folder `tools`, for a test to put on PATH,
-    a stand-in for gn, which names the files of RUNTIME_DEPS as `gn desc`
-    names chrome's runtime dependencies."""
+    """What every system's stand-in build shares, in a temporary folder: a
+    checkout's src, a Git repository whose last commit the record names as
+    the build's source, a copy of this repository's browser/ and of what
+    else packing reads, with its Persona library, and in the folder `tools`,
+    for a test to put on PATH, a gn that fails, since only a Linux build's
+    packing runs one. Each system's fixture writes its checkout's files, its
+    output directory OUT and build.sh's record of it, in build()."""
 
-    def __init__(self, root):
+    def __init__(self, root, out):
         self.root = root
         self.src = root / "src"
-        self.out = root / "src/out/Release"
+        self.out = self.src / out
         self.repo = root / "repo"
-        self.installer = self.src / "chrome/installer/linux/common/installer.py"
-        self.write(self.installer, INSTALLER.read_bytes())
+        self.src.mkdir()
         self.git("init", "-q")
-        self.commit(record=False)
-        self.deps = root / "runtime_deps.txt"
-        self.write_deps(RUNTIME_DEPS)
-        tools = root / "gn-tools"
-        self.write(
-            tools / "gn",
-            (
-                "#!/bin/sh\n"
-                '[ "$*" = "desc out/Release //chrome:chrome runtime_deps" ] && [ "$PWD" = '
-                f"'{self.src}' ] || {{ echo \"unexpected: $*\" >&2; exit 1; }}\n"
-                f"exec cat '{self.deps}'\n"
-            ).encode(),
-        )
-        (tools / "gn").chmod(0o755)
-        self.tools = tools
         shutil.copytree(REPOSITORY / "browser", self.repo / "browser")
         self.write(self.repo / "infra/ci-runner/browser-inputs.sh", (REPOSITORY / "infra/ci-runner/browser-inputs.sh").read_bytes())
-        for name in ("chrome", "chrome_crashpad_handler", "libffmpeg.so", "libvulkan.so.1", "lib/libc++.so",
-                     "chrome_sandbox", "chrome_management_service", "libVkICD_mock_icd.so", "content_unittests"):
-            unstripped_elf(self.out / name)
-        stripped_elf(self.out / "default_apps/libhelper.so")
-        for name, data in {
-            "resources.pak": b"resources", "icudtl.dat": b"icu", "locales/en-US.pak": b"en",
-            "locales/fr.pak": b"fr", "locales/en-US.pak.info": b"not a pak", "args.gn": b"is_debug = false",
-            "build.ninja": b"rule gn",
-            "vk_swiftshader_icd.json": b"{}", "default_apps/external_extensions.json": b"{}",
-            "obj/chrome/chrome.ninja": b"rule", "gen/version.h": b"#define VERSION",
-        }.items():
-            self.write(self.out / name, data)
-        for name, data in FONTS.items():
-            self.write(self.out / "xrio_fonts" / name, data)
-        self.write_sources(FONTS)
         for name in ("desktop-a.json", "laptop-b.json"):
             self.write_persona(name, VERSION)
-        self.record()
+        self.tools = root / "gn-tools"
+        self.write(self.tools / "gn", b"#!/bin/sh\necho 'gn runs for this build' >&2\nexit 1\n")
+        (self.tools / "gn").chmod(0o755)
+        self.build()
 
-    def write_deps(self, lines):
-        self.write(self.deps, ("\n".join(lines) + "\n").encode())
+    def build(self):
+        """Writes the checkout's files, the output directory and the record."""
+        raise NotImplementedError
+
+    def inputs(self, variant="release"):
+        """The repository copy's inputs hash for a build of VARIANT for the
+        fixture's system."""
+        raise NotImplementedError
+
+    def record(self, variant="release"):
+        """Writes build.sh's record of the browser in the output directory,
+        of the repository copy's inputs as they now are."""
+        raise NotImplementedError
+
+    def browser_inputs(self, variant, *system):
+        """What browser-inputs.sh prints for the repository copy's VARIANT,
+        given SYSTEM after it."""
+        return subprocess.run(
+            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), variant, *system],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def record_head(self, variant):
+        """The lines every record of the fixture's build starts with."""
+        return f"inputs {self.inputs(variant)}\nvariant {variant}\n"
 
     def git(self, *arguments):
         """What git ARGUMENTS prints in src, with none of the user's or the
@@ -141,27 +138,6 @@ class Fixture:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def inputs(self, variant="release"):
-        """The repository copy's inputs hash for VARIANT, as the CI stages
-        builds by it."""
-        return subprocess.run(
-            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), variant],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-
-    def record(self, variant="release"):
-        """Writes build.sh's record of the chrome in the output directory, of
-        the repository copy's inputs as they now are."""
-        text = (
-            f"inputs {self.inputs(variant)}\nvariant {variant}\nsource {self.source()}\n"
-            f"chrome {sha256((self.out / 'chrome').read_bytes())}\n"
-        )
-        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
-
-    def write_sources(self, fonts):
-        lines = ["# The fonts", ""] + [f"{name} {sha256(data)} https://example.com/{name}" for name, data in fonts.items()]
-        self.write(self.repo / "browser/fonts/sources.txt", ("\n".join(lines) + "\n").encode())
-
     def rebuilt(self, name, data):
         """Writes NAME in the output directory, then the record, as a build
         that made it would."""
@@ -181,6 +157,64 @@ class Fixture:
         """What the archive's build file says."""
         with tarfile.open(archive, "r:xz") as tar:
             return json.load(tar.extractfile("xrio-build.json"))
+
+
+class LinuxFixture(Fixture):
+    """A Linux build: an output directory with what Chromium's installer
+    installs and more, and its fonts, the stand-in installer module
+    committed in the checkout, and a gn in `tools` that names the files of
+    RUNTIME_DEPS as `gn desc` names chrome's runtime dependencies."""
+
+    def __init__(self, root):
+        super().__init__(root, "out/Release")
+
+    def build(self):
+        self.installer = self.src / "chrome/installer/linux/common/installer.py"
+        self.write(self.installer, INSTALLER.read_bytes())
+        self.commit(record=False)
+        self.deps = self.root / "runtime_deps.txt"
+        self.write_deps(RUNTIME_DEPS)
+        self.write(
+            self.tools / "gn",
+            (
+                "#!/bin/sh\n"
+                '[ "$*" = "desc out/Release //chrome:chrome runtime_deps" ] && [ "$PWD" = '
+                f"'{self.src}' ] || {{ echo \"unexpected: $*\" >&2; exit 1; }}\n"
+                f"exec cat '{self.deps}'\n"
+            ).encode(),
+        )
+        for name in ("chrome", "chrome_crashpad_handler", "libffmpeg.so", "libvulkan.so.1", "lib/libc++.so",
+                     "chrome_sandbox", "chrome_management_service", "libVkICD_mock_icd.so", "content_unittests"):
+            unstripped_elf(self.out / name)
+        stripped_elf(self.out / "default_apps/libhelper.so")
+        for name, data in {
+            "resources.pak": b"resources", "icudtl.dat": b"icu", "locales/en-US.pak": b"en",
+            "locales/fr.pak": b"fr", "locales/en-US.pak.info": b"not a pak", "args.gn": b"is_debug = false",
+            "build.ninja": b"rule gn",
+            "vk_swiftshader_icd.json": b"{}", "default_apps/external_extensions.json": b"{}",
+            "obj/chrome/chrome.ninja": b"rule", "gen/version.h": b"#define VERSION",
+        }.items():
+            self.write(self.out / name, data)
+        for name, data in FONTS.items():
+            self.write(self.out / "xrio_fonts" / name, data)
+        self.write_sources(FONTS)
+        self.record()
+
+    def write_deps(self, lines):
+        self.write(self.deps, ("\n".join(lines) + "\n").encode())
+
+    def inputs(self, variant="release"):
+        return self.browser_inputs(variant)
+
+    def record(self, variant="release"):
+        text = self.record_head(variant) + (
+            f"source {self.source()}\nchrome {sha256((self.out / 'chrome').read_bytes())}\n"
+        )
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+
+    def write_sources(self, fonts):
+        lines = ["# The fonts", ""] + [f"{name} {sha256(data)} https://example.com/{name}" for name, data in fonts.items()]
+        self.write(self.repo / "browser/fonts/sources.txt", ("\n".join(lines) + "\n").encode())
 
 
 # What gn names as chrome's runtime dependencies in the fixture's output
@@ -287,7 +321,7 @@ class PackTest(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
-        self.fixture = Fixture(self.root)
+        self.fixture = LinuxFixture(self.root)
         self.on_path(self.fixture.tools)
 
     def on_path(self, path):
@@ -876,24 +910,18 @@ class WindowsFixture(Fixture):
     it: what WINDOWS_MADE names, Microsoft's ten files that gn gen copies,
     toolchain.ninja with the installer's archive step and the runtime
     dependencies it names, and build.sh's record; with the stand-in
-    installer list committed in the checkout, and the Linux stand-ins of
-    Fixture left beside it. The stand-in gn fails, since packing a Windows
-    build runs none."""
+    installer list committed in the checkout."""
 
     def __init__(self, root):
-        # Until the Windows build is written, the record and the inputs are
-        # the Linux stand-in's.
-        self.windows = False
-        super().__init__(root)
-        (self.tools / "gn").write_text("#!/bin/sh\necho 'gn runs for a Windows build' >&2\nexit 1\n")
-        self.out = self.src / "out/xrio-win-release"
+        super().__init__(root, "out/xrio-win-release")
+
+    def build(self):
         self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
         self.commit(record=False)
         for name in WINDOWS_MADE | set(MICROSOFT_TEN) | set(START_TILE):
             self.write(self.out / name, f"MZ {name}".encode())
         for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
             self.write(self.out / name, data)
-        self.windows = True
         self.write_step(ARCHIVE_OPTIONS)
         self.write_windows_deps(WINDOWS_MADE)
 
@@ -935,21 +963,11 @@ class WindowsFixture(Fixture):
         self.commit()
 
     def inputs(self, variant="release"):
-        """The repository copy's inputs hash for a Windows build of VARIANT."""
-        if not self.windows:
-            return super().inputs(variant)
-        return subprocess.run(
-            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), variant, "win"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
+        return self.browser_inputs(variant, "win")
 
     def record(self, variant="release"):
-        """Writes build.sh's record of the Windows build in the output
-        directory, of the repository copy's inputs as they now are."""
-        if not self.windows:
-            return super().record(variant)
-        text = (
-            f"inputs {self.inputs(variant)}\nvariant {variant}\ntarget_os win\nsource {self.source()}\n"
+        text = self.record_head(variant) + (
+            f"target_os win\nsource {self.source()}\n"
             f"chrome {sha256((self.out / 'chrome.exe').read_bytes())}\n"
             f"chrome_dll {sha256((self.out / 'chrome.dll').read_bytes())}\n"
         )
@@ -1094,7 +1112,7 @@ class WindowsPackTest(unittest.TestCase):
         archive = self.fixture.pack()
         said = self.fixture.said(archive)
         self.assertEqual((said["variant"], said["inputs"]), ("release", self.fixture.inputs()))
-        self.assertNotEqual(said["inputs"], Fixture.inputs(self.fixture))
+        self.assertNotEqual(said["inputs"], self.fixture.browser_inputs("release"))
         for name, member in files_of(archive).items():
             with self.subTest(name=name):
                 self.assertEqual(member.mode, 0o755 if name.endswith((".exe", ".dll")) else 0o644)
@@ -1241,6 +1259,320 @@ class WindowsPackTest(unittest.TestCase):
         self.assertIn(f"chrome.exe: {built} bytes as built, {built} in the archive", printed.getvalue())
 
 
+def mach_o(local, filetype=2):
+    """A thin 64-bit Mach-O file, as an arm64 build makes, of FILETYPE, 2 for
+    an executable and 6 for a library: its header, an LC_SYMTAB and an
+    LC_DYSYMTAB command that count LOCAL local symbols, three defined and
+    two undefined external ones, and 16 bytes for each symbol, as its
+    symbol table, which stripping its local symbols shortens."""
+    symbols = local + 5
+    commands = struct.pack("<6I", 0x2, 24, 32 + 24 + 80, symbols, 0, 0)
+    commands += struct.pack("<20I", 0xB, 80, 0, local, local, 3, local + 3, 2, *([0] * 12))
+    header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, filetype, 2, len(commands), 0, 0)
+    return header + commands + bytes(16 * symbols)
+
+
+# A stand-in for the checkout's llvm-strip, run as `llvm-strip -x -S -o OUT
+# IN`, which writes IN to OUT as llvm-strip writes a linked Mach-O file, its
+# local symbols removed from its LC_DYSYMTAB's count and its symbol table.
+# Any other arguments, or an IN that is not such a file, fail it.
+LLVM_STRIP = """\
+import struct, sys
+if sys.argv[1:4] != ["-x", "-S", "-o"] or len(sys.argv) != 6:
+    sys.exit(f"unexpected: {sys.argv[1:]}")
+data = bytearray(open(sys.argv[5], "rb").read())
+if data[:4] != b"\\xcf\\xfa\\xed\\xfe":
+    sys.exit(f"{sys.argv[5]} is not a Mach-O file")
+local, = struct.unpack_from("<I", data, 32 + 24 + 12)
+struct.pack_into("<I", data, 32 + 24 + 12, 0)
+struct.pack_into("<I", data, 32 + 12, struct.unpack_from("<I", data, 32 + 12)[0] - local)
+open(sys.argv[4], "wb").write(bytes(data[: len(data) - 16 * local]))
+"""
+
+FRAMEWORK = "Chromium.app/Contents/Frameworks/Chromium Framework.framework"
+VERSIONED = f"{FRAMEWORK}/Versions/{VERSION}"
+# What the stand-in macOS build's bundle holds: Mach-O files, which are
+# stripped, a script, which keeps its mode as built, and resources.
+MAC_BINARIES = {
+    "Chromium.app/Contents/MacOS/Chromium": mach_o(40),
+    f"{VERSIONED}/Chromium Framework": mach_o(900, filetype=6),
+    f"{VERSIONED}/Libraries/libffmpeg.dylib": mach_o(70, filetype=6),
+    f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app/Contents/MacOS/Chromium Helper (Renderer)": mach_o(30),
+}
+MAC_RESOURCES = {
+    "Chromium.app/Contents/Info.plist": b"<plist/>",
+    "Chromium.app/Contents/PkgInfo": b"APPL????",
+    f"{VERSIONED}/Resources/en.lproj/locale.pak": b"en",
+    f"{VERSIONED}/Resources/en_GB.lproj/locale.pak": b"en-GB",
+    f"{VERSIONED}/Resources/en_GB_FEMININE.lproj/locale.pak": b"en-GB feminine",
+    f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app/Contents/Info.plist": b"<plist/>",
+}
+MAC_SCRIPT = f"{VERSIONED}/Resources/install.sh"
+# The framework's links, as the build makes them, each to its target.
+MAC_LINKS = {
+    f"{FRAMEWORK}/Versions/Current": VERSION,
+    f"{FRAMEWORK}/Chromium Framework": "Versions/Current/Chromium Framework",
+    f"{FRAMEWORK}/Helpers": "Versions/Current/Helpers",
+    f"{FRAMEWORK}/Libraries": "Versions/Current/Libraries",
+    f"{FRAMEWORK}/Resources": "Versions/Current/Resources",
+}
+MAC_FILES = set(MAC_BINARIES) | set(MAC_RESOURCES) | {MAC_SCRIPT}
+MAC_EXPECTED = MAC_FILES | {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}
+
+
+class MacFixture(Fixture):
+    """A macOS build's output directory, as build.sh leaves it on a Mac:
+    Chromium.app, with what MAC_FILES and MAC_LINKS name, beside what a
+    build makes outside it, the framework as linked, a helper, the fonts and
+    gn's files; build.sh's record, whose checksum of the bundle common.sh's
+    own directory_sha256 writes; and the stand-in llvm-strip where the
+    checkout's is."""
+
+    def __init__(self, root):
+        super().__init__(root, "out/xrio-release")
+
+    def build(self):
+        major, minor, build, patch = VERSION.split(".")
+        self.write(self.src / "chrome/VERSION", f"MAJOR={major}\nMINOR={minor}\nBUILD={build}\nPATCH={patch}\n".encode())
+        self.commit(record=False)
+        strip = self.src / pack.LLVM_STRIP
+        self.write(strip, f"#!{sys.executable}\n{LLVM_STRIP}".encode())
+        strip.chmod(0o755)
+        for name, data in MAC_BINARIES.items():
+            self.write(self.out / name, data)
+            (self.out / name).chmod(0o755)
+        for name, data in MAC_RESOURCES.items():
+            self.write(self.out / name, data)
+        self.write(self.out / MAC_SCRIPT, b"#!/bin/sh\n")
+        (self.out / MAC_SCRIPT).chmod(0o755)
+        for name, target in MAC_LINKS.items():
+            (self.out / name).symlink_to(target)
+        for name, data in {
+            "Chromium Framework.framework/Versions/A/Chromium Framework": mach_o(900, filetype=6),
+            "Chromium Helper.app/Contents/MacOS/Chromium Helper": mach_o(30),
+            "xrio_fonts/Anton-Regular.ttf": b"anton", "args.gn": b"is_debug = false", "build.ninja": b"rule gn",
+        }.items():
+            self.write(self.out / name, data)
+        self.record()
+
+    def inputs(self, variant="release"):
+        return self.browser_inputs(variant)
+
+    def bundle_sha256(self):
+        """The checksum of the output directory's Chromium.app that
+        common.sh's directory_sha256 gives."""
+        return subprocess.run(
+            ["bash", "-c", 'source "$1" && directory_sha256 "$2"', "record",
+             str(self.repo / "browser/tools/common.sh"), str(self.out / "Chromium.app")],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def record(self, variant="release"):
+        text = self.record_head(variant) + f"source {self.source()}\nchrome_app {self.bundle_sha256()}\n"
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+
+    def relink(self, name, target):
+        """Points the link NAME of the output directory at TARGET, then
+        writes the record, as a build that made it would."""
+        (self.out / name).unlink()
+        (self.out / name).symlink_to(target)
+        self.record()
+
+
+def links_of(archive):
+    with tarfile.open(archive, "r:xz") as tar:
+        return {member.name: member.linkname for member in tar if member.issym()}
+
+
+class MacPackTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.fixture = MacFixture(self.root)
+        first_on_path(self, self.fixture.tools)
+
+    def list_paths(self):
+        """What `pack.py --list` prints of the fixture's build, its status,
+        and what it prints as its error."""
+        printed, error = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            status = pack.main(["--list", str(self.fixture.src), str(self.fixture.out)])
+        return printed.getvalue().splitlines(), status, error.getvalue()
+
+    def unpacked(self, archive):
+        """The folder ARCHIVE is unpacked into."""
+        folder = self.root / "unpacked"
+        with tarfile.open(archive, "r:xz") as tar:
+            tar.extractall(folder)
+        return folder
+
+    def test_the_list_is_the_whole_bundle_with_its_links_and_the_library_and_build_file(self):
+        archive = self.fixture.pack()
+        self.assertEqual(set(files_of(archive)), MAC_EXPECTED)
+        self.assertEqual(links_of(archive), MAC_LINKS)
+        self.assertEqual(pack.MACOS.left_out, {})
+
+    def test_unpacks_into_the_bundle_the_build_made_less_its_symbols(self):
+        unpacked = self.unpacked(self.fixture.pack())
+        framework = unpacked / FRAMEWORK
+        self.assertEqual((framework / "Resources/en.lproj/locale.pak").read_bytes(), b"en")
+        self.assertEqual((framework / "Chromium Framework").resolve(), (unpacked / VERSIONED / "Chromium Framework").resolve())
+
+    def test_strips_every_mach_o_file_of_its_local_symbols_and_nothing_else(self):
+        unpacked = self.unpacked(self.fixture.pack())
+        for name, built in MAC_BINARIES.items():
+            with self.subTest(name=name):
+                self.assertIs(pack.has_local_symbols_in(self.fixture.out / name), True)
+                self.assertIs(pack.has_local_symbols_in(unpacked / name), False)
+                self.assertLess((unpacked / name).stat().st_size, len(built))
+        for name, data in {**MAC_RESOURCES, MAC_SCRIPT: b"#!/bin/sh\n"}.items():
+            with self.subTest(name=name):
+                self.assertEqual((unpacked / name).read_bytes(), data)
+
+    def test_gives_each_file_its_mode_as_built_and_no_owner_or_date(self):
+        archive = self.fixture.pack()
+        for name, member in files_of(archive).items():
+            with self.subTest(name=name):
+                self.assertEqual(member.mode, 0o755 if name in set(MAC_BINARIES) | {MAC_SCRIPT} else 0o644)
+                self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime), (0, 0, "", "", 0))
+
+    def test_names_the_inputs_a_build_for_the_host_has_and_an_identifier_of_its_files_and_links(self):
+        archive = self.fixture.pack()
+        said = self.fixture.said(archive)
+        self.assertEqual((said["variant"], said["inputs"]), ("release", self.fixture.browser_inputs("release")))
+        unpacked = self.unpacked(archive)
+        entries = {name: f"{0o755 if name in set(MAC_BINARIES) | {MAC_SCRIPT} else 0o644:o} "
+                         f"{sha256((unpacked / name).read_bytes())} {name}\n"
+                   for name in MAC_EXPECTED - {"xrio-build.json"}}
+        entries.update({name: f"link {name}\0{target}\n" for name, target in MAC_LINKS.items()})
+        lines = f"inputs {said['inputs']}\n" + "".join(entries[name] for name in sorted(entries))
+        self.assertEqual(said["build"], sha256(lines.encode())[:16])
+
+    def test_reports_the_bundles_executable_as_it_was_built(self):
+        printed = io.StringIO()
+        archive = self.root / "browser.tar.xz"
+        with contextlib.redirect_stdout(printed):
+            status = pack.main([str(self.fixture.src), str(self.fixture.repo), str(self.fixture.out), str(archive)])
+        self.assertEqual(status, 0)
+        built = len(MAC_BINARIES["Chromium.app/Contents/MacOS/Chromium"])
+        self.assertIn(f"Chromium.app/Contents/MacOS/Chromium: {built} bytes as built, ", printed.getvalue())
+
+    def test_lists_the_bundles_files_and_links_by_their_paths_there(self):
+        self.assertEqual(self.list_paths(), (sorted(MAC_FILES | set(MAC_LINKS)), 0, ""))
+
+    def test_refuses_a_bundle_other_than_the_recorded_one_by_a_file_or_a_links_target(self):
+        # Each change is as old as the record, and leaves every link inside
+        # the bundle, so that only the bundle's checksum tells it apart.
+        changed = self.fixture.out / VERSIONED / "Resources/en.lproj/locale.pak"
+        changed.write_bytes(b"another build")
+        os.utime(changed, (1_000_000_000, 1_000_000_000))
+        with self.assertRaisesRegex(pack.PackError, "Chromium.app is not the one build.sh recorded"):
+            self.fixture.pack("file.tar.xz")
+        changed.write_bytes(b"en")
+        os.utime(changed, (1_000_000_000, 1_000_000_000))
+        self.fixture.pack("as-built.tar.xz")
+        resources = self.fixture.out / f"{FRAMEWORK}/Resources"
+        resources.unlink()
+        resources.symlink_to(f"Versions/{VERSION}/Resources")
+        with self.assertRaisesRegex(pack.PackError, "Chromium.app is not the one build.sh recorded"):
+            self.fixture.pack("link.tar.xz")
+
+    def test_refuses_a_link_that_is_absolute_leaves_the_bundle_or_names_nothing_in_it(self):
+        resources = f"{FRAMEWORK}/Resources"
+        for target, refusal in (
+            (str(self.fixture.out / VERSIONED / "Resources"), "outside Chromium.app"),
+            ("../../../../../Chromium Helper.app", "outside Chromium.app"),
+            ("../../../..", "outside Chromium.app"),
+            ("Versions/Current/Nothing", "which is nothing in Chromium.app"),
+        ):
+            with self.subTest(target=target):
+                self.fixture.relink(resources, target)
+                with self.assertRaisesRegex(pack.PackError, f"{resources} links to {target}, {refusal}"):
+                    self.fixture.pack()
+                paths, status, error = self.list_paths()
+                self.assertEqual((paths, status), ([], 1))
+                self.assertIn(refusal, error)
+
+    def test_refuses_a_pseudo_locales_folder(self):
+        for folder in ("en_XA.lproj", "ar_XB_FEMININE.lproj"):
+            with self.subTest(folder=folder):
+                name = f"{VERSIONED}/Resources/{folder}/locale.pak"
+                self.fixture.rebuilt(name, b"pseudo")
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"is in {folder}, a pseudo-locale's folder"):
+                        self.fixture.pack()
+                finally:
+                    shutil.rmtree(self.fixture.out / VERSIONED / "Resources" / folder)
+                    self.fixture.record()
+
+    def test_refuses_a_build_without_its_bundle_or_its_executable(self):
+        executable = self.fixture.out / "Chromium.app/Contents/MacOS/Chromium"
+        executable.unlink()
+        self.fixture.record()
+        with self.assertRaisesRegex(pack.PackError, "has no Chromium.app/Contents/MacOS/Chromium"):
+            self.fixture.pack()
+        shutil.rmtree(self.fixture.out / "Chromium.app")
+        with self.assertRaisesRegex(pack.PackError, "has no Chromium.app: build chrome with build.sh"):
+            self.fixture.pack()
+
+    def test_refuses_a_record_naming_no_bundle_or_its_bundle_twice(self):
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        text = record.read_text()
+        line = next(line for line in text.splitlines() if line.startswith("chrome_app "))
+        record.write_text(text + line + "\n")
+        with self.assertRaisesRegex(pack.PackError, "names no Chromium.app"):
+            self.fixture.pack()
+        # Without it, the record is a Linux build's, and names no chrome.
+        record.write_text(text.replace(f"{line}\n", ""))
+        with self.assertRaisesRegex(pack.PackError, "names no chrome: build chrome with build.sh"):
+            self.fixture.pack()
+
+    def test_refuses_a_file_built_after_its_record(self):
+        os.utime(self.fixture.out / MAC_SCRIPT, (4_000_000_000, 4_000_000_000))
+        with self.assertRaisesRegex(pack.PackError, "install.sh is newer than the build's record"):
+            self.fixture.pack()
+
+    def test_refuses_a_mach_o_file_its_strip_leaves_with_local_symbols(self):
+        strip = self.fixture.src / pack.LLVM_STRIP
+        strip.write_text('#!/bin/sh\ncp "$5" "$4"\n')
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, "is no Mach-O file without local symbols once stripped"):
+            self.fixture.pack()
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_runs_no_gn_and_reads_none_of_its_files(self):
+        # The fixture's gn fails; and gn's files written after the build
+        # change nothing of a bundle the record identifies.
+        for name in ("args.gn", "build.ninja"):
+            os.utime(self.fixture.out / name, (4_000_000_000, 4_000_000_000))
+        self.assertEqual(set(files_of(self.fixture.pack())), MAC_EXPECTED)
+
+
+class BundleChecksumTest(unittest.TestCase):
+    """pack.py's checksum of a bundle, from what it copied, and common.sh's
+    directory_sha256 of the same folder."""
+
+    def test_is_build_shs_of_a_folder_with_links_and_without(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / "Chromium.app"
+            files = {"Contents/MacOS/Chromium": b"x", "Contents/Info.plist": b"<plist/>", "a b (c)/d.pak": b"d"}
+            for name, data in files.items():
+                Fixture.write(bundle / name, data)
+            hashes = {f"Chromium.app/{name}": sha256(data) for name, data in files.items()}
+            for links in ({}, {"Current": "Contents", "a b (c)/e": "d.pak"}):
+                with self.subTest(links=links):
+                    for name, target in links.items():
+                        (bundle / name).symlink_to(target)
+                    recorded = subprocess.run(
+                        ["bash", "-c", 'source "$1" && directory_sha256 "$2"', "checksum",
+                         str(REPOSITORY / "browser/tools/common.sh"), str(bundle)],
+                        check=True, capture_output=True, text=True,
+                    ).stdout.strip()
+                    linked = {f"Chromium.app/{name}": target for name, target in links.items()}
+                    self.assertEqual(pack.bundle_checksum("Chromium.app", hashes, linked), recorded)
+
+
 def archive_of(path, files):
     """An archive holding FILES, data by name."""
     with tarfile.open(path, "w:xz") as tar:
@@ -1283,15 +1615,44 @@ class CheckTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, r"holds files of Microsoft's toolchain: \['Extensions/DbgHelp.dll'\]"):
             pack.check(archive, ["a.pak", "Extensions/DbgHelp.dll"])
 
-    def test_refuses_a_link(self):
+    def test_refuses_a_link_the_list_does_not_name_or_one_to_another_target(self):
+        for links in ({}, {"chrome": "chrome.real"}):
+            archive = self.root / f"a{len(links)}.tar.xz"
+            with tarfile.open(archive, "w:xz") as tar:
+                info = tarfile.TarInfo("chrome")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/usr/bin/chrome"
+                tar.addfile(info)
+            with self.subTest(links=links), self.assertRaisesRegex(pack.PackError, r"links other than the list's, or misses ones it names: \['chrome'\]"):
+                pack.check(archive, [], links)
+
+    def test_passes_a_link_the_list_names_and_refuses_an_archive_missing_one(self):
+        archive = self.root / "a.tar.xz"
+        with tarfile.open(archive, "w:xz") as tar:
+            info = tarfile.TarInfo("Current")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "156.0.8078.80"
+            tar.addfile(info)
+        self.assertEqual(pack.check(archive, [], {"Current": "156.0.8078.80"}), {})
+        with self.assertRaisesRegex(pack.PackError, r"misses ones it names: \['Resources'\]"):
+            pack.check(archive, [], {"Current": "156.0.8078.80", "Resources": "Current/Resources"})
+
+    def test_refuses_anything_but_a_file_a_folder_or_a_link(self):
         archive = self.root / "a.tar.xz"
         with tarfile.open(archive, "w:xz") as tar:
             info = tarfile.TarInfo("chrome")
-            info.type = tarfile.SYMTYPE
-            info.linkname = "/usr/bin/chrome"
+            info.type = tarfile.LNKTYPE
+            info.linkname = "a.pak"
             tar.addfile(info)
-        with self.assertRaisesRegex(pack.PackError, "neither a file nor a folder"):
+        with self.assertRaisesRegex(pack.PackError, "neither a file, a folder nor a link"):
             pack.check(archive, ["chrome"])
+
+    def test_refuses_a_mach_o_file_with_local_symbols_and_passes_one_without(self):
+        archive = archive_of(self.root / "a.tar.xz", {"Chromium": mach_o(10), "libffmpeg.dylib": mach_o(0, filetype=6)})
+        with self.assertRaisesRegex(pack.PackError, r"Mach-O files with local symbols: \['Chromium'\]"):
+            pack.check(archive, ["Chromium", "libffmpeg.dylib"])
+        archive = archive_of(self.root / "b.tar.xz", {"libffmpeg.dylib": mach_o(0, filetype=6)})
+        self.assertEqual(set(pack.check(archive, ["libffmpeg.dylib"])), {"libffmpeg.dylib"})
 
 
 def generated_elf(chance):
@@ -1410,6 +1771,109 @@ class SymbolTableTest(unittest.TestCase):
                 path = Path(folder) / "file"
                 path.write_bytes(data)
                 self.assertIsNone(pack.has_symbol_table_in(path))
+
+
+def generated_mach_o(chance):
+    """A thin 64-bit Mach-O file CHANCE writes: load commands of kinds an
+    arm64 build's have, an LC_SYMTAB among them or not, an LC_DYSYMTAB
+    among them or not, each counting symbols or none, and any bytes after
+    them. Its bytes, and whether it has local symbols: as LC_DYSYMTAB counts
+    them, and without one, whether LC_SYMTAB counts any symbol."""
+    commands, symbols, local = b"", None, None
+    for _ in range(chance.randrange(0, 8)):
+        kind = chance.random()
+        if kind < 0.25 and symbols is None:
+            symbols = chance.choice([0, 0, chance.randrange(1, 1 << 20)])
+            commands += struct.pack("<6I", 0x2, 24, 0, symbols, 0, 0)
+        elif kind < 0.5 and local is None:
+            local = chance.choice([0, 0, chance.randrange(1, 1 << 20)])
+            commands += struct.pack("<20I", 0xB, 80, 0, local, *([0] * 16))
+        else:
+            # A segment, a UUID or a code signature's command, of their sizes.
+            command, size = chance.choice([(0x19, 72), (0x1B, 24), (0x1D, 16), (0x32, 32)])
+            commands += struct.pack("<II", command, size) + bytes(size - 8)
+    number, offset = 0, 0
+    while offset < len(commands):
+        number += 1
+        offset += struct.unpack_from("<I", commands, offset + 4)[0]
+    header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, chance.choice([2, 6]), number, len(commands), 0, 0)
+    expected = local > 0 if local is not None else bool(symbols)
+    return header + commands + bytes(chance.randrange(0, 300)), expected
+
+
+class LocalSymbolsTest(unittest.TestCase):
+    """Both readers of a Mach-O file's load commands, a file's and the
+    archive's, on generated files."""
+
+    def test_both_readers_find_local_symbols_exactly_where_there_are_some(self):
+        chance = random.Random(1754)
+        with tempfile.TemporaryDirectory() as folder:
+            for case in range(200):
+                data, local = generated_mach_o(chance)
+                path = Path(folder) / f"mach-o-{case}"
+                path.write_bytes(data)
+                with self.subTest(case=case):
+                    self.assertIs(pack.has_local_symbols_in(path), local)
+                    if case % 4:
+                        continue
+                    archive = archive_of(Path(folder) / f"mach-o-{case}.tar.xz", {"binary": data})
+                    if local:
+                        with self.assertRaisesRegex(pack.PackError, "local symbols"):
+                            pack.check(archive, ["binary"])
+                    else:
+                        self.assertEqual(pack.check(archive, ["binary"]), {"binary": len(data)})
+
+    def test_both_readers_refuse_load_commands_cut_short_or_past_their_size(self):
+        chance = random.Random(2412)
+        cases = 0
+        with tempfile.TemporaryDirectory() as folder:
+            while cases < 40:
+                data, _ = generated_mach_o(chance)
+                size, = struct.unpack_from("<I", data, 20)
+                if size == 0:
+                    continue
+                cases += 1
+                if cases % 2:
+                    # Cut inside its load commands.
+                    data = data[: chance.randrange(32, 32 + size)]
+                else:
+                    # A command whose size runs past the commands' own.
+                    data = bytearray(data)
+                    struct.pack_into("<I", data, 32 + 4, size + 8)
+                    data = bytes(data)
+                path = Path(folder) / f"mach-o-{cases}"
+                path.write_bytes(data)
+                with self.subTest(case=cases):
+                    with self.assertRaisesRegex(pack.PackError, "cut short|past their size"):
+                        pack.has_local_symbols_in(path)
+                    archive = archive_of(Path(folder) / f"mach-o-{cases}.tar.xz", {"binary": data})
+                    with self.assertRaisesRegex(pack.PackError, "cut short|past their size"):
+                        pack.check(archive, ["binary"])
+
+    def test_refuses_a_mach_o_file_no_arm64_build_makes_and_reads_a_java_class_as_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "file"
+            for data in (b"\xce\xfa\xed\xfe" + bytes(28), b"\xfe\xed\xfa\xcf" + bytes(28),
+                         b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + bytes(24)):
+                with self.subTest(data=data[:8]):
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(pack.PackError, "32-bit, big-endian or universal"):
+                        pack.has_local_symbols_in(path)
+            # A Java class file's version, where a universal file counts its
+            # architectures.
+            path.write_bytes(b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(24))
+            self.assertIsNone(pack.has_local_symbols_in(path))
+
+    def test_a_file_that_is_not_mach_o_is_none(self):
+        chance = random.Random(57)
+        with tempfile.TemporaryDirectory() as folder:
+            for case in range(50):
+                data = bytes(chance.randrange(256) for _ in range(chance.randrange(0, 100)))
+                if data[:4] in (b"\xcf\xfa\xed\xfe", *pack.OTHER_MACH_O, *pack.UNIVERSAL):
+                    continue
+                path = Path(folder) / "file"
+                path.write_bytes(data)
+                self.assertIsNone(pack.has_local_symbols_in(path))
 
 
 def generated_sources(chance):
