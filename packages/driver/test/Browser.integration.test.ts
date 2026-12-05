@@ -103,16 +103,20 @@ const userDataDirOfLaunch = Effect.fn("Browser.userDataDirOfLaunch")(function*(p
 const readingBudgetOnMac = 90_000
 
 /**
- * The core size limit of process `id`, soft then hard, or undefined when its
- * command line is no longer `commandLine`, as `listedOnMac` read it. macOS
- * gives another process's limits to a debugger alone, so `lldb`, as root,
- * attaches to the process and calls `getrlimit` in it, Darwin's `RLIMIT_CORE`
- * being 4. It attaches only when the command line read just before is
- * `commandLine`, and, attached, calls nothing unless it still is. It cannot
- * attach to a process that a signal has stopped. It ends by `deadline`.
+ * The core size limit of process `id`, soft then hard, or `unread: <why>`,
+ * which fails the cases, when it cannot be read: when its command line is no
+ * longer `commandLine`, as `listedOnMac` read it, or `deadline` has passed.
+ * macOS gives another process's limits to a debugger alone, so `lldb`, as
+ * root, attaches to the process and calls `getrlimit` in it, Darwin's
+ * `RLIMIT_CORE` being 4. It attaches only when the command line read just
+ * before is `commandLine`, and, attached, calls nothing unless it still is. It
+ * cannot attach to a process that a signal has stopped. It ends by `deadline`,
+ * and once that has passed starts no `lldb`.
  */
 const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
-  if (Launcher.processField(id, "command") !== commandLine) return undefined
+  const ended = "unread: its command line changed before its reading"
+  if (Date.now() >= deadline) return "unread: the reading's time ran out"
+  if (Launcher.processField(id, "command") !== commandLine) return ended
   const getrlimit =
     "expression -l c -- unsigned long long limit[2] = {0, 0}; ((int (*)(int, void *))getrlimit)(4, limit); limit"
   const read = spawnSync("sudo", [
@@ -132,18 +136,29 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
   ], { encoding: "utf8", timeout: Math.max(1, deadline - Date.now()) })
   const limit = /\(\[0\] = (\d+), \[1\] = (\d+)\)/.exec(read.stdout)
   if (limit !== null) return `${limit[1]} ${limit[2]}`
-  return Launcher.processField(id, "command") === commandLine ? `unread: ${read.stderr.trim()}` : undefined
+  return Launcher.processField(id, "command") === commandLine ? `unread: ${read.stderr.trim()}` : ended
 }
 
 /**
- * On macOS, the processes of the launch whose browser is the executable at
- * `executable` using `userDataDir`: the browser, whose parent is this
- * process; each helper, whose parent is the browser; and each of Crashpad's
- * handlers, whose parent the system became, by the app's own handler and its
- * crash database in `userDataDir`, which the browser gives it by its real
- * path, as `/private/var/...` for a directory under `/var`. Each with its id,
- * its command line, its type, and whether it is one of the helpers the
- * AperitifHelpers feature runs.
+ * On macOS, the real path of the file process `id` runs, which `lsof` gives
+ * first among its program text, or undefined when it cannot be read. Its
+ * command line gives the path as it was started, which may be relative or go
+ * through a symbolic link.
+ */
+const executableOnMac = (id: number) =>
+  /^n(.*)$/m.exec(
+    spawnSync("/usr/sbin/lsof", ["-a", "-p", String(id), "-d", "txt", "-Fn"], { encoding: "utf8" }).stdout
+  )?.[1]
+
+/**
+ * On macOS, the processes of the launch whose browser runs the executable at
+ * the real path `executable` using `userDataDir`: the browser, whose parent is
+ * this process; each helper, whose parent is the browser; and each of
+ * Crashpad's handlers, whose parent the system became, by the app's own
+ * handler and its crash database in `userDataDir`, which the browser gives it
+ * by its real path, as `/private/var/...` for a directory under `/var`. Each
+ * with its id, its command line, its type, and whether it is one of the
+ * helpers the AperitifHelpers feature runs.
  */
 const listedOnMac = (executable: string, userDataDir: string) => {
   const listed = spawnSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n")
@@ -153,24 +168,29 @@ const listedOnMac = (executable: string, userDataDir: string) => {
         ? []
         : [{ id: Number(id), parent: Number(parent), commandLine }]
     })
-  const browser = listed.find(({ commandLine, parent }) =>
-    parent === process.pid && commandLine.startsWith(`${executable} `) && commandLine.includes(userDataDir)
+  const browser = listed.find(({ commandLine, id, parent }) =>
+    parent === process.pid && commandLine.includes(userDataDir) && executableOnMac(id) === executable
   )
   if (browser === undefined) return []
   const app = executable.slice(0, executable.lastIndexOf("/Contents/MacOS/"))
   const database = ` --database=${realpathSync(userDataDir)}/Crash Reports `
-  const isHandler = ({ commandLine, parent }: typeof browser) =>
-    parent === 1 && commandLine.startsWith(`${app}/Contents/Frameworks/`)
-    && commandLine.includes("/Helpers/chrome_crashpad_handler ")
-    && commandLine.includes(database)
-  return [browser, ...listed.filter((found) => found.parent === browser.id || isHandler(found))].map((found) => ({
+  const handlers = listed.filter(({ commandLine, id, parent }) => {
+    if (parent !== 1 || !commandLine.includes(database)) return false
+    const handler = executableOnMac(id)
+    return handler !== undefined && handler.startsWith(`${app}/Contents/Frameworks/`)
+      && handler.endsWith("/Helpers/chrome_crashpad_handler")
+  })
+  const helpers = listed.filter(({ parent }) => parent === browser.id)
+  const typeOf = (found: typeof browser) =>
+    found === browser
+      ? "browser"
+      : handlers.includes(found)
+      ? "crashpad-handler"
+      : /--type=(\S+)/.exec(found.commandLine)?.[1] ?? "unknown"
+  return [browser, ...helpers, ...handlers].map((found) => ({
     id: found.id,
     commandLine: found.commandLine,
-    type: found === browser
-      ? "browser"
-      : isHandler(found)
-      ? "crashpad-handler"
-      : /--type=(\S+)/.exec(found.commandLine)?.[1] ?? "unknown",
+    type: typeOf(found),
     aperitif: found.commandLine.includes(" Helper (Aperitif")
   }))
 }
@@ -185,26 +205,27 @@ const listedOnMac = (executable: string, userDataDir: string) => {
  * others are read, so that it collects none of its helpers, which keep their
  * ids whether they end or not; it goes on when the reading ends, however it
  * ends. Crashpad's handlers, whose parent is the system's, end only after the
- * browser does, or when another process signals one: then, as each is read
- * again just before its reading, another process would have to take its id in
- * that moment, which macOS, giving ids in order up to 99,999 and then from
- * 100 again, does only after some 99,000 other processes have started: a
- * stated limit.
+ * browser does, or when another process signals one: one that ended before
+ * its reading stays listed as unread, and, as each is read again just before
+ * its reading, another process would have to take its id in that moment,
+ * which macOS, giving ids in order up to 99,999 and then from 100 again, does
+ * only after some 99,000 other processes have started: a stated limit.
  */
 const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string) {
   return yield* Effect.try(() => {
     const deadline = Date.now() + readingBudgetOnMac
-    const executable = executablePath ?? ""
+    const executable = realpathSync(executablePath ?? "")
     const [browser] = listedOnMac(executable, userDataDir)
     if (browser === undefined) return []
-    const browserCore = coreLimitOnMac(browser.id, browser.commandLine, deadline) ?? "unread"
+    const browserCore = coreLimitOnMac(browser.id, browser.commandLine, deadline)
     process.kill(browser.id, "SIGSTOP")
     try {
-      const others = listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).flatMap((found) => {
-        const core = coreLimitOnMac(found.id, found.commandLine, deadline)
-        // A Crashpad handler that another process ended since the listing.
-        return core === undefined ? [] : [{ id: found.id, type: found.type, aperitif: found.aperitif, core }]
-      })
+      const others = listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).map((found) => ({
+        id: found.id,
+        type: found.type,
+        aperitif: found.aperitif,
+        core: coreLimitOnMac(found.id, found.commandLine, deadline)
+      }))
       return [{ id: browser.id, type: browser.type, aperitif: browser.aperitif, core: browserCore }, ...others]
     } finally {
       process.kill(browser.id, "SIGCONT")
