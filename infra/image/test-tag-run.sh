@@ -96,6 +96,11 @@ for case in \
   run v0.1.0 "$commit"
   [[ $status == 0 && $out == *$'\nlatest='"$expected" ]] || fail "latest with releases '$given': status $status, out '$out', err '$err'"
 done
+# By number: v0.10.0 is newer than v0.2.0, though not as text.
+artifacts 30 '{"name": "xrio-image-v0.2.0", "expired": false}'
+releases v0.2.0:false:false v0.10.0:false:false
+run v0.2.0 "$commit"
+[[ $status == 0 && $out == *$'\nlatest=false' ]] || fail "v0.2.0 beside v0.10.0: status $status, out '$out', err '$err'"
 releases v0.1.0:false:false
 
 # A run whose artifact is gone, or never was, is refused, saying to make it again.
