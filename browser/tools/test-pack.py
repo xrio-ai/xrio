@@ -987,15 +987,18 @@ class WindowsPackTest(unittest.TestCase):
             with self.subTest(listing=listing):
                 writer = write_once_opened(ninja, text)
                 self.addCleanup(writer.join, 70)
-                if listing:
-                    printed, status, error = self.list_paths()
-                    self.assertEqual((printed, status), ([], 1))
-                    self.assertIn("toolchain.ninja is newer than the build's record", error)
-                else:
-                    with self.assertRaisesRegex(pack.PackError, "toolchain.ninja is newer than the build's record"):
-                        self.fixture.pack()
-                writer.join(70)
-                os.utime(ninja, (1_000_000_000, 1_000_000_000))
+                try:
+                    if listing:
+                        printed, status, error = self.list_paths()
+                        self.assertEqual((printed, status), ([], 1))
+                        self.assertIn("toolchain.ninja is newer than the build's record", error)
+                    else:
+                        with self.assertRaisesRegex(pack.PackError, "toolchain.ninja is newer than the build's record"):
+                            self.fixture.pack()
+                finally:
+                    # As old as the record again, whatever this case found.
+                    writer.join(70)
+                    os.utime(ninja, (1_000_000_000, 1_000_000_000))
 
     def test_refuses_a_toolchain_ninja_that_runs_the_archive_step_other_than_once(self):
         for times in (0, 2):
