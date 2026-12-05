@@ -150,11 +150,15 @@ const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
     })
   )
 
-/** The name of the attempt file of `version` under `claim` of the list at `url`, as an install makes it. */
-const attemptOf = (url: string, claim: number, version: string) =>
+/**
+ * The name of the attempt file of the build `identifier` of `version`, by default
+ * the one `ServedBuilds` lists, under `claim` of the list at `url`, as an
+ * install makes it.
+ */
+const attemptOf = (url: string, claim: number, version: string, identifier = "0".repeat(16)) =>
   `.auto-update-attempt-${
     createHash("sha256").update(VerifiedLists.keyOf(urlOf(url))).digest("hex")
-  }-${claim}-${version}`
+  }-${claim}-${version}-${identifier}`
 
 /** The attempt files in `state`, the state directory, sorted. */
 const attemptsIn = (state: string) =>
@@ -714,6 +718,87 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       ])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
+
+  it.effect("tries a rebuild of a version under a claim it tried another build of that version under already", () => {
+    const { layer } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const [first, second] = ["2".repeat(16), "3".repeat(16)]
+      // The first rebuild's download fails its check, so its attempt stays under the claim.
+      const failing = yield* releases([
+        { version: library, archive: yield* archiveOf(library), build: first, sent: yield* archiveOf(older) }
+      ])
+      const state = yield* stateFolder
+      const autoUpdate = autoUpdateIn(yield* withAutoUpdate(optionsOf(failing.list), readsOf(true, directory)), state)
+      const tried = yield* updateOf(failing.list, library)
+      assert.strictEqual(tried.build, first)
+      assert.isUndefined(yield* autoUpdate(tried))
+      // A later read of the same list names another rebuild, handed under the same claim.
+      const fresh = yield* releases([
+        {
+          version: library,
+          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          build: second,
+          file: "second.tar.gz"
+        }
+      ])
+      const handed = { ...(yield* updateOf(fresh.list, library)), listKey: tried.listKey, claim: tried.claim }
+      assert.strictEqual(handed.build, second)
+      assert.strictEqual(yield* autoUpdate(handed), library)
+      assert.include(fresh.asked, "/second.tar.gz")
+      assert.deepStrictEqual(
+        yield* attemptsIn(state),
+        [attemptOf(failing.list, tried.claim, library, first), attemptOf(failing.list, tried.claim, library, second)]
+          .toSorted()
+      )
+      assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, second)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect(
+    "keeps a later rebuild made the default meanwhile in place of an earlier one, and installs a later over an earlier",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const [laterBuild, earlierBuild] = ["2".repeat(16), "0".repeat(16)]
+        // The list's writer puts the later rebuild first.
+        const served = yield* releases([
+          {
+            version: library,
+            archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+            build: laterBuild,
+            file: "rebuilt.tar.gz"
+          },
+          { version: library, archive: yield* archiveOf(library) }
+        ])
+        const listUrl = new URL(served.list)
+        const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
+        const order = ReleaseList.foundIn(list, listUrl, platform, releaseRuns.personaSchema).builds.get(library)
+          ?.inOrder
+        assert.deepStrictEqual(order, [laterBuild, earlierBuild])
+        const usableOf = (identifier: string) => {
+          const usable = ReleaseList.downloadOfBuild(list, listUrl, library, identifier, platform)
+          return usable._tag === "Success" ? usable.success : assert.fail(usable.failure)
+        }
+        for (const [first, second] of [[laterBuild, earlierBuild], [earlierBuild, laterBuild]] as const) {
+          const directory = `${yield* fileSystem.makeTempDirectoryScoped()}/browsers`
+          // As another install made `first` the default while this one downloaded `second`.
+          yield* BrowserBuilds.install(directory, library, usableOf(first), listUrl, releaseRuns, {
+            keeps: () => false
+          })
+          const done = yield* BrowserBuilds.install(directory, library, usableOf(second), listUrl, releaseRuns, {
+            order
+          })
+          assert.strictEqual(done.madeCurrentByAnother, first === laterBuild, first)
+          assert.strictEqual(
+            Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.build,
+            laterBuild,
+            first
+          )
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
 
   it.effect("installs nothing, and keeps the default, where the download fails its check, and says why", () => {
     const { annotations, layer, logged } = warnings()

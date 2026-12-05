@@ -156,7 +156,8 @@ export const sayDatabaseStep = (
  * browser this release is not made for, of any version, since its patches are
  * made for another major version; with none on the list, it says so, and
  * fails. Where the build installed already stands for the one chosen, as new
- * and one this release runs (`ReleaseList.standsFor`), it downloads no build,
+ * and one this release runs, and not a build of its version that the list
+ * puts after it (`ReleaseList.standsFor`), it downloads no build,
  * and says that a setting naming another browser wins over it. Where the list
  * names a newer security build, or, with no browser to compare with, any, but
  * no build this release runs qualifies by its version, the newest of them is
@@ -268,11 +269,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   for (;;) {
     // The list without its downloads of the builds passed over, which every choice below reads.
     const left = ReleaseList.withoutBuilds(list, platform, passedOver)
-    const next = ReleaseList.nextBuild(
-      ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema),
-      runningBuild,
-      runnable
-    )
+    const found = ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema)
+    const next = ReleaseList.nextBuild(found, runningBuild, runnable)
     // Once a build is passed over, only another that replaces the browser is tried: none left is a failure.
     if (passedOver.size > 0 && next?._tag !== "Replaces") {
       return yield* failedThenDatabase(
@@ -320,7 +318,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }
     // A build installed already counts only where this release runs it, by its version and, where Sessions present
     // Personas, by its library (`BrowserBuilds.current`), as an Engine would refuse another.
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next)) {
+    // The identifiers of its version's builds, in the list's order, which tell a rebuild from the build it replaces.
+    const order = found.builds.get(next.version)?.inOrder ?? []
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next, order)) {
       // Installed already: no build to download.
       return yield* thenDatabase(
         `Xrio Browser ${installed.value.version} is installed already, at `
@@ -332,7 +332,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (Result.isFailure(usable)) {
       return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
     }
-    const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable).pipe(
+    const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable, {
+      order
+    }).pipe(
       Effect.map(Option.some),
       // A library the list could not show unusable: said, and the build passed over for the next this release runs.
       Effect.catchTag(

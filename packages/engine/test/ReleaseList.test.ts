@@ -59,6 +59,10 @@ const listOfSchemas = (builds: ReadonlyArray<readonly [string, number, string?]>
 /** A release made for 156.0.8078.80, which runs any build of its major version. */
 const of156 = { madeFor: "156.0.8078.80", personaSchema: 1 }
 
+/** Whether `installed` stands for `chosen` for a release made for 156, its version's builds in `order`. */
+const stands = (installed: ReleaseList.KnownBuild, chosen: ReleaseList.KnownBuild, order: Array<string> = []) =>
+  ReleaseList.standsFor(of156, installed, chosen, order)
+
 /** A build of `version` whose identifier is `identifier`, unknown by default. */
 const known = (version: string, identifier?: string): ReleaseList.KnownBuild => ({ version, build: identifier })
 
@@ -435,6 +439,20 @@ describe("ReleaseList", () => {
       1
     )
     assert.isUndefined(ReleaseList.nextBuild(otherSchema, known("156.0.8078.81", built), of156))
+    // A build that fixed no security issue keeps its place in the order: a security rebuild listed before it replaces
+    // it, though the update takes security builds alone.
+    const ofBoth = listOfSchemas([["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]])
+    const notSecurity = ReleaseList.foundIn(
+      {
+        ...ofBoth,
+        builds: ofBoth.builds.map((listed, index) => index === 1 ? { ...listed, security: false } : listed)
+      },
+      listUrl,
+      "linux-x64",
+      1
+    )
+    assert.deepStrictEqual(notSecurity.versions, ["156.0.8078.81"])
+    assert.deepStrictEqual(ReleaseList.nextBuild(notSecurity, known("156.0.8078.81", built), of156), replaces)
     // A newer version still replaces any build of an earlier one, its identifier aside.
     const newer = ReleaseList.foundIn(
       listOfSchemas([["156.0.8078.82", 1, other], ["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]]),
@@ -489,25 +507,32 @@ describe("ReleaseList", () => {
     assert.isUndefined(ReleaseList.runsName({ madeFor: undefined, personaSchema: undefined }))
   })
 
-  it("takes a build there already for the one chosen only where it is as new and this release runs it", () => {
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.95"), known("156.0.8078.95")))
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.100"), known("156.0.8078.95")))
-    assert.isFalse(ReleaseList.standsFor(of156, known("156.0.8078.90"), known("156.0.8078.95")))
+  it("takes a build there already for the one chosen where it is as new, this release runs it, and no rebuild replaces it", () => {
+    assert.isTrue(stands(known("156.0.8078.95"), known("156.0.8078.95")))
+    assert.isTrue(stands(known("156.0.8078.100"), known("156.0.8078.95")))
+    assert.isFalse(stands(known("156.0.8078.90"), known("156.0.8078.95")))
     // As new, or newer, but one this release does not run: installed over.
-    assert.isFalse(ReleaseList.standsFor(of156, known("157.0.8100.9"), known("156.0.8078.95")))
-    // Of one version, only that build stands for it, where both identifiers are known: a rebuild is installed.
-    const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.95", built), known("156.0.8078.95", built)))
-    assert.isFalse(ReleaseList.standsFor(of156, known("156.0.8078.95", built), known("156.0.8078.95", rebuilt)))
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.95"), known("156.0.8078.95", rebuilt)))
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.95", built), known("156.0.8078.95")))
+    assert.isFalse(stands(known("157.0.8100.9"), known("156.0.8078.95")))
+    // Of one version, a rebuild the list puts before the build installed is installed in its place; the build
+    // installed stands for one listed after it, as an earlier rebuild another install took, and for its own.
+    const [later, earlier, unlisted] = ["a".repeat(16), "b".repeat(16), "c".repeat(16)]
+    const order = [later, earlier]
+    assert.isFalse(stands(known("156.0.8078.95", earlier), known("156.0.8078.95", later), order))
+    assert.isTrue(stands(known("156.0.8078.95", later), known("156.0.8078.95", earlier), order))
+    assert.isTrue(stands(known("156.0.8078.95", later), known("156.0.8078.95", later), order))
+    // A build with no known identifier, or one the list does not name, and a list that gives no order, compare by
+    // version alone.
+    assert.isTrue(stands(known("156.0.8078.95"), known("156.0.8078.95", later), order))
+    assert.isTrue(stands(known("156.0.8078.95", unlisted), known("156.0.8078.95", later), order))
+    assert.isTrue(stands(known("156.0.8078.95", earlier), known("156.0.8078.95", later)))
     // A newer version stands for an earlier one whatever their identifiers.
-    assert.isTrue(ReleaseList.standsFor(of156, known("156.0.8078.100", built), known("156.0.8078.95", rebuilt)))
+    assert.isTrue(stands(known("156.0.8078.100", earlier), known("156.0.8078.95", later), order))
     assert.isFalse(
       ReleaseList.standsFor(
         { madeFor: undefined, personaSchema: undefined },
         known("156.0.8078.100"),
-        known("156.0.8078.95")
+        known("156.0.8078.95"),
+        []
       )
     )
   })

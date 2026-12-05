@@ -39,12 +39,14 @@ const attemptStart = ".auto-update-attempt-"
 const listPart = (listKey: string) => createHash("sha256").update(listKey).digest("hex")
 
 /**
- * The attempt file of `update`: its name holds its list, its claim and its
- * version, so that one file is one attempt, and each list's claims are its
- * own.
+ * The attempt file of `update`: its name holds its list, its claim, its
+ * version and its build's identifier, where the list gives one, so that one
+ * file is one attempt of one build, a rebuild of a version tried already
+ * under the claim among them, and each list's claims are its own.
  */
 const attemptName = (update: ReleaseCheck.Update) =>
   `${attemptStart}${listPart(update.listKey)}-${update.claim}-${update.version}`
+  + (update.build === undefined ? "" : `-${update.build}`)
 
 /** The list's part and the claim an attempt file's name `name` holds, if it is one (`attemptName`). */
 const attemptOf = (name: string): { readonly list: string; readonly claim: number } | undefined => {
@@ -60,7 +62,7 @@ class AttemptProblem extends Schema.TaggedError<AttemptProblem>()("AttemptProble
 /**
  * Begins an install of `update` in `stateDirectory`, the state directory as
  * the Engine's Storage opened it, by making its attempt file
- * (`attemptName`), named by its claim and its version, created `wx` and
+ * (`attemptName`), named by its claim, its version and its build, created `wx` and
  * `0600` before anything is downloaded, with no lock: gives true where this
  * Engine made it, and false where it was there, as after an install of this
  * build under this claim, in this Engine or another, so that a build is
@@ -201,7 +203,10 @@ const install = Effect.fn("AutoUpdate.install")(
     const { list, listUrl, platform, replaces, version } = update
     const runnable = yield* SessionPool.runnableBuilds()
     const installed = yield* BrowserBuilds.current(directory, runnable)
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, update)) {
+    // The identifiers of its version's builds, in the list's order, which tell a rebuild from the build it replaces.
+    const order = ReleaseList.foundIn(list, listUrl, platform, runnable.personaSchema).builds.get(version)?.inOrder ??
+      []
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, update, order)) {
       return installed.value.version
     }
     const usable = ReleaseList.downloadOf(list, listUrl, version, platform, runnable.personaSchema)
@@ -222,6 +227,7 @@ const install = Effect.fn("AutoUpdate.install")(
     return yield* Effect.gen(function*() {
       const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
         madeDefaultBy: "autoUpdate",
+        order,
         whenSwitched: Effect.sync(() => {
           switched = true
         })

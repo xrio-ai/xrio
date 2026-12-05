@@ -22,6 +22,7 @@ import {
   Schema,
   Scope
 } from "effect"
+import { execFileSync } from "node:child_process"
 import { CountryCode, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
@@ -167,7 +168,28 @@ describe("buildLibrary", () => {
         yield* fileSystem.writeFileString(buildFile, text)
         assert.isUndefined(yield* SessionPool.buildIdentifierOf(build), text)
       }
+      // None where a file past the bound, or a folder, is in its place, as the file's own text is a few hundred bytes.
+      yield* fileSystem.writeFileString(buildFile, JSON.stringify({ build: identifier, padding: " ".repeat(65_536) }))
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
+      yield* fileSystem.remove(buildFile)
+      yield* fileSystem.makeDirectory(buildFile)
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // A named pipe in a folder exists on macOS and Linux alone.
+  it.effect.skipIf(process.platform === "win32")(
+    "reads a named pipe in place of a build's file as no identifier, without waiting for a writer",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const build = `${folder}/chrome`
+        yield* fileSystem.writeFileString(build, "")
+        // No process opens it to write: a read that waits for one would wait until the test's time ends.
+        yield* Effect.sync(() => execFileSync("mkfifo", [`${folder}/xrio-build.json`]))
+        assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("refuses a library for another version than the build's, and one this release cannot read", () =>
     Effect.gen(function*() {

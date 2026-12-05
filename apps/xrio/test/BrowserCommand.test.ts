@@ -387,6 +387,34 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz", "/releases.json"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("reads a named browser's identifier from its archive's file, and installs the rebuild that replaces it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(later)
+      const rebuilt = yield* rebuildOf(later)
+      const { list } = yield* releases([
+        { version: later, archive: rebuilt, build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      for (const [named, expected] of [[listedBuild, "installed"], [rebuiltBuild, "up to date"]] as const) {
+        // A build of `later` unpacked where a setting names it, with its library and the file that names its build.
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${folder}/chrome`, browserScript(later), { mode: 0o755 })
+        libraryIn(folder, later)
+        yield* fileSystem.writeFileString(`${folder}/xrio-build.json`, JSON.stringify({ version: later, build: named }))
+        const { update } = yield* setUp
+        const ran = yield* update(list, "--browser", `${folder}/chrome`)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(
+          ran.stdout,
+          expected === "installed"
+            ? `Installed Xrio Browser ${later}, its build ${rebuiltBuild}, which replaces its build ${listedBuild}, at `
+            : `Xrio Browser ${later} is up to date`,
+          named
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("compares by version alone a build whose identifier is not known or not listed, as one packed by hand", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(later)

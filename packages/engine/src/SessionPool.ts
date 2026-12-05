@@ -14,7 +14,8 @@ import {
 } from "@xrio-dev/driver"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
-import { readFile, realpath } from "node:fs/promises"
+import { constants } from "node:fs"
+import { open, realpath } from "node:fs/promises"
 import { availableParallelism, totalmem } from "node:os"
 import { BuildIdentifier, type CountryCode, type PersonaId, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
@@ -684,17 +685,44 @@ const decodeBuildIdentifier = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ build: BuildIdentifier }))
 )
 
+/** The most `buildIdentifierOf` reads of a build's file, which the packer writes in a few hundred bytes. */
+const buildFileLimit = 64 * 1024
+
+/**
+ * The text of `path` where it is a regular file of `limit` bytes at most, or
+ * none. It is opened without waiting and read only once the open file shows
+ * it is a regular one, so that a named pipe, a device or a long file in its
+ * place holds up nothing: Node's `open` takes the flag that does this, which
+ * the platform's `FileSystem` does not.
+ */
+const smallFileText = (path: string, limit: number): Effect.Effect<Option.Option<string>> =>
+  Effect.acquireUseRelease(
+    // Undefined where the system has no such flag, as on Windows.
+    Effect.tryPromise(() => open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))),
+    (handle) =>
+      Effect.gen(function*() {
+        const info = yield* Effect.tryPromise(() => handle.stat())
+        if (!info.isFile() || info.size > limit) return Option.none<string>()
+        // One byte past the limit, so that a file grown since its size was read is refused too.
+        const buffer = Buffer.alloc(limit + 1)
+        const { bytesRead } = yield* Effect.tryPromise(() => handle.read(buffer, 0, buffer.length, 0))
+        return bytesRead > limit ? Option.none() : Option.some(buffer.subarray(0, bytesRead).toString("utf8"))
+      }),
+    (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
+  ).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+
 /**
  * The identifier of the build of Xrio Browser at `executablePath`, as the
  * file that names its build gives it (`Files.buildFileName`, found as
- * `foundBesideBuild` finds it), or none where that file is not there, cannot
- * be read or gives none, as for Chrome or a build run from its output
- * directory. Only the file is read, and nothing is started, so that no page
- * of the browser can read it.
+ * `foundBesideBuild` finds it, on its own), or none where that file is not
+ * there, is not a regular file of `buildFileLimit` bytes at most, or gives
+ * none, as for Chrome or a build run from its output directory. Only the
+ * file is read, without waiting on anything in its place, and nothing is
+ * started, so that no page of the browser can read it.
  */
 export const buildIdentifierOf = Effect.fn("SessionPool.buildIdentifierOf")(function*(executablePath: string) {
   const { path } = yield* foundBesideBuild(executablePath, buildFileName)
-  const text = yield* Effect.option(Effect.tryPromise(() => readFile(path, "utf8")))
+  const text = yield* smallFileText(path, buildFileLimit)
   return Option.getOrUndefined(
     Option.map(Option.flatMap(text, decodeBuildIdentifier), ({ build }) => build)
   )
