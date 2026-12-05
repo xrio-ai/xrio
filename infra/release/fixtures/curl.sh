@@ -7,17 +7,20 @@
 # call's after a line "--". Nothing reaches the network. It answers from:
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
-#   FAKE_RELEASES_LATER, when set, the first page once a draft is made, as
-#   when a release is published or its list replaced during the upload;
+#   FAKE_RELEASES_LATER, when set, the first page once a draft is made or a
+#   release's file downloaded, as when a release is published or its list
+#   replaced during the upload or the draft's check;
 #   FAKE_PAGES_FAIL, set when asking for a page fails, or "later" when it
-#   fails only once a draft is made;
+#   fails only once a draft is made or a file downloaded;
 # - FAKE_DRAFT, whether the release it makes is a draft, true by default;
 # - FAKE_FAILS, a file whose upload fails;
 # - FAKE_TAG_SHAS, the commits the tag names at each read in turn, the last
 #   from then on, and FAKE_TAG_ANNOTATED, the number of annotated tag objects
 #   between the tag's ref and its commit, none by default;
-# - FAKE_ASSET, the file an asset's download gives, and FAKE_ASSET_FAILS,
-#   set when the download fails.
+# - FAKE_ASSET, the file an asset's download gives, or FAKE_ASSETS_DIR,
+#   whose file named by the asset's id is the one it gives; FAKE_ASSET_FAILS,
+#   set when the download fails;
+# - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs.
 set -euo pipefail
 {
   echo "--"
@@ -52,7 +55,7 @@ names() { # <type> <sha>
   printf '{"object": {"type": "%s", "sha": "%s"}}\n' "$1" "$2" | answer
 }
 drafted=
-[[ ! -e $FAKE_LOG/request ]] || drafted=1
+[[ ! -e $FAKE_LOG/request && ! -e $FAKE_LOG/downloaded ]] || drafted=1
 pages_fail=${FAKE_PAGES_FAIL:-}
 [[ $pages_fail != later ]] || pages_fail=$drafted
 case "$method $url" in
@@ -89,7 +92,14 @@ case "$method $url" in
       echo '{"message": "Not Found"}' | answer
       exit 22
     fi
-    answer <"$FAKE_ASSET"
+    echo "${url##*/}" >>"$FAKE_LOG/downloaded"
+    if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
+    ;;
+  "GET "*/actions/runs/*/jobs\?per_page=100)
+    printf '%s\n' "$FAKE_JOBS" | answer
+    ;;
+  "GET "*/actions/runs/*)
+    printf '%s\n' "$FAKE_RUN" | answer
     ;;
   "POST "*/releases)
     if [[ $body == @* ]]; then cp "${body#@}" "$FAKE_LOG/request"; else printf '%s\n' "$body" >"$FAKE_LOG/request"; fi
