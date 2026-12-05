@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
-import { Duration, Effect, FileSystem, Layer, Schema } from "effect"
+import { Duration, Effect, FileSystem, Layer, Option, Schema, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
@@ -210,6 +210,31 @@ const submitted = (requests: ReadonlyArray<EchoRequest>, session: string) => (fo
  */
 const PdfText = Schema.Literal("")
 
+/**
+ * Runs `trigger`, which starts a download on `page`, and gives how the
+ * browser reports that download ended: `completed` or `canceled`. The
+ * download events need only the Page domain, not a download behavior: one
+ * set through `Browser.setDownloadBehavior` puts DevTools' download handling
+ * in place of Chrome's, which then completes a download without download
+ * protection.
+ */
+const downloadEnd = Effect.fn("PhoneHome.downloadEnd")(
+  function*(page: Page.Page, trigger: Effect.Effect<unknown, unknown>) {
+    const beginning = yield* page.listen("Page.downloadWillBegin")
+    const progress = yield* page.listen("Page.downloadProgress")
+    yield* trigger
+    const started = yield* Stream.runHead(beginning)
+    if (Option.isNone(started)) return yield* Effect.die("The download did not start")
+    const ended = yield* progress.pipe(
+      Stream.filter((event) => event.guid === started.value.guid && event.state !== "inProgress"),
+      Stream.runHead
+    )
+    if (Option.isNone(ended)) return yield* Effect.die("The download did not end")
+    return ended.value.state
+  },
+  Effect.timeout(Duration.seconds(30))
+)
+
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
   requests.some((request) => request.session === session && request.path === "/setup.exe")
@@ -220,9 +245,11 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * each on a fresh load of the page, then types into the spell-checked field
  * and runs `discover`, which leaves the page open with its peer connection,
  * `prompted` and `started`, waits for the embedded PDF's viewer to reply, and
- * downloads the executable. In the regular profile the download is saved; in
- * a Session, Chromium's headless browser cancels the save prompt it shows
- * every off-the-record profile, once the file is fetched.
+ * downloads the executable, returning how the browser reports the download
+ * ended. In the regular profile the download completes, through Chrome's
+ * download protection, which checks it as it completes; in a Session,
+ * Chromium's headless browser cancels the save prompt it shows every
+ * off-the-record profile, so the download ends canceled before it.
  */
 const usePage = Effect.fn("PhoneHome.usePage")(function*(
   connection: Connection.Connection,
@@ -251,9 +278,9 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const prompted = yield* Schema.decodeUnknownEffect(Prompted)(yield* evaluate(page, "window.prompted()", true))
   const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
   const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
-  yield* evaluate(page, `document.getElementById("download").click()`)
+  const download = yield* downloadEnd(page, evaluate(page, `document.getElementById("download").click()`))
   yield* until(downloaded(requests, session), "the executable's download")
-  return { ...discovered, prompted, started, pdfText }
+  return { ...discovered, prompted, started, pdfText, download }
 })
 
 /**
@@ -466,8 +493,16 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *
  * Limits, on both: work Chromium schedules further away than the watch, and
  * a socket opened and closed between two readings without sending anything,
- * are not seen. On macOS also: the browser is not cut off, so a request it
- * makes leaves the Mac; a lookup another service makes for the browser,
+ * are not seen; and a Session's download does not reach Chrome's download
+ * protection in headless mode, whose save prompt for an off-the-record
+ * profile cancels it before the check Chrome makes as a download completes,
+ * so only the regular profile's download is checked there. Allowing the
+ * Session's download through `Browser.setDownloadBehavior` would not reach
+ * it either: DevTools' download handling, which that puts in Chrome's place,
+ * completes a download without that check.
+ *
+ * On macOS also: the browser is not cut off, so a request it makes leaves
+ * the Mac; a lookup another service makes for the browser,
  * which the system log gives as that service's, though its answer carries
  * the browser; syspolicyd's check of a new build at its first launch; every
  * other service the browser may ask, such as locationd, which was not
@@ -533,6 +568,18 @@ layer(
           )
         }
         assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
+        // The regular profile's download completed, through Chrome's download
+        // protection, which checks a download as it completes. A Session's is
+        // canceled before it, by headless mode's save prompt, so that check
+        // does not see it: a Session's download that completes, by a change
+        // of the browser or the Engine, would reach download protection, and
+        // this case must then be made to show it does not send.
+        assert.deepStrictEqual(
+          { session: session.used.download, regular: regular.used.download },
+          { session: "canceled", regular: "completed" },
+          "The downloads did not end as the case expects: the regular profile's completes through Chrome's " +
+            "download protection, and a Session's, canceled before download protection, now ends otherwise"
+        )
         // Each failed load failed as it was made to, at TLS and at the name,
         // or the requests Chromium makes after such failures would not be
         // asked for. Through a proxy, the exit's refusal of the name is a
