@@ -6,9 +6,12 @@ name: Image
 # and Docker Hub only once the tag's release is published.
 #
 # A maintainer builds the image on the build server with
-# infra/image/build.sh and saves it with docker save as xrio-image.tar in
-# ~/xrio/ci/images/<name>/, which the runners mount read-only as
-# /opt/xrio/images/<name>/; for a tag, <name> is the tag. The job take copies
+# infra/image/build.sh, checks it there with infra/image/check-image.sh,
+# which runs it with Docker as the runners cannot, and saves it with docker
+# save as xrio-image.tar in ~/xrio/ci/images/<name>/, which the runners
+# mount read-only as /opt/xrio/images/<name>/; for a tag, <name> is the tag.
+# check-archive.py cannot tell whether check-image.sh passed the image, so
+# that step is the maintainer's to hold. The job take copies
 # the archive once, checks the copy with infra/image/check-archive.py against
 # the tagged commit, the version and the build its package pins, and keeps it
 # as the run's artifact for 3 days. Nothing of it is pushed then.

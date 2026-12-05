@@ -67,7 +67,7 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 // removed fails the test until its line here changes in the same pull request.
 const expectedEntries = new Map([
   ["ci.yml", "100644 62b362968ee725de4d97e389fe7b02d3f34cdf0f"],
-  ["image.yml", "100644 02291f585a2d56aedb73f8a2a03495fbbd13e8a5"],
+  ["image.yml", "100644 c4e37d1926191f29c9002eb04523f7a958d07731"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release-list.yml", "100644 2f5f2f6bf5eeefceeb6f80f553204c57a40d24bd"],
   ["release.yml", "100644 b863378383975f58937cd841511a509efe79204a"],
