@@ -2,12 +2,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Playbook, SessionPool } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
+import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
 import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { Place } from "../src/ConfigFile.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"
 import { differingSettings } from "../src/RunningEngine.ts"
@@ -443,13 +444,22 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       const link = join(cache, "xrio", "browsers")
       symlinkSync(join(first, "xrio", "browsers"), link)
       const reads = yield* readsFor([], { XDG_CACHE_HOME: cache })
-      const directory = yield* engineBrowserDirectory(reads)
+      // At the place the settings were read, which the browser directory's default is made from.
+      const directoryOf = (read: Reads) =>
+        engineBrowserDirectory(read).pipe(
+          Effect.provideService(Place, place),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XDG_CACHE_HOME: cache } })
+          )
+        )
+      const directory = yield* directoryOf(reads)
       assert.strictEqual(directory, realpathSync(join(first, "xrio", "browsers")))
       // The link moved to the second's: the Engine started before still installs in the first, which is what it
       // compares, and a command that reads the settings now compares the second's.
       unlinkSync(link)
       symlinkSync(join(second, "xrio", "browsers"), link)
-      assert.strictEqual(yield* engineBrowserDirectory(reads), directory)
+      assert.strictEqual(yield* directoryOf(reads), directory)
       assert.notDeepEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: cache })), browserOf(reads))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
