@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 # Sourced by check-packed.sh, which checks the contract and the SDK as packed,
-# and by check-command.sh, which checks the xrio package so:
+# by check-command.sh, which checks the xrio package so, and by
+# check-image.sh, which checks the xrio package an image was built from.
+#
 # check_license_files fails when the packed file lacks its LICENSE or its
 # NOTICE at its root, or holds either without text, and says which. npm
 # packs a package's LICENSE whatever its manifest's `files` names, but a
@@ -30,4 +32,36 @@ check_license_files() {
     fi
   done
   return "$missing"
+}
+
+# check_third_party_notices fails when the packed xrio package's
+# THIRD_PARTY_NOTICES.txt lists no bundled package as the package's build
+# writes one, apps/xrio/scripts/ThirdPartyNotices.ts, and says so: a line of
+# 80 `=`; the package's name and version, as `<name> <version>`; its
+# `License:` line; and, before the next such line, the heading of one of its
+# license or notice files, `---- <file> ----`, with text under it. So a file
+# cut to its heading, or to entries without a license's text, fails, though
+# it is not empty. Each package's license and notices are held in the
+# repository, by the build's tests; this holds that the packed file carries
+# at least one.
+#
+# usage: check_third_party_notices <packed file>
+check_third_party_notices() {
+  local from=$1 text
+  # Read whole, as above.
+  text="$(tar -xzOf "$from" package/THIRD_PARTY_NOTICES.txt)" || {
+    echo "$(basename "$from")'s THIRD_PARTY_NOTICES.txt cannot be read" >&2
+    return 1
+  }
+  awk '
+    BEGIN { rule = sprintf("%80s", ""); gsub(/ /, "=", rule) }
+    $0 == rule { state = "heading"; next }
+    state == "heading" { state = $0 ~ /^[^ ,]+ [^ ,]+$/ ? "license" : ""; next }
+    state == "license" { state = $0 ~ /^License: [^ ]/ ? "files" : ""; next }
+    (state == "files" || state == "text") && /^---- .+ ----$/ { state = "text"; next }
+    state == "text" && /[^ \t]/ { found = 1; exit }
+    END { exit !found }
+  ' <<< "$text" && return 0
+  echo "$(basename "$from")'s THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text" >&2
+  return 1
 }

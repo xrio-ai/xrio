@@ -6,5 +6,5 @@
     "emitDeclarationOnly": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "infra/packages/*.ts", "lint/**/*.ts"]
+  "include": ["*.ts", "infra/image/*.ts", "infra/packages/*.ts", "lint/**/*.ts"]
 }

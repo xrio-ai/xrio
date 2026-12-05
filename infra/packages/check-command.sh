@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Packs the xrio package as pack.sh says, its build bundling the command with
 # everything it runs, and checks it as a user would install and run it:
-# - its LICENSE and NOTICE at its root have text, and its character maps'
-#   LICENSE is the one pdf.js ships with them;
+# - its LICENSE and NOTICE at its root have text, its third-party notices
+#   list at least one bundled package with its license's text, and its
+#   character maps' LICENSE is the one pdf.js ships with them;
 # - its packed files are each one the list below allows, and none else: the
 #   manifest and the notices; in dist/, the command and the two worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
@@ -115,6 +116,9 @@ check_packed() {
     grep -qxF "$file" <<< "$listing" || { echo "the package lacks $file" >&2; problems=1; }
   done
   check_license_files "$tarball" || problems=1
+  if grep -qxF package/THIRD_PARTY_NOTICES.txt <<< "$listing"; then
+    check_third_party_notices "$tarball" || problems=1
+  fi
   # The character maps' license is Adobe's, whose whole notice a copy of the
   # maps must carry: the package's must be, byte for byte, the one pdf.js
   # ships beside the maps the build copies.

@@ -19,6 +19,9 @@
  *   the file; and every step that runs apt runs in a stage of the one that
  *   sets Ubuntu's snapshot, after it does, so that a build installs the same
  *   versions whenever it runs.
+ * - The image copies Node.js's executable with its LICENSE, into /licenses,
+ *   the file of the download the executable comes from, checked against the
+ *   SHA-256 the Dockerfile pins for it.
  * - The check image installs the pnpm CI's runner image does.
  *
  * Each rule is a function of a Dockerfile's text, held to the image's and to
@@ -144,6 +147,36 @@ const aptProblems = (text: string): ReadonlyArray<string> => {
   })
 }
 
+/** The step of the node stage that checks Node.js's LICENSE against its pin. */
+const nodeLicenseCheck = `echo "\${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -`
+
+/**
+ * Why the image may not hold Node.js's LICENSE as the file of the download
+ * its executable comes from: the final stage copies the executable alone
+ * from the node stage, so it must copy that stage's LICENSE into /licenses
+ * too; and the node stage must pin the LICENSE's SHA-256 and check it in
+ * the step that unpacks the download, after it does.
+ */
+const nodeLicenseProblems = (text: string): ReadonlyArray<string> => {
+  const { stages } = stagesOf(text)
+  const final = stages.at(-1)?.instructions ?? []
+  const node = stages.find((stage) => stage.name === "node")?.instructions ?? []
+  const unpacking = node.find((instruction) => instruction.includes("tar -xzf /tmp/node.tar.gz -C /opt/node ")) ?? ""
+  const unpack = unpacking.indexOf("tar -xzf /tmp/node.tar.gz")
+  return [
+    ...(final.includes("COPY --from=node /opt/node/bin/node /usr/local/bin/node")
+        && !final.includes("COPY --from=node /opt/node/LICENSE /licenses/node/LICENSE")
+      ? ["the image copies Node.js's executable without its LICENSE"]
+      : []),
+    ...(node.some((instruction) => /^ARG NODE_LICENSE_SHA256=[0-9a-f]{64}$/u.test(instruction))
+      ? []
+      : ["the node stage pins no NODE_LICENSE_SHA256"]),
+    ...(unpack >= 0 && unpacking.indexOf(nodeLicenseCheck) > unpack
+      ? []
+      : ["the node stage does not check Node.js's LICENSE after it unpacks the download"])
+  ]
+}
+
 const dockerfile = read("infra/image/Dockerfile")
 
 /** The image's Dockerfile with `instruction` added after its last line that `after` matches. */
@@ -208,6 +241,24 @@ describe("The image's Dockerfile", () => {
     assert.isNotEmpty(aptProblems(beforeSnapshot("RUN /usr/bin/apt update")))
     const fromUbuntu = `FROM ${/^ARG BASE=(\S+)$/mu.exec(dockerfile)?.[1]} AS other\nRUN apt-get update`
     assert.isNotEmpty(aptProblems(withAfter(/^CMD /u, fromUbuntu)))
+  })
+
+  it("copies Node.js's LICENSE into /licenses with its executable, from the download it checks against its pin", () => {
+    assert.deepStrictEqual(nodeLicenseProblems(dockerfile), [])
+    const copy = /^COPY --from=node \/opt\/node\/LICENSE \/licenses\/node\/LICENSE$/mu
+    assert.isNotEmpty(nodeLicenseProblems(dockerfile.replace(copy, "")))
+    assert.isNotEmpty(
+      nodeLicenseProblems(dockerfile.replace(copy, "COPY --from=node /opt/node/LICENSE /opt/node/LICENSE"))
+    )
+    assert.isNotEmpty(
+      nodeLicenseProblems(dockerfile.replace(/^ARG NODE_LICENSE_SHA256=\S+$/mu, "ARG NODE_LICENSE_SHA256"))
+    )
+    assert.isNotEmpty(nodeLicenseProblems(dockerfile.replace(`  ${nodeLicenseCheck}; \\\n`, "")))
+    const checkedFirst = dockerfile
+      .replace(`  ${nodeLicenseCheck}; \\\n`, "")
+      .replace("  mkdir /opt/node; \\\n", `  mkdir /opt/node; \\\n  ${nodeLicenseCheck}; \\\n`)
+    assert.notStrictEqual(checkedFirst, dockerfile)
+    assert.isNotEmpty(nodeLicenseProblems(checkedFirst))
   })
 })
 
