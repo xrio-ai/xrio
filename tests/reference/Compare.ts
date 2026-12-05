@@ -141,15 +141,16 @@ const json = (value: Value) => (value === undefined ? "undefined" : JSON.stringi
  * tolerance. IndexedDB's usage, in bytes, varied by 2 bytes between two
  * hosts' regular profiles, where an off-the-record one differs by tens of
  * kilobytes. How deeply a script can nest before the stack runs out, in
- * levels, moves by a level or two with what is on the stack already, and a
- * build of Chrome's source with Chrome's settings read within 4 of Chrome in
- * a page and in a worker, where a build optimized otherwise reads hundreds or
- * thousands apart. A difference within it is no difference, and an allowance
- * at such a path accepts values within it.
+ * levels, moves by a level or two with what is on the stack already. A build
+ * of Chrome's source with Chrome's settings and profiles has read up to 5
+ * levels from Chrome, in a page, and the same as Chrome in a worker, where a
+ * build optimized otherwise reads at least 150 apart in all but one shape; 8
+ * leaves room above the most measured. A difference within it is no
+ * difference, and an allowance at such a path accepts values within it.
  */
 const tolerances: ReadonlyArray<readonly [pattern: RegExp, tolerance: number]> = [
   [/^page\.profile\.storage\.indexedDb$/, 1024],
-  [/^page\.[^.]+\.values\.limits\.[^.]+$/, 4]
+  [/^page\.[^.]+\.values\.limits\.[^.]+$/, 8]
 ]
 
 /** Whether two values at a path are the same, within the path's tolerance if it has one. */
