@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Result } from "effect"
-import { canonicalAddress, type Endpoint } from "./Address.ts"
+import type { Endpoint } from "./Address.ts"
 import {
   type NodeWithoutFfi,
   type SocketCallsUnavailable,
@@ -8,21 +8,22 @@ import {
   type WindowsCalls,
   WindowsTcpState
 } from "./SocketCalls.ts"
-import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
+import {
+  attemptCall,
+  ConnectionClosed,
+  isEndOf,
+  loadCalls,
+  type Owners,
+  OwnerUnknown,
+  sharedRead
+} from "./SocketOwners.ts"
 
 /** The rows of the ends at `local` of connections to `remote`, among `rows`. */
 export const rowsOf = (
   rows: ReadonlyArray<TcpTableRow>,
   local: Endpoint,
   remote: Endpoint
-): ReadonlyArray<TcpTableRow> => {
-  const localHost = canonicalAddress(local.host)
-  const remoteHost = canonicalAddress(remote.host)
-  return rows.filter((row) =>
-    row.local.port === local.port && row.remote.port === remote.port && row.local.host === localHost &&
-    row.remote.host === remoteHost
-  )
-}
+): ReadonlyArray<TcpTableRow> => rows.filter(isEndOf(local, remote))
 
 /** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
 const clientStates: ReadonlySet<number> = new Set([
@@ -39,11 +40,7 @@ const clientStates: ReadonlySet<number> = new Set([
 const ownStates: ReadonlySet<number> = new Set([WindowsTcpState.established, WindowsTcpState.closeWait])
 
 /** A call of the system's, which may throw where its records are not as read. */
-const attempt = <A>(call: () => A) =>
-  Effect.try({
-    try: call,
-    catch: (cause) => new OwnerUnknown({ reason: `the system's records could not be read: ${String(cause)}` })
-  })
+const attempt = <A>(call: () => A) => attemptCall("the system's records", call)
 
 /**
  * What {@link makeOwners} gives: the account whose connections a Session's
@@ -126,13 +123,9 @@ interface AccountCheck {
 export const makeOwners = Effect.fn("TcpTable.makeOwners")(
   function*(account: string | undefined, calls: Effect.Effect<WindowsCalls, NodeWithoutFfi | SocketCallsUnavailable>) {
     const own = yield* Effect.context()
-    const loaded = yield* Effect.result(calls)
+    const loaded = yield* loadCalls(calls, "the system's TCP table or process records")
     if (Result.isFailure(loaded)) {
-      if (loaded.failure._tag === "NodeWithoutFfi") return yield* loaded.failure
-      const unavailable = new OwnerUnknown({
-        reason: `the system's TCP table or process records cannot be read: ${loaded.failure.reason}`
-      })
-      const check: AccountCheck = { account, owners: { ownerOf: () => Effect.fail(unavailable) } }
+      const check: AccountCheck = { account, owners: loaded.failure }
       return check
     }
     const windows = loaded.success

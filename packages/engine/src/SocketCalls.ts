@@ -206,8 +206,10 @@ const securitySignatures = {
   GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
 } as const
 
-/** The Windows functions, as `node:ffi` calls them by the signatures above. */
-interface IpHelperFunctions {
+// The Windows functions, as `node:ffi` calls them by the signatures above.
+
+/** The IP Helper library's function that reads a TCP table. */
+export interface IpHelperFunctions {
   readonly GetExtendedTcpTable: (
     table: Buffer,
     size: Buffer,
@@ -217,13 +219,15 @@ interface IpHelperFunctions {
     reserved: number
   ) => number
 }
-interface KernelFunctions {
+/** The functions of `kernel32.dll` that open a process and read when it started. */
+export interface KernelFunctions {
   readonly OpenProcess: (access: number, inherit: number, pid: number) => bigint
   readonly CloseHandle: (handle: bigint) => number
   readonly GetCurrentProcess: () => bigint
   readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
 }
-interface SecurityFunctions {
+/** The functions of `advapi32.dll` that read the account a process runs as. */
+export interface SecurityFunctions {
   readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
   readonly GetTokenInformation: (
     token: bigint,
@@ -534,12 +538,31 @@ export const tokenUserAccount = (record: Uint8Array, address: bigint): string | 
   return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
 }
 
+/**
+ * A call made while the calls are made ready, whose throw fails with
+ * {@link SocketCallsUnavailable}, saying that `what` failed and why.
+ */
+const starting = <A>(what: string, call: () => A) =>
+  Effect.try({
+    try: call,
+    catch: (cause) => new SocketCallsUnavailable({ reason: `${what}: ${String(cause)}` })
+  })
+
 /** The functions `open` opens from the library at `path`. */
 const opened = <A>(path: string, open: () => { readonly functions: A }) =>
-  Effect.try({
-    try: () => open().functions,
-    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${String(cause)}` })
-  })
+  starting(`${path} could not be opened`, () => open().functions)
+
+/**
+ * The Windows functions the calls of {@link WindowsCalls} make, as
+ * `node:ffi` opens them from their libraries, and `node:ffi`'s way of
+ * reading where a buffer is.
+ */
+export interface WindowsFunctions {
+  readonly ipHelper: IpHelperFunctions
+  readonly kernel: KernelFunctions
+  readonly security: SecurityFunctions
+  readonly getRawPointer: (buffer: Buffer) => bigint
+}
 
 /**
  * Opens Windows' libraries for the calls of {@link WindowsCalls}: the IP
@@ -553,6 +576,17 @@ export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: 
   const ipHelper = yield* opened(ipHelperPath, () => dlopen(ipHelperPath, ipHelperSignatures))
   const kernel = yield* opened("kernel32.dll", () => dlopen("kernel32.dll", kernelSignatures))
   const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", securitySignatures))
+  return yield* windowsOf({ ipHelper, kernel, security, getRawPointer })
+})
+
+/**
+ * The calls of {@link WindowsCalls}, made through `functions`. Making them
+ * ready reads this process's own account, and fails with
+ * {@link SocketCallsUnavailable} when it cannot, or when a call it makes
+ * throws.
+ */
+export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions: WindowsFunctions) {
+  const { ipHelper, kernel, security, getRawPointer } = functions
   // Buffers reused by every call, a table's grown when it does not fit: the
   // calls are synchronous, so no two use one at once.
   const tables = { IPv4: Buffer.alloc(64 * 1024), IPv6: Buffer.alloc(16 * 1024) }
@@ -569,7 +603,7 @@ export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: 
   }
   // A TOKEN_USER: its own 16 bytes, then an identifier of at most 68.
   const tokenUser = Buffer.alloc(128)
-  const tokenUserAddress = getRawPointer(tokenUser)
+  const tokenUserAddress = yield* starting("the address of a buffer could not be read", () => getRawPointer(tokenUser))
 
   const connectionsOf = (family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> | undefined => {
     for (;;) {
@@ -615,7 +649,10 @@ export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: 
     }
   }
 
-  const own = accountOfHandle(kernel.GetCurrentProcess())
+  const own = yield* starting(
+    "the account this process runs as could not be read",
+    () => accountOfHandle(kernel.GetCurrentProcess())
+  )
   if (own === undefined) {
     return yield* new SocketCallsUnavailable({ reason: "the account this process runs as could not be read" })
   }

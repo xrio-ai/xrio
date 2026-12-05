@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Result } from "effect"
-import { canonicalAddress, type Endpoint } from "./Address.ts"
+import type { Endpoint } from "./Address.ts"
 import {
   type Libproc,
   type NodeWithoutFfi,
@@ -8,16 +8,15 @@ import {
   type TcpSocket,
   TcpState
 } from "./SocketCalls.ts"
-import { ConnectionClosed, type Owners, OwnerUnknown, sharedRead } from "./SocketOwners.ts"
-
-/** Whether a socket is the end at `local` of a connection to `remote`. */
-const isEnd = (local: Endpoint, remote: Endpoint) => {
-  const localHost = canonicalAddress(local.host)
-  const remoteHost = canonicalAddress(remote.host)
-  return (socket: TcpSocket) =>
-    socket.local.port === local.port && socket.remote.port === remote.port &&
-    socket.local.host === localHost && socket.remote.host === remoteHost
-}
+import {
+  attemptCall,
+  ConnectionClosed,
+  isEndOf,
+  loadCalls,
+  type Owners,
+  OwnerUnknown,
+  sharedRead
+} from "./SocketOwners.ts"
 
 /** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
 const clientStates: ReadonlySet<number> = new Set([TcpState.established, TcpState.finWait1, TcpState.finWait2])
@@ -90,8 +89,8 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
     // no connection left, and TCP's rules let a new one take over its ends in
     // some cases (RFC 1122, 4.2.2.13), which was not seen on macOS for a
     // socket a process still holds.
-    const isEndOf = isEnd(local, remote)
-    const matches = (socket: TcpSocket) => clientStates.has(socket.state) && isEndOf(socket)
+    const isEnd = isEndOf(local, remote)
+    const matches = (socket: TcpSocket) => clientStates.has(socket.state) && isEnd(socket)
     for (const pid of pids) {
       const read = reads.get(pid) ?? readNow(pid)
       if (read.held !== undefined && read.held.user === user && read.held.sockets.some(matches)) return read
@@ -102,17 +101,13 @@ const searchOf = (libproc: Libproc, user: number, pids: ReadonlyArray<number>): 
     const known = reads.get(process.pid)
     const read = known !== undefined && known.order > after ? known : readNow(process.pid)
     if (read.held !== undefined && !read.held.whole) return undefined
-    return read.held?.sockets.filter(isEnd(local, remote)) ?? []
+    return read.held?.sockets.filter(isEndOf(local, remote)) ?? []
   }
   return { holderOf, ownEndsOf }
 }
 
 /** A call of `libproc`'s, which may throw where the system's records are not as read. */
-const attempt = <A>(call: () => A) =>
-  Effect.try({
-    try: call,
-    catch: (cause) => new OwnerUnknown({ reason: `the system's process records could not be read: ${String(cause)}` })
-  })
+const attempt = <A>(call: () => A) => attemptCall("the system's process records", call)
 
 /**
  * Finds connections' owners on macOS, among the sockets that the processes
@@ -208,15 +203,8 @@ const attempt = <A>(call: () => A) =>
 export const makeOwners = Effect.fn("ProcessSockets.makeOwners")(
   function*(user: number, calls: Effect.Effect<Libproc, NodeWithoutFfi | SocketCallsUnavailable>) {
     const own = yield* Effect.context()
-    const loaded = yield* Effect.result(calls)
-    if (Result.isFailure(loaded)) {
-      if (loaded.failure._tag === "NodeWithoutFfi") return yield* loaded.failure
-      const unavailable = new OwnerUnknown({
-        reason: `the system's process records cannot be read: ${loaded.failure.reason}`
-      })
-      const owners: Owners = { ownerOf: () => Effect.fail(unavailable) }
-      return owners
-    }
+    const loaded = yield* loadCalls(calls, "the system's process records")
+    if (Result.isFailure(loaded)) return loaded.failure
     const libproc = loaded.success
     let lastHolder: number | undefined
     const search = sharedRead(

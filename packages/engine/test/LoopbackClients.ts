@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Deferred, Effect, Exit, Schema } from "effect"
-import { type ChildProcess, spawn, spawnSync } from "node:child_process"
+import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process"
 import { connect, createServer, type Socket } from "node:net"
+import type { Readable, Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
 
 /** A server on 127.0.0.1 that holds the connections it accepts. */
@@ -105,7 +106,7 @@ const runAsAccount = fileURLToPath(new URL("../../../infra/ci-runner/run-as-acco
  * password reaches another account; it ends once its input does, since the
  * script cannot stop another account's process.
  */
-export const commandAs = (user: string, command: ReadonlyArray<string>) =>
+const commandAs = (user: string, command: ReadonlyArray<string>) =>
   process.platform === "win32"
     ? {
       file: "pwsh",
@@ -132,15 +133,33 @@ export const otherWindowsAccount = process.platform === "win32"
   ? process.env["XRIO_TEST_OTHER_ACCOUNT"]
   : undefined
 
+/** A child process whose input and output this process reads and writes through pipes. */
+export type PipedChild = ChildProcessByStdio<Writable, Readable, null>
+
 /**
- * Stops a child started as {@link commandAs} runs `user`'s command, or as
- * this process's account when none is named: it closes the child's input,
- * on which the child ends. On Windows, where stopping the PowerShell that
- * runs another account's command would leave that command running, it stops
- * the PowerShell itself only if it has not ended five seconds later.
+ * Starts `command`, a program and its arguments, in a child process: as
+ * `user` as {@link commandAs} runs it when one is named, and otherwise as
+ * this process's account, from `/`. The child's input and output are piped
+ * to this process, and what it writes as errors goes to this process's.
+ * Stop it with {@link stopChild}, naming the same `user`.
  */
-const stopChild = (child: ChildProcess, user: string | undefined) => {
-  child.stdin?.end()
+export const spawnAs = (user: string | undefined, command: readonly [string, ...Array<string>]): PipedChild => {
+  const [program, ...rest] = command
+  const { file, args, env, cwd } = user === undefined
+    ? { file: program, args: rest, env: process.env, cwd: "/" }
+    : commandAs(user, command)
+  return spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "inherit"] })
+}
+
+/**
+ * Stops a child {@link spawnAs} started as `user`, or as this process's
+ * account when none is named: it closes the child's input, on which the
+ * child ends. On Windows, where stopping the PowerShell that runs another
+ * account's command would leave that command running, it stops the
+ * PowerShell itself only if it has not ended five seconds later.
+ */
+export const stopChild = (child: PipedChild, user: string | undefined) => {
+  child.stdin.end()
   if (process.platform === "win32" && user !== undefined) setTimeout(() => child.kill(), 5_000).unref()
   else child.kill()
 }
@@ -165,11 +184,10 @@ export interface ChildConnection {
 export const connectFromChild = (port: number, options: { readonly user?: string; readonly request?: string } = {}) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly connection: ChildConnection; readonly stop: () => void }, ChildFailed>((resume) => {
-      const command = [process.execPath, "--eval", clientScript, String(port), options.request ?? ""]
-      const { file, args, env, cwd } = options.user === undefined
-        ? { file: process.execPath, args: command.slice(1), env: process.env, cwd: "/" }
-        : commandAs(options.user, command)
-      const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "inherit"] })
+      const child = spawnAs(
+        options.user,
+        [process.execPath, "--eval", clientScript, String(port), options.request ?? ""]
+      )
       const closed = Deferred.makeUnsafe<number, ChildFailed>()
       let printed = ""
       child.stdout.setEncoding("utf8").on("data", (data: string) => {
