@@ -54,13 +54,17 @@ export const creditsProblem = (pack: Uint8Array): string | undefined => {
   const count = bytes.readUInt16LE(8)
   if (bytes.length < headerSize + (count + 1) * tableEntrySize) return "it ends inside its table of resources"
   const offsetOf = (index: number) => bytes.readUInt32LE(headerSize + index * tableEntrySize + 2)
+  // Every resource's bounds before any is read, so that a pack cut or
+  // broken after the page is refused as one cut or broken before it is.
   for (let index = 0; index < count; index++) {
-    const start = offsetOf(index)
-    const end = offsetOf(index + 1)
-    if (start > end || end > bytes.length) return `its resource ${index} lies outside it`
+    if (offsetOf(index) > offsetOf(index + 1) || offsetOf(index + 1) > bytes.length) {
+      return `its resource ${index} lies outside it`
+    }
+  }
+  for (let index = 0; index < count; index++) {
     let content: Buffer
     try {
-      content = contentOf(bytes.subarray(start, end))
+      content = contentOf(bytes.subarray(offsetOf(index), offsetOf(index + 1)))
     } catch (error) {
       return `its resource ${index} cannot be decompressed: ${error instanceof Error ? error.message : String(error)}`
     }

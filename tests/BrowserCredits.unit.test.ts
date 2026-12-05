@@ -6,9 +6,9 @@
  * as the browser stores a resource, plain, with gzip or with Brotli,
  * wherever it is in the pack; and refuses a pack without it, a page that
  * names no component with its license, one that does not start as
- * licenses.py writes it, and a pack it cannot read whole, each for its own
- * reason, never by throwing. As a command, it exits by what it finds, and
- * refuses a call it cannot read and a file it cannot.
+ * licenses.py writes it, and a pack it cannot read whole, the page in it or
+ * not, each for its own reason, never by throwing. As a command, it exits
+ * by what it finds, and refuses a call it cannot read and a file it cannot.
  */
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
@@ -104,10 +104,34 @@ describe("creditsProblem", () => {
   })
 
   it.prop(
-    "refuses every cut of a pack whose page is its last resource, for a reason of its own",
-    [Resources, Schema.Literals(compressions), Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }))],
-    ([before, compression, at]) => {
-      const pack = packOf([...resourcesOf(before), stored(credits, compression)])
+    "gives why or finds the page, and never throws, for a pack of any table and any bytes",
+    [
+      Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300 }))).check(Schema.isMaxLength(6)),
+      Schema.Uint8Array
+    ],
+    ([offsets, data]) => {
+      // A header that fits, a table of the offsets given, then the bytes given.
+      const count = Math.max(offsets.length - 1, 0)
+      const header = Buffer.alloc(12)
+      header.writeUInt32LE(5, 0)
+      header.writeUInt16LE(count, 8)
+      const table = Buffer.alloc((count + 1) * 6)
+      for (const [index, offset] of offsets.slice(0, count + 1).entries()) table.writeUInt32LE(offset, index * 6 + 2)
+      const problem = creditsProblem(Buffer.concat([header, table, data]))
+      assert.isTrue(problem === undefined || typeof problem === "string")
+    }
+  )
+
+  it.prop(
+    "refuses every cut of a pack, wherever its page is, for a reason a cut can have",
+    [
+      Resources,
+      Resources,
+      Schema.Literals(compressions),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }))
+    ],
+    ([before, after, compression, at]) => {
+      const pack = packOf([...resourcesOf(before), stored(credits, compression), ...resourcesOf(after)])
       const problem = creditsProblem(pack.subarray(0, at % pack.length))
       assert.match(
         problem ?? "",
@@ -145,6 +169,7 @@ describe("creditsProblem", () => {
 
   it("refuses a pack of another format, one too short for a header, one cut inside its table, and one whose offsets lie outside it", () => {
     const pack = packOf([...others, stored(credits, "brotli")])
+    const pageThenOne = packOf([...others, stored(credits, "brotli"), stored("last", "plain")])
     const otherFormat = Buffer.from(pack)
     otherFormat.writeUInt32LE(4, 0)
     /** The pack with the offset of its entry `index` set to `offset`; the entry past the last marks the end. */
@@ -160,7 +185,12 @@ describe("creditsProblem", () => {
       [pack.subarray(0, 20), "it ends inside its table of resources"],
       [withOffset(others.length + 1, pack.length + 1), `its resource ${others.length} lies outside it`],
       // A resource that starts past where the next one does, every end inside the pack.
-      [withOffset(1, pack.readUInt32LE(12 + 2 * 6 + 2) + 1), "its resource 1 lies outside it"]
+      [withOffset(1, pack.readUInt32LE(12 + 2 * 6 + 2) + 1), "its resource 1 lies outside it"],
+      // Cut right after the page, so that only the resource after it lies outside.
+      [
+        pageThenOne.subarray(0, pageThenOne.readUInt32LE(12 + (others.length + 1) * 6 + 2)),
+        `its resource ${others.length + 1} lies outside it`
+      ]
     ]
     for (const [broken, why] of cases) assert.strictEqual(creditsProblem(broken), why)
   })

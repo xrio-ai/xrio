@@ -22,7 +22,9 @@
 #     image was built from, byte for byte, as that package holds it: its
 #     LICENSE and NOTICE, THIRD_PARTY_NOTICES.txt, which gives the license of
 #     each npm package it bundles, the location database's credit, and
-#     cmaps/LICENSE, Adobe's, for pdf.js's character maps;
+#     cmaps/LICENSE, Adobe's, for pdf.js's character maps; the packed package
+#     must hold each of these, with text in it, cmaps/LICENSE wherever it
+#     holds the maps;
 #   - the browser: its credits, which it shows at chrome://credits, in its
 #     resources.pak, with a component's license, as BrowserCredits.ts, beside
 #     this script, finds them;
@@ -32,9 +34,9 @@
 #   - each Ubuntu package installed, the base image's and those the
 #     Dockerfile installs, the fonts the libraries bring among them: its
 #     /usr/share/doc/<package>/copyright, which the base image keeps when it
-#     leaves out the rest of a package's documents, not empty, and each
-#     license text under /usr/share/common-licenses that file names, not
-#     empty;
+#     leaves out the rest of a package's documents, and each license text
+#     under /usr/share/common-licenses that file names, each a file the
+#     image's user can read with text in it;
 # - xrio serve, on 0.0.0.0 as the image sets it, refuses to start without a
 #   server's key, in a container whose core size limit is 1 byte, so that
 #   the key alone can stop it;
@@ -138,11 +140,15 @@ holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
 # The packed package's license and notice files, at any depth, which hold
-# at least those every build of it has.
+# at least those every build of it has, and the character maps' license
+# wherever it holds the maps.
 mkdir "$work/packed"
 tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
-for required in LICENSE NOTICE THIRD_PARTY_NOTICES.txt; do
-  [[ -f $work/packed/package/$required ]] || fail "$packed holds no package/$required, as the xrio package does"
+required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
+[[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
+for file in "${required[@]}"; do
+  [[ -f $work/packed/package/$file && -s $work/packed/package/$file ]] ||
+    fail "$packed holds no package/$file, or it is empty, which the xrio package holds"
 done
 mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
 package=/opt/xrio/lib/node_modules/xrio-dev
@@ -159,31 +165,42 @@ awk '!/^#/ && NF { print $2 "  /opt/xrio/browser/xrio_fonts/" $1 }' "$root/brows
 in_image_reading 'sha256sum -c --quiet -' "$work/fonts" > "$work/fonts-checked" 2>&1 ||
   fail "the browser's fonts are not each file browser/fonts/sources.txt names: $(first_lines "$work/fonts-checked")"
 
-# Each installed package whose copyright file is missing or empty, or names
-# a license text under /usr/share/common-licenses that is, one line each;
-# and the shell's failure if dpkg lists no package. Two of Ubuntu's files
-# name a text by a name base-files does not give it, and each is read under
-# the one it does: gpgv's names "the GPL license, version 2.0" GPL-2.0, which
-# is GPL-2; gzip's names its GNU Free Documentation License, version 1.3,
+# Each installed package whose copyright file is not a file the image's user
+# can read with text in it, or cannot be read, or names a license text under
+# /usr/share/common-licenses that is not such a file, one line each; and the
+# shell's failure if dpkg lists no package. Two of Ubuntu's files name a
+# text by a name base-files does not give it, and each is read under the one
+# it does: gpgv's names "the GPL license, version 2.0" GPL-2.0, which is
+# GPL-2; gzip's names its GNU Free Documentation License, version 1.3,
 # GFDL-3, which is GFDL-1.3.
 # shellcheck disable=SC2016 # expanded in the container
 in_image 'set -eu
 packages="$(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n")"
 [ -n "$packages" ]
+text_file() {
+  [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ]
+}
 echo "$packages" | while read -r status name; do
   [ "$status" = ii ] || continue
   copyright="/usr/share/doc/${name%%:*}/copyright"
-  if [ ! -s "$copyright" ]; then
-    echo "$name: $copyright is missing or empty"
+  if ! text_file "$copyright"; then
+    echo "$name: $copyright is not a readable file with text in it"
     continue
   fi
-  for named in $(grep -o "/usr/share/common-licenses/[A-Za-z0-9.+-]*[A-Za-z0-9+]" "$copyright" | sort -u); do
+  # grep exits 1 when it finds none, and 2 when it cannot read the file.
+  found=0
+  names="$(grep -o "/usr/share/common-licenses/[A-Za-z0-9.+-]*[A-Za-z0-9+]" "$copyright")" || found=$?
+  if [ "$found" -gt 1 ]; then
+    echo "$name: $copyright cannot be read"
+    continue
+  fi
+  for named in $(printf "%s\n" "$names" | sort -u); do
     case "${name%%:*} $named" in
       "gpgv /usr/share/common-licenses/GPL-2.0") text=/usr/share/common-licenses/GPL-2 ;;
       "gzip /usr/share/common-licenses/GFDL-3") text=/usr/share/common-licenses/GFDL-1.3 ;;
       *) text=$named ;;
     esac
-    [ -s "$text" ] || echo "$name: $copyright names $named, and $text is missing or empty"
+    text_file "$text" || echo "$name: $copyright names $named, and $text is not a readable file with text in it"
   done
 done' > "$work/copyrights" || fail "dpkg lists no package"
 [[ ! -s $work/copyrights ]] || fail "a package's license text is missing: $(first_lines "$work/copyrights")"
