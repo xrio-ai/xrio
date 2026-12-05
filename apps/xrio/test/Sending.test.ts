@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio-dev/engine"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
-import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, Layer, Redacted, Schema, Stream, Tracer } from "effect"
 import { HttpServer } from "effect/http"
 import { createConnection, type Socket } from "node:net"
 import { BatchRequest, type FetchResponse } from "xrio-contract"
@@ -13,6 +13,12 @@ import * as RawHttp from "./RawHttp.ts"
 import { key } from "./RestClient.ts"
 
 const loopback = "127.0.0.1"
+
+/** Waits until `holds` does, looking every 10 ms, with no bound but the case's own limit. */
+const waitUntil = (holds: () => boolean) =>
+  Effect.gen(function*() {
+    while (!holds()) yield* Effect.sleep("10 millis")
+  })
 
 /** A page's result of `markdown`, as a Fetch that loaded it returns it. */
 const loadedAs = (url: string, markdown: string): FetchResponse => ({
@@ -79,8 +85,13 @@ const batchOf = (sizes: ReadonlyArray<number>) =>
  * A read of `batch`'s first part, or with `events`, a follower of its
  * events, on a connection of its own, which reads nothing of the answer, a
  * stalled client, until `drain`: then it reads what the connection gives
- * until it ends, and tells how many bytes of the body it had, how many its
- * `Content-Length` gave, none for a stream of events, and the text it read.
+ * until it ends, and tells how many bytes of the body it had, and how many
+ * its `Content-Length` gave, none for a stream of events. `started` waits,
+ * with no bound of its own, until the answer's first bytes have come: the
+ * server writes a part's answer only once its read holds a place to send in
+ * and has read the part, so from then on that read is counted and holds its
+ * place. A follower's stream says no such thing, as it can begin before any
+ * of its reads has a place.
  */
 const stalled = (port: number, batch: string, read: "pages" | "events" = "pages") =>
   Effect.acquireRelease(
@@ -93,31 +104,58 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
         `GET /v1/jobs/${batch}/${read} HTTP/1.1\r\nHost: ${loopback}\r\nAuthorization: Bearer ${key}\r\n\r\n`
       )
       const drain = Effect.promise(() =>
-        new Promise<{ readonly bodyBytes: number; readonly length: number; readonly text: string }>((resolve) => {
-          const chunks: Array<Buffer> = []
+        new Promise<{ readonly bodyBytes: number; readonly length: number }>((resolve) => {
+          const answer = answerRead()
           // Until the connection closes, or the whole body its `Content-Length` gives has come.
           socket.on("data", (chunk: Buffer) => {
-            chunks.push(chunk)
-            const sofar = bodyOf(Buffer.concat(chunks))
-            if (sofar.bodyBytes >= sofar.length) {
+            answer.add(chunk)
+            if (answer.whole()) {
               socket.destroy()
-              resolve(sofar)
+              resolve(answer.sofar())
             }
           })
-          socket.once("close", () => resolve(bodyOf(Buffer.concat(chunks))))
+          socket.once("close", () => resolve(answer.sofar()))
           socket.resume()
         })
       )
-      return { socket, drain }
+      // A paused socket still takes what the system holds for it, up to its buffer, and counts it.
+      const started = waitUntil(() => socket.bytesRead > 0)
+      return { socket, drain, started }
     }),
     ({ socket }) => Effect.sync(() => socket.destroy())
   )
 
-/** How many bytes of its body an answer read so far holds, how many its `Content-Length` gives, and its text. */
+/** How many bytes of its body an answer read so far holds, and how many its `Content-Length` gives. */
 const bodyOf = (read: Buffer) => {
   const end = read.indexOf("\r\n\r\n")
   const length = Number(/content-length: (\d+)/i.exec(read.toString("latin1", 0, end))?.[1] ?? Number.NaN)
-  return { bodyBytes: end === -1 ? 0 : read.length - end - 4, length, text: read.toString("utf8") }
+  return { bodyBytes: end === -1 ? 0 : read.length - end - 4, length }
+}
+
+/**
+ * An answer read as its bytes come, `add`ed chunk by chunk: `sofar` gives
+ * what `bodyOf` gives of all of them, and `whole` whether the body its
+ * `Content-Length` gives has come. It keeps the head alone and counts the
+ * body's bytes, so that a read of an answer of 60 MB takes time, and
+ * allocates, in proportion to it, where reading all it has again at each
+ * chunk would do both in proportion to its square.
+ */
+const answerRead = () => {
+  let head: Buffer | undefined = Buffer.alloc(0)
+  let sofar = bodyOf(head)
+  return {
+    add: (chunk: Buffer) => {
+      if (head === undefined) {
+        sofar = { ...sofar, bodyBytes: sofar.bodyBytes + chunk.length }
+        return
+      }
+      head = Buffer.concat([head, chunk])
+      sofar = bodyOf(head)
+      if (head.includes("\r\n\r\n")) head = undefined
+    },
+    sofar: () => sofar,
+    whole: () => sofar.bodyBytes >= sofar.length
+  }
 }
 
 /**
@@ -164,29 +202,19 @@ const slowReader = (port: number, batch: string, everyMs: number) =>
     new Promise<{ readonly bodyBytes: number; readonly whole: boolean }>((resolve) => {
       const socket: Socket = createConnection({ host: loopback, port })
       socket.on("error", () => {})
-      let head = Buffer.alloc(0)
-      let length: number | undefined
-      let body = 0
-      const finish = (whole: boolean) => {
+      const answer = answerRead()
+      const finish = () => {
         clearInterval(tick)
         socket.destroy()
-        resolve({ bodyBytes: body, whole })
+        resolve({ bodyBytes: answer.sofar().bodyBytes, whole: answer.whole() })
       }
       const tick = setInterval(() => {
         const chunk: Buffer | null = socket.read(Math.min(64 * 1024, socket.readableLength)) ?? socket.read()
         if (chunk === null) return
-        if (length === undefined) {
-          head = Buffer.concat([head, chunk])
-          const end = head.indexOf("\r\n\r\n")
-          if (end === -1) return
-          length = Number(/content-length: (\d+)/i.exec(head.toString("latin1", 0, end))?.[1] ?? Number.NaN)
-          body = head.length - end - 4
-        } else {
-          body += chunk.length
-        }
-        if (body >= length) finish(true)
+        answer.add(chunk)
+        if (answer.whole()) finish()
       }, everyMs)
-      socket.once("close", () => finish(length !== undefined && body >= length))
+      socket.once("close", finish)
       socket.write(`GET /v1/jobs/${batch}/pages HTTP/1.1\r\nHost: ${loopback}\r\nAuthorization: Bearer ${key}\r\n\r\n`)
     })
   )
@@ -466,7 +494,9 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }), { excludeTestServices: true, timeo
   }
 )
 
-layer(serving({ atOnce: 2, stallMs: 5_000 }), { excludeTestServices: true, timeout: 60_000 })(
+// A stall time far past the case's own limit, so that within the case nothing ends the stalled send, and the
+// second read can be answered only by the place left beside it, however slow the machine.
+layer(serving({ atOnce: 2, stallMs: 600_000 }), { excludeTestServices: true, timeout: 60_000 })(
   "Sending the answers of parts, two at a time",
   (it) => {
     it.effect("sends another answer beside a stalled one while a place is left", () =>
@@ -474,14 +504,13 @@ layer(serving({ atOnce: 2, stallMs: 5_000 }), { excludeTestServices: true, timeo
         const port = yield* listenerPort
         const big = yield* batchOf(large)
         const small = yield* batchOf([10])
-        const started = performance.now()
         const stall = yield* stalled(port, big)
-        yield* Effect.sleep("200 millis")
+        // The stalled read holds its place before the second read asks for one.
+        yield* stall.started
         const next = yield* reader(port, small)
         assert.strictEqual(next.status, 200)
-        // Well before the stalled send's five seconds without progress end it.
-        assert.isBelow(next.at - started, 4_000)
-        // Read on in time, the stalled send then goes on to the end of its answer.
+        // The stalled send was never ended: read on only now, it goes on to the end of its answer. So it held its
+        // place while the second read was answered, in the place left beside it.
         const read = yield* stall.drain
         assert.deepStrictEqual([read.bodyBytes > 60_000_000, read.bodyBytes], [true, read.length])
       }).pipe(Effect.scoped), { timeout: 60_000 })
@@ -747,7 +776,29 @@ layer(serving({ atOnce: 2, stallMs: 3_000 }, countedPages), { excludeTestService
   }
 )
 
-layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestServices: true, timeout: 60_000 })(
+/**
+ * Each read's wait for a place to send in, as the spans of
+ * `RestApi.holdPlaceForSend` that this tracer, given to the listener, records:
+ * a span is open while its read waits for its place, and ends once the read
+ * has it, or no longer waits for it.
+ */
+const placeWaits: Array<Tracer.Span> = []
+const watchingPlaceWaits = Tracer.make({
+  span: (options) => {
+    const span = Tracer.nativeTracer.span(options)
+    if (options.name === "RestApi.holdPlaceForSend") placeWaits.push(span)
+    return span
+  }
+})
+
+// A stall time far past the case's own limit, so that the one place is freed by the drain alone, after the gone
+// client's wait has ended, however slow the machine.
+layer(
+  serving({ atOnce: 1, stallMs: 600_000 }, countedPages).pipe(
+    Layer.provide(Layer.succeed(Tracer.Tracer, watchingPlaceWaits))
+  ),
+  { excludeTestServices: true, timeout: 60_000 }
+)(
   "Sending to a client gone while it waits",
   (it) => {
     it.effect("reads nothing for a client that goes while its read waits for a place", () =>
@@ -756,19 +807,28 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestService
         const big = yield* batchOf(large)
         const small = yield* batchOf([10])
         const stall = yield* stalled(port, big)
-        yield* Effect.sleep("500 millis")
+        // The stalled read holds the one place, and was counted.
+        yield* stall.started
         const readsBefore = partsRead
-        // A client that asks for a part and goes while it waits behind the stalled one.
+        const waitsBefore = placeWaits.length
+        // A client that asks for a part, and goes once its read waits behind the stalled one.
         const gone = createConnection({ host: loopback, port })
         gone.on("error", () => {})
         gone.write(requestOf(small))
-        yield* Effect.sleep("500 millis")
+        yield* waitUntil(() => placeWaits.length > waitsBefore)
+        const wait = placeWaits[waitsBefore]
+        assert.isDefined(wait, "a wait for a place began")
         gone.destroy()
-        // Once the stalled send is ended, three seconds or so in, the place is free, and the gone client's read
-        // never runs.
+        // Its wait ends, interrupted, while the stalled read still holds the place.
+        yield* waitUntil(() => wait.status._tag === "Ended")
+        assert.isTrue(wait.status._tag === "Ended" && Exit.hasInterrupts(wait.status.exit))
+        // Once the stalled send is read to its end, the place is free. Places are given in the order asked, so a
+        // read asked for now would wait behind the gone client's, were that still waiting: once it is answered, the
+        // gone client's read would have run before it.
         yield* stall.drain
-        yield* Effect.sleep("1 second")
-        assert.strictEqual(partsRead, readsBefore)
+        const after = yield* reader(port, small)
+        assert.strictEqual(after.status, 200)
+        assert.strictEqual(partsRead, readsBefore + 1)
       }).pipe(Effect.scoped), { timeout: 60_000 })
   }
 )
