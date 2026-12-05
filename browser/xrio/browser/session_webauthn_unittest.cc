@@ -167,7 +167,7 @@ TEST_F(SessionWebAuthnTest, ALinuxSessionAnswersOnceItIsOldEnough) {
 // read while they are derived, so the order shows only in the settings
 // themselves: members are built in the order they are declared, and members
 // of the same access lie at rising addresses in that order.
-TEST_F(SessionWebAuthnTest, ALinuxSessionsWaitStartsBeforeItsPersonaIsDerived) {
+TEST_F(SessionWebAuthnTest, TheStartTimeIsTakenBeforeThePersonaIsDerived) {
   const xrio::SessionSettings settings(
       xrio::AdmittedPersona{xrio::Persona(), xrio::SessionWindowGeometry()},
       std::nullopt, std::nullopt);

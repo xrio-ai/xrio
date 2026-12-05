@@ -59,8 +59,10 @@ struct AdmittedPersona {
 //
 // A Session without a Persona presents the machine itself: every value a
 // Persona sets is Chrome's own, as for a context without Session settings,
-// while the Session's own settings, its timezone, languages and whether its
-// proxy carries UDP, apply as they do with a Persona.
+// but for speech voices, which it lists through its own speech controller,
+// none of the machine's (session_speech.h). The Session's own settings, its
+// timezone, languages and whether its proxy carries UDP, apply as they do
+// with a Persona.
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
