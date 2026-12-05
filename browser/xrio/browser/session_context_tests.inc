@@ -833,8 +833,9 @@ TEST_F(SessionContextTest, ProxyCarriesUdpOnlyThroughAProxyUdpCanUse) {
   }
   EXPECT_TRUE(delegate->GetBrowserContexts().empty());
 
-  // The Engine's own form: its Relay by its IPv4 or IPv6 address, with
-  // loopback sent through the proxy.
+  // An HTTP proxy given by its IP address, with loopback sent through it:
+  // the Engine's own form, its Relay on 127.0.0.1, and the same by an IPv6
+  // address, which the browser accepts too.
   for (const char* server : {"http://127.0.0.1:9", "http://[::1]:9"}) {
     const auto* result = client.SendCommandSync(
         "Xrio.createSessionContext", base::DictValue()
