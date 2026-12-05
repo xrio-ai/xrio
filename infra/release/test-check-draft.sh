@@ -259,7 +259,7 @@ run_json() { # <conclusion> [<head branch>] [<path>] [<event>]
     "${3:-.github/workflows/release.yml}" "${4:-push}" "${2:-$tag}" "$1" "$commit"
 }
 files_job='{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "success"}'
-jobs_json() { # <attestation's conclusion> [<files job's conclusion>] [<total count>]
+jobs_json() { # <attestation's conclusion> [<draft job's conclusion>] [<total count>]
   printf '{"total_count": %s, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "%s"}]}' \
     "${3:-2}" "${2:-success}" "$1"
 }

@@ -60,7 +60,8 @@
 //    release.yml's two steps stay the only places a run reaches them. It
 //    guards against a slip: anyone who can write a workflow can still name a
 //    secret, as by an expression that builds its name;
-// 11. macos runs after files, only when files names a macOS archive, on a
+// 11. macos, named as check-draft.sh reads it, which lets that job alone be
+//    skipped, runs after files, only when files names a macOS archive, on a
 //    macOS runner GitHub hosts, uses no action but checkout, of sign-mac.sh,
 //    sign-mac-app.py and mac-entitlements.txt alone, and the two that move
 //    artifacts, and runs, in this order, the check of the archive against
@@ -408,6 +409,8 @@ const problems = (text) => {
   const macos = jobs.macos ?? {}
   const macosSteps = macos.steps ?? []
   if (!hosted(macos, "macos")) found.push("11: macos runs on another runner than a macOS one GitHub hosts")
+  // check-draft.sh lets the job of this name alone be skipped, when the draft holds no macOS archive.
+  if (macos.name !== "the macOS app, signed") found.push("11: macos is not named as check-draft.sh reads it")
   if (macos.needs !== "files" || macos.if !== hasMacos) {
     found.push("11: macos runs other than after files, when files names a macOS archive")
   }
@@ -737,6 +740,7 @@ const edits = [
   ],
   ["5", "  macos:\n", "  macos:\n    env:\n      P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}\n"],
   ["11", "    runs-on: macos-15\n", "    runs-on: [self-hosted, macOS, arm64]\n"],
+  ["11", "    name: the macOS app, signed\n", "    name: the macOS app, notarized\n"],
   ["11", "    if: needs.files.outputs.macos != ''\n    runs-on: macos-15", "    runs-on: macos-15"],
   [
     "11",
