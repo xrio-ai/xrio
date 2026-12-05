@@ -4,14 +4,14 @@
 # gives them, and check-draft.sh, which allows a draft no others, so that a
 # name the first gives is never one the second refuses.
 
-# shellcheck disable=SC2034 # read by the scripts that source this file
 # The build's archive for a platform: xrio-browser-<version>-<platform>.tar.xz,
 # its version four numbers and its platform <os>-<processor>, as the release
 # list names a download's. A match leaves the version in BASH_REMATCH[1] and
 # the platform in BASH_REMATCH[2].
 archive_name='^xrio-browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)-([a-z0-9]+-[a-z0-9]+)\.tar\.xz$'
 # The location database, a .mmdb.gz as DB-IP publishes it, named with the
-# letters, digits, dots, dashes and underscores a release's file may hold.
+# letters, digits, dots, dashes and underscores a release's file may hold,
+# and not starting with a dot.
 database_name='^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mmdb\.gz$'
 # The location database's credit, which its license, CC BY 4.0, asks for
 # wherever the database ships.

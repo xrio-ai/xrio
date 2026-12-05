@@ -109,7 +109,7 @@ if [[ ${1-} == save ]]; then
   if ! all_releases "$repository" "$work/releases.json" || ! release_lines "$work/releases.json" "$work/lines"; then
     die "the releases of $repository cannot be read"
   fi
-  pending=$(awk -F '\t' '$1 == "draft" { print $2; exit }' "$work/lines")
+  pending=$(pending_draft <"$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
   cp -- "$work/lines" "$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
@@ -187,11 +187,14 @@ late=$(json '
   die "the draft's $late was not uploaded by the run $run, between $started and $ended, by $uploader: remove the draft and its tag"
 mkdir -m 700 -- "$folder"
 # Each file by its id and name, as identity lists them after the release's id.
-while read -r id name; do
-  allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
-  github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
-    "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
-done < <(tail -n +2 "$work/identity")
+{
+  read -r _
+  while read -r id name; do
+    allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
+    github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
+      "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
+  done
+} <"$work/identity"
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
 [[ -f $folder/release-list.unsigned.json ]] ||
   die "the draft holds no release-list.unsigned.json, the text the list's writer wrote in the run, which the signed list must sign"

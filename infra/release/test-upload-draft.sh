@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks upload-draft.sh against fixtures/curl.sh, a stand-in for curl that
 # answers as GitHub's REST API does and records each call: its arguments,
-# and what it read from its standard input. Nothing reaches the network.
+# and what it read from its standard input; and stand-ins for awk and sort
+# that fail where a case asks. Nothing reaches the network.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -22,6 +23,17 @@ fail() {
 mkdir "$work/bin" "$work/files" "$work/pages"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
+# awk and sort as the system's, each failing where FAKE_TOOL_FAILS names it,
+# as when temporary storage is full: sort once it has read its input. Each
+# is resolved before PATH holds the stand-ins.
+for tool in awk sort; do
+  when=":"
+  [[ $tool != sort ]] || when="cat >/dev/null"
+  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
 printf 'archive' >"$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz"
 printf 'sums' >"$work/files/SHA256SUMS"
 printf 'The notes, with "quotes" and a\nsecond line.\n' >"$work/notes.md"
@@ -159,6 +171,16 @@ FAKE_RELEASES="[$one, {\"tag_name\": \"notes-9\", \"draft\": false, \"published_
   passes "a later release of another tag" "browser-149.0.7700.1 1001"
 FAKE_PAGES_FAIL=1 refused "cannot be read" "a page that cannot be read"
 no_draft "a page that cannot be read"
+# A step that fails while the releases are read fails the run, rather than
+# taking a failed read for no draft waiting or no release published: with
+# another tag's draft waiting, and with a release published, each written
+# as a first release's.
+FAKE_TOOL_FAILS=awk FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1", "draft": true}]' \
+  refused "the releases of o/r cannot be read" "an awk that fails while another tag's draft waits"
+no_draft "an awk that fails while another tag's draft waits"
+FAKE_TOOL_FAILS=sort FAKE_RELEASES="[$one]" refused "the releases of o/r cannot be read" \
+  "a sort that fails while a release is published"
+no_draft "a sort that fails while a release is published"
 
 # The newest release is read again once the files are uploaded, when the
 # releases list the draft too: a release published, or its list replaced,

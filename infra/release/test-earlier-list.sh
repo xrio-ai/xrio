@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks earlier-list.sh against fixtures/curl.sh, a stand-in for curl that
-# answers as GitHub's REST API does. Nothing reaches the network.
+# answers as GitHub's REST API does, and stand-ins for awk and sort that
+# fail where a case asks. Nothing reaches the network.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -18,6 +19,17 @@ fail() {
 mkdir "$work/bin"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
+# awk and sort as the system's, each failing where FAKE_TOOL_FAILS names it,
+# as when temporary storage is full: sort once it has read its input. Each
+# is resolved before PATH holds the stand-ins.
+for tool in awk sort; do
+  when=":"
+  [[ $tool != sort ]] || when="cat >/dev/null"
+  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
 printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
 # A release as GitHub lists it: a tag, whether it is a draft, when it was
 # published, and its files, the <n>th file's id <base> + <n>.
@@ -80,6 +92,12 @@ FAKE_RELEASES="[$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 rel
   refused "has no release-list.json" "a release with two lists"
 FAKE_PAGES_FAIL=1 refused "cannot be read" "a page that cannot be read"
 token_kept "a page that cannot be read"
+# A step that fails while the releases are read fails the fetch, rather than
+# taking the run for the first release's.
+for tool in awk sort; do
+  FAKE_TOOL_FAILS=$tool FAKE_RELEASES="[$older, $newer]" refused "the releases of o/r cannot be read" \
+    "a $tool that fails while the releases are read"
+done
 FAKE_RELEASES="[$newer]" FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
 
 # An out file that exists is never written over.

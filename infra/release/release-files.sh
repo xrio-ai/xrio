@@ -10,7 +10,7 @@
 #   browser/tools/pack.py and named xrio-browser-<version>-<platform>.tar.xz;
 # - the location database the build's release is tested with, one .mmdb.gz,
 #   as DB-IP publishes it, named with letters, digits, dots, dashes and
-#   underscores;
+#   underscores, and not starting with a dot;
 # - a file named security that says `yes` or `no`: whether the build fixes a
 #   security issue, as each weekly Chromium update does, which the release
 #   list tells each Engine.
@@ -88,7 +88,7 @@ for entry in "${entries[@]}"; do
   elif [[ $name =~ $database_name ]]; then
     databases+=("$name")
   else
-    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores, nor the file security"
+    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores and not starting with a dot, nor the file security"
   fi
   cp -- "$entry" "$out/$name"
 done

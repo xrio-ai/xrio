@@ -97,7 +97,9 @@ all_releases() { # <owner/name> <out>
 # order, a line each, tab-separated: when it was published, or "draft"; its
 # tag; and its release-list.json's id and last change, or nothing without
 # one. A browser tag starts with browser- and a digit, as the release
-# workflow's trigger has them.
+# workflow's trigger has them. browser_tag is read as a JavaScript RegExp
+# here and as a bash pattern in check-draft.sh, so it keeps to what both
+# read alike.
 browser_tag='^browser-[0-9]'
 browser_lines() { # <releases>
   json '
@@ -113,6 +115,12 @@ browser_lines() { # <releases>
   ' "$browser_tag" <"$1"
 }
 
+# The tag of the first draft among browser_lines' lines on standard input,
+# or nothing with none.
+pending_draft() {
+  awk -F '\t' '$1 == "draft" { print $2; exit }'
+}
+
 # Reads every page of the releases of <owner/name> once, and prints two
 # lines:
 # - "same" when <tag> has a release, draft or not; otherwise "pending
@@ -122,21 +130,22 @@ browser_lines() { # <releases>
 # Newest is by when it was published: GitHub's own latest release is a
 # setting a person may leave off when publishing, and a draft or another
 # tag's release is never one. Each list is written on the one published
-# before it, so this is the list the next is written on.
+# before it, so this is the list the next is written on. Any step that
+# fails fails it, so that a failed read is never taken for no release.
 browser_releases() { # <owner/name> [<tag>]
-  local releases lines same pending newest
-  releases=$(mktemp) || return 1
-  if ! all_releases "$1" "$releases" || ! lines=$(browser_lines "$releases") ||
-    ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$releases"); then
-    rm -f "$releases"
-    return 1
-  fi
-  rm -f "$releases"
-  pending=$(awk -F '\t' '$1 == "draft" { print $2; exit }' <<<"$lines")
+  local folder lines same pending newest
+  folder=$(mktemp -d) || return 1
   # A list's id is the first word of the release's one release-list.json; none
   # without one, or with more than one, which joins them with commas.
-  newest=$(awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' <<<"$lines" |
-    LC_ALL=C sort | tail -n 1)
+  if ! all_releases "$1" "$folder/releases.json" || ! lines=$(browser_lines "$folder/releases.json") ||
+    ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
+    ! pending=$(pending_draft <<<"$lines") ||
+    ! newest=$(awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' <<<"$lines" |
+      LC_ALL=C sort | tail -n 1); then
+    rm -rf "$folder"
+    return 1
+  fi
+  rm -rf "$folder"
   if [[ -n $same ]]; then
     echo same
   elif [[ -n $pending ]]; then
