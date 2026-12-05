@@ -41,14 +41,14 @@
 # with its binaries as pack.py strips them, byte for byte; staging strips
 # nothing itself. The Persona library is the repository's as it was when the
 # build was staged, which a later commit of the same browser inputs may
-# change without staging again: CI's Engine reads the library beside its own
-# sources, the commit's, not the stage's. A file an earlier build left in
-# <out-dir> is not staged, and a build that made a pseudo-locale's pack is
-# refused. Each staged font is linked from one shared copy, with the bytes
-# the archive holds. Beside the archive's files goes the test-only native
-# Persona fixture, as built, when the repository includes its source. A
-# build goes under a new name, never over one a job may be using; a stage of
-# these inputs that was not unpacked from an archive is refused, to be
+# change without staging again: CI runs the stage's browser with the commit's
+# library in place of the stage's (find-browsers.sh). A file an earlier build
+# left in <out-dir> is not staged, and a build that made a pseudo-locale's
+# pack is refused. Each staged font is linked from one shared copy, with the
+# bytes the archive holds. Beside the archive's files goes the test-only
+# native Persona fixture, as built, when the repository includes its source.
+# A build goes under a new name, never over one a job may be using; a stage
+# of these inputs that was not unpacked from an archive is refused, to be
 # removed and staged again. The newest hundred of each variant stay, about
 # 100 GB in all: more than twice the most staged so far while one browser
 # pull request was open, with up to four browser branches staging. Main's

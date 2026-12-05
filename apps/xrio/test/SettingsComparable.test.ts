@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Playbook, SessionPool } from "@xrio-dev/engine"
+import { libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
 import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -366,13 +367,14 @@ describe("engineVariables", () => {
 
 /** The builds this release runs here, as the default build's file is named for them. */
 const releaseRuns = await Effect.runPromise(
-  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+  SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
 /**
- * A cache folder whose browser directory holds a build of `version` as this
- * release's default, as `xrio browser update` leaves one: a folder of its
- * own with an executable, named by the default file.
+ * A cache folder whose browser directory holds a build in the folder
+ * `version` as this release's default, as `xrio browser update` leaves one:
+ * a folder of its own with an executable and the Engine's own Persona
+ * library, which this release can use, named by the default file.
  */
 const cacheWithDefault = (version: string, cache?: string) =>
   Effect.gen(function*() {
@@ -380,6 +382,7 @@ const cacheWithDefault = (version: string, cache?: string) =>
     const browsers = join(folder, "xrio", "browsers")
     mkdirSync(join(browsers, version), { recursive: true, mode: 0o700 })
     writeFileSync(join(browsers, version, "chrome"), "#!/bin/sh\n", { mode: 0o755 })
+    libraryInto(join(browsers, version))
     const name = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
     writeFileSync(join(browsers, name), `${JSON.stringify({ version, executable: "chrome" })}\n`)
     return folder

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
-import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Redacted } from "effect"
+import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -279,11 +279,13 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       // Read for each `GET /v1/engine`, from this release's default file; none where the browser directory cannot be
       // made, as from a relative HOME, or the Persona library cannot be read, since no build is then one it runs.
       const browsers = yield* engineBrowserDirectory(reads).pipe(Effect.option)
-      const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+      const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.option)
       const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
       const lastAutoUpdate = Option.isSome(browsers) && Option.isSome(runnable)
         ? BrowserBuilds.lastAutoUpdate(browsers.value, runnable.value).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem)
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path)
         )
         : Effect.succeedNone
       // A server's key is the one a client on another machine is given; were it the key file's, that client would

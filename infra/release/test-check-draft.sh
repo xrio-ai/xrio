@@ -104,7 +104,7 @@ earlier_list() { # [<change>]
         version: "150.0.7800.11", security: false,
         downloads: { "linux-x64": {
           url: base + "xrio-browser-150.0.7800.11-linux-x64.tar.xz", sha256: "a".repeat(64), size: 1,
-          executable: "chrome", build: "fedcba9876543210"
+          executable: "chrome", build: "fedcba9876543210", personaSchema: 1
         } },
         locationDatabase: { url: base + "dbip-city-lite-2026-11.mmdb.gz", sha256: "b".repeat(64), size: 1, buildEpoch: 1761955200 }
       }]
@@ -131,7 +131,7 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
     }
     const newest = {
       version: "150.0.7800.12", security: true,
-      downloads: { "linux-x64": { ...file(archive), executable: "chrome", build: "0123456789abcdef" } },
+      downloads: { "linux-x64": { ...file(archive), executable: "chrome", build: "0123456789abcdef", personaSchema: 1 } },
       locationDatabase: { ...file(database), buildEpoch: 1759536000 }
     }
     const earlier = on === "none" ? { builds: [] } : JSON.parse(JSON.parse(fs.readFileSync(earlierFile, "utf8")).list)

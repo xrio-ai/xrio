@@ -17,6 +17,7 @@ import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import { page } from "./BlockSite.ts"
 import { browserDirectory, isXrioBrowser } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { makeTextSite } from "./Servers.ts"
 import { signalDescendant } from "./Signals.ts"
@@ -298,7 +299,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const path = yield* Path.Path
-        const directory = yield* fileSystem.makeTempDirectoryScoped()
+        const directory = yield* folderForWrapper(executablePath ?? "")
         const wrapper = path.join(directory, "browser")
         const slow = path.join(directory, "slow")
         const launched = path.join(directory, "launched")

@@ -124,6 +124,10 @@ jobs:
             # Archives packed with tar -J, which Windows' tar does not make.
             packages/engine/test/DraftListCheck.test.ts
             packages/engine/test/ReleaseListWriter.test.ts
+            # The packing tool, run by python3, which this job does not
+            # install: it packs a Linux build, and runs where Linux builds are
+            # packed.
+            packages/engine/test/PackedLibrary.test.ts
           )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
           node infra/ci-runner/vitest-except.mjs --project unit --project ratios --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-engine.json packages/engine/ --except "${left_out[@]}"

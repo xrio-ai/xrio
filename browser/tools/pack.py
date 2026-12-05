@@ -4,6 +4,7 @@ update` downloads and unpacks.
 
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
+    pack.py --library REPO FOLDER
 
 SRC is the src directory of the Chromium checkout the build was made from,
 with depot_tools' gn on PATH; REPO the copy of this repository whose
@@ -24,6 +25,13 @@ pseudo-locale pack. The rest, the inputs, chrome's checksum and each file's
 time, are the packing's. Staging lists the files to hold them to its own
 checks while it runs the build's native tests, before it packs the build.
 
+With --library, it writes into FOLDER, which must not exist, what an
+archive of REPO's browser version carries of its Persona library: its
+personas/, chosen, copied and checked as below, and an xrio-build.json
+that gives the version and the library's Persona schema alone. It needs no
+build, so that a test of a commit can load the library its archive would
+carry with that commit's Engine before any build is made.
+
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT,
 must be REPO's, its variant VARIANT, its chrome the one recorded there; no
@@ -35,7 +43,10 @@ packs changes.
 
 The archive's xrio-build.json gives the build's Chromium version, its
 variant, by which the release list's writer refuses a DCHECK build's
-archive, those inputs, and the archive's identifier: a hash of those inputs
+archive, those inputs, the Persona schema its library is in, the
+schemaVersion every device of it gives, which the list says of the archive
+so that a release that reads another schema is told so before it downloads
+the archive, and the archive's identifier: a hash of those inputs
 and of everything else the archive ships, each file's path, mode and bytes,
 the Persona library among them, but not of xrio-build.json itself. So any
 change to the files it ships or to what they were built from, a rebuild of
@@ -115,7 +126,7 @@ XRIO_OWN = {
     "libffmpeg.so": "FFmpeg, which the build keeps in a library of its own beside chrome",
     f"{FONTS}/": "the fonts Sessions present, as browser/fonts/sources.txt lists them",
     f"{PERSONAS}/": "the Persona library for the build's Chromium version",
-    BUILD_FILE: "the build's version, identifier, variant and inputs",
+    BUILD_FILE: "the build's version, identifier, variant, inputs and Persona schema",
 }
 
 # Chromium's Linux installer depends on this locale's pack (its BUILD.gn's
@@ -515,8 +526,9 @@ def copy_and_check(files, tree, repo, out, record, version):
     copies: those of OUT were built no later than its record, which is still
     as it was read, chrome is the one the record names, the fonts are those
     sources.txt lists with their checksums, and every Persona library entry
-    is for VERSION. Then strips the binaries. Gives the length of chrome as
-    it was copied, before it was stripped."""
+    is for VERSION, in one Persona schema. Then strips the binaries. Gives
+    the length of chrome as it was copied, before it was stripped, and that
+    schema."""
     copied = {
         name: copy_hashed(file.source, tree / name, record.written if file.source.is_relative_to(out) else None)
         for name, file in files.items()
@@ -535,15 +547,29 @@ def copy_and_check(files, tree, repo, out, record, version):
     for name, sha256 in sorted(found.items()):
         if sha256 != listed[name]:
             raise PackError(f"{FONTS}/{name} differs from its checksum in browser/fonts/sources.txt")
-    for name in sorted(n for n in files if n.startswith(f"{PERSONAS}/")):
-        with open(tree / name) as copy:
-            entry_version = json.load(copy).get("device", {}).get("browserVersion")
-        if entry_version != version:
-            raise PackError(f"{name} is for browser version {entry_version}, not the build's {version}")
+    schema = library_schema(tree, files, version)
     for name, file in sorted(files.items()):
         if file.strip:
             strip_in_place(tree / name, name)
-    return copied["chrome"].length
+    return copied["chrome"].length, schema
+
+
+def library_schema(tree, files, version):
+    """Checks the copies in TREE of the Persona library's entries among
+    FILES: every one is for VERSION, in one Persona schema, which it gives."""
+    schemas = set()
+    for name in sorted(n for n in files if n.startswith(f"{PERSONAS}/")):
+        with open(tree / name) as copy:
+            device = json.load(copy).get("device", {})
+        if device.get("browserVersion") != version:
+            raise PackError(f"{name} is for browser version {device.get('browserVersion')}, not the build's {version}")
+        schema = device.get("schemaVersion")
+        if type(schema) is not int or schema < 1:
+            raise PackError(f"{name} gives no Persona schema version, as a whole number from 1")
+        schemas.add(schema)
+    if len(schemas) != 1:
+        raise PackError(f"the Persona library is in more than one Persona schema: {sorted(schemas)}")
+    return schemas.pop()
 
 
 def payload_identifier(inputs, tree, modes):
@@ -639,15 +665,36 @@ def publish(partial, archive):
         raise PackError(f"{archive} exists already") from None
 
 
+def browser_version(repo):
+    """The Chromium version REPO's browser/ is made for."""
+    version = (repo / "browser/chromium_version.txt").read_text().strip()
+    if not VERSION.fullmatch(version):
+        raise PackError(f"browser/chromium_version.txt holds '{version}', not a version")
+    return version
+
+
+def write_library(repo, folder):
+    """Writes into FOLDER, which must not exist, the Persona library an
+    archive of REPO carries, chosen, copied and checked as packing does,
+    and the build file's version and Persona schema: that schema."""
+    version = browser_version(repo)
+    files = persona_files(repo)
+    folder.mkdir()
+    for name, file in files.items():
+        copy_hashed(file.source, folder / name)
+    schema = library_schema(folder, files, version)
+    build_file = {"version": version, "personaSchema": schema}
+    (folder / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
+    return schema
+
+
 def pack(src, repo, out, archive, variant="release"):
     """Packs the build of VARIANT in OUT into ARCHIVE: the archive's
     identifier, the sizes of its files by their paths in it, and chrome's as
     it was built."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
-    version = (repo / "browser/chromium_version.txt").read_text().strip()
-    if not VERSION.fullmatch(version):
-        raise PackError(f"browser/chromium_version.txt holds '{version}', not a version")
+    version = browser_version(repo)
     record = read_record(out, variant)
     inputs = inputs_of(repo, variant)
     if record.inputs != inputs:
@@ -657,10 +704,16 @@ def pack(src, repo, out, archive, variant="release"):
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
-        built = copy_and_check(files, tree, repo, out, record, version)
+        built, persona_schema = copy_and_check(files, tree, repo, out, record, version)
         modes = {name: file.mode for name, file in files.items()}
         build = payload_identifier(inputs, tree, modes)
-        build_file = {"version": version, "build": build, "variant": variant, "inputs": inputs}
+        build_file = {
+            "version": version,
+            "build": build,
+            "variant": variant,
+            "inputs": inputs,
+            "personaSchema": persona_schema,
+        }
         (tree / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
         modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
@@ -679,6 +732,21 @@ def build_paths(src, out):
 
 
 def main(arguments):
+    if arguments[:1] == ["--library"]:
+        parser = argparse.ArgumentParser(
+            prog="pack.py --library",
+            description="Write the Persona library an archive of this repository carries, with no build.",
+        )
+        parser.add_argument("repo", type=Path, help="the copy of this repository")
+        parser.add_argument("folder", type=Path, help="the folder to write, which must not exist")
+        options = parser.parse_args(arguments[1:])
+        try:
+            schema = write_library(options.repo.resolve(), options.folder)
+        except (PackError, OSError) as error:
+            print(f"pack.py: {error}", file=sys.stderr)
+            return 1
+        print(f"library {options.folder}: Persona schema {schema}")
+        return 0
     if arguments[:1] == ["--list"]:
         parser = argparse.ArgumentParser(
             prog="pack.py --list",

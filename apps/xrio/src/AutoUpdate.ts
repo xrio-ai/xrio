@@ -119,12 +119,12 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
 const install = Effect.fn("AutoUpdate.install")(
   function*(directory: string, stateDirectory: string, update: ReleaseCheck.Update) {
     const { list, listUrl, platform, replaces, version } = update
-    const runnable = yield* SessionPool.runnableBuilds(process.platform)
+    const runnable = yield* SessionPool.runnableBuilds()
     const installed = yield* BrowserBuilds.current(directory, runnable)
     if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, version)) {
       return installed.value.version
     }
-    const usable = ReleaseList.downloadOf(list, listUrl, version, platform)
+    const usable = ReleaseList.downloadOf(list, listUrl, version, platform, runnable.personaSchema)
     if (Result.isFailure(usable)) {
       return yield* new NotInstallable({ message: `Xrio Browser ${version} cannot be installed: ${usable.failure}` })
     }

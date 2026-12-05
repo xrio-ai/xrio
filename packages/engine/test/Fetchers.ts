@@ -18,6 +18,7 @@ import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
 import { checkInAFrame, failedPage, page, passingCheckPage } from "./BlockSite.ts"
 import { perlProgram } from "./BrowserFilters.ts"
+import { libraryBesideWrapper } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { listen, makeTextSite, type Received } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -753,7 +754,9 @@ export const request = Schema.decodeUnknownEffect(FetchRequest)
  * arguments, that reads each message from its input and prints those to
  * pass. The commands' substitution closes fd 4, the event pipe, as
  * `diagnosedThroughABrowserExit`'s does in FetcherAttempts.integration.test.ts,
- * and the answers' closes fd 3, so that neither holds the other's pipe.
+ * and the answers' closes fd 3, so that neither holds the other's pipe. The
+ * browser's Persona library is linked beside the wrapper, where `directory`
+ * holds none yet (`libraryBesideWrapper`).
  */
 export const browserReadingThrough = (
   directory: string,
@@ -766,6 +769,7 @@ export const browserReadingThrough = (
     const fileSystem = yield* FileSystem.FileSystem
     const program = (name: string, lines: ReadonlyArray<string>) =>
       Effect.as(fileSystem.writeFileString(`${directory}/${name}`, perlProgram(lines)), `${directory}/${name}`)
+    yield* libraryBesideWrapper(browser, directory)
     const commands = yield* program("commands.pl", filter)
     const answers = answersFilter === undefined ? undefined : yield* program("answers.pl", answersFilter)
     const wrapper = `${directory}/browser`

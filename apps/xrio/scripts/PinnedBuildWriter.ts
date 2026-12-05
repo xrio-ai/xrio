@@ -39,7 +39,9 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * The pin of the release list `text`: its first build, the one the list's
  * writer adds for the release the list is written for, with the identifier
  * and SHA-256 of its download for each platform, and its location
- * database's SHA-256, length and build time where it gives one. Or why there
+ * database's SHA-256, length and build time where it gives one; with the
+ * Persona schema of each download's library, which `pinOfListFile` holds to
+ * the one this release reads. Or why there
  * is none: the text is no list the Engine reads, it names no build, or its
  * first build has no download, a download `xrio browser install` cannot
  * read, a location database that cannot be read, or a URL of either that
@@ -47,7 +49,12 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * that `xrio browser install` reads it alike, and takes it, whatever address
  * the list is served from.
  */
-const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => {
+const pinOf = (
+  text: string
+): Result.Result<
+  { readonly pin: PinnedBuild.PinnedBuild; readonly personaSchemas: Record<string, number> },
+  string
+> => {
   const listed = Result.flatMap(
     decodeJson(text),
     (parsed) => Result.flatMap(decodeList(parsed), () => decodeBuilds(parsed))
@@ -67,7 +74,7 @@ const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => 
     const problem = ReleaseList.wholeUrlProblem(url)
     if (problem !== undefined) return Result.fail(`the URL of ${what} ${problem}`)
   }
-  return Result.succeed({
+  const pin: PinnedBuild.PinnedBuild = {
     version,
     downloads: Object.fromEntries(
       Object.entries(downloads).map(([platform, { build, sha256 }]) => [platform, { build, sha256 }])
@@ -79,7 +86,11 @@ const pinOf = (text: string): Result.Result<PinnedBuild.PinnedBuild, string> => 
         buildEpoch: locationDatabase.buildEpoch
       }
     })
-  })
+  }
+  const personaSchemas = Object.fromEntries(
+    Object.entries(downloads).map(([platform, { personaSchema }]) => [platform, personaSchema])
+  )
+  return Result.succeed({ pin, personaSchemas })
 }
 
 /** The systems a platform of the list may be of, as Node names them (`process.platform`). */
@@ -122,8 +133,10 @@ const systemOf = (platform: string): NodeJS.Platform | undefined =>
  * (`ReleaseList.fullySignedLength`), within the length the Engine reads
  * (`ReleaseList.maxListBytes`). Each platform of its first build must be
  * one Node names (`systemOf`). A first build this release of `xrio` does not
- * run on one of its platforms (`SessionPool.runnableBuilds`) is refused,
- * since `xrio browser install` would refuse to install it there.
+ * run (`SessionPool.runnableBuilds`) is refused, since `xrio browser
+ * install` would refuse to install it, and so is one whose download for a
+ * platform where Sessions present Personas has a library in another Persona
+ * schema than this release reads, which the install there would refuse.
  */
 export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(function*(listFile: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -141,29 +154,35 @@ export const pinOfListFile = Effect.fn("PinnedBuildWriter.pinOfListFile")(functi
   }
   const pin = pinOf(text.success)
   if (Result.isFailure(pin)) return yield* notWritten(`The release list cannot be pinned: ${pin.failure}`)
-  const { downloads, version } = pin.success
-  const platformsOf = new Map<NodeJS.Platform, Array<string>>()
+  const { pin: pinned, personaSchemas } = pin.success
+  const { downloads, version } = pinned
   for (const platform of Object.keys(downloads)) {
-    const system = systemOf(platform)
-    if (system === undefined) {
+    if (systemOf(platform) === undefined) {
       return yield* notWritten(
         `The release list's first build has a download for ${platform}, which is not a platform as Node names one: `
           + `expected <system>-<processor>, of ${systems.join(", ")} and ${processors.join(", ")}`
       )
     }
-    platformsOf.set(system, [...(platformsOf.get(system) ?? []), platform])
   }
-  for (const [system, platforms] of platformsOf) {
-    const runnable = yield* SessionPool.runnableBuilds(system).pipe(
-      Effect.mapError((error) => notWritten(`What this release of xrio runs cannot be told: ${error.message}`))
-    )
-    if (!ReleaseList.runs(runnable, version)) {
+  const runnable = yield* SessionPool.runnableBuilds().pipe(
+    Effect.mapError((error) => notWritten(`What this release of xrio runs cannot be told: ${error.message}`))
+  )
+  if (!ReleaseList.runs(runnable, version)) {
+    return yield* notWritten(`The release list's first build, ${version}, is not one this release of xrio runs`)
+  }
+  // Where Sessions present Personas, `xrio browser install` refuses a build whose library this release cannot read.
+  for (const [platform, personaSchema] of Object.entries(personaSchemas)) {
+    const system = systemOf(platform)
+    if (system !== undefined && SessionPool.presentsPersonasOn(system) && personaSchema !== runnable.personaSchema) {
       return yield* notWritten(
-        `The release list's first build, ${version}, is not one this release of xrio runs on ${platforms.join(", ")}`
+        `The release list's first build's download for ${platform} has a Persona library in Persona schema `
+          + `${personaSchema}, and this release of xrio reads schema ${
+            runnable.personaSchema ?? "none that can be told"
+          }`
       )
     }
   }
-  return pin.success
+  return pinned
 })
 
 /** Writes `pin`, as `pinOfListFile` gives it, to `pinFile`, a file that must not exist. */

@@ -8,9 +8,8 @@
  * (`LocationDatabaseFetch`). It says nothing itself: it gives what it did
  * (`Step`), which each caller puts into its own words and exit code.
  */
-import { ReleaseList } from "@xrio-dev/engine"
+import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Option, Result, Schema } from "effect"
-import { realpath } from "node:fs/promises"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
 import * as PinnedBuild from "./PinnedBuild.ts"
@@ -95,10 +94,6 @@ export interface Pinned {
   readonly database: PinnedBuild.PinnedDatabase | undefined
 }
 
-/** `path` as the system resolves it, links followed, or none where it cannot be resolved. */
-const resolvedPath = (path: string) =>
-  Effect.tryPromise(() => realpath(path)).pipe(Effect.option, Effect.map(Option.getOrUndefined))
-
 const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
 
 /**
@@ -144,7 +139,8 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   // A setting may name the default build's own executable, which then stands for it.
   if (
     input.namedBrowser !== undefined
-    && (found === undefined || (yield* resolvedPath(input.namedBrowser)) !== found.executablePath)
+    && (found === undefined
+      || Option.getOrUndefined(yield* SessionPool.resolvedBySystem(input.namedBrowser)) !== found.executablePath)
   ) {
     return skipped({ _tag: "NamedBrowser" })
   }

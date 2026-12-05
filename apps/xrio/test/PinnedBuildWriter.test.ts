@@ -8,14 +8,17 @@ import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
-/** The version of Xrio Browser the Persona library is for, the one build this release runs on Linux. */
+/** The version of Xrio Browser the Engine's own Persona library is for, whose major version this release runs. */
 const library = Option.getOrThrow(
   await Effect.runPromise(SessionPool.personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
 )
 const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
 
-/** A build older than the library's version, of its major version: one this release runs on macOS, not on Linux. */
+/** A build older than the library's version, of its major version, which this release runs. */
 const older = `${major}.${minor}.${build - 1}.${patch}`
+
+/** A build of the next major version, which this release does not run. */
+const beyond = `${major + 1}.0.${build}.${patch}`
 
 /**
  * Addresses a list may be served from, as the Engine takes one: the pin must
@@ -34,7 +37,8 @@ const download = (name: string, identifier: string, digit: string) => ({
   sha256: digit.repeat(64),
   size: 182_734_516,
   executable: "chrome",
-  build: identifier
+  build: identifier,
+  personaSchema: 1
 })
 
 /** A location database as the release list's writer gives a build one. */
@@ -173,9 +177,9 @@ describe("PinnedBuildWriter", () => {
       "its first build cannot be pinned"
     ],
     [
-      "a first build this release does not run on Linux",
-      withFirst({ version: older }),
-      `The release list's first build, ${older}, is not one this release of xrio runs on linux-`
+      "a first build this release does not run",
+      withFirst({ version: beyond }),
+      `The release list's first build, ${beyond}, is not one this release of xrio runs`
     ],
     ...["plan9-x64", "linux-x86_64", "linux-", "linux"].map((platform) =>
       [
@@ -208,6 +212,12 @@ describe("PinnedBuildWriter", () => {
       ] as const
     ]),
     [
+      "a first build whose Linux download's library is in another Persona schema than this release reads",
+      withFirst({ downloads: { "linux-x64": { ...download("a.tar.xz", "0123456789abcdef", "a"), personaSchema: 2 } } }),
+      "The release list's first build's download for linux-x64 has a Persona library in Persona schema 2, and this "
+      + "release of xrio reads schema 1"
+    ],
+    [
       "a list past the length the Engine reads",
       servedAs(JSON.stringify(written), ReleaseList.maxListBytes + 1),
       `bytes long as served, signed, past the ${ReleaseList.maxListBytes} the Engine reads`
@@ -232,15 +242,25 @@ describe("PinnedBuildWriter", () => {
       assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("pins an earlier build of its major for a macOS download, which this release runs there", () =>
+  it.effect("pins a macOS download whose library is in another Persona schema, as no library is loaded there", () =>
     Effect.gen(function*() {
-      const macOnly = withFirst({
-        version: older,
-        downloads: { "darwin-arm64": download("a.tar.xz", "0123456789abcdef", "a") }
-      })
-      const { exit, pinFile } = yield* pinFrom(macOnly)
+      const laterSchema = { ...download("a.tar.xz", "0123456789abcdef", "a"), personaSchema: 2 }
+      const { exit, pinFile } = yield* pinFrom(withFirst({ downloads: { "darwin-arm64": laterSchema } }))
       assert.isTrue(Exit.isSuccess(exit))
-      assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, older)
+      assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, library)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("pins an earlier build of its major version than its own library is for, on Linux as on macOS", () =>
+    Effect.gen(function*() {
+      for (const platform of ["linux-x64", "darwin-arm64"]) {
+        const earlier = withFirst({
+          version: older,
+          downloads: { [platform]: download("a.tar.xz", "0123456789abcdef", "a") }
+        })
+        const { exit, pinFile } = yield* pinFrom(earlier)
+        assert.isTrue(Exit.isSuccess(exit), platform)
+        assert.strictEqual(Option.getOrThrow(yield* readBack(pinFile)).version, older, platform)
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("takes the pin whole when it reads the list, so that a list removed after is still pinned", () =>

@@ -18,7 +18,7 @@ import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
-import { sep } from "node:path"
+import { basename, sep } from "node:path"
 import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
@@ -30,6 +30,27 @@ class BrowserBuildProblem extends Schema.TaggedError<BrowserBuildProblem>()("Bro
 }) {}
 
 const problem = (message: string) => new BrowserBuildProblem({ message })
+
+/** What `install` says of every failure: the build of `version` not installed, the one `xrio` ran kept, and `why`. */
+const notInstalled = (version: string, why: string) =>
+  `Xrio Browser ${version} was not installed, and the build xrio ran is kept: ${why}`
+
+/**
+ * A build was not installed because its archive's Persona library is not one
+ * this release can use (`SessionPool.buildLibrary`): a build the list cannot
+ * show unusable, which `xrio browser update` passes over for the next it
+ * runs, saying `reason` in its own words.
+ */
+class BuildLibraryRefused extends Schema.TaggedError<BuildLibraryRefused>()("BuildLibraryRefused", {
+  /** The build's version. */
+  version: Schema.String,
+  /** Why its library cannot be used, naming the entry refused. */
+  reason: Schema.String
+}) {
+  override get message() {
+    return notInstalled(this.version, this.reason)
+  }
+}
 
 /**
  * Whether `name` may be a build's folder in the browser directory: one part
@@ -94,9 +115,11 @@ const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderReco
  * runs by default on `platform`, this one's (`ReleaseList.thisPlatform`) by
  * default, for the releases that run the builds `runnable` says
  * (`ReleaseList.runsName`): one for each, so that an update by one release
- * never changes the default of another, which may run other builds, or of
- * one on another platform, whose download is another build. None for a
- * release made for no version that can be told, which runs no build.
+ * never changes the default of a release of another major version, which runs
+ * other builds, or of one on another platform, whose download is another
+ * build. Releases of one major version share the file, and each judges
+ * whether it reads the library of the build it names (`current`). None for
+ * a release made for no version that can be told, which runs no build.
  */
 export const currentName = (
   runnable: ReleaseList.Runnable,
@@ -177,6 +200,19 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
 })
 
 /**
+ * Whether this release can run the build at `executablePath`, as the system
+ * resolves it, of `version` by its Persona library, as the Engine loads it
+ * when the browser starts (`SessionPool.buildLibrary`): where Sessions present
+ * Personas, only where it loads. The build was checked as it was installed,
+ * perhaps by another release of the major version, and its library may have
+ * changed since.
+ */
+const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executablePath: string, version: string) {
+  if (!SessionPool.presentsPersonasOn(process.platform)) return true
+  return Option.isSome(yield* Effect.option(SessionPool.buildLibrary(executablePath, version)))
+})
+
+/**
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
@@ -187,9 +223,13 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
  * its archive's SHA-256 are known only where its folder's record says the
  * same build as the default file, so that a default file naming one build
  * and the folder of another is never taken for either. None when the folder
- * is missing or names no build for this release. Refused when the folder is
- * not this user's own, or when what it names cannot be used, with what to
- * do.
+ * is missing or names no build for this release, and, where Sessions
+ * present Personas, when it names one whose Persona library this release
+ * cannot use (`SessionPool.buildLibrary`): releases of one major version
+ * share the default file, and another of them may have installed a build
+ * only it can run, which this release's update then replaces as it would a
+ * missing one. Refused when the folder is not this user's own, or when what
+ * it names cannot be used, with what to do.
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -213,6 +253,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   const executablePath = yield* runnableIn(build, found.executable).pipe(
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
+  if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
   const alone = yield* isOwnPrivateFolder(build)
   const record = yield* readRecord(build)
   const recorded = Option.isSome(record) && record.value.version === found.version
@@ -278,18 +319,47 @@ export interface Found {
 }
 
 /**
+ * Whether the browser at `executablePath`, of `version`, is a build of Xrio
+ * Browser with no Persona library this release can use, where Sessions
+ * present Personas: one its Engine refuses as it starts, which
+ * `xrio browser update` then judges as a build this release does not run.
+ * It is such a build where it carries a library this release cannot use, or
+ * none where its archive's file says it is a build (`SessionPool.carriesBuildFile`).
+ * A browser with neither a library nor that file, as Chrome, or a build run
+ * from its output directory, is judged by its version alone: nothing tells
+ * the two apart without starting the browser, which this does not do, and
+ * the Engine's refusal of such a build as it starts names the folder it
+ * looked in.
+ */
+export const carriesUnusableLibrary = Effect.fn("BrowserBuilds.carriesUnusableLibrary")(
+  function*(executablePath: string, version: string) {
+    if (!SessionPool.presentsPersonasOn(process.platform) || (yield* libraryUsable(executablePath, version))) {
+      return false
+    }
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* SessionPool.buildLibraryFolder(executablePath)
+    return (yield* fileSystem.exists(folder).pipe(Effect.orElseSucceed(() => false)))
+      || (yield* SessionPool.carriesBuildFile(executablePath))
+  }
+)
+
+/**
  * The record in the build folder `folder`, and its executable's path as the
  * system resolves it, where the folder is this user's alone now
  * (`isOwnPrivateFolder`), so that no other account can change the record or
- * the build while that holds, the record can be read, and its executable is
- * a file inside the folder this user may run (`runnableIn`).
+ * the build while that holds, the record can be read, its executable is a
+ * file inside the folder this user may run (`runnableIn`), and its library is
+ * one this release can use (`libraryUsable`).
  */
 const recordIn = Effect.fn("BrowserBuilds.recordIn")(function*(folder: string) {
   if (!(yield* isOwnPrivateFolder(folder))) return Option.none<Omit<Found, "name">>()
   const record = yield* readRecord(folder)
   if (Option.isNone(record)) return Option.none<Omit<Found, "name">>()
   const executablePath = yield* Effect.option(runnableIn(folder, record.value.executable))
-  return Option.map(executablePath, (path) => ({ record: record.value, executablePath: path }))
+  if (Option.isNone(executablePath) || !(yield* libraryUsable(executablePath.value, record.value.version))) {
+    return Option.none<Omit<Found, "name">>()
+  }
+  return Option.some({ record: record.value, executablePath: executablePath.value })
 })
 
 /** Whether two folder records say the same build, field by field. */
@@ -299,7 +369,8 @@ const sameRecord = (a: FolderRecord, b: FolderRecord) =>
 /**
  * A build installed in a folder of `directory`, under a name the default
  * file can give (`isFolderName`), that is this user's alone, whose record
- * `matches` and whose executable can be run (`recordIn`), the first by its
+ * `matches`, whose executable can be run and whose Persona library this
+ * release can use (`recordIn`), the first by its
  * folder's name, if any: so that a build installed before, and no longer
  * the default, is made the default again (`select`) without being
  * downloaded. None where the directory is missing; refused where it is not
@@ -637,29 +708,32 @@ export const select = Effect.fn("BrowserBuilds.select")(function*(
 const startTimeout = Duration.seconds(30)
 
 /**
- * Installs the build `version` from `usable`, its download and the URL it
- * is at, which the list at `listUrl` named, in `directory`, and makes it the
+ * Installs the build `version` from `usable`, its download and the URL it is
+ * at, which the list at `listUrl` named, in `directory`, and makes it the
  * build `xrio` runs by default, only once all of it has been checked:
  *
  * - The browser directory is opened as the state directory is
  *   (`openForBuilds`), on one resolution: refused when it exists and is not
  *   this user's own, or other users may write in it, and otherwise made, if
  *   missing, and private, and every later step takes the resolved path.
- * - The archive is saved there, held to the length the list gives and
- *   hashed as it comes. Only an archive whose length and SHA-256 are the
- *   list's is unpacked, into a folder of its own.
- * - Its executable must resolve, links followed, to a file inside that
- *   folder that this user may run, say, asked, the version the list gives
- *   (`versionOf`), and start as the Engine starts a browser and say it again
- *   (`startsAs`). The folder is then made this user's alone, whatever the
- *   archive said of its top, and its record (`recordName`) written in it.
+ * - The archive is saved there, held to the length the list gives and hashed
+ *   as it comes. Only an archive whose length and SHA-256 are the list's is
+ *   unpacked, into a folder of its own.
+ * - Its executable must resolve, links followed, to a file inside that folder
+ *   that this user may run, say, asked, the version the list gives
+ *   (`versionOf`), carry, where Sessions present Personas, a Persona library
+ *   for that version that this release reads and whose entries pass its
+ *   checks (`SessionPool.buildLibrary`), and start as the Engine starts a
+ *   browser and say it again (`startsAs`). The folder is then made this
+ *   user's alone, whatever the archive said of its top, and its record
+ *   (`recordName`) written in it.
  * - Then, while this install alone holds the folder's lock
- *   (`OwnFiles.whileLocked`), the build this release runs by default is read again:
- *   one that `options.keeps` keeps, by default a build as new or newer that
- *   this release runs (`runnable`, by `ReleaseList.standsFor`), as another
- *   install may have made it, is kept, and this one left; any other is
- *   installed over, its folder kept. Otherwise the folder takes the build's
- *   version as its name, or, where a folder of that version is there
+ *   (`OwnFiles.whileLocked`), the build this release runs by default is read
+ *   again: one that `options.keeps` keeps, by default a build as new or newer
+ *   that this release runs (`runnable`, by `ReleaseList.standsFor`), as
+ *   another install may have made it, is kept, and this one left; any other
+ *   is installed over, its folder kept. Otherwise the folder takes the
+ *   build's version as its name, or, where a folder of that version is there
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
@@ -669,14 +743,16 @@ const startTimeout = Duration.seconds(30)
  *   part of one. A loss of power soon after can still leave the build's own
  *   files unwritten, as `tar` does not sync them.
  *
- * Whatever fails, or stops it, the archive and the unpacked folder are
- * deleted, and so is the folder this install placed if it never became
- * current, while the lock is still held; the build `xrio` ran is kept. What
- * opening the browser directory made or changed stays (`openForBuilds`).
- * Every build already installed stays, a build a default file names that
- * cannot be run among them, since an Engine still running may be running
- * one. Gives the executable's path, the version `xrio` now runs, and
- * whether another install made it current meanwhile.
+ * A build whose library this release cannot use fails with
+ * `BuildLibraryRefused`, anything else with a problem that says why. Whatever
+ * fails, or stops it, the archive and the unpacked folder are deleted, and so
+ * is the folder this install placed if it never became current, while the
+ * lock is still held; the build `xrio` ran is kept. What opening the browser
+ * directory made or changed stays (`openForBuilds`). Every build already
+ * installed stays, a build a default file names that cannot be run among
+ * them, since an Engine still running may be running one. Gives the
+ * executable's path, the version `xrio` now runs, and whether another install
+ * made it current meanwhile.
  */
 export const install = Effect.fn("BrowserBuilds.install")(function*(
   directory: string,
@@ -732,6 +808,19 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
       Effect.mapError(() => problem("its browser does not say its version"))
     )
     if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
+    // As the Engine loads it when the browser starts, by the resolved path the default gives it (`current`), so
+    // that no build is installed whose Sessions could not start.
+    if (SessionPool.presentsPersonasOn(process.platform)) {
+      yield* SessionPool.buildLibrary(executable, version).pipe(
+        Effect.mapError((error) =>
+          new BuildLibraryRefused({
+            version,
+            reason: `its Persona library is not one this release of xrio can use: ${basename(error.entry)}: `
+              + error.reason
+          })
+        )
+      )
+    }
     yield* startsAs(executable, version, options.startTimeout ?? startTimeout)
     yield* fileSystem.chmod(unpacked, 0o700)
     yield* OwnFiles.writeSynced(
@@ -779,7 +868,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   }).pipe(
     Effect.catchTag("PlatformError", (error) => Effect.fail(problem(error.message))),
     Effect.mapError((error) =>
-      problem(`Xrio Browser ${version} was not installed, and the build xrio ran is kept: ${error.message}`)
+      error._tag === "BuildLibraryRefused" ? error : problem(notInstalled(version, error.message))
     ),
     Effect.ensuring(Effect.all([removed(archive), removed(unpacked)], { discard: true }))
   )

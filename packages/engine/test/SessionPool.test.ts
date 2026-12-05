@@ -30,6 +30,7 @@ import * as Relay from "../src/Relay.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
+import { executableOfBuildCarrying, forVersion } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
 import { Refusal } from "./StandIn.ts"
@@ -69,19 +70,144 @@ const logged = (machine: PersonaOs, presentsPersonas: boolean) =>
 const runs = (runnable: ReleaseList.Runnable) => (version: string) => ReleaseList.runs(runnable, version)
 
 describe("runnableBuilds", () => {
-  it.effect("runs the Persona library's version alone where Personas are presented, and its major version elsewhere", () =>
+  it.effect("runs any build of the major version the Engine's own Persona library is for", () =>
     Effect.gen(function*() {
       const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
       const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
       const sameMajor = `${major}.${minor}.${build}.${patch + 1}`
       const laterMajor = `${major + 1}.0.0.0`
-      const onLinux = yield* SessionPool.runnableBuilds("linux")
-      assert.deepStrictEqual(onLinux, { madeFor: library, alone: true })
-      const onMacOS = yield* SessionPool.runnableBuilds("darwin")
-      assert.deepStrictEqual(onMacOS, { madeFor: library, alone: false })
-      assert.deepStrictEqual([library, sameMajor, laterMajor].map(runs(onLinux)), [true, false, false])
-      assert.deepStrictEqual([library, sameMajor, laterMajor].map(runs(onMacOS)), [true, true, false])
+      const runnable = yield* SessionPool.runnableBuilds()
+      assert.deepStrictEqual(runnable, { madeFor: library, personaSchema: 1 })
+      assert.deepStrictEqual([library, sameMajor, laterMajor].map(runs(runnable)), [true, true, false])
     }).pipe(Effect.provide(NodeServices.layer)))
+})
+
+/** A pool on a stand-in Xrio Browser of `version` at `executablePath`, made in the test's scope. */
+const poolOfXrioBrowser = (executablePath: string, version: string) =>
+  Effect.gen(function*() {
+    const browser = yield* makeStandInBrowser(
+      (command) =>
+        Effect.succeed(command.method === "Xrio.createSessionContext" ? { browserContextId: "persona" } : undefined),
+      { product: `HeadlessChrome/${version}` }
+    )
+    const provided = yield* Layer.build(yield* services)
+    return yield* SessionPool.make({
+      browser: { executablePath, screen: { width: 1, height: 1 }, environment: {} },
+      launch: browser.launch
+    }).pipe(Effect.provide(provided))
+  })
+
+describe("buildLibrary", () => {
+  /** The version the Engine's own library is for, and one of its major version that is newer. */
+  const versions = Effect.gen(function*() {
+    const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+    const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Number)
+    return { library, newer: `${major}.${minor}.${build}.${patch + 1}` }
+  })
+
+  it.effect("loads the library a build carries for its own version, a newer one than the Engine's library is for", () =>
+    Effect.gen(function*() {
+      const { newer } = yield* versions
+      const executablePath = yield* executableOfBuildCarrying(forVersion(newer))
+      const entries = yield* SessionPool.buildLibrary(executablePath, newer)
+      assert.isAbove(entries.length, 0)
+      assert.isTrue(entries.every((entry) => entry.device.browserVersion === newer))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("finds it beside the executable as named, and where there is none, beside the file a link leads to", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { library, newer } = yield* versions
+      // A build of `newer` carrying its own library.
+      const build = yield* executableOfBuildCarrying(forVersion(newer))
+      yield* fileSystem.writeFileString(build, "")
+      // A folder of links to it that gives it another library, for `library`: that one is read, not the build's.
+      const linked = yield* executableOfBuildCarrying()
+      yield* fileSystem.symlink(build, linked)
+      assert.isTrue(
+        (yield* SessionPool.buildLibrary(linked, library)).every((entry) => entry.device.browserVersion === library)
+      )
+      // A link to it in a folder with no library, as one on PATH: the build's own is read.
+      const onPath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "xrio-browser")
+      yield* fileSystem.symlink(build, onPath)
+      assert.isTrue(
+        (yield* SessionPool.buildLibrary(onPath, newer)).every((entry) => entry.device.browserVersion === newer)
+      )
+      // A file with no library beside it, which is no link: refused, naming the folder looked for.
+      const bare = path.join(yield* fileSystem.makeTempDirectoryScoped(), "chrome")
+      yield* fileSystem.writeFileString(bare, "")
+      const refused = yield* Effect.flip(SessionPool.buildLibrary(bare, library))
+      // As the system resolves it: on macOS the temporary folder is behind a link.
+      assert.strictEqual(refused.entry, path.join(yield* fileSystem.realPath(path.dirname(bare)), "personas"))
+      assert.strictEqual(refused.reason, "there is no such folder")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a library for another version than the build's, and one this release cannot read", () =>
+    Effect.gen(function*() {
+      const { library, newer } = yield* versions
+      // The Engine's own library, in a build of a newer version.
+      const otherVersion = yield* Effect.flip(SessionPool.buildLibrary(yield* executableOfBuildCarrying(), newer))
+      assert.include(otherVersion.reason, `the device is for Chrome ${library}, not ${newer}`)
+      // A field this release does not know, as a later release's library may have.
+      const unknownField = yield* executableOfBuildCarrying((entry) => ({ ...entry, laterField: true }))
+      const unreadable = yield* Effect.flip(SessionPool.buildLibrary(unknownField, library))
+      assert.include(unreadable.reason, "laterField")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses an empty library, with which Sessions would present no Persona", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { library } = yield* versions
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.makeDirectory(path.join(folder, "personas"))
+      const refused = yield* Effect.flip(SessionPool.buildLibrary(path.join(folder, "chrome"), library))
+      // As the system resolves it: on macOS the temporary folder is behind a link.
+      assert.strictEqual(refused.entry, path.join(yield* fileSystem.realPath(folder), "personas"))
+      assert.strictEqual(refused.reason, "it holds no entries")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("finds it beside the build the system starts for a path with .. after a linked folder", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { library, newer } = yield* versions
+      // The build of `newer`, with its own library and a folder inside it.
+      const build = path.dirname(yield* executableOfBuildCarrying(forVersion(newer)))
+      yield* fileSystem.writeFileString(path.join(build, "chrome"), "")
+      yield* fileSystem.makeDirectory(path.join(build, "child"))
+      // A folder with a library of another version, holding a link to the build's inner folder: `link/..` is the
+      // build's folder to the system, where reading the path as text would give this folder.
+      const work = path.dirname(yield* executableOfBuildCarrying())
+      yield* fileSystem.symlink(path.join(build, "child"), path.join(work, "link"))
+      const entries = yield* SessionPool.buildLibrary(`${work}/link/../chrome`, newer)
+      assert.isTrue(entries.every((entry) => entry.device.browserVersion === newer))
+      assert.notStrictEqual(newer, library)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Where Sessions present Personas.
+  it.effect.skipIf(!SessionPool.presentsPersonasOn(process.platform))(
+    "starts Xrio Browser with the library its build carries, not the Engine's own, and refuses a build with none",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const { newer } = yield* versions
+        // A newer build than the Engine's own library is for, which that library would not fit.
+        const pool = yield* poolOfXrioBrowser(yield* executableOfBuildCarrying(forVersion(newer)), newer)
+        assert.isTrue(pool.xrioBrowser)
+        assert.strictEqual(pool.browserVersion, newer)
+        // A build whose folder holds no library.
+        const bare = path.join(yield* fileSystem.makeTempDirectoryScoped(), "chrome")
+        const refused = yield* Effect.flip(poolOfXrioBrowser(bare, newer))
+        assert.strictEqual(refused._tag, "PersonaLibraryError")
+        assert.deepStrictEqual(
+          refused._tag === "PersonaLibraryError" ? refused.entry : undefined,
+          path.join(path.dirname(bare), "personas")
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 })
 
 describe("warnOfGpuSandbox", () => {

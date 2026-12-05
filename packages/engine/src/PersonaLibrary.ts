@@ -857,7 +857,7 @@ export const graphicsFromOneCapture = (entry: Entry): boolean =>
 
 /** An entry of the library cannot be used. */
 export class PersonaLibraryError extends Schema.TaggedError<PersonaLibraryError>()("PersonaLibraryError", {
-  /** The entry's file name. */
+  /** The entry's file name, or the library's folder where the folder itself cannot be read. */
   entry: Schema.String,
   reason: Schema.String
 }) {}
@@ -875,7 +875,14 @@ const decodeEntry = Schema.decodeUnknownEffect(Schema.fromJsonString(Entry), { o
 export const read = Effect.fn("PersonaLibrary.read")(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const names = yield* fs.readDirectory(directory).pipe(Effect.mapError(unreadable(directory)))
+  const names = yield* fs.readDirectory(directory).pipe(
+    Effect.mapError((error) =>
+      new PersonaLibraryError({
+        entry: directory,
+        reason: error.reason._tag === "NotFound" ? "there is no such folder" : error.message
+      })
+    )
+  )
   const entries: Array<readonly [string, Entry]> = []
   for (const name of names.filter((file) => file.endsWith(".json")).toSorted()) {
     const text = yield* fs.readFileString(path.join(directory, name)).pipe(Effect.mapError(unreadable(name)))

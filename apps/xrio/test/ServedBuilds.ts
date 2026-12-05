@@ -5,12 +5,14 @@
  * 127.0.0.1 of a signed list and each build's archive and location
  * database.
  */
+import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev/engine/test/BuildFolder"
 import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
 import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Effect, FileSystem } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createServer } from "node:http"
+import { dirname } from "node:path"
 
 /** This machine's platform, as a list names a download's. */
 export const platform = `${process.platform}-${process.arch}`
@@ -71,16 +73,28 @@ interface ArchiveOptions {
   readonly link?: string
   /** Adds `locales`, a folder of mode 0555 holding a file, whose entries its user may not remove. */
   readonly readOnlyFolder?: boolean
+  /**
+   * The Persona library it carries: the Engine's own, made for `version`, by
+   * default; that one with each entry passed through this; a folder with no
+   * entry; or none.
+   */
+  readonly library?: ((entry: EntryJson) => EntryJson) | "empty" | "none"
 }
 
 /**
  * A build's archive, as `tar` makes it: `chrome` at its top, the stand-in
- * browser of `version`, beside a file of its resources.
+ * browser of `version`, beside a file of its resources and, unless `options`
+ * says otherwise, its Persona library for `version` in `personas`.
  */
 export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const { library: carried = (entry: EntryJson) => entry } = options
+    const folder = typeof carried === "string"
+      ? yield* fileSystem.makeTempDirectoryScoped()
+      : dirname(yield* executableOfBuildCarrying((entry) => carried(forVersion(version)(entry))))
+    if (carried === "empty") yield* fileSystem.makeDirectory(`${folder}/personas`)
+    const top = ["chrome", "resources.pak", ...(carried === "none" ? [] : ["personas"])]
     if (options.link === undefined) {
       yield* fileSystem.writeFileString(`${folder}/chrome`, options.script ?? browserScript(version), {
         mode: options.mode ?? 0o755
@@ -91,12 +105,12 @@ export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
     }
     yield* fileSystem.writeFileString(`${folder}/resources.pak`, "x".repeat(4_096))
     if (options.readOnlyFolder !== true) {
-      return execFileSync("tar", ["-czf", "-", "-C", folder, "chrome", "resources.pak"])
+      return execFileSync("tar", ["-czf", "-", "-C", folder, ...top])
     }
     yield* fileSystem.makeDirectory(`${folder}/locales`)
     yield* fileSystem.writeFileString(`${folder}/locales/en-US.pak`, "x")
     yield* fileSystem.chmod(`${folder}/locales`, 0o555)
-    const archive = execFileSync("tar", ["-czf", "-", "-C", folder, "chrome", "resources.pak", "locales"])
+    const archive = execFileSync("tar", ["-czf", "-", "-C", folder, ...top, "locales"])
     // Writable again, so that the scope can remove the folder it was made in.
     yield* fileSystem.chmod(`${folder}/locales`, 0o755)
     return archive
@@ -124,6 +138,8 @@ interface Served {
   readonly url?: string
   /** The identifier of the build its archive holds, as the list gives it: `0000000000000000` by default. */
   readonly build?: string
+  /** The Persona schema of its archive's library, as the list gives it: this release's, 1, by default. */
+  readonly personaSchema?: number
   /** The SHA-256 the list gives: the archive's by default. */
   readonly sha256?: string
   /** Whether the list marks it a security build: true by default. */
@@ -175,7 +191,8 @@ export const listText = (builds: ReadonlyArray<Served>) =>
           sha256: served.sha256 ?? sha256(served.archive),
           size: served.archive.length,
           executable: served.executable ?? "chrome",
-          build: served.build ?? listedBuild
+          build: served.build ?? listedBuild,
+          personaSchema: served.personaSchema ?? 1
         }
       },
       ...(served.database === undefined ? {} : {
