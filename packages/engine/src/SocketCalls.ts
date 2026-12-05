@@ -210,7 +210,9 @@ const securitySignatures = {
   GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
 } as const
 
-/** The Windows functions, as `node:ffi` calls them by the signatures above. */
+// The Windows functions, as `node:ffi` calls them by the signatures above.
+
+/** The function of the IP Helper library, `iphlpapi.dll`, that reads a TCP table. */
 interface IpHelperFunctions {
   readonly GetExtendedTcpTable: (
     table: Buffer,
@@ -221,12 +223,14 @@ interface IpHelperFunctions {
     reserved: number
   ) => number
 }
+/** The functions of `kernel32.dll` that open a process, this one among them, read when it started, and close a handle. */
 interface KernelFunctions {
   readonly OpenProcess: (access: number, inherit: number, pid: number) => bigint
   readonly CloseHandle: (handle: bigint) => number
   readonly GetCurrentProcess: () => bigint
   readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
 }
+/** The functions of `advapi32.dll` that read the account a process runs as. */
 interface SecurityFunctions {
   readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
   readonly GetTokenInformation: (
