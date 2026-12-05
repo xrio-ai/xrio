@@ -21,7 +21,9 @@
 # entitlement as the integer 1; that it takes the Team ID, which ad-hoc
 # refuses, and refuses a part that is not signed or names another team, and
 # a Mach-O file outside Chromium's list that is not signed, names another
-# team or carries either entitlement above. Then, with stand-ins for uname,
+# team or carries either entitlement above, naming each problem of a part
+# once; and that sign with a certificate, with no Team ID, refuses such a
+# file unsigned or carrying either entitlement. Then, with stand-ins for uname,
 # xcrun and spctl as well, that check-mac-archive.sh reads the ticket and
 # Gatekeeper's assessment after the signatures in developer-id alone, and
 # refuses an app either refuses, or whose executable its Info.plist does not
@@ -541,4 +543,4 @@ tar -cJf "$work/release/$name" -C "$work/ad-hoc-3" Chromium.app
 (cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
 archive_refused "holds no executable Other" "an executable missing from Contents/MacOS" 0 0 ad-hoc
 
-echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow, a missing option, an unsigned part and another team by name, in every Mach-O file too; and check-mac-archive.sh reads the ticket and Gatekeeper's assessment after the signatures in developer-id alone"
+echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow, a missing option, an unsigned part and another team by name, once each, in every Mach-O file too, which sign with a certificate reads as well; and check-mac-archive.sh reads the ticket and Gatekeeper's assessment after the signatures in developer-id alone"

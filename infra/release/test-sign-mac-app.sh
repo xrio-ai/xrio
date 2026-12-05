@@ -18,12 +18,13 @@
 # and with no secure timestamp, and that the signed app loads its framework;
 # that the check of a signature with the Developer ID refuses that app, naming
 # disable-library-validation, the options it lacks, and a part re-signed with
-# get-task-allow; that check-mac-archive.sh, on the app's archive as a release
-# packs it, passes it in ad-hoc and prints an executable that loads its
-# framework, refuses it in developer-id, and refuses an app changed after
-# signing; that a packaging folder whose entitlements differ from
-# mac-entitlements.txt, or grant one as anything but true, is refused, so that
-# the record is held to Chromium's files at <src>'s version; and that so is a
+# get-task-allow; that check-mac-archive.sh, on archives packed here with
+# tar, the app at the top of each as in the release's, passes the app in
+# ad-hoc and prints an executable that loads its framework, refuses it in
+# developer-id, naming its missing team once, by its part, and refuses an
+# app changed after signing; that a packaging folder whose entitlements
+# differ from mac-entitlements.txt, or grant one as anything but true, is
+# refused, so that the record is held to Chromium's files at <src>'s version; and that so is a
 # signing script whose SHA-256 is not the one mac-signing-scripts.txt records,
 # which holds that record to <src>'s scripts too. It signs ad hoc alone: no
 # certificate, keychain or network is used.
