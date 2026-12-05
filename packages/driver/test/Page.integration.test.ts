@@ -599,9 +599,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             const draws = drawsOf(viewportOf(yield* Page.content(page)).changes, viewport)
             return draws._tag === "Neither" ? assert.fail(`${path}: ${draws.why}`) : draws.draws
           })
-          // Each draw is one whole page the capture asked of the browser: once,
-          // and again where its first image missed the cut.
-          const asked = { wholePages: 0 }
+          // Each draw is one whole page the capture asked of the browser, and
+          // each whole page asked is kept with the size of its image.
+          const asked: Array<Png.Size | undefined> = []
           const counted = countingWholePages(page, asked)
           const data = yield* Page.screenshot(counted, { format: "png", wholePage })
           const size = Png.sizeOfBase64(data)
@@ -612,6 +612,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           const drawnHeight = drawn.height
           const grownHeight = Math.ceil(laidOut.height * viewport.width / viewport.clientWidth)
           const pixels = (css: number, max: number) => Math.min(Math.round(css * viewport.ratio), max)
+          // A side is cut where the page is wider or taller than the cut.
+          const cutWidth = Math.round(drawnWidth * viewport.ratio) > wholePage.maxWidth
+          const cutHeight = Math.round(drawnHeight * viewport.ratio) > wholePage.maxHeight
+          // A capture asks one whole page of a page that fits the cut. Of a
+          // page that is cut, it asks a second only where the first image
+          // missed the cut, and then always.
+          const heldToTheCut = (wholePages: ReadonlyArray<Png.Size | undefined>) => {
+            const [image] = wholePages
+            const missed = image !== undefined &&
+              !(keeps(image.width, wholePage.maxWidth, cutWidth) && keeps(image.height, wholePage.maxHeight, cutHeight))
+            assert.strictEqual(
+              wholePages.length,
+              (cutWidth || cutHeight) && missed ? 2 : 1,
+              `${path}: ${JSON.stringify(wholePages)}`
+            )
+          }
           // Each side within its range, or the cut's or a pixel short of it, as `Page.screenshot` promises.
           const expectedWidth = pixels(drawnWidth, wholePage.maxWidth)
           assert.isAtMost(size?.width ?? Infinity, expectedWidth, path)
@@ -622,13 +638,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           assert.isAtLeast(size?.height ?? 0, pixels(drawnHeight, wholePage.maxHeight) - 1, path)
           // The largest image, as one message of the browser's and one string here, is far within a string's limit.
           assert.isBelow(data.length, constants.MAX_STRING_LENGTH / 10, path)
-          const first = yield* drawsSoFar
-          assert.isAtLeast(asked.wholePages, 1, path)
-          assert.strictEqual(first, asked.wholePages, path)
+          heldToTheCut(asked)
+          assert.strictEqual(yield* drawsSoFar, asked.length, path)
           // A second whole page, for a second draw.
+          const before = asked.length
           yield* Page.screenshot(counted, { format: "png", wholePage })
-          assert.isAbove(asked.wholePages, first, path)
-          assert.strictEqual(yield* drawsSoFar, asked.wholePages, path)
+          heldToTheCut(asked.slice(before))
+          assert.strictEqual(yield* drawsSoFar, asked.length, path)
         }
       })
   )
@@ -932,18 +948,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
 })
 
 /**
- * `page`, with each whole page asked of the browser through it counted in
- * `asked`: a capture with a clip, which the browser draws beyond the
- * viewport, as a viewport's capture it does not.
+ * Whether an image's side keeps a whole page's cut `max`: on a side the page
+ * is cut on, it is the cut's or a pixel short of it; on any other, within it.
  */
-const countingWholePages = (page: Page.Page, asked: { wholePages: number }): Page.Page => ({
+const keeps = (side: number, max: number, cut: boolean) => cut ? side === max || side === max - 1 : side <= max
+
+/**
+ * `page`, with each whole page asked of the browser through it added to
+ * `asked`, in the order asked, and given the size of its image once it comes:
+ * a capture beyond the viewport, as a viewport's capture is not. One whose
+ * image never comes stays undefined.
+ */
+const countingWholePages = (page: Page.Page, asked: Array<Png.Size | undefined>): Page.Page => ({
   ...page,
   send: <M extends Connection.CommandName>(method: M, ...args: Connection.CommandArgs<M>) => {
     const [params] = args
-    if (method === "Page.captureScreenshot" && typeof params === "object" && params !== null && "clip" in params) {
-      asked.wholePages += 1
+    const sent = page.send(method, ...args)
+    if (
+      method !== "Page.captureScreenshot" || typeof params !== "object" || params === null ||
+      !("captureBeyondViewport" in params) || !params.captureBeyondViewport
+    ) {
+      return sent
     }
-    return page.send(method, ...args)
+    const index = asked.push(undefined) - 1
+    return Effect.tap(sent, (result) =>
+      Effect.sync(() => {
+        const answer: unknown = result
+        if (typeof answer === "object" && answer !== null && "data" in answer && typeof answer.data === "string") {
+          asked[index] = Png.sizeOfBase64(answer.data)
+        }
+      }))
   }
 })
 
