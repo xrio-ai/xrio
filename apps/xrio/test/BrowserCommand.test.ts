@@ -3708,7 +3708,8 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
         env: { XRIO_BROWSER_PATH: undefined }
       })
       assert.notStrictEqual(shown.code, 0, shown.stdout)
-      assert.include(shown.stderr, named)
+      // A message is written on one line, each backslash doubled (`printableLine`).
+      assert.include(shown.stderr, named.replaceAll("\\", "\\\\"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a link at a build's record's name through the reader every such file goes through", () =>
