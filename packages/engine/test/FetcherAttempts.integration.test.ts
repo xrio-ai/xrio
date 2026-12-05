@@ -11,6 +11,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
 import { killsBrowserAtFrameTree } from "./BrowserFilters.ts"
 import { isXrioBrowserAt } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import {
   browserReadingThrough,
   engineLayer,
@@ -97,7 +98,7 @@ const killBrowser = (launched: { readonly processId: number; readonly started: s
 const diagnosedThroughABrowserExit = (maxAttempts: number) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-exit-" })
+    const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-exit-" })
     const wrapper = `${directory}/browser`
     const processFile = `${directory}/process`
     const commandsFile = `${directory}/commands`
@@ -326,7 +327,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("records a diagnosis whose browser exits before its page is asked for as an attempt that did not begin", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-unbegun-" })
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-unbegun-" })
           // The first read of a page's frame is the diagnosis's document observer setting up, before its page is
           // asked for: the filter kills the browser there, by the wrapper's process, which the browser's is, while it
           // is still the filter's parent (`killsBrowserAtFrameTree`).
@@ -367,7 +368,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("tries a diagnosis whose browser exits before its page answers again in a new Session", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-start-" })
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-start-" })
           // A browser that records its process, so that it can be killed: each launch, the replacement's included.
           const wrapper = `${directory}/browser`
           const processFile = `${directory}/process`
@@ -441,7 +442,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("tries a Fetch whose browser exits while it waits for the network to go quiet again in a new Session", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-quiet-exit-" })
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-quiet-exit-" })
           // A browser that records its process, so that it can be killed: each launch, the replacement's included.
           const wrapper = `${directory}/browser`
           const processFile = `${directory}/process`
@@ -523,7 +524,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("notes a diagnosis whose connection closed on the driver's own defect as no failure of the browser's", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-defect-" })
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-defect-" })
           const asked = `${directory}/asked`
           // An article that adds a frame of its own a second after it loads, while the diagnosis waits for its
           // assertion.
@@ -599,7 +600,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       it.effect("tries a diagnosis whose frame's set-up the browser refused in no other Session, though its page went away", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
-          const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-diagnostic-set-up-" })
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-set-up-" })
           const asked = `${directory}/asked`
           // An article that adds a frame of another site a second after it loads, its own target, while the
           // diagnosis waits for its assertion; and that frame.

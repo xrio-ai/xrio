@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, FileSystem, Path } from "effect"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { personaLibraryFolder } from "../src/Files.ts"
+import { buildLibraryFolder } from "../src/SessionPool.ts"
+
+/** A Persona library entry as JSON, which a test may change before a build carries it. */
+export type EntryJson = Record<string, unknown>
+
+/**
+ * Writes the Engine's own Persona library into `folder`, in `personas`, as a
+ * build's archive carries it beside its executable, each entry passed through
+ * `change`.
+ */
+export const libraryInto = (folder: string, change: (entry: EntryJson) => EntryJson = (entry) => entry): void => {
+  mkdirSync(join(folder, "personas"), { recursive: true })
+  for (const name of readdirSync(personaLibraryFolder)) {
+    const entry: EntryJson = JSON.parse(readFileSync(join(personaLibraryFolder, name), "utf8"))
+    writeFileSync(join(folder, "personas", name), JSON.stringify(change(entry)))
+  }
+}
+
+/**
+ * The executable path of a build of Xrio Browser in a folder of the calling
+ * scope's, which carries the Engine's own Persona library as its archive
+ * does (`libraryInto`), each entry passed through `change`. Nothing is at the
+ * path itself: a test launches a stand-in in its place.
+ */
+export const executableOfBuildCarrying = (change: (entry: EntryJson) => EntryJson = (entry) => entry) =>
+  Effect.gen(function*() {
+    const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    libraryInto(folder, change)
+    return join(folder, "chrome")
+  })
+
+/** `entry` with its device for `browserVersion`. */
+export const forVersion = (browserVersion: string) => (entry: EntryJson): EntryJson => {
+  const device = entry["device"]
+  return { ...entry, device: { ...(typeof device === "object" ? device : {}), browserVersion } }
+}
+
+/**
+ * Links the Persona library of the build of Xrio Browser at `executablePath`,
+ * the one the Engine reads for it (`SessionPool.buildLibraryFolder`), into
+ * `folder`, where a script runs that build in its place: the Engine reads a
+ * build's library beside the executable it is named by, which is then the
+ * script. Nothing is linked where `folder` holds a library already, or where
+ * no build is named, as where its test is skipped.
+ */
+export const libraryBesideWrapper = (executablePath: string, folder: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const library = path.join(folder, "personas")
+    if (executablePath === "" || (yield* fileSystem.exists(library))) return
+    yield* fileSystem.symlink(yield* buildLibraryFolder(executablePath), library)
+  })
+
+/**
+ * A folder of the calling scope's for a script that runs the build of Xrio
+ * Browser at `executablePath` in its place, with that build's Persona library
+ * linked beside it (`libraryBesideWrapper`). `options` as
+ * `makeTempDirectoryScoped` takes them.
+ */
+export const folderForWrapper = (executablePath: string, options?: { readonly prefix?: string }) =>
+  Effect.gen(function*() {
+    const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(options)
+    yield* libraryBesideWrapper(executablePath, folder)
+    return folder
+  })

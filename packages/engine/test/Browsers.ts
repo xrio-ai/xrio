@@ -6,6 +6,7 @@ import { Effect, FileSystem, Path, Schedule } from "effect"
 import { pathToFileURL } from "node:url"
 import { personaLibraryFolder } from "../src/Files.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import { timeScale } from "./TimeScale.ts"
 
 /**
@@ -43,7 +44,7 @@ export const browserWith = (executablePath: string, switches: ReadonlyArray<stri
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+    const wrapper = path.join(yield* folderForWrapper(executablePath), "browser")
     const quoted = [executablePath, ...switches].map(shellQuoted)
     yield* fileSystem.writeFileString(wrapper, `#!/bin/sh\nexec ${quoted.join(" ")} "$@"\n`)
     yield* fileSystem.chmod(wrapper, 0o755)
@@ -60,7 +61,7 @@ export const recordingLaunches = (executablePath: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const directory = yield* folderForWrapper(executablePath)
     const wrapper = path.join(directory, "browser")
     const log = path.join(directory, "launches")
     // One argument a line, which no switch of the driver's holds a newline in, and a blank line after each launch.
@@ -130,7 +131,7 @@ export const keepingCaptures = (
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const directory = yield* folderForWrapper(executablePath)
     const relay = path.join(directory, "relay.mjs")
     const wrapper = path.join(directory, "browser")
     yield* fileSystem.writeFileString(
@@ -236,7 +237,7 @@ export const countingBodyReads = (executablePath: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const directory = yield* folderForWrapper(executablePath)
     const relay = path.join(directory, "relay.mjs")
     // One line for each stream opened and each answer read, appended by every launch.
     const records = path.join(directory, "body-reads")
@@ -385,7 +386,7 @@ export const holdingWholePageCaptures = (executablePath: string, settleMs = 200)
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const directory = yield* fileSystem.makeTempDirectoryScoped()
+    const directory = yield* folderForWrapper(executablePath)
     const relay = path.join(directory, "relay.mjs")
     // The driver's own reading of the browser's messages, which Node runs from its TypeScript.
     const frames = pathToFileURL(path.join(import.meta.dirname, "..", "..", "driver", "src", "Frames.ts")).href

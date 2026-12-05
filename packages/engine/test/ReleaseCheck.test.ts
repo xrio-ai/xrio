@@ -29,6 +29,7 @@ import * as ReleaseCheck from "../src/ReleaseCheck.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
+import { executableOfBuildCarrying } from "./BuildFolder.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
 import { type Answer, listOf, serveReleases } from "./ReleaseServer.ts"
@@ -55,11 +56,11 @@ const list = signedList({
   ]
 })
 
-/** A browser this release runs any build of its major version of, as where Sessions present no Personas. */
+/** A browser this release runs, made for its version, as it runs any build of its major version. */
 const running: ReleaseCheck.RunningBrowser = {
   xrioBrowser: true,
   version: "156.0.8078.80",
-  runnable: { madeFor: "156.0.8078.80", alone: false }
+  runnable: { madeFor: "156.0.8078.80", personaSchema: 1 }
 }
 
 /**
@@ -94,7 +95,7 @@ const runningAt = (version: string): ReleaseCheck.RunningBrowser => ({ ...runnin
 const newest: ReleaseCheck.RunningBrowser = {
   ...running,
   version: "157.0.8100.10",
-  runnable: { madeFor: "157.0.8100.10", alone: false }
+  runnable: { madeFor: "157.0.8100.10", personaSchema: 1 }
 }
 
 /** The warnings logged while a test runs, by their messages, and the build each names in its `version` field. */
@@ -1311,7 +1312,14 @@ describe("ReleaseCheck", () => {
 
   it.effect("tells each Engine on a state directory of its own platform's builds, from one read of the list", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
+      const download = {
+        url: "b.tar.gz",
+        sha256: "0".repeat(64),
+        size: 1,
+        executable: "chrome",
+        build: "0".repeat(16),
+        personaSchema: 1
+      }
       // .95 for one processor of a Mac alone, whose download the update can use; .90 for the other, whose it cannot.
       const byPlatform = signedList({
         issuedAt: 1,
@@ -1327,7 +1335,7 @@ describe("ReleaseCheck", () => {
           [
             "darwin-arm64",
             "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80, and "
-            + "xrio browser update installs it"
+            + "xrio browser update installs it where this release can use its Persona library"
           ],
           [
             "darwin-x64",
@@ -1371,30 +1379,17 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
-  it.effect("tells of a build of its own major version as needing a newer release where this release cannot run it", () => {
-    const { layer, logged } = warnings()
-    return Effect.gen(function*() {
-      const only = signedList({
-        issuedAt: 1,
-        builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } }]
-      })
-      const { server, storage } = yield* setUp(() => [200, json, only])
-      yield* checking(storage, `${server.origin}/releases.json`, {
-        ...running,
-        runnable: { madeFor: running.version, alone: true }
-      })
-      yield* eventually(() => logged.length === 1)
-      assert.deepStrictEqual(logged, [
-        "A newer security build of Xrio Browser, 156.0.8078.95, is available for a newer release of xrio: this "
-        + "Engine runs 156.0.8078.80"
-      ])
-    }).pipe(Effect.scoped, Effect.provide(layer))
-  })
-
   it.effect("names xrio browser update for a newer build only where this release can install its download", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
+      const download = {
+        url: "b.tar.gz",
+        sha256: "0".repeat(64),
+        size: 1,
+        executable: "chrome",
+        build: "0".repeat(16),
+        personaSchema: 1
+      }
       const installable = signedList({
         issuedAt: 1,
         builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
@@ -1402,13 +1397,48 @@ describe("ReleaseCheck", () => {
       const { server, storage } = yield* setUp(() => [200, json, installable])
       yield* checking(storage, `${server.origin}/releases.json`)
       yield* eventually(() => logged.length === 1)
-      assert.deepStrictEqual(logged, [`${newer}, and xrio browser update installs it`])
+      assert.deepStrictEqual(logged, [
+        `${newer}, and xrio browser update installs it where this release can use its Persona library`
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells of a build of its major version whose library is in another Persona schema as needing its release", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const download = {
+        url: "b.tar.gz",
+        sha256: "0".repeat(64),
+        size: 1,
+        executable: "chrome",
+        build: "0".repeat(16),
+        personaSchema: 2
+      }
+      const laterSchema = signedList({
+        issuedAt: 1,
+        builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
+      })
+      const { server, storage } = yield* setUp(() => [200, json, laterSchema])
+      yield* checking(storage, `${server.origin}/releases.json`)
+      yield* eventually(() => logged.length === 1)
+      // Not promised to xrio browser update, which installs only a build whose library this release reads.
+      assert.deepStrictEqual(logged, [
+        "A newer security build of Xrio Browser, 156.0.8078.95, is available for a newer release of xrio: this "
+        + "Engine runs 156.0.8078.80"
+      ])
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
   it.effect("tells a browser this release does not run of the newest build it runs, an older one too, as notMadeFor", () =>
     Effect.gen(function*() {
-      const download = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
+      const download = {
+        url: "b.tar.gz",
+        sha256: "0".repeat(64),
+        size: 1,
+        executable: "chrome",
+        build: "0".repeat(16),
+        personaSchema: 1
+      }
       for (
         const [served, installs] of [
           [list, ""],
@@ -1417,7 +1447,7 @@ describe("ReleaseCheck", () => {
               issuedAt: 1,
               builds: [{ version: "156.0.8078.95", security: true, downloads: { "linux-x64": download } }]
             }),
-            ", and xrio browser update installs it"
+            ", and xrio browser update installs it where this release can use its Persona library"
           ]
         ] as const
       ) {
@@ -1520,8 +1550,8 @@ describe("ReleaseCheck", () => {
     Effect.gen(function*() {
       for (
         const [runnable, release] of [
-          [{ madeFor: "157.0.8100.9", alone: false }, "an earlier release of xrio"],
-          [{ madeFor: undefined, alone: true }, "the release of xrio made for it"]
+          [{ madeFor: "157.0.8100.9", personaSchema: 1 }, "an earlier release of xrio"],
+          [{ madeFor: undefined, personaSchema: undefined }, "the release of xrio made for it"]
         ] as const
       ) {
         const { layer, logged } = warnings()
@@ -1540,22 +1570,6 @@ describe("ReleaseCheck", () => {
         }).pipe(Effect.scoped, Effect.provide(layer))
       }
     }))
-
-  it.effect("tells of the newest build as needing a newer release where this release cannot run its own major's", () => {
-    const { layer, logged } = warnings()
-    return Effect.gen(function*() {
-      const { server, storage } = yield* setUp()
-      yield* checking(storage, `${server.origin}/releases.json`, {
-        ...running,
-        runnable: { madeFor: running.version, alone: true }
-      })
-      yield* eventually(() => logged.length === 1)
-      assert.deepStrictEqual(logged, [
-        "A newer security build of Xrio Browser, 157.0.8100.10, is available for a newer release of xrio: this "
-        + "Engine runs 156.0.8078.80"
-      ])
-    }).pipe(Effect.scoped, Effect.provide(layer))
-  })
 
   it.effect("reads nothing, and reports nothing, for Xrio Browser whose version is not four whole numbers", () =>
     Effect.gen(function*() {
@@ -1618,7 +1632,12 @@ describe("ReleaseCheck", () => {
         { product: `HeadlessChrome/${libraryVersion}` }
       )
       const built = yield* Layer.build(Engine.layer({
-        browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1920, height: 1080 }, environment: {} },
+        // A build that carries its library, which Xrio Browser starts with where Sessions present Personas.
+        browser: {
+          executablePath: yield* executableOfBuildCarrying(),
+          screen: { width: 1920, height: 1080 },
+          environment: {}
+        },
         launch: browser.launch,
         locationDatabase: yield* temporaryFile(maxMindDb([])),
         stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
@@ -1628,12 +1647,9 @@ describe("ReleaseCheck", () => {
         releaseCheck: { list: urlOf(`${server.origin}/releases.json`) }
       }))
       yield* eventually(() => logged.length === 1)
-      // Read and warned of: where Sessions present Personas, on Linux, as needing the release made for it.
+      // Read and warned of, as a build of its major version, which this release runs with its own library.
       assert.deepStrictEqual(logged, [
-        process.platform === "linux"
-          ? `A newer security build of Xrio Browser, ${next}, is available for a newer release of xrio: this Engine `
-            + `runs ${libraryVersion}`
-          : `A newer security build of Xrio Browser, ${next}, is available: this Engine runs ${libraryVersion}`
+        `A newer security build of Xrio Browser, ${next}, is available: this Engine runs ${libraryVersion}`
       ])
       // The Engine gives what its check has found, as it warned of it.
       const found = yield* Context.get(built, ReleaseCheck.ReleaseCheckStatus).current
@@ -1672,7 +1688,7 @@ describe("ReleaseCheck", () => {
           yield* Effect.gen(function*() {
             const built = yield* Layer.build(Engine.layer({
               browser: {
-                executablePath: "/nonexistent/stand-in",
+                executablePath: yield* executableOfBuildCarrying(),
                 screen: { width: 1920, height: 1080 },
                 environment: {}
               },

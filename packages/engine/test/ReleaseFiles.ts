@@ -64,7 +64,8 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
       version: contents.version ?? archiveVersion,
       build: contents.build ?? firstBuild,
       variant: contents.variant ?? "release",
-      inputs: "1".repeat(64)
+      inputs: "1".repeat(64),
+      personaSchema: 1
     })
     : contents.buildFile
   if (buildFile !== null) {

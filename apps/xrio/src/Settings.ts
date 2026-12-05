@@ -1799,7 +1799,7 @@ export const readSettings = Effect.fn("Settings.read")(
         ? reads.browser
         : yield* Effect.all([
           browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
-          SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+          SessionPool.runnableBuilds().pipe(Effect.option)
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
             Option.isSome(directory) && Option.isSome(runnable)
