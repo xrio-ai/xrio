@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * `infra/image/build.sh`'s `context` and `image` steps, on files made here:
- * `context` writes the image's build context with the commit and each
- * input's SHA-256 as the Dockerfile's arguments, the location database
- * unpacked from its gzip download, and refuses an input whose copy has
- * another SHA-256, a download that is not gzip, a sum not of 64 lowercase
- * hexadecimal digits, a commit not given by its full name, and a folder that
- * exists; `package`, in a Git repository made here, gives the package's build
- * the release list whole, and refuses, before it builds anything, a checkout
- * whose HEAD is not the commit given, a tracked file that differs from it, a
- * file neither tracked nor ignored, a file marked assume-unchanged or
- * skip-worktree, and a folder that is not the top of a Git checkout; `image`
- * refuses a context whose build arguments it cannot read, before it runs
- * Docker. And its `save` step, against stand-ins for Docker and
- * check-image.sh: it saves an image only once the check passed it. None of
- * it needs Docker.
+ * `infra/image/build.sh`'s steps, none of them with Docker. `context`, in a
+ * Git repository made here: it writes the image's build context from the
+ * commit given alone, the package, the Dockerfile and start.sh all from that
+ * commit whatever the checkout's HEAD, changed files, untracked or ignored
+ * files hold, with the commit and each input's SHA-256 as the Dockerfile's
+ * arguments and the location database unpacked from its gzip download; it
+ * refuses a commit the checkout does not hold, a folder that is not the top
+ * of a Git checkout, an input whose copy has another SHA-256, a download that
+ * is not gzip, a sum not of 64 lowercase hexadecimal digits, a commit not
+ * given by its full name, and a folder that exists; and it removes its
+ * export, and the context it did not finish, when it fails or a signal ends
+ * it. `image` refuses a context whose build arguments it cannot read, before
+ * it runs Docker. `save`, against stand-ins for Docker and check-image.sh,
+ * saves an image only once the check passed it.
  */
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { gzipSync } from "node:zlib"
 import { afterEach, assert, beforeEach, describe, it } from "vitest"
@@ -39,107 +38,25 @@ const build = (...args: ReadonlyArray<string>) => {
   return { status: ran.status, stderr: ran.stderr }
 }
 
-describe("build.sh", () => {
+/** Waits, 50 ms at a time and 10 s at most, until `done` holds. */
+const waitFor = async (done: () => boolean, what: string, tries = 200): Promise<void> => {
+  if (done()) return
+  assert.isAbove(tries, 0, what)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  return waitFor(done, what, tries - 1)
+}
+
+describe("build.sh image", () => {
   let folder = ""
-  const inputs = { package: "the packed package", archive: "the browser's archive", database: "the database" }
-  // The database's download, the gzip file a release list names, as its bytes.
-  const download = gzipSync(inputs.database)
-  const downloadSum = createHash("sha256").update(download).digest("hex")
-  const pathOf = (name: string) => join(folder, name)
   const commit = "0123456789abcdef0123456789abcdef01234567"
-  const contextWith = (overrides: { commit?: string; archiveSum?: string; databaseSum?: string } = {}) =>
-    build(
-      "context",
-      pathOf("context"),
-      overrides.commit ?? commit,
-      pathOf("xrio.tgz"),
-      pathOf("browser.tar.xz"),
-      overrides.archiveSum ?? sha256(inputs.archive),
-      pathOf("database.mmdb.gz"),
-      overrides.databaseSum ?? downloadSum
-    )
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "xrio-image-build-"))
-    writeFileSync(pathOf("xrio.tgz"), inputs.package)
-    writeFileSync(pathOf("browser.tar.xz"), inputs.archive)
-    writeFileSync(pathOf("database.mmdb.gz"), download)
+    writeFileSync(join(folder, "Dockerfile"), "FROM scratch\n")
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
-  it("writes the context, with the database unpacked, and the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
-    const { status, stderr } = contextWith()
-    assert.strictEqual(status, 0, stderr)
-    const context = pathOf("context")
-    assert.strictEqual(readFileSync(join(context, "browser.tar.xz"), "utf8"), inputs.archive)
-    assert.strictEqual(readFileSync(join(context, "location-database.mmdb"), "utf8"), inputs.database)
-    assert.throws(
-      () => statSync(join(context, "location-database.mmdb.gz")),
-      undefined,
-      undefined,
-      "no download is left"
-    )
-    assert.strictEqual(readFileSync(join(context, "xrio.tgz"), "utf8"), inputs.package)
-    assert.strictEqual(
-      readFileSync(join(context, "Dockerfile"), "utf8"),
-      readFileSync(new URL("../infra/image/Dockerfile", import.meta.url), "utf8")
-    )
-    // The image's user, neither root nor in root's group, runs it from a file COPY keeps the mode of.
-    assert.strictEqual(statSync(join(context, "start.sh")).mode & 0o777, 0o755, "start.sh is 0755 whatever the umask")
-    assert.deepStrictEqual(readFileSync(join(context, "build-args"), "utf8").trimEnd().split("\n"), [
-      `XRIO_REVISION=${commit}`,
-      `XRIO_PACKAGE_SHA256=${sha256(inputs.package)}`,
-      `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
-      `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`,
-      `LOCATION_DATABASE_DOWNLOAD_SHA256=${downloadSum}`
-    ])
-  })
-
-  it("refuses a database download that is not gzip", () => {
-    writeFileSync(pathOf("database.mmdb.gz"), inputs.database)
-    const { status, stderr } = contextWith({ databaseSum: sha256(inputs.database) })
-    assert.strictEqual(status, 1)
-    assert.include(stderr, "does not unpack as gzip")
-  })
-
-  it("refuses an input whose SHA-256 is not the one given, and keeps no copy of it", () => {
-    const { status, stderr } = contextWith({ databaseSum: sha256("another database") })
-    assert.strictEqual(status, 1)
-    assert.include(stderr, `has the SHA-256 ${downloadSum}, not ${sha256("another database")}`)
-    assert.throws(() => statSync(join(pathOf("context"), "location-database.mmdb.gz")))
-    assert.throws(() => statSync(join(pathOf("context"), "location-database.mmdb")))
-  })
-
-  it("refuses a sum that is not 64 lowercase hexadecimal digits", () => {
-    for (const sum of [sha256(inputs.archive).toUpperCase(), sha256(inputs.archive).slice(1), "not a sum"]) {
-      rmSync(pathOf("context"), { recursive: true, force: true })
-      const { status, stderr } = contextWith({ archiveSum: sum })
-      assert.strictEqual(status, 1, sum)
-      assert.include(stderr, "is not a SHA-256 of 64 lowercase hexadecimal digits", sum)
-    }
-  })
-
-  it("refuses a commit not given by its full name in lowercase hexadecimal digits, before it makes the folder", () => {
-    for (const given of [commit.slice(0, 12), commit.toUpperCase(), "HEAD", `${commit}0`, "v0.1.0"]) {
-      const { status, stderr } = contextWith({ commit: given })
-      assert.strictEqual(status, 1, given)
-      assert.include(stderr, "is not a commit's full name in lowercase hexadecimal digits", given)
-      assert.throws(() => statSync(pathOf("context")), undefined, undefined, given)
-    }
-    // Git's SHA-256 object names are taken as well.
-    const { status, stderr } = contextWith({ commit: sha256("a commit") })
-    assert.strictEqual(status, 0, stderr)
-  })
-
-  it("refuses a context folder that exists", () => {
-    mkdirSync(pathOf("context"))
-    const { status, stderr } = contextWith()
-    assert.strictEqual(status, 1)
-    assert.include(stderr, "cannot be made, or exists")
-  })
-
   it("refuses, before it runs Docker, a context whose build arguments are not each NAME=<SHA-256> or the commit", () => {
-    assert.strictEqual(contextWith().status, 0)
     const lines = [
       "XRIO_PACKAGE_SHA256=not-a-sum",
       "--network=host",
@@ -149,11 +66,332 @@ describe("build.sh", () => {
       "XRIO_REVISION=HEAD"
     ]
     for (const line of lines) {
-      writeFileSync(join(pathOf("context"), "build-args"), `${line}\n`)
-      const { status, stderr } = build("image", pathOf("context"), "xrio:test")
+      writeFileSync(join(folder, "build-args"), `${line}\n`)
+      const { status, stderr } = build("image", folder, "xrio:test")
       assert.strictEqual(status, 1, line)
       assert.include(stderr, "holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>", line)
     }
+  })
+})
+
+/**
+ * `context`, run from a copy of build.sh in a Git repository made here, with
+ * a stand-in for the commit's `infra/packages/pack.sh`, committed there, that
+ * "packs" the package's folder as a listing of each file and its text, and a
+ * stand-in for `pnpm` first on `PATH` that logs where it ran and what it was
+ * asked. So each case reads which files the package, the Dockerfile and
+ * start.sh came from. Git runs without the machine's or the user's settings,
+ * so that no excludes file or other setting of theirs changes what the
+ * checkout holds.
+ */
+describe("build.sh context", () => {
+  const inputs = { archive: "the browser's archive", database: "the database" }
+  // The database's download, the gzip file a release list names, as its bytes.
+  const download = gzipSync(inputs.database)
+  const downloadSum = createHash("sha256").update(download).digest("hex")
+  const gitEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+  let folder = ""
+  let first = ""
+  const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
+  const inTree = (...names: ReadonlyArray<string>) => pathOf("tree", ...names)
+
+  const gitIn = (repository: string, ...args: ReadonlyArray<string>) => {
+    const ran = spawnSync(
+      "git",
+      [
+        "-C",
+        repository,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        ...args
+      ],
+      { encoding: "utf8", env: gitEnvironment }
+    )
+    assert.strictEqual(ran.status, 0, ran.stderr)
+    return ran.stdout.trim()
+  }
+  /** Writes each file, by its path in the tree, with its text. */
+  const writeTree = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(inTree(path)), { recursive: true })
+      writeFileSync(inTree(path), text)
+    }
+  }
+  /** Writes and commits each file, and returns the commit's full name. */
+  const commitTree = (files: Record<string, string>, ...init: ReadonlyArray<string>) => {
+    if (init.length > 0) gitIn(inTree(), "init", "--quiet", ...init)
+    writeTree(files)
+    gitIn(inTree(), "add", "--all")
+    gitIn(inTree(), "commit", "--quiet", "--message", "a commit")
+    return gitIn(inTree(), "rev-parse", "HEAD")
+  }
+  const commitFiles = {
+    "infra/image/build.sh": readFileSync(script, "utf8"),
+    "infra/image/Dockerfile": "the commit's Dockerfile\n",
+    "infra/image/start.sh": "the commit's entry point\n",
+    "infra/packages/pack.sh": [
+      "pack_package() {",
+      "  printf '%s\\n' \"$@\" > \"$LOGS/pack\"",
+      "  [ -z \"${PACK_FAILS:-}\" ] || return 1",
+      "  (cd \"$1\" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s: %s\\n' \"$f\" \"$(cat \"$f\")\"; done) > \"$2/xrio.tgz\"",
+      "  echo \"$2/xrio.tgz\"",
+      "}",
+      ""
+    ].join("\n"),
+    "apps/xrio/package.json": "{}",
+    "apps/xrio/persona.json": "the commit's Persona",
+    ".gitignore": "dist/\n"
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "xrio-image-context-"))
+    mkdirSync(pathOf("tree"))
+    mkdirSync(pathOf("bin"))
+    mkdirSync(pathOf("logs"))
+    writeFileSync(
+      pathOf("bin", "pnpm"),
+      "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$*\" >> \"$LOGS/pnpm\"\nif [ -n \"${PNPM_WAITS:-}\" ]; then : > \"$LOGS/waiting\"; sleep 30; fi\n",
+      { mode: 0o755 }
+    )
+    writeFileSync(pathOf("browser.tar.xz"), inputs.archive)
+    writeFileSync(pathOf("database.mmdb.gz"), download)
+    writeFileSync(pathOf("release-list.json"), "{}")
+    first = commitTree(commitFiles, "--initial-branch=main")
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  type Overrides = { commit?: string; archiveSum?: string; databaseSum?: string; extra?: ReadonlyArray<string> }
+  const contextArgs = (overrides: Overrides = {}) => [
+    inTree("infra", "image", "build.sh"),
+    "context",
+    "context",
+    overrides.commit ?? first,
+    "browser.tar.xz",
+    overrides.archiveSum ?? sha256(inputs.archive),
+    "database.mmdb.gz",
+    overrides.databaseSum ?? downloadSum,
+    ...(overrides.extra ?? [])
+  ]
+  const environmentWith = (more: Record<string, string>) => ({
+    ...gitEnvironment,
+    PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`,
+    LOGS: pathOf("logs"),
+    ...more
+  })
+  /** Runs context in `folder`, under umask 027: its status and standard error. */
+  const contextWith = (overrides: Overrides = {}, environment: Record<string, string> = {}) => {
+    const ran = spawnSync("bash", ["-c", "umask 027 && exec bash \"$0\" \"$@\"", ...contextArgs(overrides)], {
+      cwd: folder,
+      encoding: "utf8",
+      env: environmentWith(environment)
+    })
+    return { status: ran.status, stderr: ran.stderr }
+  }
+  const read = (...names: ReadonlyArray<string>) => readFileSync(pathOf(...names), "utf8")
+  /** Whether build.sh asked the package to be packed. */
+  const packed = () => readdirSync(pathOf("logs")).includes("pack")
+  /** What is left in `folder` beside the files each case starts with. */
+  const leftBeside = () =>
+    readdirSync(folder).filter((name) =>
+      !["tree", "bin", "logs", "browser.tar.xz", "database.mmdb.gz", "release-list.json"].includes(name)
+    )
+
+  it("writes the context from the commit, with the database unpacked, and the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+    assert.strictEqual(read("context", "Dockerfile"), "the commit's Dockerfile\n")
+    assert.strictEqual(read("context", "start.sh"), "the commit's entry point\n")
+    // The image's user, neither root nor in root's group, runs it from a file COPY keeps the mode of.
+    assert.strictEqual(
+      statSync(pathOf("context", "start.sh")).mode & 0o777,
+      0o755,
+      "start.sh is 0755 whatever the umask"
+    )
+    assert.strictEqual(read("context", "browser.tar.xz"), inputs.archive)
+    assert.strictEqual(read("context", "location-database.mmdb"), inputs.database)
+    assert.deepStrictEqual(readdirSync(pathOf("context")).toSorted(), [
+      "Dockerfile",
+      "browser.tar.xz",
+      "build-args",
+      "location-database.mmdb",
+      "start.sh",
+      "xrio.tgz"
+    ])
+    assert.deepStrictEqual(read("context", "build-args").trimEnd().split("\n"), [
+      `XRIO_REVISION=${first}`,
+      `XRIO_PACKAGE_SHA256=${sha256(read("context", "xrio.tgz"))}`,
+      `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
+      `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`,
+      `LOCATION_DATABASE_DOWNLOAD_SHA256=${downloadSum}`
+    ])
+    // The workspace installed by the commit's lockfile, in the export, which is gone afterwards.
+    const [installed, ...more] = read("logs", "pnpm").trimEnd().split("\n")
+    assert.deepStrictEqual(more, [])
+    assert.match(installed ?? "", /\/\.xrio-image-context\.[^/]+\/source install --frozen-lockfile$/)
+    assert.strictEqual(read("logs", "pack").split("\n")[0], `${installed?.split(" ")[0]}/apps/xrio`)
+    assert.deepStrictEqual(leftBeside(), ["context"])
+  })
+
+  it("gives the package's build the release list by its whole path, so that the package pins its build", () => {
+    const { status, stderr } = contextWith({ extra: ["--release-list", "release-list.json"] })
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(read("logs", "pack").trimEnd().split("\n").slice(2), [
+      "--release-list",
+      pathOf("release-list.json")
+    ])
+  })
+
+  it("refuses a release list that is not a file, and another option, before it exports anything", () => {
+    for (const extra of [["--release-list", "missing.json"], ["--list", "release-list.json"]]) {
+      const { status, stderr } = contextWith({ extra })
+      assert.strictEqual(status, 1, extra.join(" "))
+      assert.include(stderr, extra[0] === "--list" ? "usage:" : "missing.json is not a file")
+      assert.deepStrictEqual(leftBeside(), [])
+    }
+  })
+
+  it("packs the commit given, not the checkout's HEAD nor its changed files", () => {
+    commitTree({ "apps/xrio/persona.json": "a later commit's Persona" })
+    writeTree({ "apps/xrio/persona.json": "an uncommitted Persona" })
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+  })
+
+  it("takes the Dockerfile and start.sh from the commit given, not from the checkout's files", () => {
+    commitTree({ "infra/image/Dockerfile": "a later commit's Dockerfile\n" })
+    writeTree({ "infra/image/start.sh": "an uncommitted entry point\n" })
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(read("context", "Dockerfile"), "the commit's Dockerfile\n")
+    assert.strictEqual(read("context", "start.sh"), "the commit's entry point\n")
+  })
+
+  it("leaves out of the package every file the commit does not hold, ignored ones included", () => {
+    writeFileSync(inTree(".git", "info", "exclude"), "apps/xrio/local-persona.json\n")
+    writeTree({
+      "apps/xrio/local-persona.json": "an ignored Persona",
+      "apps/xrio/dist/built.js": "an earlier build",
+      "apps/xrio/extra.json": "an untracked file"
+    })
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(read("context", "xrio.tgz"), "./package.json: {}\n./persona.json: the commit's Persona\n")
+  })
+
+  it("refuses a commit the checkout does not hold, before it packs anything, and leaves nothing", () => {
+    const missing = "0123456789abcdef0123456789abcdef01234567"
+    const { status, stderr } = contextWith({ commit: missing })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, `does not hold the commit ${missing}`)
+    assert.isFalse(packed())
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("refuses a folder that is not a Git checkout", () => {
+    rmSync(inTree(".git"), { recursive: true, force: true })
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "is not a Git checkout")
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("refuses a checkout whose top is above the script's repository folder", () => {
+    rmSync(inTree(".git"), { recursive: true, force: true })
+    gitIn(folder, "init", "--quiet")
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "is not the top of its Git checkout")
+  })
+
+  it("exports from the checkout it runs from, whatever repository GIT_DIR names", () => {
+    const other = pathOf("other")
+    mkdirSync(other)
+    gitIn(other, "init", "--quiet")
+    const { status, stderr } = contextWith({}, { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other })
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(read("context", "Dockerfile"), "the commit's Dockerfile\n")
+  })
+
+  it("takes a commit of a repository of SHA-256 objects, by its 64 digits", () => {
+    rmSync(inTree(".git"), { recursive: true, force: true })
+    const commit = commitTree({}, "--object-format=sha256")
+    assert.match(commit, /^[0-9a-f]{64}$/)
+    const { status, stderr } = contextWith({ commit })
+    assert.strictEqual(status, 0, stderr)
+    assert.include(read("context", "build-args"), `XRIO_REVISION=${commit}\n`)
+  })
+
+  it("removes its folder and the context when the build fails", () => {
+    const { status, stderr } = contextWith({}, { PACK_FAILS: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "the xrio package did not build or pack")
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("removes its folder and the context when it is ended by a signal", async () => {
+    const ran = spawn("bash", contextArgs(), {
+      cwd: folder,
+      detached: true,
+      env: environmentWith({ PNPM_WAITS: "1" }),
+      stdio: "ignore"
+    })
+    const ended = new Promise<number | null>((resolve) => ran.on("close", (code) => resolve(code)))
+    await waitFor(() => readdirSync(pathOf("logs")).includes("waiting"), "pnpm's stand-in did not start")
+    assert.deepStrictEqual(leftBeside().length, 2, "the context and its folder exist while it runs")
+    // As an interrupt from a terminal reaches every process of its group.
+    process.kill(-(ran.pid ?? 0), "SIGTERM")
+    assert.strictEqual(await ended, 143)
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("refuses a database download that is not gzip, and leaves nothing", () => {
+    writeFileSync(pathOf("database.mmdb.gz"), inputs.database)
+    const { status, stderr } = contextWith({ databaseSum: sha256(inputs.database) })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "does not unpack as gzip")
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("refuses an input whose SHA-256 is not the one given, and keeps no copy of it", () => {
+    const { status, stderr } = contextWith({ databaseSum: sha256("another database") })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, `has the SHA-256 ${downloadSum}, not ${sha256("another database")}`)
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("refuses a sum that is not 64 lowercase hexadecimal digits, before it exports anything", () => {
+    for (const sum of [sha256(inputs.archive).toUpperCase(), sha256(inputs.archive).slice(1), "not a sum"]) {
+      const { status, stderr } = contextWith({ archiveSum: sum })
+      assert.strictEqual(status, 1, sum)
+      assert.include(stderr, "is not a SHA-256 of 64 lowercase hexadecimal digits", sum)
+      assert.deepStrictEqual(leftBeside(), [], sum)
+    }
+    assert.isFalse(packed())
+  })
+
+  it("refuses a commit not given by its full name in lowercase hexadecimal digits, before it makes the folder", () => {
+    for (const given of [first.slice(0, 12), first.toUpperCase(), "HEAD", `${first}0`, "v0.1.0"]) {
+      const { status, stderr } = contextWith({ commit: given })
+      assert.strictEqual(status, 1, given)
+      assert.include(stderr, "is not a commit's full name in lowercase hexadecimal digits", given)
+      assert.deepStrictEqual(leftBeside(), [], given)
+    }
+  })
+
+  it("refuses a context folder that exists, and leaves it as it was", () => {
+    mkdirSync(pathOf("context"))
+    writeFileSync(pathOf("context", "kept"), "kept")
+    const { status, stderr } = contextWith()
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "cannot be made, or exists")
+    assert.deepStrictEqual(readdirSync(pathOf("context")), ["kept"])
+    assert.isFalse(packed())
   })
 })
 
@@ -299,213 +537,3 @@ describe("build.sh save", () => {
  * xrio package for real, with a release list and without one, in
  * infra/packages/test-check-command.sh.
  */
-describe("build.sh package", () => {
-  let folder = ""
-  const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
-  // Git without the machine's or the user's settings, so that no excludes
-  // file or other setting of theirs changes what the checkout holds.
-  const gitEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
-  const git = (...args: ReadonlyArray<string>) => {
-    const ran = spawnSync(
-      "git",
-      [
-        "-C",
-        pathOf("tree"),
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        ...args
-      ],
-      { encoding: "utf8", env: gitEnvironment }
-    )
-    assert.strictEqual(ran.status, 0, ran.stderr)
-    return ran.stdout.trim()
-  }
-  let head = ""
-
-  beforeEach(() => {
-    folder = mkdtempSync(join(tmpdir(), "xrio-image-package-"))
-    mkdirSync(pathOf("tree", "infra", "image"), { recursive: true })
-    mkdirSync(pathOf("tree", "infra", "packages"))
-    mkdirSync(pathOf("tree", "apps", "xrio"), { recursive: true })
-    writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
-    writeFileSync(
-      pathOf("tree", "infra", "packages", "pack.sh"),
-      "pack_package() {\n  printf '%s\\n' \"$@\" > \"$LOG\"\n  printf 'packed' > \"$2/xrio.tgz\"\n  echo \"$2/xrio.tgz\"\n}\n"
-    )
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{}\n")
-    writeFileSync(pathOf("tree", ".gitignore"), "dist/\n")
-    writeFileSync(pathOf("release-list.json"), "{}")
-    git("init", "--quiet")
-    git("add", "--all")
-    git("commit", "--quiet", "--message", "the checkout")
-    head = git("rev-parse", "HEAD")
-  })
-  afterEach(() => rmSync(folder, { recursive: true, force: true }))
-
-  /** Runs package in `folder` with `args`: its status, standard error, and the arguments pack_package was given. */
-  const packageWith = (args: ReadonlyArray<string>, environment: Record<string, string> = {}) => {
-    const ran = spawnSync("bash", [pathOf("tree", "infra", "image", "build.sh"), "package", ...args], {
-      cwd: folder,
-      encoding: "utf8",
-      env: { ...gitEnvironment, LOG: pathOf("log"), ...environment }
-    })
-    let given: ReadonlyArray<string> | undefined
-    try {
-      given = readFileSync(pathOf("log"), "utf8").trimEnd().split("\n")
-    } catch {
-      given = undefined
-    }
-    return { status: ran.status, stderr: ran.stderr, given }
-  }
-
-  /**
-   * What a run of package did, to compare with `refusal`: its status, whether
-   * it built anything, and whether its standard error says `reason`, or else
-   * the whole of its standard error, which a failing case then shows.
-   */
-  const outcome = (ran: ReturnType<typeof packageWith>, reason: string) => ({
-    status: ran.status,
-    built: ran.given !== undefined,
-    said: ran.stderr.includes(reason) || ran.stderr
-  })
-  /** A refusal that says its reason, made before package built anything. */
-  const refusal = { status: 1, built: false, said: true as const }
-
-  it("gives the package's build the release list by its whole path, so that the package pins its build", () => {
-    const { given, status, stderr } = packageWith(["xrio.tgz", head, "--release-list", "release-list.json"])
-    assert.strictEqual(status, 0, stderr)
-    assert.deepStrictEqual(given?.slice(2), ["--release-list", pathOf("release-list.json")])
-    assert.strictEqual(given?.[0], pathOf("tree", "apps", "xrio"))
-    assert.strictEqual(readFileSync(pathOf("xrio.tgz"), "utf8"), "packed")
-  })
-
-  it("gives the build nothing more without a release list", () => {
-    const { given, status, stderr } = packageWith(["xrio.tgz", head])
-    assert.strictEqual(status, 0, stderr)
-    assert.strictEqual(given?.length, 2)
-  })
-
-  it("refuses a release list that is not a file, and another option, before it builds anything", () => {
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head, "--release-list", "missing.json"]), "missing.json is not a file"),
-      refusal
-    )
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head, "--list", "release-list.json"]), "usage:"),
-      refusal
-    )
-    assert.deepStrictEqual(outcome(packageWith(["xrio.tgz"]), "usage:"), refusal)
-  })
-
-  it("packs a checkout whose ignored files are all it holds besides its commit", () => {
-    mkdirSync(pathOf("tree", "dist"))
-    writeFileSync(pathOf("tree", "dist", "built.js"), "built")
-    const { status, stderr } = packageWith(["xrio.tgz", head])
-    assert.strictEqual(status, 0, stderr)
-  })
-
-  it("refuses a commit not given by its full name, before it builds anything", () => {
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head.slice(0, 12)]), "is not a commit's full name"),
-      refusal
-    )
-  })
-
-  it("refuses a checkout whose HEAD is not the commit given, naming both", () => {
-    const given = "0123456789abcdef0123456789abcdef01234567"
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", given]), `the checkout's HEAD is ${head}, not ${given}`),
-      refusal
-    )
-  })
-
-  it("refuses a tracked file that differs from the commit, staged or not, naming it", () => {
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`),
-      refusal
-    )
-    git("add", "apps/xrio/package.json")
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`),
-      refusal
-    )
-  })
-
-  it("refuses a tracked file removed from the checkout", () => {
-    rmSync(pathOf("tree", ".gitignore"))
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  .gitignore`),
-      refusal
-    )
-  })
-
-  it("refuses a file that is neither tracked nor ignored, naming it", () => {
-    writeFileSync(pathOf("tree", "apps", "xrio", "extra.js"), "extra")
-    assert.deepStrictEqual(
-      outcome(
-        packageWith(["xrio.tgz", head]),
-        `files are neither tracked nor ignored, so the package could hold what ${head} does not:\n  apps/xrio/extra.js\n`
-      ),
-      refusal
-    )
-  })
-
-  it("refuses a file marked assume-unchanged or skip-worktree, whose changes Git would not show", () => {
-    git("update-index", "--assume-unchanged", "apps/xrio/package.json")
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
-    assert.deepStrictEqual(
-      outcome(
-        packageWith(["xrio.tgz", head]),
-        `marked assume-unchanged or skip-worktree, so Git does not show whether they differ from ${head}:\n  apps/xrio/package.json`
-      ),
-      refusal
-    )
-    git("update-index", "--no-assume-unchanged", "apps/xrio/package.json")
-    git("checkout", "--", "apps/xrio/package.json")
-    git("update-index", "--skip-worktree", ".gitignore")
-    assert.deepStrictEqual(
-      outcome(
-        packageWith(["xrio.tgz", head]),
-        `marked assume-unchanged or skip-worktree, so Git does not show whether they differ from ${head}:\n  .gitignore`
-      ),
-      refusal
-    )
-  })
-
-  it("refuses a folder that is not a Git checkout", () => {
-    rmSync(pathOf("tree", ".git"), { recursive: true, force: true })
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head]), "is not a Git checkout"),
-      refusal
-    )
-  })
-
-  it("refuses a checkout whose top is above the script's repository folder", () => {
-    rmSync(pathOf("tree", ".git"), { recursive: true, force: true })
-    const outer = spawnSync("git", ["-C", folder, "init", "--quiet"], { encoding: "utf8", env: gitEnvironment })
-    assert.strictEqual(outer.status, 0, outer.stderr)
-    assert.deepStrictEqual(
-      outcome(packageWith(["xrio.tgz", head]), "is not the top of its Git checkout"),
-      refusal
-    )
-  })
-
-  it("reads the checkout it packs from, whatever repository GIT_DIR names", () => {
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
-    const other = pathOf("other")
-    const made = spawnSync("git", ["init", "--quiet", other], { encoding: "utf8", env: gitEnvironment })
-    assert.strictEqual(made.status, 0, made.stderr)
-    assert.deepStrictEqual(
-      outcome(
-        packageWith(["xrio.tgz", head], { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other }),
-        `tracked files differ from ${head}`
-      ),
-      refusal
-    )
-  })
-})

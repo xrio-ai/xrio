@@ -1,40 +1,38 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds the xrio image from the Dockerfile beside this script, in three
-# steps, which may run on different machines: package needs this checkout's
-# workspace installed (pnpm install), context only the files it is given, and
-# image Docker; and saves a built image for the image workflow, with Docker.
+# Builds the xrio image from a commit of this repository, in two steps,
+# which may run on different machines: context needs a Git checkout that
+# holds the commit, pnpm and the package registry, and image Docker; and
+# saves a built image for the image workflow, with Docker.
 #
-#   build.sh package <file> <commit> [--release-list <list>]
-#   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
+#   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
 #   build.sh save <image> <packed xrio package> <dir>
 #
-# package builds the xrio package from this checkout and packs it, as
-# infra/packages/pack.sh does, to <file>, which must not exist. Before it
-# builds anything, it refuses unless this checkout is the top of a Git
-# checkout whose HEAD is <commit>, with no tracked file that differs from it,
-# no file Git neither tracks nor ignores, and no file marked assume-unchanged
-# or skip-worktree, whose changes Git would not show: the image's label names
-# <commit>, given again to context, and the image workflow compares only that
-# label with the commit it runs on, so a package built from other files would
-# pass as that commit's. With
-# --release-list, the build is given the release's list, from which it pins
-# the release's build of Xrio Browser, as a release's package does and the
-# image workflow asks of a tag's image.
-#
 # context makes <dir>, which must not exist, and writes the image's build
-# context there: the Dockerfile and start.sh, the image's entry point; the
-# packed xrio package; the browser's archive, as xrio browser update
-# installs it; and the location database, unpacked from its download, the
-# gzip file a release list names, as xrio browser update unpacks it. The
-# archive and the download are each refused unless the copy has the SHA-256
-# given, the one the package's pin names where it has one. build-args names
-# the SHA-256 of the package, the archive and the unpacked database as the
-# Dockerfile's arguments for them, so that the Dockerfile checks each file
-# again before it uses it; and, for the image's labels alone, the download's
-# SHA-256, which the pin is checked against, and <commit>, the commit the
-# package was built from.
+# context there from <commit> alone, as git archive exports it, whatever the
+# checkout's own files hold: the image's label names <commit>, and the image
+# workflow compares only that label with the commit it runs on, so the
+# package, the Dockerfile and start.sh must all be that commit's. It exports
+# the commit into a folder of its own beside <dir>, installs its workspace
+# there by the commit's lockfile (pnpm install --frozen-lockfile), and builds
+# and packs the xrio package there, as the commit's infra/packages/pack.sh
+# does. With --release-list, the package's build is given the release's
+# list, from which it pins the release's build of Xrio Browser, as a
+# release's package does and the image workflow asks of a tag's image. The
+# folder is removed on every exit, and <dir> too when context fails.
+#
+# The context holds the commit's Dockerfile and start.sh, the image's entry
+# point; the packed xrio package, xrio.tgz, which save is given; the
+# browser's archive, as xrio browser update installs it; and the location
+# database, unpacked from its download, the gzip file a release list names,
+# as xrio browser update unpacks it. The archive and the download are each
+# refused unless the copy has the SHA-256 given, the one the package's pin
+# names where it has one. build-args names the SHA-256 of the package, the
+# archive and the unpacked database as the Dockerfile's arguments for them,
+# so that the Dockerfile checks each file again before it uses it; and, for
+# the image's labels alone, the download's SHA-256, which the pin is checked
+# against, and <commit>.
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
@@ -63,8 +61,7 @@ die() {
 }
 
 usage() {
-  die "usage: build.sh package <file> <commit> [--release-list <list>]
-       build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
+  die "usage: build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
        build.sh image <dir> <tag> [<docker build option>...]
        build.sh save <image> <packed xrio package> <dir>"
 }
@@ -92,56 +89,44 @@ copy_checked() {
   fi
 }
 
-# Refuses with the line $1 and the paths on standard input, one a line, at
-# most five of them.
-refuse_paths() {
-  local path count=0
-  echo "build.sh: $1" >&2
-  while IFS= read -r path; do
-    ((count += 1))
-    if ((count <= 5)); then echo "  $path" >&2; fi
-  done
-  if ((count > 5)); then echo "  and $((count - 5)) more" >&2; fi
-  exit 1
+# The folder context works in and the context it makes, removed on every exit
+# the shell sees, the context only when it is not whole: an interrupt or a
+# termination is made an exit, so that the EXIT trap runs for it too.
+work=""
+made=""
+whole=""
+remove_work() {
+  if [[ -n $work ]]; then rm -rf -- "$work"; fi
+  if [[ -n $made && -z $whole ]]; then rm -rf -- "$made"; fi
 }
 
-# Refuses unless the checkout at $root is the top of a Git checkout whose HEAD
-# is the commit $1 and which holds nothing Git would not commit as that
-# commit. Paths are read as Git quotes them, so that a name with a newline
-# is one line.
-check_checkout() {
-  local commit=$1 variable cdup head listed marked
-  local git=(git -C "$root" -c core.quotePath=true --no-optional-locks)
-  command -v git > /dev/null || die "git is not installed, and build.sh reads the checkout with it before it packs"
+# Exports the commit $1 of the Git checkout at $root into the folder $2, as
+# git archive writes it, and refuses, with the reason, a checkout that does
+# not hold it.
+export_commit() {
+  local commit=$1 into=$2 variable cdup held
+  local git=(git -C "$root")
+  command -v git > /dev/null || die "git is not installed, and build.sh exports the commit with it"
   # So that a variable such as GIT_DIR, set by the caller, cannot point git at
   # another repository than the checkout.
   for variable in $(git rev-parse --local-env-vars); do
     unset "$variable"
   done
   cdup="$("${git[@]}" rev-parse --show-cdup 2> /dev/null)" ||
-    die "$root is not a Git checkout, and the package is built only from one whose HEAD is the commit given"
+    die "$root is not a Git checkout, and the context is built from a commit one holds"
   [[ -z $cdup ]] || die "$root is not the top of its Git checkout"
-  head="$("${git[@]}" rev-parse --verify --quiet 'HEAD^{commit}')" || die "the checkout at $root has no commit at HEAD"
-  [[ $head == "$commit" ]] || die "the checkout's HEAD is $head, not $commit"
-  # A mark keeps git diff from comparing a file: git ls-files -v prints a
-  # lowercase letter for assume-unchanged, and S for skip-worktree.
-  listed="$("${git[@]}" ls-files -v)" || die "git ls-files failed in $root"
-  marked="$(awk '/^([a-z]|S) / { print substr($0, 3) }' <<< "$listed")"
-  [[ -z $marked ]] ||
-    refuse_paths "files are marked assume-unchanged or skip-worktree, so Git does not show whether they differ from $commit:" <<< "$marked"
-  listed="$("${git[@]}" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only HEAD --)" ||
-    die "git diff failed in $root"
-  [[ -z $listed ]] || refuse_paths "tracked files differ from $commit:" <<< "$listed"
-  listed="$("${git[@]}" ls-files --others --exclude-standard)" || die "git ls-files failed in $root"
-  [[ -z $listed ]] || refuse_paths "files are neither tracked nor ignored, so the package could hold what $commit does not:" <<< "$listed"
+  held="$("${git[@]}" rev-parse --verify --quiet "$commit^{commit}")" ||
+    die "the checkout at $root does not hold the commit $commit"
+  [[ $held == "$commit" ]] || die "the checkout at $root names $held, not $commit"
+  "${git[@]}" archive --format=tar "$commit" | tar -x -f - -C "$into" || die "the commit $commit could not be exported"
 }
 
-package() {
-  (($# == 2 || $# == 4)) || usage
-  local file=$1 commit=$2
-  shift 2
+context() {
+  (($# == 6 || $# == 8)) || usage
+  local dir=$1 commit=$2 archive=$3 archive_sum=$4 download=$5 download_sum=$6
+  shift 6
+  # A commit's full name, as Git gives it for SHA-1 or SHA-256 objects.
   [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
-  [[ ! -e $file && ! -L $file ]] || die "$file exists"
   # The build's arguments, left as the positional parameters, as pack.sh
   # passes them on: bash 3.2, macOS's own, refuses an empty array's
   # "${a[@]}" under set -u, and takes an empty "$@".
@@ -152,41 +137,51 @@ package() {
     # relative path would name another file.
     set -- --release-list "$(cd "$(dirname -- "$2")" && pwd)/$(basename -- "$2")"
   fi
-  check_checkout "$commit"
-  # shellcheck source=../packages/pack.sh
-  source "$root/infra/packages/pack.sh"
-  local work packed
-  work="$(mktemp -d)"
-  # shellcheck disable=SC2064 # the path is fixed now
-  trap "rm -rf -- '$work'" EXIT
-  packed="$(pack_package "$root/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
-  cp -- "$packed" "$file"
-}
-
-context() {
-  (($# == 7)) || usage
-  local dir=$1 commit=$2
-  shift 2
-  # A commit's full name, as Git gives it for SHA-1 or SHA-256 objects.
-  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
-  [[ -f $1 ]] || die "$1 is not a file"
+  local sum
+  for sum in "$archive_sum" "$download_sum"; do
+    [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "$sum is not a SHA-256 of 64 lowercase hexadecimal digits"
+  done
+  [[ -f $archive ]] || die "$archive is not a file"
+  [[ -f $download ]] || die "$download is not a file"
+  trap remove_work EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   mkdir -- "$dir" || die "$dir cannot be made, or exists"
-  cp -- "$1" "$dir/xrio.tgz"
-  copy_checked "$2" "$dir/browser.tar.xz" "$3"
-  copy_checked "$4" "$dir/location-database.mmdb.gz" "$5"
+  made=$dir
+  # Beside the context, on the same file system, rather than in a shared
+  # temporary folder: the export and its installed workspace are large.
+  work="$(mktemp -d "$(dirname -- "$dir")/.xrio-image-context.XXXXXX")" || die "no folder to export the commit into"
+  # Whole, since the install runs in the export.
+  work="$(cd "$work" && pwd)"
+  local source="$work/source"
+  mkdir -- "$source"
+  export_commit "$commit" "$source"
+  (cd "$source" && pnpm install --frozen-lockfile > "$work/install.log" 2>&1) || {
+    cat "$work/install.log" >&2
+    die "the commit's workspace did not install by its lockfile"
+  }
+  # shellcheck source=../packages/pack.sh
+  source "$source/infra/packages/pack.sh"
+  local packed
+  packed="$(pack_package "$source/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
+  cp -- "$packed" "$dir/xrio.tgz"
+  copy_checked "$archive" "$dir/browser.tar.xz" "$archive_sum"
+  copy_checked "$download" "$dir/location-database.mmdb.gz" "$download_sum"
   gzip -dc -- "$dir/location-database.mmdb.gz" > "$dir/location-database.mmdb" ||
-    die "$4 does not unpack as gzip"
+    die "$download does not unpack as gzip"
   rm -- "$dir/location-database.mmdb.gz"
-  cp -- "$here/Dockerfile" "$dir/"
+  cp -- "$source/infra/image/Dockerfile" "$dir/"
   # Its mode set here, whatever the umask: COPY keeps it, and the image's
   # user must be able to run it.
-  install -m 0755 -- "$here/start.sh" "$dir/start.sh"
+  install -m 0755 -- "$source/infra/image/start.sh" "$dir/start.sh"
   printf '%s\n' \
     "XRIO_REVISION=$commit" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
-    "BROWSER_ARCHIVE_SHA256=$3" \
+    "BROWSER_ARCHIVE_SHA256=$archive_sum" \
     "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
-    "LOCATION_DATABASE_DOWNLOAD_SHA256=$5" > "$dir/build-args"
+    "LOCATION_DATABASE_DOWNLOAD_SHA256=$download_sum" > "$dir/build-args"
+  whole=yes
 }
 
 image() {
@@ -231,7 +226,6 @@ save() {
 
 (($# >= 1)) || usage
 case $1 in
-  package) shift && package "$@" ;;
   context) shift && context "$@" ;;
   image) shift && image "$@" ;;
   save) shift && save "$@" ;;
