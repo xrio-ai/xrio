@@ -24,7 +24,22 @@
 #   set when the download fails;
 # - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
 # - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
-#   404 when it is unset, as for a release removed.
+#   404 when it is unset, as for a release removed; FAKE_RELEASE_LATER, when
+#   set, what each read from the FAKE_RELEASE_FROM-th on gives, 2 by default,
+#   "gone" for GitHub's 404, as for a release withdrawn during a write;
+# - FAKE_RUNS, the release workflow's runs on a tag's push, none by default;
+# - FAKE_REFS, the refs that start as the branch release-list's, [] by
+#   default, or FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
+#   the file the branch's release-list.json gives; FAKE_BRANCH_ENTRIES, the
+#   entries of any tree read, as JSON, by default release-list.json alone as
+#   the blob FAKE_BRANCH_BLOB, zeros by default;
+# - for the branch's writes, each recorded in $FAKE_LOG/<what>.json, what
+#   being blobs, trees, commits, refs or graphql, and named in
+#   $FAKE_LOG/written in turn: FAKE_GIT_FAILS, the one of them that fails;
+#   FAKE_HEAD_NOW, the commit the branch is at when GitHub makes a commit on
+#   it, by default the one the request expects, a GraphQL error otherwise;
+#   FAKE_GRAPHQL_ANSWER, GitHub's answer to a GraphQL request, in place of
+#   the stand-in's own.
 set -euo pipefail
 {
   echo "--"
@@ -104,6 +119,15 @@ case "$method $url" in
     if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
     ;;
   "GET https://api.example/repos/o/r/releases/"[0-9]*)
+    echo read >>"$FAKE_LOG/release-reads"
+    if [[ -n ${FAKE_RELEASE_LATER:-} ]] && (($(wc -l <"$FAKE_LOG/release-reads") >= ${FAKE_RELEASE_FROM:-2})); then
+      if [[ $FAKE_RELEASE_LATER == gone ]]; then
+        echo '{"message": "Not Found"}' | answer
+        exit 22
+      fi
+      printf '%s\n' "$FAKE_RELEASE_LATER" | answer
+      exit 0
+    fi
     if [[ -z ${FAKE_RELEASE:-} ]]; then
       echo '{"message": "Not Found"}' | answer
       exit 22
@@ -128,6 +152,56 @@ case "$method $url" in
     fi
     echo "$name" >>"$FAKE_LOG/uploaded"
     echo '{}' | answer
+    ;;
+  "GET "*/actions/workflows/release.yml/runs\?*)
+    no_runs='{"total_count": 0, "workflow_runs": []}'
+    printf '%s\n' "${FAKE_RUNS:-$no_runs}" | answer
+    ;;
+  "GET "*/git/matching-refs/heads/release-list)
+    if [[ -n ${FAKE_REFS_FAIL:-} ]]; then
+      echo '{"message": "Server Error"}' | answer
+      exit 22
+    fi
+    printf '%s\n' "${FAKE_REFS:-[]}" | answer
+    ;;
+  "GET "*/contents/release-list.json\?ref=*)
+    answer <"$FAKE_BRANCH_LIST"
+    ;;
+  "GET "*/git/commits/*)
+    printf '{"tree": {"sha": "%s"}}\n' "$(printf '7%.0s' {1..40})" | answer
+    ;;
+  "GET "*/git/trees/*)
+    blob=${FAKE_BRANCH_BLOB:-$(printf '0%.0s' {1..40})}
+    list_alone='[{"path": "release-list.json", "mode": "100644", "type": "blob", "sha": "'$blob'"}]'
+    printf '{"truncated": false, "tree": %s}\n' "${FAKE_BRANCH_ENTRIES:-$list_alone}" | answer
+    ;;
+  "POST "*/git/blobs | "POST "*/git/trees | "POST "*/git/commits | "POST "*/git/refs | "POST "*/graphql)
+    what=${url##*/}
+    cp "${body#@}" "$FAKE_LOG/$what.json"
+    if [[ $what == "${FAKE_GIT_FAILS:-}" ]]; then
+      echo '{"message": "Reference already exists"}' | answer
+      exit 22
+    fi
+    if [[ $what == graphql && -n ${FAKE_GRAPHQL_ANSWER:-} ]]; then
+      printf '%s\n' "$FAKE_GRAPHQL_ANSWER" | answer
+      exit 0
+    fi
+    if [[ $what == graphql ]]; then
+      expected=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).variables.input.expectedHeadOid)' \
+        "$FAKE_LOG/graphql.json")
+      if [[ ${FAKE_HEAD_NOW:-$expected} != "$expected" ]]; then
+        echo '{"data": {"createCommitOnBranch": null}, "errors": [{"type": "STALE_DATA", "message": "Expected branch to point to a different commit"}]}' | answer
+        exit 0
+      fi
+    fi
+    echo "$what" >>"$FAKE_LOG/written"
+    case $what in
+      blobs) printf '{"sha": "%s"}\n' "$(printf 'b%.0s' {1..40})" ;;
+      trees) printf '{"sha": "%s"}\n' "$(printf 'e%.0s' {1..40})" ;;
+      commits) printf '{"sha": "%s"}\n' "$(printf 'f%.0s' {1..40})" ;;
+      graphql) printf '{"data": {"createCommitOnBranch": {"commit": {"oid": "%s"}}}}\n' "$(printf 'f%.0s' {1..40})" ;;
+      *) echo '{}' ;;
+    esac | answer
     ;;
   *)
     echo "the stand-in has no answer for $method $url" >&2

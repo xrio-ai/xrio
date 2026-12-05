@@ -3,9 +3,11 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Option, References, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
+import { userInfo } from "node:os"
+import { basename } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -28,10 +30,13 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
 const crashesProcesses = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
 
 /**
- * Whether the browser is Xrio Browser, asked on Linux, where every case of
- * what only it does runs; on macOS, `xrioBrowserOnMac`.
+ * Whether the browser is Xrio Browser, asked on Linux and macOS alone, where
+ * the cases of what only it does run.
  */
-const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
+const xrioBrowserBuild = (process.platform === "linux" || process.platform === "darwin") && (await isXrioBrowser())
+
+/** Whether the browser is Xrio Browser on Linux, where every case of what only it does runs. */
+const xrioBrowser = process.platform === "linux" && xrioBrowserBuild
 
 /**
  * Whether `lldb` runs as root through `sudo -n`, asked on macOS alone, where
@@ -40,8 +45,8 @@ const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
 const debugsAsRoot = process.platform === "darwin" &&
   spawnSync("sudo", ["-n", "/usr/bin/lldb", "--version"], { stdio: "ignore" }).status === 0
 
-/** Whether the browser is Xrio Browser, asked on macOS where `debugsAsRoot`, for the core size limit's cases. */
-const xrioBrowserOnMac = debugsAsRoot && (await isXrioBrowser())
+/** Whether the browser is Xrio Browser on macOS where `debugsAsRoot`, for the core size limit's cases. */
+const xrioBrowserOnMac = debugsAsRoot && xrioBrowserBuild
 
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
@@ -234,6 +239,48 @@ const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir
 })
 
 /**
+ * Crashpad's handlers of the launch using `userDataDir`, earliest first, by
+ * when each started, then by id. Each says whether it is still the handler
+ * listed, which a process the system gave its id to later never is: on Linux
+ * by its start (`stillStarted`); on macOS by its command line, which names the
+ * launch's crash database, and its parent, the system's. On macOS a start is
+ * read to the second, and macOS gives ids in order up to 99,999 and then from
+ * 100 again, so of two handlers started in one second, the earlier has the
+ * lower id unless the ids wrapped between them: a stated limit.
+ */
+const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(userDataDir: string) {
+  const handlers = process.platform === "darwin"
+    ? listedOnMac(realpathSync(executablePath ?? ""), userDataDir)
+      .filter(({ type }) => type === "crashpad-handler")
+      .map(({ commandLine, id }) => ({
+        id,
+        // In the C locale, whose form of a date Date reads whatever the user's locale is.
+        started: new Date(
+          spawnSync("ps", ["-o", "lstart=", "-p", String(id)], {
+            encoding: "utf8",
+            env: { ...process.env, LC_ALL: "C" }
+          }).stdout
+        ).getTime(),
+        isStill: () => Launcher.processField(id, "ppid") === "1" && Launcher.processField(id, "command") === commandLine
+      }))
+    : (yield* processesOf(userDataDir))
+      .filter(({ type }) => type === "crashpad-handler")
+      .map(({ id, started }) => ({ id, started, isStill: () => stillStarted(id, String(started)) }))
+  return handlers.toSorted((first, second) => first.started - second.started || first.id - second.id)
+})
+
+/**
+ * Waits until `isStill`, which reads whether a process is still the one a
+ * case found, says it no longer is, as once the process has ended. Fails
+ * after 10 seconds.
+ */
+const untilNoLonger = (isStill: () => boolean) =>
+  Effect.sync(isStill).pipe(
+    Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (still) => !still }),
+    Effect.timeout("10 seconds")
+  )
+
+/**
  * What a launch of the browser at `path` logs of its network service's
  * sandbox, at every level: each entry's level, message and annotations. The
  * browser's own stderr lines, which the launch logs too, are left out.
@@ -332,14 +379,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // In Xrio Browser alone, on Linux: Chrome writes dumps.
-  it.effect.skipIf(!xrioBrowser || !crashesProcesses)(
+  // In Xrio Browser alone, on Linux and macOS: Chrome writes dumps.
+  it.effect.skipIf(!xrioBrowserBuild || !crashesProcesses)(
     "writes no crash dump while a Session is open",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        // A home of its own, where Chromium keeps its default profile, and
-        // with it Crashpad's database unless told otherwise.
+        // A home of its own, where Chromium keeps its default profile on
+        // Linux, and with it Crashpad's database unless told otherwise. On
+        // macOS, Chromium finds the default profile by the user's account,
+        // whatever HOME says, and `crashpadHandlersOf` lists only handlers
+        // whose database is in the user data directory, so that a launch none
+        // of whose handlers uses it fails the case.
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-test-home-" })
         const { connection, userDataDir } = yield* Browser.launch({
           ...options(executablePath ?? ""),
@@ -374,38 +425,96 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const targetCrashed = yield* page.listen("Inspector.targetCrashed")
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
-        yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+        const crashed = yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+        assert.isTrue(Option.isSome(crashed), "the page's renderer crashed")
 
         // Crashpad's handler, the one the browser started and so the earliest,
         // crashes too. Chrome would have a second handler monitor it and
         // write its dump, so the case waits for every handler to end; Xrio
         // Browser starts none.
-        const crashpadHandlers = (yield* processesOf(userDataDir))
-          .filter(({ type }) => type === "crashpad-handler")
-          .toSorted((first, second) => first.started - second.started || first.id - second.id)
+        const crashpadHandlers = yield* crashpadHandlersOf(userDataDir)
         const [handler] = crashpadHandlers
         assert.isDefined(handler, "the browser runs Crashpad's handler")
-        // Only while it is the handler read above, by its start, read in the same step as the signal
-        // (`stillStarted`, which never passes a start that cannot be read): its parent, not this process, collects it
-        // once it ends, after which the system may give its ID to another process.
+        // Only while it is the handler read above, read in the same step as the signal (`isStill`, which never passes
+        // what it cannot read): its parent, not this process, collects it once it ends, after which the system
+        // may give its ID to another process. On macOS by SIGABRT: on Apple silicon a SIGSEGV sent by another process
+        // reads as a hardware fault, so the handler's own signal handler returns to let the fault recur, and the
+        // handler goes on.
         const signalled = yield* Effect.try(() => {
-          if (!stillStarted(handler.id, String(handler.started))) return false
-          process.kill(handler.id, "SIGSEGV")
+          if (!handler.isStill()) return false
+          process.kill(handler.id, process.platform === "darwin" ? "SIGABRT" : "SIGSEGV")
           return true
         })
         assert.isTrue(signalled, "Crashpad's handler is the one read")
-        yield* Effect.forEach(crashpadHandlers, ({ id }) => Launcher.untilEnded(id))
+        yield* Effect.forEach(crashpadHandlers, ({ id, isStill }) =>
+          process.platform === "darwin" ? untilNoLonger(isStill) : Launcher.untilEnded(id))
 
         // Crashpad's database, where its handler writes every dump.
         const dumps = fileSystem.readDirectory(`${userDataDir}/Crash Reports`, { recursive: true }).pipe(
-          Effect.map((entries) => entries.filter((entry) => entry.endsWith(".dmp")))
+          Effect.map((entries) =>
+            entries.filter((entry) => entry.endsWith(".dmp"))
+          )
         )
         assert.deepStrictEqual(yield* dumps, [])
         // Nor once the Session has closed while the browser runs.
         yield* Scope.close(sessionScope, Exit.void)
         assert.deepStrictEqual(yield* dumps, [])
-        const inHome = yield* fileSystem.readDirectory(home, { recursive: true })
-        assert.deepStrictEqual(inHome.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp")), [])
+        if (process.platform === "linux") {
+          const inHome = yield* fileSystem.readDirectory(home, { recursive: true })
+          assert.deepStrictEqual(
+            inHome.filter((entry) => entry.includes("Crash Reports") || entry.endsWith(".dmp")),
+            []
+          )
+        }
+      })
+  )
+
+  // In Xrio Browser alone, on macOS: Chromium forwards a crash of the browser
+  // process to the system's crash reporter, which keeps a report of it in the
+  // library of the user's account, whatever HOME says, after the browser has
+  // gone, named after the file the process runs, not a link to it, as
+  // `<name>-<time>.ips`. In builds that forward, the report came 1 to 28 s
+  // after the crash, so the case looks for one for a minute. It reads the
+  // reports' names alone: a crash of any other program whose name starts with
+  // the browser's, another launch of the same browser among them, in that
+  // minute, fails it, a stated limit. It removes nothing, so a failure leaves
+  // the report it found in ~/Library/Logs/DiagnosticReports, as the failure's
+  // evidence: a report of the browser the case launched, with no user's data,
+  // unless another program whose name starts with the browser's wrote it.
+  it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin" || !crashesProcesses)(
+    "leaves the system's crash reporter no report of a crashed browser",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const reports = fileSystem.readDirectory(`${userInfo().homedir}/Library/Logs/DiagnosticReports`).pipe(
+          // A user none of whose programs has crashed yet has no such directory.
+          Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
+        )
+        const before = new Set(yield* reports)
+        const { connection, userDataDir } = yield* Browser.launch(options(executablePath ?? ""))
+        const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
+        yield* page.send("Runtime.evaluate", { expression: "1" })
+        const executable = realpathSync(executablePath ?? "")
+        const launched = listedOnMac(executable, userDataDir)
+        assert.include(launched.map(({ type }) => type), "renderer")
+
+        // The browser's main thread crashes, so the command gets no answer.
+        yield* Effect.ignore(connection.send("Browser.crash", {}))
+        // Every process of the launch ends with it, each read by its command
+        // line, which no process that takes its id later has.
+        yield* Effect.forEach(launched, ({ commandLine, id }) =>
+          untilNoLonger(() => Launcher.processField(id, "command") === commandLine))
+
+        // A helper's executable is named after the app's, as "Chromium Helper"
+        // is after "Chromium".
+        const name = basename(executable)
+        const reported = yield* reports.pipe(
+          Effect.map((names) =>
+            names.filter((report) => !before.has(report) && report.startsWith(name))
+          ),
+          Effect.repeat({ schedule: Schedule.spaced("1 second"), times: 60, until: (found) => found.length > 0 })
+        )
+        assert.deepStrictEqual(reported, [])
       })
   )
 

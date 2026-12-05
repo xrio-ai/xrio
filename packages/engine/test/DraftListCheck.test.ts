@@ -125,7 +125,7 @@ const check = (options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>
     ...options
   }).pipe(
     Effect.map(() => "passed"),
-    Effect.catchTag("DraftListRefused", (error) => Effect.succeed(error.message))
+    Effect.catchTag("ListRefused", (error) => Effect.succeed(error.message))
   )
 
 const refuses = (why: string, options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>

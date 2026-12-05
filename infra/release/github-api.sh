@@ -174,3 +174,149 @@ browser_releases() { # <owner/name> [<tag>]
   fi
   [[ -z $newest ]] || echo "$newest"
 }
+
+# The version of four numbers that <tag> names where it is of one of the two
+# forms the release workflow starts on, browser-<version>, or
+# browser-<version>-<n> for a later build of the same version; any other tag
+# fails it. It is the one place that says which tag is a browser release's.
+browser_release_version() { # <tag>
+  [[ $1 =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+# Whether the release on standard input, as GitHub gives one, is <id>,
+# published and no draft, of the tag <tag>, a browser release's.
+published_browser_release() { # <id> <tag>
+  browser_release_version "$2" >/dev/null || return 1
+  json '
+    const [id, tag] = args
+    const published = String(value.id) === id && value.draft === false && typeof value.published_at === "string"
+    return published && value.tag_name === tag ? "" : undefined
+  ' "$1" "$2" >/dev/null
+}
+
+# The release <id> of <owner/name>, read into <out>, where it is published,
+# no draft, and still of <tag>; otherwise it says why on standard error and
+# fails.
+published_release() { # <owner/name> <id> <tag> <out>
+  if ! github --fail-with-body --output "$4" "$api/repos/$1/releases/$2"; then
+    echo "the release $2 cannot be read" >&2
+    return 1
+  fi
+  if ! published_browser_release "$2" "$3" <"$4"; then
+    echo "the release $2 is a draft, is not published, or is no longer of $3" >&2
+    return 1
+  fi
+}
+
+# Whether the tag <tag> of <owner/name> names <commit>, the commit of the run
+# that made its release's files; otherwise it says why on standard error and
+# fails.
+tag_names() { # <owner/name> <tag> <commit>
+  local named
+  if ! named=$(tag_commit "$1" "$2"); then
+    echo "the commit $2 names cannot be read" >&2
+    return 1
+  fi
+  if [[ $named != "$3" ]]; then
+    echo "$2 names $named, not $3, the commit of the run that made the release's files" >&2
+    return 1
+  fi
+}
+
+# How the release <id> of <tag> stands among the published browser releases
+# of <owner/name>, from one listing of them: "newest" where it is the newest,
+# by when it was published and then by id, or "newer <the newest's tag>"
+# where another is. Only a tag browser_release_version takes counts: a
+# release of another, whose own run refuses its tag, would otherwise stop
+# every other release's run from writing. It fails, saying why on standard
+# error, where the releases cannot be read, or where <id> is not a published
+# release of <tag> among them.
+release_standing() { # <owner/name> <id> <tag>
+  local folder listed at id name newest
+  folder=$(mktemp -d) || return 1
+  # Each published release as "<when it was published> <id> <tag>", a tag
+  # with no space or control character among them, as Git's refs have.
+  if ! all_releases "$1" "$folder/releases.json" || ! listed=$(json '
+    return value.filter((release) =>
+      release.draft === false && typeof release.published_at === "string" && /^[!-~]+$/u.test(release.published_at)
+      && Number.isSafeInteger(release.id) && typeof release.tag_name === "string" && /^[!-~]+$/u.test(release.tag_name)
+    ).map((release) => [release.published_at, release.id, release.tag_name].join(" ")).join("\n")
+  ' <"$folder/releases.json"); then
+    rm -rf "$folder"
+    echo "the releases of $1 cannot be read" >&2
+    return 1
+  fi
+  while read -r at id name; do
+    if [[ -n $name ]] && browser_release_version "$name" >/dev/null; then echo "$at $id $name"; fi
+  done <<<"$listed" >"$folder/browser"
+  # published_at is in the ISO 8601 form GitHub gives, in UTC, which sorts as
+  # text; between two of one moment, the greater id is the newer.
+  newest=$(LC_ALL=C sort -k1,1 -k2,2n "$folder/browser" | tail -n 1)
+  if ! awk -v id="$2" -v tag="$3" '$2 == id && $3 == tag { found = 1 } END { exit !found }' "$folder/browser"; then
+    rm -rf "$folder"
+    echo "the release $2 is not a published release of $3 among the releases of $1" >&2
+    return 1
+  fi
+  rm -rf "$folder"
+  read -r at id name <<<"$newest"
+  if [[ $id == "$2" ]]; then echo newest; else echo "newer $name"; fi
+}
+
+# The SHA-256 of the files of the release on standard input as GitHub gives
+# them, each by its id, name, SHA-256 and size, their lines sorted as text so
+# that the order GitHub lists them in does not change it: a file removed,
+# added or replaced does.
+assets_digest() {
+  json '
+    const assets = (value.assets ?? []).map((asset) => [asset.id, asset.name, asset.digest, asset.size].join(" "))
+    const lines = assets.toSorted().join("\n")
+    return require("node:crypto").createHash("sha256").update(lines).digest("hex")
+  '
+}
+
+# Downloads the file <name> of the release in <release>, as GitHub gives
+# one, to <out>: the one file of that name, of the SHA-256 GitHub keeps for
+# it, which must be <sha256> where given, checked as downloaded. It prints
+# that SHA-256, and otherwise says why on standard error and fails.
+release_asset() { # <owner/name> <release> <name> <out> [<sha256>]
+  local found id sha256
+  if ! found=$(json '
+    const [name, wanted] = args
+    const found = (value.assets ?? []).filter((asset) => asset.name === name)
+    if (found.length !== 1 || !Number.isSafeInteger(found[0].id)) return undefined
+    const digest = found[0].digest
+    if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest)) return undefined
+    return wanted === "" || digest === "sha256:" + wanted ? found[0].id + " " + digest.slice(7) : undefined
+  ' "$3" "${5-}" <"$2"); then
+    echo "the release holds no one $3 of the SHA-256 ${5:-GitHub keeps for it}" >&2
+    return 1
+  fi
+  read -r id sha256 <<<"$found"
+  if ! github --fail --location --header "Accept: application/octet-stream" --output "$4" \
+    "$api/repos/$1/releases/assets/$id"; then
+    echo "$3 of the release cannot be downloaded" >&2
+    return 1
+  fi
+  if ! echo "$sha256  $4" | sha256sum --check --strict --status; then
+    echo "$3 of the release, as downloaded, is not the file GitHub keeps, by its SHA-256" >&2
+    return 1
+  fi
+  echo "$sha256"
+}
+
+# The commit the branch release-list of <owner/name> is at, from which the
+# Engine's release list is served, or "none" where there is no such branch.
+list_branch() { # <owner/name>
+  local answer
+  # Every ref that starts so, as an array, empty with none: a 404 would not
+  # tell a missing branch from a failed read.
+  answer=$(github --fail-with-body "$api/repos/$1/git/matching-refs/heads/release-list") || return 1
+  json '
+    if (!Array.isArray(value)) return undefined
+    const found = value.filter((ref) => ref.ref === "refs/heads/release-list")
+    if (found.length === 0) return "none"
+    const object = found[0].object
+    return found.length === 1 && object?.type === "commit" && /^[0-9a-f]{40}$/u.test(object.sha ?? "") ? object.sha : undefined
+  ' <<<"$answer"
+}
