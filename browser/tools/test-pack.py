@@ -1696,6 +1696,41 @@ class MacPackTest(unittest.TestCase):
                     shutil.rmtree(self.fixture.out / VERSIONED / "Resources" / folder)
                     self.fixture.record()
 
+    def test_refuses_a_list_that_takes_a_file_named_as_a_profile_before_copying_anything(self):
+        for name in (f"{VERSIONED}/Resources/chrome-mac-arm.profdata", f"{VERSIONED}/Resources/X64.Profile"):
+            with self.subTest(name=name):
+                self.fixture.rebuilt(name, b"named as a profile")
+                try:
+                    before = set(self.root.iterdir())
+                    expected = f"the build's list takes profiles for profile-guided optimization: {[name]}"
+                    with self.assertRaisesRegex(pack.PackError, re.escape(expected)):
+                        self.fixture.pack()
+                    self.assertEqual(set(self.root.iterdir()), before)
+                    paths, status, error = self.list_paths()
+                    self.assertEqual((paths, status), ([], 1))
+                    self.assertIn(expected, error)
+                finally:
+                    (self.fixture.out / name).unlink()
+                    self.fixture.record()
+
+    def test_refuses_and_removes_an_archive_that_holds_a_file_that_begins_as_a_profile(self):
+        # Chromium's, an indexed LLVM profile, by its magic number, and V8's
+        # by each kind of line it holds.
+        heads = (b"\xfflprofi\x81", b"block,", b"block_count,", b"block_hint,", b"builtin_count,", b"builtin_hash,")
+        name = f"{VERSIONED}/Resources/data.bin"
+        for head in heads:
+            with self.subTest(head=head):
+                self.fixture.rebuilt(name, head + b"Builtin,1,2,3\n")
+                try:
+                    before = set(self.root.iterdir())
+                    expected = f"holds profiles for profile-guided optimization: {[name]}"
+                    with self.assertRaisesRegex(pack.PackError, re.escape(expected)):
+                        self.fixture.pack()
+                    self.assertEqual(set(self.root.iterdir()), before)
+                finally:
+                    (self.fixture.out / name).unlink()
+                    self.fixture.record()
+
     def test_refuses_a_build_without_its_bundle_or_its_executable(self):
         executable = self.fixture.out / "Chromium.app/Contents/MacOS/Chromium"
         executable.unlink()

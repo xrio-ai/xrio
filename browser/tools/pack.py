@@ -187,6 +187,12 @@ into a Windows output from Microsoft's toolchain: Xrio ships none of that
 toolchain. A list that takes one is refused before any file is copied or
 listed, and the archive is checked for them again once it is written.
 
+No archive holds a profile a build is optimized with, Chromium's or V8's,
+which a release build fetches into the checkout and Xrio does not
+redistribute. A list that takes a file named as one is refused before any
+file is copied or listed, and once the archive is written, a file named as
+one or that begins as one is refused.
+
 Every file is copied once, hashed as it is copied, and every check reads
 that copy, which is what goes into the archive: a file changed in OUT or
 REPO while it packs is packed as it was checked, or refused. Two packings of
@@ -195,8 +201,8 @@ owned by no one, dated 0 and compressed at a fixed preset. Once written, the
 archive is read back and refused, and removed, if it holds a file or a link
 the list does not name, misses one it names, holds a link to another target
 than the list's, an ELF file with a symbol table, a Mach-O file with local
-symbols or a file MICROSOFT_FILES names; and it is published only where no
-file has appeared meanwhile.
+symbols, a file MICROSOFT_FILES names or a profile; and it is published only
+where no file has appeared meanwhile.
 """
 
 import argparse
@@ -284,6 +290,15 @@ NOT_MADE_ON_WINDOWS = {
 MICROSOFT_FILES = (
     "d3dcompiler_47.dll", "dbgcore.dll", "dbghelp.dll", "symsrv.dll", "msdia140.dll", "msvcp140.dll",
     "msvcp140_atomic_wait.dll", "vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+)
+
+# A profile for profile-guided optimization, by its name's ending: Chromium's,
+# as LLVM's tools write one, and V8's for its builtins.
+PROFILE_SUFFIXES = (".profdata", ".profile")
+# How one begins: an indexed LLVM profile, which Chromium's is, by its magic
+# number; and V8's, a text file of lines each starting with its kind.
+PROFILE_HEADS = (
+    b"\xfflprofi\x81", b"block,", b"block_count,", b"block_hint,", b"builtin_count,", b"builtin_hash,",
 )
 
 # The app bundle a macOS build makes, named after the unbranded product, and
@@ -853,7 +868,23 @@ def taken_from_build(src, out, record):
     record is RECORD, by their paths in it, by its system's list."""
     files = record.system.taken(src, out, record)
     refuse_microsoft_files(files)
+    refuse_profiles(files)
     return files
+
+
+def named_as_profile(name):
+    """Whether NAME, a path in an archive, is named as a profile for
+    profile-guided optimization, in any case."""
+    return PurePosixPath(name).name.lower().endswith(PROFILE_SUFFIXES)
+
+
+def refuse_profiles(names):
+    """Refuses NAMES, paths in an archive, if any is named as a profile:
+    before anything is copied or listed, as check() refuses an archive
+    holding one once it is written."""
+    profiles = sorted(name for name in names if named_as_profile(name))
+    if profiles:
+        raise PackError(f"the build's list takes profiles for profile-guided optimization: {profiles}")
 
 
 def refuse_microsoft_files(names):
@@ -1493,14 +1524,15 @@ HEAD = 64
 
 
 def check(archive, expected, links=None):
-    """Refuses ARCHIVE unless it holds no file MICROSOFT_FILES names, its
+    """Refuses ARCHIVE unless it holds no file MICROSOFT_FILES names and no
+    file named as a profile or that begins as one, its
     files are EXPECTED's paths and its symbolic links those LINKS gives the
     targets of, no more and no fewer, it holds nothing but files, folders
     and links, none of its ELF files has a symbol table and none of its
     Mach-O files has local symbols: the archive's file sizes by path."""
     links = links or {}
     sizes, found = {}, {}
-    unstripped, local = [], []
+    unstripped, local, profiles = [], [], []
     with tarfile.open(archive, "r:xz") as tar:
         for member in tar:
             if member.isdir():
@@ -1514,6 +1546,8 @@ def check(archive, expected, links=None):
             content = tar.extractfile(member)
             head = content.read(HEAD)
             position = len(head)
+            if named_as_profile(member.name) or head.startswith(PROFILE_HEADS):
+                profiles.append(member.name)
 
             def read(offset, length):
                 # The head as kept; past it, forward only, as the archive is
@@ -1544,6 +1578,8 @@ def check(archive, expected, links=None):
     microsoft = sorted(name for name in sizes if PurePosixPath(name).name.lower() in MICROSOFT_FILES)
     if microsoft:
         raise PackError(f"{archive} holds files of Microsoft's toolchain: {microsoft}")
+    if profiles:
+        raise PackError(f"{archive} holds profiles for profile-guided optimization: {profiles}")
     extra, missing = sorted(set(sizes) - set(expected)), sorted(set(expected) - set(sizes))
     if extra or missing:
         raise PackError(f"{archive} holds files the list does not name, {extra}, or misses ones it names, {missing}")
