@@ -1825,6 +1825,15 @@ const realPathOf = (path: string) =>
 const notUtf8 = Symbol("not UTF-8")
 
 /**
+ * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\` before
+ * it, that is `.` or `..`, if one is: Windows reads such a path as written,
+ * so either is a name there, which no folder can have, and not the folder
+ * itself or the one above, as an ordinary path's is.
+ */
+const dotInExtended = (path: string) =>
+  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(win32.sep).find((part) => part === "." || part === "..") : undefined
+
+/**
  * The longest part of `path` that exists, as written and as the system
  * resolves it (`realPathOf`), and the parts after it, as written, which do
  * not exist yet, but for a `.`, which the system reads as the folder it is
@@ -1834,12 +1843,23 @@ const notUtf8 = Symbol("not UTF-8")
  * path's `..` by the path's text before it looks up any entry, so there
  * `new\..` reaches the folder above whether `new` exists or not, and is
  * among the parts still missing only where the folder it leads to by the
- * text is missing too, as `new\gone\..\other` with `new` missing is. Only a
- * missing entry counts as missing; any other failure of the system's is the
- * path's refusal.
+ * text is missing too, as `new\gone\..\other` with `new` missing is. A path
+ * given in Windows' extended form with a `.` or `..` part is refused first,
+ * by that part (`dotInExtended`), before any part is read or dropped, so
+ * that neither the open nor a setting resolved through `systemPath` reads it
+ * as the folder itself or the one above. Only a missing entry counts as
+ * missing; any other failure of the system's is the path's refusal.
  */
 const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   const paths = yield* Path.Path
+  const dot = dotInExtended(path)
+  if (dot !== undefined) {
+    return yield* new StorageUnavailable({
+      path,
+      reason: `its part ${JSON.stringify(dot)} is a name in a path given in its extended form, which Windows reads as `
+        + "written, and no folder can have it: name the folder without it"
+    })
+  }
   let reached = path
   let resolved = yield* realPathOf(reached)
   const missing: Array<string> = []
@@ -2045,15 +2065,6 @@ const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resol
 })
 
 /**
- * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\` before
- * it, that is `.` or `..`, if one is: Windows reads such a path as written,
- * so either is a name there, which no folder can have, and not the folder
- * itself or the one above, as an ordinary path's is.
- */
-const dotInExtended = (path: string) =>
-  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(win32.sep).find((part) => part === "." || part === "..") : undefined
-
-/**
  * The refusal of `path` for `part`, one of its parts, whose name ends in a
  * period or a space (`refuseAnotherName`, `openOnWindows`).
  */
@@ -2091,14 +2102,6 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
-  const dot = dotInExtended(directory)
-  if (dot !== undefined) {
-    return yield* new StorageUnavailable({
-      path: directory,
-      reason: `its part ${JSON.stringify(dot)} is a name in a path given in its extended form, which Windows reads as `
-        + "written, and no folder can have it: name the folder without it"
-    })
-  }
   for (;;) {
     // Refused for a `..` among the parts still missing.
     const { missing, resolved: reached } = yield* existingPart(directory)

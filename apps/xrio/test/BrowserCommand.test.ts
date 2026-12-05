@@ -15,6 +15,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import {
   chmodSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -22,7 +23,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -3612,6 +3613,21 @@ const skipLines: {
       + "meanwhile, in place of the build this update installed\n"
   }
 }
+
+describe.runIf(process.platform === "win32")("the browser directory's setting on Windows", () => {
+  it.effect("refuses a . or a .. in a path given in its extended form before the setting is resolved, making nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      for (const part of [".", ".."]) {
+        const directory = `${win32.toNamespacedPath(parent)}\\new\\${part}\\browsers`
+        const shown = yield* xrio(["config", "show", "--browser-directory", directory])
+        assert.notStrictEqual(shown.code, 0, part)
+        assert.include(shown.stderr, `its part ${JSON.stringify(part)} is a name in a path given in its extended form`)
+        assert.deepStrictEqual(readdirSync(parent), [], part)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
 
 describe("sayDatabaseStep", () => {
   it.effect("says why the step fetched nothing on standard error, nothing for the user's own file, and goes on", () =>

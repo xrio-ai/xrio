@@ -132,6 +132,8 @@ const rightMasks = {
 /** An entry as a list writes it: a type, flags, rights by name or as a mask, and a trustee. */
 const WrittenEntry = Schema.Struct({
   type: Schema.Literals(["A", "D", "XA", "XD"]),
+  /** The condition a conditional entry (`XA`, `XD`) holds under, written after its trustee; none where it is empty. */
+  condition: Schema.Literals(["", `(@User.Project == "a")`, `(@Resource.Tag != "\u00fc")`, `(@User.A == "x;y")`]),
   flags: Schema.Array(Schema.Literals(["OI", "CI", "NP", "IO", "ID"])).check(Schema.isMaxLength(5)),
   rights: Schema.Array(
     Schema.Literals([
@@ -170,10 +172,13 @@ const maskOf = (rights: ReadonlyArray<keyof typeof rightMasks>) =>
   rights.reduce((mask, name) => (mask | rightMasks[name]) >>> 0, 0)
 
 /** `entry` as a list writes it, with `rightsText` in place of its rights where given. */
+/** Whether `entry` is written with its condition: a conditional entry's, where it has one. */
+const writesCondition = (entry: typeof WrittenEntry.Type) => entry.type.startsWith("X") && entry.condition !== ""
+
 const writeEntry = (entry: typeof WrittenEntry.Type, rightsText?: string) =>
   `(${entry.type};${entry.flags.join("")};${
     rightsText ?? (entry.asMask ? `0x${maskOf(entry.rights).toString(16)}` : entry.rights.join(""))
-  };;;${entry.trustee})`
+  };;;${entry.trustee}${writesCondition(entry) ? `;${entry.condition}` : ""})`
 
 const Lists = Arbitrary.all({
   control: Arbitrary.schema(Schema.Literals(["", "P", "AI", "PAI", "AR"])),
@@ -182,7 +187,7 @@ const Lists = Arbitrary.all({
 
 describe("AccessList.parse, for every list", () => {
   it.prop(
-    "reads back every entry of a list written of known types, flags, rights and trustees",
+    "reads back every entry of a list written of known types, flags, rights, trustees and conditions",
     [Lists],
     ([{ control, entries }]) => {
       const text = `D:${control}${entries.map((entry) => writeEntry(entry)).join("")}`
@@ -196,7 +201,8 @@ describe("AccessList.parse, for every list", () => {
           containerInherit: entry.flags.includes("CI"),
           noPropagate: entry.flags.includes("NP"),
           rights: maskOf(entry.rights),
-          trustee: entry.trustee
+          trustee: entry.trustee,
+          ...(writesCondition(entry) ? { condition: entry.condition } : {})
         })),
         text
       )
