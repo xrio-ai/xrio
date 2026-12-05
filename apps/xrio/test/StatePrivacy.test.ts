@@ -289,7 +289,10 @@ describe("the Engine's private files", () => {
         const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
         yield* KeyFile.ensure(directory)
         icacls(directory, "/setowner", `*${localService}`)
-        // Its list is still the one private form, which an owner may rewrite whatever it says.
+        // A change of owner leaves its OWNER RIGHTS entry holding for the folder no longer, as a hosted runner showed,
+        // so the entry is given again: its list is then the one private form, which only its owner read can refuse.
+        assert.include(yield* AccessList.folderProblem(directory), "no OWNER RIGHTS entry keeps it out")
+        icacls(directory, "/grant:r", "*S-1-3-4:(OI)(CI)(RC)")
         assert.isUndefined(yield* AccessList.folderProblem(directory))
         const list = yield* AccessList.read(directory)
         const refusals: ReadonlyArray<
