@@ -492,8 +492,9 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
     return { list, listUrl: new URL(address) }
   })
-  // A default that cannot be run, or whose folder is not this user's alone, which `current` refuses, is replaced, and
-  // its folder kept.
+  // A default that cannot be run, or, on Linux and macOS, whose folder is not this user's alone, which `current`
+  // refuses, is replaced, and its folder kept. On Windows a build that is not private refuses the install itself: the
+  // browser directory's open walks all it holds and refuses it while that build is there.
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
   if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
@@ -652,7 +653,9 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
     const text = AppArmorProfile.instructions(attachment, installed)
     return text === undefined ? refuse(AppArmorProfile.unreadablePath(attachment)) : writeOutput(text)
   }
-  const { reads } = yield* readSettings(input.config, input.settings).pipe(
+  // Only whether a setting names a browser is asked, so the default build is not resolved: one refused stops no
+  // profile of the browser directory.
+  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: false }).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
   // An installed build stands for no setting: its profile is the browser directory's, which covers the next build too.
