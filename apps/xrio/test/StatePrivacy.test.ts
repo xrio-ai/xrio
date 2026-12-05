@@ -372,6 +372,38 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "opens a junction whose target is made as the open reads it, as a folder that was there",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const gone = join(parent, "gone")
+        mkdirSync(gone)
+        const junction = join(parent, "state")
+        symlinkSync(gone, junction, "junction")
+        rmSync(gone, { recursive: true })
+        // The target is made as the junction is read, after `realpath` found nothing there.
+        let made = false
+        const opened = yield* Effect.flatMap(FileSystem.FileSystem, (live) =>
+          Storage.openStateDirectory(junction).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...live,
+              readLink: (at) =>
+                Effect.suspend(() => {
+                  if (at === junction && !made) {
+                    made = true
+                    mkdirSync(gone)
+                  }
+                  return live.readLink(at)
+                })
+            })
+          ))
+        assert.isTrue(made)
+        assert.strictEqual(opened, yield* systemPath(gone))
+        assert.isUndefined(yield* AccessList.folderProblem(opened))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
     "makes each missing part of a state directory's path private in the call that makes it",
     () =>
       Effect.gen(function*() {

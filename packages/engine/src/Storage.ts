@@ -1851,16 +1851,20 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
 })
 
 /**
- * Where the link or junction at `link` leads, when it leads to nothing that
- * exists, or none: none when `link` is no link, or once it resolves, as when
- * its target was made between the read that found the part missing and this
- * one. Such a link reads as a missing part, since `realpath(3)` finds no entry
- * there, though the link is one.
+ * What a part of a path that reads as missing is, by the link at `link`:
+ * `Missing`, no link, so an entry that does not exist; `Dangling`, a link or
+ * junction to `target`, which leads to nothing that exists, as `realpath(3)`
+ * finds no entry there, though the link is one; or `Resolved`, a link that
+ * resolves by now, as when its target was made between the read that found
+ * the part missing and this one, so that the path is read again.
  */
-const danglingTarget = Effect.fn("Storage.danglingTarget")(function*(link: string) {
+const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const target = yield* fileSystem.readLink(link).pipe(Effect.option)
-  return Option.isSome(target) && (yield* realPathOf(link)) === undefined ? target : Option.none<string>()
+  if (Option.isNone(target)) return { _tag: "Missing" } as const
+  return (yield* realPathOf(link)) === undefined
+    ? { _tag: "Dangling", target: target.value } as const
+    : { _tag: "Resolved" } as const
 })
 
 /**
@@ -1876,20 +1880,24 @@ const danglingTarget = Effect.fn("Storage.danglingTarget")(function*(link: strin
  */
 export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
   const paths = yield* Path.Path
-  const { reached, resolved, missing } = yield* existingPart(path)
-  const [first] = missing
-  if (first !== undefined) {
-    // As written, so that a `..` before it is read as the walk read it.
-    const link = `${reached.endsWith(paths.sep) ? reached : `${reached}${paths.sep}`}${first}`
-    const target = yield* danglingTarget(link)
-    if (Option.isSome(target)) {
-      return yield* new StorageUnavailable({
-        path,
-        reason: `${link} is a link to ${target.value}, which leads to nothing that exists`
-      })
+  for (;;) {
+    const { reached, resolved, missing } = yield* existingPart(path)
+    const [first] = missing
+    if (first !== undefined) {
+      // As written, so that a `..` before it is read as the walk read it.
+      const link = `${reached.endsWith(paths.sep) ? reached : `${reached}${paths.sep}`}${first}`
+      const part = yield* missingPartAt(link)
+      if (part._tag === "Dangling") {
+        return yield* new StorageUnavailable({
+          path,
+          reason: `${link} is a link to ${part.target}, which leads to nothing that exists`
+        })
+      }
+      // Read again, so that the link, which resolves by now, is followed.
+      if (part._tag === "Resolved") continue
     }
+    return missing.length === 0 ? resolved : paths.join(resolved, ...missing)
   }
-  return missing.length === 0 ? resolved : paths.join(resolved, ...missing)
 })
 
 /**
@@ -2036,16 +2044,16 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     yield* refuseSharedParent(reached, directory)
     const part = paths.join(reached, next)
     // A link or a junction that leads to nothing that exists reads as a missing part, and each make would find it
-    // there, without end. One whose target appeared meanwhile goes round as a part that was there; no test makes
-    // the target on cue between `existingPart`'s read and this one, and the resolving is our own code, which a test
-    // does not stand in for.
-    const target = yield* danglingTarget(part)
-    if (Option.isSome(target)) {
+    // there, without end. One whose target appeared meanwhile is read again, as a part that was there.
+    const missingPart = yield* missingPartAt(part)
+    if (missingPart._tag === "Dangling") {
       return yield* new StorageUnavailable({
         path: part,
-        reason: `it is a link to ${target.value}, which leads to nothing that exists: remove it, or name another folder`
+        reason: `it is a link to ${missingPart.target}, which leads to nothing that exists: remove it, or name `
+          + "another folder"
       })
     }
+    if (missingPart._tag === "Resolved") continue
     const placed = yield* AccessList.makePrivateFolder(part).pipe(Effect.mapError(fromAccessList))
     // An entry that appeared meanwhile is taken as one there before, once it resolves; one that does not is refused.
     if (!placed && (yield* realPathOf(part)) === undefined) {
@@ -2125,8 +2133,8 @@ const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolve
     path: resolved,
     reason: `${problem}, so what it holds may not be this user's alone: ${
       left
-        ?? "an Engine started on it makes it private, unless an entry within is open to another account, another "
-          + "account's, or a hard link"
+        ?? "an Engine started on it makes it private, unless an entry within is open to another account, owned by one, "
+          + "or a hard link"
     }`
   })
 })

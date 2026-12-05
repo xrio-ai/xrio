@@ -919,7 +919,8 @@ export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(funct
  * What `lstat` gives of the entry at `path`, absolute, or `undefined` for one
  * removed meanwhile. The path is given in its extended form, which Windows
  * does not normalize, so that an entry whose name ends in a period or a
- * space is read as named (`FolderOwner.ownerWith`).
+ * space is read as named (`FolderOwner.ownerWith`): Node 26's `lstat` hands its
+ * binding the path as it is given.
  */
 const present = (path: string) =>
   Effect.tryPromise({

@@ -327,6 +327,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.isTrue(Option.isNone(own))
     }).pipe(Effect.scoped))
 
+  it.effect("reads again, and follows, a link whose target is made between the read that found it missing and the next", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const gone = path.join(folder, "gone")
+      const link = path.join(folder, "link")
+      symlinkSync(gone, link, process.platform === "win32" ? "junction" : "dir")
+      // The target is made as the link is read, after `realpath` found nothing there.
+      let made = false
+      const appearing: FileSystem.FileSystem = {
+        ...fileSystem,
+        readLink: (at) =>
+          Effect.suspend(() => {
+            if (at === link && !made) {
+              made = true
+              mkdirSync(gone)
+            }
+            return fileSystem.readLink(at)
+          })
+      }
+      const resolved = yield* Storage.systemPath(path.join(link, "new")).pipe(
+        Effect.provideService(FileSystem.FileSystem, appearing)
+      )
+      assert.isTrue(made)
+      assert.strictEqual(resolved, path.join(yield* systemPath(gone), "new"))
+    }).pipe(Effect.scoped))
+
   it.effect("reads a .. in a link's own target where the system reads it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
