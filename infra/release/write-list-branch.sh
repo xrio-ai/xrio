@@ -12,7 +12,8 @@
 # SHA-256 of its release-list.json, <assets> that of its files' records, and
 # <branch> the commit the branch was read at, or "none" with no branch. It
 # refuses, writing nothing:
-# - a <release> that is a draft, is not published, or is no longer of <tag>;
+# - a <release> that is a draft, is not published, or is no longer of <tag>,
+#   by its id or among the releases;
 # - a tag that no longer names <commit>;
 # - a release whose files are not those checked, by their records, as when
 #   one was removed, added or replaced since, or whose release-list.json is
@@ -20,10 +21,22 @@
 # - a branch that is not at <branch>, or that holds another file than
 #   release-list.json: the check compared the list with what the branch held
 #   then.
-# It reads the release again right before it moves the branch, so that a
-# release withdrawn, or whose files changed, during the write is not
-# written; one withdrawn between that read and the next request, which takes
-# a moment, is the window left.
+# A run writes its own release's list, and only while its release is the
+# newest published browser release, as check-published-list.sh has it: where
+# another release is the newest, it says that the newer release's own run
+# writes the branch, writes nothing, and exits 0. Right before each move of
+# the branch it reads the tag, then one listing of the releases, then the
+# release by its id, last, so that a release withdrawn or superseded, or
+# whose files changed, during the write is not written. Two limits are left:
+# - Each release's runs are in a concurrency group of their own, so that no
+#   run of one release cancels another's waiting run, and two releases' runs
+#   may write at once. Where an older release's run read the listing before
+#   a newer release was published, and moves the branch after the newer
+#   release's check read it, the newer release's write is refused, since the
+#   branch moved, and asks for its run again; it does not try again by
+#   itself.
+# - A release withdrawn after the branch has moved keeps its list there
+#   until a person puts the branch right.
 #
 # The first list makes the branch, at a commit whose tree holds
 # release-list.json alone, by a request GitHub refuses where the branch
@@ -64,12 +77,23 @@ github_needs "$repository"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The release as checked: published, of its tag at its commit, with the same files.
+# The release as checked, read in this order, the release by its id last: its
+# tag still names <commit>; it is the newest published browser release, or
+# the run ends here, writing nothing; and read by its id, it is published, of
+# its tag, with the same files.
 as_checked() { # <when>
-  published_release "$repository" "$release" "$tag" "$commit" "$work/release.json" 2>"$work/error" ||
-    die "$(<"$work/error") $1"
+  local standing
+  tag_names "$repository" "$tag" "$commit" 2>"$work/error" || die "$1: $(<"$work/error")"
+  standing=$(release_standing "$repository" "$release" "$tag" 2>"$work/error") || die "$1: $(<"$work/error")"
+  if [[ $standing != newest ]]; then
+    echo "$1, ${standing#newer } is the newest published browser release, not $tag: its own run writes the" \
+      "release-list branch, and nothing was written"
+    exit 0
+  fi
+  published_release "$repository" "$release" "$tag" "$work/release.json" 2>"$work/error" ||
+    die "$1: $(<"$work/error")"
   [[ $(assets_digest <"$work/release.json") == "$assets" ]] ||
-    die "the files of $tag $1 are not those checked: one was removed, added or replaced since"
+    die "$1: the files of $tag are not those checked: one was removed, added or replaced since"
 }
 as_checked "at the start"
 release_asset "$repository" "$work/release.json" release-list.json "$work/release-list.json" "$sha256" \

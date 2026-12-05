@@ -12,14 +12,18 @@ name: Release list
 # next one and run every pull request's code: what the first job decides is
 # what the second writes.
 #
-# Whichever browser release's publishing starts it, a run serves the newest
-# published browser release's list, so that the branch ends on the newest
-# list however runs are queued, replaced or started again. A job that can
-# only read checks that release, the run that made its files and its list,
-# as an Engine of the publishing's commit reads it; then a job that installs
-# and runs nothing of the repository's but the script that writes reads the
-# release again and gives the branch that list alone, by a commit GitHub
-# makes only where the branch is still where the check read it.
+# A run writes its own release's list, and only while its release is the
+# newest published browser release: so a list is checked by the keys of the
+# commit its own release was made from, and a run of an older release,
+# started again, neither moves the branch back nor checks another release's
+# list. Where another release is the newest, check passes, says that the
+# newer release's own run writes the branch, and write is skipped. A job that
+# can only read checks the release, the run that made its files and its
+# list, as an Engine of the release's commit reads it; then a job that
+# installs and runs nothing of the repository's but the script that writes
+# reads the release again, holds that it is still the newest, and gives the
+# branch that list alone, by a commit GitHub makes only where the branch is
+# still where the check read it.
 #
 # A list the release's keys cannot verify on the branch, as after a key is
 # replaced at once, without a release whose list both keys sign, is refused:
@@ -32,21 +36,24 @@ on:
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
 
-# A browser release's runs, one at a time, and none in progress cancelled,
-# so that two runs never write the branch at once. GitHub keeps one run
-# waiting in a group, and a newer one replaces it; since every run serves
-# the newest published release, the run that replaced it serves what it
-# would have. Any other release's run, whose jobs are skipped, is in a group
-# of its own, so that it never replaces a browser release's.
+# Each release's runs in a group of their own, one at a time, and none in
+# progress cancelled. GitHub keeps one run waiting in a group, and a newer one
+# replaces it, so a group shared by several releases would let a run of an
+# older release, started again, cancel the newest release's waiting run.
+# Two releases' runs may write at once: only the newest release's run writes,
+# and the branch moves only from the commit its check read, so that the
+# other's write is refused rather than written over (write-list-branch.sh
+# says what is left).
 concurrency:
-  group: release-list-${{ startsWith(github.event.release.tag_name, 'browser-') && 'browser' || github.run_id }}
+  group: release-list-${{ github.event.release.id }}
   cancel-in-progress: false
 
 jobs:
-  # The newest published browser release, the run that made its files and
-  # its list, checked by check-published-list.sh against the list the branch
-  # serves now, with
-  # this repository's packages, at the versions our own runners' image pins.
+  # The release whose publishing started the run, where it is the newest
+  # published browser release: the run that made its files and its list,
+  # checked by check-published-list.sh against the list the branch serves
+  # now, with this repository's packages, at the versions our own runners'
+  # image pins.
   # Its token reads the repository and its workflow runs alone, and goes to
   # that script alone, in its env, and to actions/checkout through its
   # input, which defaults to it and which persist-credentials: false keeps
@@ -62,6 +69,7 @@ jobs:
       # To read the release workflow's runs on the push of the tag.
       actions: read
     outputs:
+      outcome: ${{ steps.check.outputs.outcome }}
       sha256: ${{ steps.check.outputs.sha256 }}
       branch: ${{ steps.check.outputs.branch }}
       release: ${{ steps.check.outputs.release }}
@@ -69,8 +77,8 @@ jobs:
       commit: ${{ steps.check.outputs.commit }}
       assets: ${{ steps.check.outputs.assets }}
     steps:
-      # The commit the tag of the release whose publishing started the run
-      # named, whose Engine's keys the list is checked by.
+      # The commit the tag of the release being published named when it was
+      # published; its Engine's keys check the list.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -82,12 +90,16 @@ jobs:
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/published" \
-            >"$RUNNER_TEMP/checked"
-          paste -d = <(printf '%s\n' sha256 branch release tag commit assets) "$RUNNER_TEMP/checked" >>"$GITHUB_OUTPUT"
+          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/published" >"$RUNNER_TEMP/checked"
+          paste -d = <(printf '%s\n' outcome sha256 branch release tag commit assets) "$RUNNER_TEMP/checked" \
+            >>"$GITHUB_OUTPUT"
 
-  # The list checked, written to the branch by write-list-branch.sh, which
+  # The list checked, where check found its release the newest, written to
+  # the branch by write-list-branch.sh, which
   # writes only the release's release-list.json of the SHA-256 check gave,
   # with the files check read, on the commit check read the branch at. Its
   # token goes to that script alone, in its env, and to actions/checkout
@@ -95,6 +107,7 @@ jobs:
   write:
     name: the release-list branch, written
     needs: check
+    if: needs.check.outputs.outcome == 'write'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

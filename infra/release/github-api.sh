@@ -189,31 +189,79 @@ published_browser_release() { # <id> <tag>
 }
 
 # The release <id> of <owner/name>, read into <out>, where it is published,
-# no draft, still of <tag>, and <tag> names <commit>; otherwise it says why
-# on standard error and fails.
-published_release() { # <owner/name> <id> <tag> <commit> <out>
-  local named
-  if ! github --fail-with-body --output "$5" "$api/repos/$1/releases/$2"; then
+# no draft, and still of <tag>; otherwise it says why on standard error and
+# fails.
+published_release() { # <owner/name> <id> <tag> <out>
+  if ! github --fail-with-body --output "$4" "$api/repos/$1/releases/$2"; then
     echo "the release $2 cannot be read" >&2
     return 1
   fi
-  if ! published_browser_release "$2" "$3" <"$5"; then
+  if ! published_browser_release "$2" "$3" <"$4"; then
     echo "the release $2 is a draft, is not published, or is no longer of $3" >&2
-    return 1
-  fi
-  if ! named=$(tag_commit "$1" "$3"); then
-    echo "the commit $3 names cannot be read" >&2
-    return 1
-  fi
-  if [[ $named != "$4" ]]; then
-    echo "$3 names $named, not $4, the commit of the run that made the release's files" >&2
     return 1
   fi
 }
 
+# Whether the tag <tag> of <owner/name> names <commit>, the commit of the run
+# that made its release's files; otherwise it says why on standard error and
+# fails.
+tag_names() { # <owner/name> <tag> <commit>
+  local named
+  if ! named=$(tag_commit "$1" "$2"); then
+    echo "the commit $2 names cannot be read" >&2
+    return 1
+  fi
+  if [[ $named != "$3" ]]; then
+    echo "$2 names $named, not $3, the commit of the run that made the release's files" >&2
+    return 1
+  fi
+}
+
+# How the release <id> of <tag> stands among the published browser releases
+# of <owner/name>, from one listing of them: "newest" where it is the newest,
+# by when it was published and then by id, or "newer <the newest's tag>"
+# where another is. It fails, saying why on standard error, where the
+# releases cannot be read, or where <id> is not a published release of <tag>
+# among them.
+release_standing() { # <owner/name> <id> <tag>
+  local folder standing
+  folder=$(mktemp -d) || return 1
+  if ! all_releases "$1" "$folder/releases.json"; then
+    rm -rf "$folder"
+    echo "the releases of $1 cannot be read" >&2
+    return 1
+  fi
+  if ! standing=$(json '
+    const [pattern, id, tag] = args
+    const browser = new RegExp(pattern, "u")
+    const published = value.filter((release) =>
+      browser.test(release.tag_name ?? "") && release.draft === false && typeof release.published_at === "string"
+      && Number.isSafeInteger(release.id)
+    )
+    if (!published.some((release) => String(release.id) === id && release.tag_name === tag)) return "unpublished"
+    // published_at is in the ISO 8601 form GitHub gives, in UTC, which sorts as text.
+    const newest = published.reduce((newest, release) =>
+      release.published_at > newest.published_at
+        || (release.published_at === newest.published_at && release.id > newest.id) ? release : newest
+    )
+    return String(newest.id) === id ? "newest" : "newer " + newest.tag_name
+  ' "$browser_tag" "$2" "$3" <"$folder/releases.json"); then
+    rm -rf "$folder"
+    echo "the releases of $1 cannot be read" >&2
+    return 1
+  fi
+  rm -rf "$folder"
+  if [[ $standing == unpublished ]]; then
+    echo "the release $2 is not a published release of $3 among the releases of $1" >&2
+    return 1
+  fi
+  echo "$standing"
+}
+
 # The SHA-256 of the files of the release on standard input as GitHub gives
-# them, each by its id, name, SHA-256 and size, in the order of their ids: a
-# file removed, added or replaced changes it.
+# them, each by its id, name, SHA-256 and size, their lines sorted as text so
+# that the order GitHub lists them in does not change it: a file removed,
+# added or replaced does.
 assets_digest() {
   json '
     const assets = (value.assets ?? []).map((asset) => [asset.id, asset.name, asset.digest, asset.size].join(" "))

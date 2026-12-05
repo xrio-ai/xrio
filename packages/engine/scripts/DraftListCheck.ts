@@ -20,14 +20,14 @@
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
-import { Console, Effect, FileSystem, Option, Result } from "effect"
+import { Console, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { basename } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { fieldsOf, openedOf, passedLine, rawOf, readFile, refused, runCheck } from "./ListCheck.ts"
+import { openedOf, passedLine, readFile, refused, runCheck } from "./ListCheck.ts"
 import {
   type Archive,
   archiveOf,
@@ -36,6 +36,12 @@ import {
   readArchive,
   readDatabase
 } from "./ReleaseListWriter.ts"
+
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
+/** `value` as an object's fields, or none where it is no object. */
+const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
+  Option.getOrElse(decodeRecord(value), () => ({}))
 
 /**
  * Why `listed`, a record of the newest build as the list gives it, is not
@@ -93,6 +99,9 @@ const newestProblem = (
   }
   return recordProblem("Its newest build's location database", database.name, newest.locationDatabase, database.record)
 }
+
+/** The list a verified text holds, as JSON, with every field the Engine's decoder leaves out. */
+const rawOf = (text: string): Record<string, unknown> => JSON.parse(text)
 
 /**
  * Why `read`, the draft's list, was not written on `earlier`, the list of

@@ -72,13 +72,14 @@ digest_of() { # <release>
   bash -c 'source "$1" && assets_digest' _ "$here/github-api.sh" <<<"$1"
 }
 # The script on the release FAKE_RELEASE, with the files' records ASSETS as
-# checked, by default FAKE_RELEASE's own.
+# checked, by default FAKE_RELEASE's own, and, unless FAKE_RELEASES gives
+# others, FAKE_RELEASE as the one release listed.
 run() { # [<branch>] [<sha256>] [<tag>]
   rm -rf "$work/log"
   mkdir "$work/log"
   local checked=${ASSETS:-$(digest_of "${FAKE_RELEASE:-{\}}")}
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSET=${FAKE_ASSET:-$list} GITHUB_TOKEN=$token \
-    GITHUB_API_URL=https://api.example \
+    FAKE_RELEASES=${FAKE_RELEASES:-[${FAKE_RELEASE:-}]} GITHUB_API_URL=https://api.example \
     bash "$here/write-list-branch.sh" o/r 7 "${3:-$tag}" "$commit" "${2:-$sha256}" "$checked" "${1:-none}" \
     >"$work/stdout" 2>"$work/stderr"
 }
@@ -111,6 +112,22 @@ token_kept() { # <the case>
   [[ $(grep -c "^Authorization: Bearer $token\$" "$work/log/input") -eq $calls ]] ||
     fail "Not every call read the token's header from its standard input: $1"
 }
+# The address of the last call before the branch's move, the ref's creation
+# or the GraphQL commit, which must be the read of the release by its id.
+read_before_move() {
+  awk '
+    /^--$/ { if (n) urls[n] = last; n++; next }
+    { last = $0 }
+    END {
+      urls[n] = last
+      for (i = 2; i <= n; i++) if (urls[i] ~ /\/graphql$|\/git\/refs$/) { print urls[i - 1]; exit }
+    }
+  ' "$work/log/calls"
+}
+read_last() { # <the case>
+  [[ $(read_before_move) == https://api.example/repos/o/r/releases/7 ]] ||
+    fail "The release was not read by its id right before the branch moved, but $(read_before_move): $1"
+}
 # The field of the JSON written as <what>, as JSON.
 written_field() { # <what> <field>
   node -e 'console.log(JSON.stringify(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]]))' \
@@ -136,7 +153,7 @@ node -e '
 grep -qF "The release-list branch serves the list of $tag, at $written" "$work/stdout" ||
   fail "The commit the branch is at was not printed"
 grep -qx 'https://api.example/repos/o/r/releases/7' "$work/log/calls" || fail "The release was not read by its id"
-if grep -q 'releases?per_page' "$work/log/calls"; then fail "The release was looked for among the releases"; fi
+read_last "the first list"
 
 # A later list: a commit on the branch's that GitHub makes only where the branch is still there.
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "a later list" "$at"
@@ -158,7 +175,12 @@ node -e '
 grep -qx 'https://api.example/graphql' "$work/log/calls" || fail "The commit was not asked of GitHub's GraphQL API"
 grep -qF "The release-list branch serves the list of $tag, at $written" "$work/stdout" ||
   fail "The commit the branch is at was not printed"
+read_last "a later list"
+# An annotated tag, read in several requests, all before the release's last read.
 FAKE_TAG_ANNOTATED=1 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "an annotated tag" "$at"
+read_last "an annotated tag"
+FAKE_TAG_ANNOTATED=1 FAKE_RELEASE=$(release) passes "an annotated tag, for the first list"
+read_last "an annotated tag, for the first list"
 
 # A reset or a write between the read and the commit: GitHub refuses, and the branch stays where it was put.
 FAKE_HEAD_NOW=$reset FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
@@ -167,7 +189,7 @@ nothing_written "a branch reset after the read"
 
 # The release's files changed since the check, or the release withdrawn or changed during the write.
 FAKE_RELEASE=$(release) ASSETS=$(digest_of "$(release "sha256:$sha256" '{"name": "SHA256SUMS", "id": 9}')") refused \
-  "the files of $tag at the start are not those checked: one was removed, added or replaced since" \
+  "at the start: the files of $tag are not those checked: one was removed, added or replaced since" \
   "a file removed since the check"
 nothing_written "a file removed since the check"
 for later in gone "$(release "sha256:$sha256" "" draft=true)" \
@@ -179,6 +201,43 @@ for later in gone "$(release "sha256:$sha256" "" draft=true)" \
     "a release withdrawn or changed during the write of the first list: $later"
   [[ $(writes) == "blobs trees commits" ]] || fail "A release withdrawn during the first write went on to $(writes)"
 done
+
+# A newer release published: the newer release's own run writes the branch, and this one writes nothing and fails nothing.
+newer=$(node -e '
+  const release = JSON.parse(process.argv[1])
+  console.log(JSON.stringify({ ...release, id: 8, tag_name: "browser-150.0.7800.13", published_at: "2026-12-05T10:00:00Z" }))
+' "$(release)")
+newer_says="browser-150.0.7800.13 is the newest published browser release, not $tag: its own run writes the release-list branch, and nothing was written"
+FAKE_RELEASES="[$(release), $newer]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes \
+  "a newer release published between the two jobs" "$at"
+grep -qF "at the start, $newer_says" "$work/stdout" || fail "It did not say a newer release was published between the jobs"
+nothing_written "a newer release published between the two jobs"
+[[ ! -e $work/log/downloaded ]] || fail "A list was downloaded though a newer release was published"
+FAKE_RELEASES_LATER="[$(release), $newer]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes \
+  "a newer release published during the write of a later list" "$at"
+grep -qF "right before the branch is moved, $newer_says" "$work/stdout" ||
+  fail "It did not say a newer release was published during the write"
+nothing_written "a newer release published during the write of a later list"
+FAKE_RELEASES_LATER="[$(release), $newer]" FAKE_RELEASE=$(release) passes "a newer release published during the first write"
+grep -qF "right before the branch is made, $newer_says" "$work/stdout" ||
+  fail "It did not say a newer release was published during the first write"
+[[ $(writes) == "blobs trees commits" ]] || fail "A newer release published during the first write let it go on to $(writes)"
+# The release no longer among the published ones, or the listing failed.
+for listed in "[]" "[$(release "sha256:$sha256" "" draft=true)]" "[$(release "sha256:$sha256" "" id=8)]"; do
+  FAKE_RELEASES=$listed FAKE_RELEASE=$(release) refused \
+    "at the start: the release 7 is not a published release of $tag among the releases of o/r" \
+    "a release not listed as published: $listed"
+  nothing_written "a release not listed as published"
+done
+FAKE_RELEASES_LATER="[]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
+  "right before the branch is moved: the release 7 is not a published release of $tag" \
+  "a release withdrawn from the listing during the write" "$at"
+nothing_written "a release withdrawn from the listing during the write"
+FAKE_PAGES_FAIL=1 FAKE_RELEASE=$(release) refused "at the start: the releases of o/r cannot be read" "a failed listing"
+FAKE_PAGES_FAIL=later FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
+  "right before the branch is moved: the releases of o/r cannot be read" "a listing failed during the write" "$at"
+nothing_written "a listing failed during the write"
+
 # An answer with errors beside a commit, which GraphQL may give for part of a request, is no commit made.
 FAKE_GRAPHQL_ANSWER='{"data": {"createCommitOnBranch": {"commit": {"oid": "'$written'"}}}, "errors": [{"message": "a"}]}' \
   FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused "the release-list branch cannot be moved from $at" \
@@ -203,14 +262,14 @@ for entries in "[$(entry release-list.json), $(entry README.md)]" "[$(entry othe
   nothing_written "a branch holding $entries"
 done
 
-# The release: published, of a browser tag, the one asked for.
+# The release, read by its id: published, of a browser tag, the one asked for.
 for case in 'draft=true' 'published_at=null' 'published_at=' 'id=8' 'tag_name="browser-150.0.7800.13"' \
   'tag_name="browser-150.0.7800.12-2"' 'tag_name=null'; do
-  FAKE_RELEASE=$(release "sha256:$sha256" "" "$case") refused \
+  FAKE_RELEASES="[$(release)]" FAKE_RELEASE=$(release "sha256:$sha256" "" "$case") refused \
     "the release 7 is a draft, is not published, or is no longer of $tag" "a release with $case"
   nothing_written "a release with $case"
 done
-refused "the release 7 cannot be read" "a release removed"
+FAKE_RELEASES="[$(release)]" refused "the release 7 cannot be read" "a release removed"
 FAKE_RELEASE=$(release "sha256:$sha256" "" 'tag_name="browser-150.0.7800.12-2"') FAKE_REFS=$(refs_at "$at") \
   passes "a later build of a version" "$at" "$sha256" browser-150.0.7800.12-2
 

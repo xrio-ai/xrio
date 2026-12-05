@@ -146,7 +146,9 @@ release_files
 # The list the branch serves before this release's.
 list "$work/branch.json" 150.0.7800.11 1764000000000
 
-# The script with FAKE_RELEASE as the release read by its id, and, unless
+# The script on the publishing of the release 7 of the tag, or RELEASE_ID
+# of TAG, from a checkout of the commit of the run that made its files, or
+# CHECKOUT; with FAKE_RELEASE as the release read by its id, and, unless
 # FAKE_RELEASES gives others, as the one release listed.
 run() {
   rm -rf "$work/log" "$work/out"
@@ -154,7 +156,8 @@ run() {
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets FAKE_BRANCH_LIST=$work/branch.json \
     FAKE_RELEASES=${FAKE_RELEASES:-[${FAKE_RELEASE:-}]} FAKE_RUNS=${FAKE_RUNS:-$(runs "$commit")} \
     FAKE_REPOSITORY=$repository FAKE_RELEASE_KEY=$key GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    bash "$work/repo/infra/release/check-published-list.sh" o/r "$work/out" >"$work/stdout" 2>"$work/stderr"
+    bash "$work/repo/infra/release/check-published-list.sh" o/r "${RELEASE_ID:-7}" "${TAG:-$tag}" \
+    "${CHECKOUT:-$commit}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 passes() { # <the case>
   run || {
@@ -179,11 +182,11 @@ token_kept() { # <the case>
     fail "Not every call read the token's header from its standard input: $1"
 }
 
-# The first release, with no branch: its six lines printed, the files downloaded.
+# The first release, with no branch: its seven lines printed, the files downloaded.
 FAKE_RELEASE=$(release) passes "the first release, with no branch"
-expected=("$(sha256_of "$work/assets/3")" none 7 "$tag" "$commit" "$(digest_of "$(release)")")
+expected=(write "$(sha256_of "$work/assets/3")" none 7 "$tag" "$commit" "$(digest_of "$(release)")")
 [[ $(<"$work/stdout") == "$(printf '%s\n' "${expected[@]}")" ]] ||
-  fail "It did not print the list's SHA-256, none, the release, its tag, its commit and its files' SHA-256: $(<"$work/stdout")"
+  fail "It did not print write, the list's SHA-256, none, the release, its tag, its commit and its files' SHA-256: $(<"$work/stdout")"
 cmp -s "$work/out/release-list.json" "$work/assets/3" || fail "The release's list was not downloaded"
 cmp -s "$work/out/release-list.unsigned.json" "$work/assets/2" || fail "The list's text was not downloaded"
 [[ ! -e $work/out/branch-list.json ]] || fail "A branch's list was downloaded with no branch"
@@ -194,7 +197,7 @@ grep -qx 'https://api.example/repos/o/r/releases/7' "$work/log/calls" || fail "T
 
 # A later release, on the list the branch serves.
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "a later release"
-[[ $(sed -n 2p "$work/stdout") == "$at" ]] || fail "It did not print the commit the branch was read at"
+[[ $(sed -n 3p "$work/stdout") == "$at" ]] || fail "It did not print the commit the branch was read at"
 cmp -s "$work/out/branch-list.json" "$work/branch.json" || fail "The branch's list was not downloaded"
 grep -qx "https://api.example/repos/o/r/contents/release-list.json?ref=$at" "$work/log/calls" ||
   fail "The branch's list was not read at the commit the branch was read at"
@@ -205,16 +208,44 @@ cp "$work/assets/3" "$work/branch.json"
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "the list the branch serves"
 list "$work/branch.json" 150.0.7800.11 1764000000000
 
-# The newest published browser release, whichever release started the run.
+# The release whose publishing started the run, where it is the newest published browser release.
 older=$(TAG=browser-150.0.7800.11 release "" "" id=6 'published_at="2026-12-04T09:00:00Z"')
 draft=$(TAG=browser-150.0.7800.13 release "" "" id=8 draft=true published_at=null)
 other=$(TAG=v0.1.0 release "" "" id=9 'published_at="2026-12-05T10:00:00Z"')
 FAKE_RELEASES="[$older, $(release), $draft, $other]" FAKE_RELEASE=$(release) passes \
   "the newest of several published, beside a draft and a release of no browser tag"
-[[ $(sed -n 3,4p "$work/stdout") == "7"$'\n'"$tag" ]] || fail "Another release than the newest published was checked"
-FAKE_RELEASES="[$draft]" refused "no browser release of o/r is published" "a draft alone"
-FAKE_RELEASES="[$(TAG=browser-150.0.7800.12-x release)]" refused "is not of a tag the release workflow starts on" \
-  "a newest release of another tag"
+[[ $(sed -n 4,5p "$work/stdout") == "7"$'\n'"$tag" ]] || fail "Another release than the one published was checked"
+# An older release's run, beside a newer release signed by a key the older one's commit does not trust:
+# it checks nothing of the newer one, writes nothing and fails nothing. Each
+# release is made before a command that sets TAG, which its expansion would read.
+release_files 150.0.7800.12 1764900000000 other
+newest=$(release)
+newer_says="$tag is the newest published browser release, not browser-150.0.7800.11: its own run writes the release-list branch, and this run writes nothing"
+RELEASE_ID=6 TAG=browser-150.0.7800.11 FAKE_RELEASES="[$older, $newest, $draft]" FAKE_RELEASE=$older passes \
+  "an older release's run, beside a newer one signed by a key it does not trust"
+release_files
+[[ $(<"$work/stdout") == newer ]] || fail "An older release's run did not print newer alone: $(<"$work/stdout")"
+grep -qF "$newer_says" "$work/stderr" || fail "An older release's run did not say the newer release's run writes the branch"
+[[ ! -e $work/out && ! -e $work/log/downloaded ]] || fail "An older release's run downloaded a file"
+if grep -q 'releases/[0-9]\|actions/workflows' "$work/log/calls"; then fail "An older release's run read more than the releases"; fi
+# Two published at the same moment: the one of the greater id is the newest.
+same_time=$(TAG=browser-150.0.7800.11 release "" "" id=6)
+RELEASE_ID=6 TAG=browser-150.0.7800.11 FAKE_RELEASES="[$same_time, $newest]" FAKE_RELEASE=$same_time passes \
+  "the run of the lesser id of two published at the same moment"
+[[ $(<"$work/stdout") == newer ]] || fail "Of two published at the same moment, the lesser id's run was checked"
+# A newer release of another tag than the release workflow's: the older release's run still writes nothing.
+FAKE_RELEASES="[$(release), $(TAG=browser-150.0.7800.12-x release "" "" id=8 'published_at="2026-12-05T10:00:00Z"')]" \
+  FAKE_RELEASE=$(release) passes "a newer release of another browser tag"
+grep -qF "browser-150.0.7800.12-x is the newest published browser release, not $tag" "$work/stderr" ||
+  fail "A newer release of another browser tag was not named"
+# The release not among the published ones.
+for listed in "[$draft]" "[$older]" "[$(release "" "" draft=true)]" "[$(release "" "" id=8)]" \
+  "[$(release "" "" 'tag_name="browser-150.0.7800.12-2"')]"; do
+  FAKE_RELEASES=$listed FAKE_RELEASE=$(release) refused "the release 7 is not a published release of $tag among the releases of o/r" \
+    "a release not listed as published: $listed"
+  [[ ! -e $work/out ]] || fail "A folder was made for a release not listed as published: $listed"
+done
+FAKE_PAGES_FAIL=1 FAKE_RELEASE=$(release) refused "the releases of o/r cannot be read" "a failed listing"
 
 # The release read again by its id: still published, of the tag.
 for case in 'draft=true' 'published_at=null' 'id=8' 'tag_name="browser-150.0.7800.12-2"' 'tag_name=null'; do
@@ -236,6 +267,13 @@ FAKE_RUNS=$(runs "$commit/success/08:40:00-09:00:00") FAKE_RELEASE=$(release) re
 FAKE_RELEASE=$(release "sha256:$(sha256_of "$work/assets/3")" '{"name": "notes.txt", "id": 5, "uploader": {"login": "a-person"}}') refused "$none_made" \
   "a file a person uploaded"
 FAKE_RELEASE=$(release "" "" 'assets=[]') refused "$none_made" "a release with no file"
+# One copy of the release: a file replaced after the listing is judged by the read by id, which write is given.
+FAKE_RELEASES="[$(release)]" FAKE_RELEASE=$(release "" "" "assets=$(release | node -e '
+  const release = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+  console.log(JSON.stringify(release.assets.map((asset) =>
+    asset.name.endsWith(".tar.xz") ? { ...asset, id: 5, uploader: { login: "a-person" }, created_at: "2026-12-05T09:30:00Z" } : asset
+  )))
+')") refused "$none_made" "an archive replaced by a person between the listing and the read by id"
 FAKE_RUNS=$(runs "$moved" "$commit") FAKE_RELEASE=$(release) refused \
   "passed runs on the push of $tag at more than one commit uploaded its files" "runs on two commits"
 FAKE_RUNS=$(TOTAL=101 runs "$commit") FAKE_RELEASE=$(release) refused "runs on the push of $tag cannot be read whole" \
@@ -246,6 +284,9 @@ FAKE_RUNS=$(runs "$moved") FAKE_RELEASE=$(release) refused "$tag names $commit, 
   "the tag moved since the run that made the files"
 FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) refused "$tag names $moved, not $commit" \
   "a tag moved after the release was published"
+CHECKOUT=$moved FAKE_RELEASE=$(release) refused \
+  "this run checked out $moved, not $commit, the commit of the run that made the release's files" \
+  "a checkout of another commit than the run's"
 # A rebuild of a version, browser-<version>-2: its list names its own release's files, not the first build's.
 release_files 150.0.7800.12 1764900000000 "" browser-150.0.7800.12-2
 TAG=browser-150.0.7800.12-2 FAKE_RUNS=$(TAG=browser-150.0.7800.12-2 runs "$commit") \
@@ -298,10 +339,15 @@ refused_args() { # <what the refusal says> <the case> <argument>...
   fi
   grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
 }
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r "$work/new"
-refused_args "usage:" "three arguments" o/r 7 "$work/new"
-refused_args "is not <owner>/<name>" "a repository with no owner" o "$work/new"
+TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$tag" "$commit" "$work/new"
+refused_args "usage:" "four arguments" o/r 7 "$tag" "$work/new"
+refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$tag" "$commit" "$work/new"
+refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$tag" "$commit" "$work/new"
+for other_tag in browser-150.0.7800.12-x browser-150.0.7800 v0.1.0; do
+  refused_args "$other_tag is not of a tag the release workflow starts on" "the tag $other_tag" o/r 7 "$other_tag" "$commit" "$work/new"
+done
+refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 "$tag" cccc "$work/new"
 mkdir "$work/there"
-refused_args "exists already: name a new folder" "a folder that exists" o/r "$work/there"
+refused_args "exists already: name a new folder" "a folder that exists" o/r 7 "$tag" "$commit" "$work/there"
 
 echo "check-published-list.sh: every case passed"

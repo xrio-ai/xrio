@@ -6,8 +6,8 @@
 //    reads contents and actions alone; write writes contents alone; there
 //    is no other job;
 // 3. check runs only while the repository is public, for a browser tag's
-//    release, and write only after check has passed, with no condition of
-//    its own that could run it otherwise;
+//    release, and write only after check has passed and found its release
+//    the newest, with no other condition that could run it otherwise;
 // 4. every action is pinned by its commit;
 // 5. no step, job or the workflow names a secret; of the steps that name
 //    the job's token, the two that call GitHub's API alone do, as
@@ -16,11 +16,12 @@
 // 6. check runs on a runner GitHub hosts, uses no action but checkout, of
 //    the commit the tag named when the release was published, keeping the
 //    token out of Git's settings, and runs nothing but install-node.sh, the
-//    packages' install and check-published-list.sh, giving the script's six
-//    lines as its outputs, in their order: sha256, branch, release, tag,
-//    commit and assets;
-// 7. a browser release's runs one at a time, and none in progress
-//    cancelled; any other release's run in a group of its own;
+//    packages' install and check-published-list.sh, given the id and the tag
+//    of the release whose publishing started the run and that commit, and
+//    giving the script's seven lines as its outputs, in their order:
+//    outcome, sha256, branch, release, tag, commit and assets;
+// 7. each release's runs in a group of their own, by the release's id, one
+//    at a time, and none in progress cancelled;
 // 8. write runs on a runner GitHub hosts, uses no action but checkout, of
 //    infra/release alone, and runs nothing but write-list-branch.sh, given
 //    check's six outputs, each where the script takes it; and no job or step
@@ -34,17 +35,24 @@ const path = fileURLToPath(new URL("../../.github/workflows/release-list.yml", i
 const source = readFileSync(path, "utf8")
 const checkIf =
   "github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-')"
-const outputs = ["sha256", "branch", "release", "tag", "commit", "assets"]
+const outputs = ["outcome", "sha256", "branch", "release", "tag", "commit", "assets"]
 const checkRun = [
-  "bash infra/release/check-published-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/published\" \\",
-  "  >\"$RUNNER_TEMP/checked\"",
-  `paste -d = <(printf '%s\\n' ${outputs.join(" ")}) "$RUNNER_TEMP/checked" >>"$GITHUB_OUTPUT"`
+  "bash infra/release/check-published-list.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$GITHUB_SHA\" \\",
+  "  \"$RUNNER_TEMP/published\" >\"$RUNNER_TEMP/checked\"",
+  `paste -d = <(printf '%s\\n' ${outputs.join(" ")}) "$RUNNER_TEMP/checked" \\`,
+  "  >>\"$GITHUB_OUTPUT\""
 ].join("\n")
+const checkEnv = {
+  GITHUB_TOKEN: "${{ github.token }}",
+  RELEASE: "${{ github.event.release.id }}",
+  TAG: "${{ github.event.release.tag_name }}"
+}
+const writeIf = "needs.check.outputs.outcome == 'write'"
 const writeRun = [
   "bash infra/release/write-list-branch.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$COMMIT\" \"$SHA256\" \"$ASSETS\" \\",
   "  \"$BRANCH\""
 ].join("\n")
-const group = "release-list-${{ startsWith(github.event.release.tag_name, 'browser-') && 'browser' || github.run_id }}"
+const group = "release-list-${{ github.event.release.id }}"
 const token = "${{ github.token }}"
 
 // Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
@@ -84,7 +92,9 @@ const problems = (text) => {
   if (check.if !== checkIf) {
     found.push("3: check runs other than for a browser tag's release while the repository is public")
   }
-  if (write.needs !== "check" || "if" in write) found.push("3: write runs other than after check has passed")
+  if (write.needs !== "check" || write.if !== writeIf) {
+    found.push("3: write runs other than after check has passed and found its release the newest")
+  }
 
   // 4. Every action pinned by its commit.
   for (const [name, job] of Object.entries(jobs)) {
@@ -132,18 +142,16 @@ const problems = (text) => {
     found.push("6: check checks out another commit than the tag's, or keeps the token in Git's settings")
   }
   const checkStep = checkSteps.find((step) => step.id === "check") ?? {}
-  if (checkStep.run?.trim() !== checkRun || !same(checkStep.env, { GITHUB_TOKEN: token })) {
+  if (checkStep.run?.trim() !== checkRun || !same(checkStep.env, checkEnv)) {
     found.push("6: check does not run check-published-list.sh, giving its lines as its outputs in their order")
   }
   if (!same(check.outputs, Object.fromEntries(outputs.map((name) => [name, `\${{ steps.check.outputs.${name} }}`])))) {
-    found.push("6: check does not give the script's six lines as its outputs")
+    found.push("6: check does not give the script's seven lines as its outputs")
   }
 
-  // 7. One browser release's run at a time.
+  // 7. One run of a release at a time, in the release's own group.
   if (!same(workflow.concurrency, { "group": group, "cancel-in-progress": false })) {
-    found.push(
-      "7: browser releases' runs are not one at a time in a group of their own, with none in progress cancelled"
-    )
+    found.push("7: a release's runs are not one at a time in a group of its own, with none in progress cancelled")
   }
 
   // 8. The job that writes, and every failure stopping the run.
@@ -198,7 +206,9 @@ const edits = [
   ["3", "    if: github.event.repository.visibility == 'public' && ", "    if: "],
   ["3", " && startsWith(github.event.release.tag_name, 'browser-')", ""],
   ["3", "    needs: check\n", ""],
-  ["3", "    needs: check\n", "    needs: check\n    if: always()\n"],
+  ["3", "    if: needs.check.outputs.outcome == 'write'\n", "    if: always()\n"],
+  ["3", "    if: needs.check.outputs.outcome == 'write'\n", ""],
+  ["3", "needs.check.outputs.outcome == 'write'", "needs.check.outputs.outcome != 'newer'"],
   ["4", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7"],
   [
     "5",
@@ -233,7 +243,9 @@ const edits = [
     "          persist-credentials: false\n      - name: Install",
     "          persist-credentials: true\n      - name: Install"
   ],
-  ["6", "\"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/published\"", "\"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP\""],
+  ["6", "\"$RUNNER_TEMP/published\" >", "\"$RUNNER_TEMP\" >"],
+  ["6", "\"$TAG\" \"$GITHUB_SHA\"", "\"$TAG\" \"$RELEASE\""],
+  ["6", "          RELEASE: ${{ github.event.release.id }}", "          RELEASE: ${{ github.event.release.tag_name }}"],
   [
     "6",
     "    runs-on: ubuntu-24.04\n    timeout-minutes: 15",
@@ -251,14 +263,16 @@ const edits = [
   ],
   [
     "6",
-    "          GITHUB_TOKEN: ${{ github.token }}\n        run: |\n          bash infra/release/check",
-    "          GITHUB_TOKEN: ${{ github.token }}\n          TAG: browser-1.2.3.4\n        run: |\n          bash infra/release/check"
+    "          TAG: ${{ github.event.release.tag_name }}\n        run: |\n          bash infra/release/check",
+    "          TAG: browser-1.2.3.4\n        run: |\n          bash infra/release/check"
   ],
   ["6", "      sha256: ${{ steps.check.outputs.sha256 }}\n", ""],
+  ["6", "      outcome: ${{ steps.check.outputs.outcome }}\n", ""],
+  ["6", "outcome sha256 branch", "sha256 outcome branch"],
   ["6", "sha256 branch release tag commit assets", "branch sha256 release tag commit assets"],
   ["6", "      assets: ${{ steps.check.outputs.assets }}\n", ""],
-  ["7", "&& 'browser' || github.run_id }}", "&& 'browser' || 'other' }}"],
-  ["7", "  group: release-list-${{ startsWith", "  group: release-list-${{ !startsWith"],
+  ["7", "  group: release-list-${{ github.event.release.id }}", "  group: release-list-browser"],
+  ["7", "  group: release-list-${{ github.event.release.id }}", "  group: release-list-${{ github.run_id }}"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   [
     "8",

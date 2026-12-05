@@ -10,7 +10,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { Console, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
@@ -21,15 +21,6 @@ export class ListRefused extends Schema.TaggedError<ListRefused>()("ListRefused"
 
 /** The refusal that says `message`. */
 export const refused = (message: string) => new ListRefused({ message })
-
-const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
-
-/** `value` as an object's fields, or none where it is no object. */
-export const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
-  Option.getOrElse(decodeRecord(value), () => ({}))
-
-/** The list a verified text holds, as JSON, with every field the Engine's decoder leaves out. */
-export const rawOf = (text: string): Record<string, unknown> => JSON.parse(text)
 
 /**
  * `served`, a list as it is served, as an Engine reads it, or why it is
