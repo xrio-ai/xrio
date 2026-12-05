@@ -2,7 +2,12 @@
 /**
  * The release list's writer: adds one build of Xrio Browser, from its
  * archives, one per platform, as the packing tool makes them, to the list of
- * the builds before it, as the Engine reads a list (`ReleaseList`).
+ * the builds before it, as the Engine reads a list (`ReleaseList`). Each
+ * archive's executable is where the packing tool puts it for its platform,
+ * and built for that platform's processor (`platforms`): on Linux, `chrome`
+ * at the archive's top, an ELF executable; on macOS,
+ * `Chromium.app/Contents/MacOS/Chromium`, the app bundle's executable, a
+ * 64-bit Mach-O executable for arm64.
  */
 import { Clock, Effect, FileSystem, Match, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -20,16 +25,53 @@ export class ReleaseListProblem extends Schema.TaggedError<ReleaseListProblem>()
 
 const problem = (message: string) => new ReleaseListProblem({ message })
 
+/** The machine an executable whose first bytes are `head` is built for, or none when it is no executable of its format. */
+type MachineReader = (head: Buffer) => number | undefined
+
+/**
+ * How the machine an executable is built for is read from its first bytes,
+ * for each format a platform's executable is in.
+ */
+const machineOf = {
+  /** A 64-bit little-endian ELF file: its magic, then 64-bit (2) and little-endian (1), and its machine at byte 18. */
+  ELF: (head) =>
+    head.length >= 20 && head.readUInt32BE(0) === 0x7f454c46 && head[4] === 2 && head[5] === 1
+      ? head.readUInt16LE(18)
+      : undefined,
+  /**
+   * A 64-bit little-endian Mach-O executable: its magic, `MH_MAGIC_64`
+   * written little-endian, its file type `MH_EXECUTE` (2) at byte 12, and
+   * its CPU type at byte 4. A universal file, which holds one such file for
+   * each processor, is none: the packing tool refuses one.
+   */
+  "Mach-O": (head) =>
+    head.length >= 16 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(12) === 2
+      ? head.readUInt32LE(4)
+      : undefined
+} satisfies Record<string, MachineReader>
+
+/** What an archive for a platform holds: its browser's executable, the format it is in, and the machine it is built for. */
+interface Layout {
+  readonly executable: string
+  readonly format: keyof typeof machineOf
+  readonly machine: number
+}
+
 /**
  * The platforms an archive is made for, as Node names them, each with the
- * browser's executable inside its archive and the ELF machine that
- * executable is built for: Chrome's own on Linux. A platform with no archive
- * yet has none, and its archive is refused rather than listed with a guess.
+ * browser's executable inside its archive, as the packing tool puts it, and
+ * what that executable is built for: on Linux, Chrome's own executable at
+ * the archive's top; on macOS, the executable of the app bundle at the
+ * archive's top, which loads the framework inside it. A platform with no
+ * archive yet has none, and its archive is refused rather than listed with a
+ * guess.
  */
-const platforms: Readonly<Record<string, { readonly executable: string; readonly machine: number }>> = {
+const platforms: Readonly<Record<string, Layout>> = {
   // EM_X86_64 and EM_AARCH64.
-  "linux-x64": { executable: "chrome", machine: 62 },
-  "linux-arm64": { executable: "chrome", machine: 183 }
+  "linux-x64": { executable: "chrome", format: "ELF", machine: 62 },
+  "linux-arm64": { executable: "chrome", format: "ELF", machine: 183 },
+  // CPU_TYPE_ARM64.
+  "darwin-arm64": { executable: "Chromium.app/Contents/MacOS/Chromium", format: "Mach-O", machine: 0x0100000c }
 }
 
 /** What an archive for `platform` holds (`platforms`), or none for a platform without archives. */
@@ -160,13 +202,6 @@ const tar = Effect.fn("ReleaseListWriter.tar")(function*(
     : yield* problem(`${refused}: ${stderr.trim() || `tar exited with ${exitCode}`}`)
 })
 
-/** The ELF machine of an executable whose first bytes are `head`, or none when they are not a 64-bit ELF header. */
-const elfMachine = (head: Buffer): number | undefined =>
-  // Its magic, then 64-bit (2) and little-endian (1): the machine is at byte 18.
-  head.length >= 20 && head.readUInt32BE(0) === 0x7f454c46 && head[4] === 2 && head[5] === 1
-    ? head.readUInt16LE(18)
-    : undefined
-
 /**
  * What `archive`, an archive for `platform`, gives its download in the list:
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
@@ -206,9 +241,9 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   if (listed.length !== 1 || !/^-..x/u.test(listed[0] ?? "")) {
     return yield* problem(`${path} holds ${executable} other than as one file its user may run`)
   }
-  const machine = elfMachine(yield* tar(archive, ["-xO", executable], `${path}'s ${executable} cannot be read`, 20))
-  if (machine !== layout.machine) {
-    return yield* problem(`${path}'s ${executable} is not built for ${platform}`)
+  const head = yield* tar(archive, ["-xO", executable], `${path}'s ${executable} cannot be read`, 20)
+  if (machineOf[layout.format](head) !== layout.machine) {
+    return yield* problem(`${path}'s ${executable} is no ${layout.format} executable built for ${platform}`)
   }
   const { sha256, size } = yield* digestOf(archive)
   const download: ReleaseList.Download = {

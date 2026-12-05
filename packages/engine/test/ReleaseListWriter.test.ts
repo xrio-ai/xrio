@@ -30,7 +30,13 @@ import {
   databaseBytes,
   databaseIn,
   databaseName,
+  elfFor,
   firstBuild,
+  macExecutable,
+  machOArm64,
+  machOFor,
+  machOX64,
+  universalArm64,
   x64
 } from "./ReleaseFiles.ts"
 import { serveReleases } from "./ReleaseServer.ts"
@@ -129,8 +135,8 @@ describe("ReleaseListWriter", () => {
   })
 
   it.prop(
-    "reads <platform>=<file> for a Linux platform, whatever the file's name holds",
-    [Schema.Literals(["linux-x64", "linux-arm64"]), Schema.String.check(Schema.isMinLength(1))],
+    "reads <platform>=<file> for a platform an archive is made for, whatever the file's name holds",
+    [Schema.Literals(["linux-x64", "linux-arm64", "darwin-arm64"]), Schema.String.check(Schema.isMinLength(1))],
     ([platform, path]) => {
       const archive = archiveOf(`${platform}=${path}`)
       assert.deepStrictEqual(Result.isSuccess(archive) ? archive.success : archive.failure, { platform, path })
@@ -141,11 +147,15 @@ describe("ReleaseListWriter", () => {
     [
       ["browser.tar.xz", "Expected <platform>=<archive>"],
       ["linux-x64=", "Expected <platform>=<archive>"],
-      ["=browser.tar.xz", "No archive of Xrio Browser is made for : expected one of linux-x64, linux-arm64"],
+      [
+        "=browser.tar.xz",
+        "No archive of Xrio Browser is made for : expected one of linux-x64, linux-arm64, darwin-arm64"
+      ],
       ["Linux-x64=browser.tar.xz", "No archive of Xrio Browser is made for Linux-x64"],
       // Node names the processor x64, so no x64 machine would look for this one.
       ["linux-amd64=browser.tar.xz", "No archive of Xrio Browser is made for linux-amd64"],
-      ["darwin-arm64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-arm64"],
+      // An Intel Mac's: no archive is made for one.
+      ["darwin-x64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-x64"],
       ["win32-x64=browser.tar.xz", "No archive of Xrio Browser is made for win32-x64"]
     ] as const
   )("refuses %s as an archive", (argument, why) => {
@@ -165,15 +175,17 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
     it.effect("writes a list the Engine reads, from which each archive and the database download as the list gives", () =>
       Effect.gen(function*() {
         const at = yield* folder
-        const archives = [
-          { platform: "linux-x64", name: "browser-linux-x64.tar.xz", build: first, machine: x64 },
-          { platform: "linux-arm64", name: "browser-linux-arm64.tar.xz", build: second, machine: arm64 }
-        ].map(({ build, machine, name, platform }) => ({
-          platform,
-          name,
-          build,
-          path: archiveIn(at, name, { build, machine })
-        }))
+        const archives = ([
+          { platform: "linux-x64", build: first, contents: { machine: x64 }, executable: "chrome" },
+          { platform: "linux-arm64", build: second, contents: { machine: arm64 }, executable: "chrome" },
+          // As the release signs it: an identifier of its own, which the packing tool gives the signed archive.
+          { platform: "darwin-arm64", build: rebuilt, contents: { macOS: true }, executable: macExecutable }
+        ] satisfies ReadonlyArray<{ platform: string; build: string; contents: Contents; executable: string }>).map((
+          { build, contents, executable, platform }
+        ) => {
+          const name = `browser-${platform}.tar.xz`
+          return { platform, name, build, executable, path: archiveIn(at, name, { build, ...contents }) }
+        })
         const locationDatabase = databaseIn(at)
         let list = ""
         const { origin } = yield* serveReleases((path) => {
@@ -199,7 +211,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         )
         assert.strictEqual(sha256(database), listed.locationDatabase.sha256)
         const { list: read } = yield* ReleaseList.read(urlOf(listUrl.href))
-        for (const { build, name, path, platform } of archives) {
+        for (const { build, executable, name, path, platform } of archives) {
           assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform, 1), {
             versions: [version],
             installable: [version],
@@ -214,7 +226,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
             url: `${origin}/downloads/${name}`,
             sha256: sha256(bytes),
             size: bytes.length,
-            executable: "chrome",
+            executable,
             build,
             personaSchema: 1
           })
@@ -469,17 +481,72 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         [
           "an archive whose chrome is no ELF executable",
           (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "script" })],
-          "'s chrome is not built for linux-x64"
+          "'s chrome is no ELF executable built for linux-x64"
         ],
         [
           "an archive for x64 named as one for arm64",
           (at: string) => [one(at, "linux-arm64", "a.tar.xz", { machine: x64 })],
-          "'s chrome is not built for linux-arm64"
+          "'s chrome is no ELF executable built for linux-arm64"
+        ],
+        [
+          "an archive whose chrome is a Mach-O executable",
+          (at: string) => [one(at, "linux-arm64", "a.tar.xz", { executableBytes: machOFor(machOArm64) })],
+          "'s chrome is no ELF executable built for linux-arm64"
+        ],
+        [
+          "a Linux archive named as a macOS one, its executable at its top",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { executableBytes: machOFor(machOArm64) })],
+          `holds no ${macExecutable}`
+        ],
+        [
+          "a macOS archive without its app's executable",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "none" })],
+          `holds no ${macExecutable}`
+        ],
+        [
+          "a macOS archive whose app's executable is a link",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "link" })],
+          `holds ${macExecutable} other than as one file its user may run`
+        ],
+        [
+          "a macOS archive whose app's executable may not be run",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "not runnable" })],
+          `holds ${macExecutable} other than as one file its user may run`
+        ],
+        [
+          "a macOS archive whose app's executable is an ELF executable",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: elfFor(arm64) })],
+          `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
+        ],
+        [
+          "a macOS archive whose app's executable is built for x86-64",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: machOFor(machOX64) })],
+          `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
+        ],
+        [
+          "a macOS archive whose app's executable is universal",
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: universalArm64 })],
+          `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
+        ],
+        [
+          "a macOS archive whose app's executable is a library for arm64",
+          (at: string) => [
+            // MH_DYLIB.
+            one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: machOFor(machOArm64, 6) })
+          ],
+          `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
+        ],
+        [
+          "a macOS archive whose app's executable is cut short",
+          (at: string) => [
+            one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: machOFor(machOArm64).subarray(0, 15) })
+          ],
+          `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
         ],
         [
           "an archive for a platform without archives",
-          (at: string) => [one(at, "darwin-arm64", "a.tar.xz")],
-          "No archive of Xrio Browser is made for darwin-arm64"
+          (at: string) => [one(at, "win32-x64", "a.tar.xz")],
+          "No archive of Xrio Browser is made for win32-x64"
         ],
         ["no archive", () => [], "Name at least one archive"]
       ] as const
@@ -852,11 +919,11 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
               cwd: at,
               encoding: "utf8"
             })
-          const unlisted = command("https://releases.example/b/", "darwin-arm64=browser.tar.xz")
+          const unlisted = command("https://releases.example/b/", "win32-x64=browser.tar.xz")
           assert.strictEqual(unlisted.status, 1, unlisted.stderr)
           assert.include(
             unlisted.stderr,
-            "darwin-arm64=browser.tar.xz: No archive of Xrio Browser is made for darwin-arm64"
+            "win32-x64=browser.tar.xz: No archive of Xrio Browser is made for win32-x64"
           )
           for (
             const [downloadsAt, secret, why] of [

@@ -19,7 +19,7 @@ export const firstBuild = "0123456789abcdef"
 export const [x64, arm64] = [62, 183]
 
 /** The start of a 64-bit little-endian ELF executable for `machine`, as far as the writer reads one. */
-const elfFor = (machine: number) => {
+export const elfFor = (machine: number) => {
   const header = Buffer.alloc(64)
   header.write("\u007fELF", 0, "latin1")
   header.set([2, 1, 1], 4)
@@ -28,8 +28,44 @@ const elfFor = (machine: number) => {
   return header
 }
 
+/** The Mach-O CPU types of arm64 and x86-64. */
+export const [machOArm64, machOX64] = [0x0100000c, 0x01000007]
+
+/**
+ * The start of a 64-bit little-endian Mach-O file for `cpu`, of the file
+ * type `fileType`, an executable (`MH_EXECUTE`) by default, as far as the
+ * writer reads one.
+ */
+export const machOFor = (cpu: number, fileType = 2) => {
+  const header = Buffer.alloc(32)
+  header.writeUInt32LE(0xfeedfacf, 0)
+  header.writeUInt32LE(cpu, 4)
+  header.writeUInt32LE(fileType, 12)
+  return header
+}
+
+/** The start of a universal Mach-O file that holds one file, for arm64, as a universal build's executable starts. */
+export const universalArm64 = (() => {
+  const header = Buffer.alloc(48)
+  header.writeUInt32BE(0xcafebabe, 0)
+  header.writeUInt32BE(1, 4)
+  header.writeUInt32BE(machOArm64, 8)
+  return header
+})()
+
+/** The app bundle at the top of a macOS build's archive, and its executable, as the packing tool names them. */
+export const [macBundle, macExecutable] = ["Chromium.app", "Chromium.app/Contents/MacOS/Chromium"]
+
 /** How a test's archive differs from one the packing tool makes. */
 export interface Contents {
+  /**
+   * Laid out as a macOS build's archive: the app bundle, `macBundle`, with
+   * its executable, `macExecutable`, in `chrome`'s place, a Mach-O executable
+   * for arm64, beside a framework and the link to its current version.
+   */
+  readonly macOS?: boolean
+  /** Its executable's bytes, in place of an executable built for its platform. */
+  readonly executableBytes?: Uint8Array
   /** Its build's version: `archiveVersion` by default. */
   readonly version?: string
   /** Its build's identifier: `firstBuild` by default. */
@@ -45,9 +81,10 @@ export interface Contents {
   /** The ELF machine its `chrome` is built for: x86-64 by default. */
   readonly machine?: number
   /**
-   * Its `chrome`: by default, an ELF executable its user may run; one that
-   * may not be run; a script; a link; a folder holding an executable; two
-   * executables of that name; or none.
+   * Its executable, `chrome` or, laid out for macOS, `macExecutable`: by
+   * default, an executable its user may run; one that may not be run; a
+   * script; a link; a folder holding an executable; two executables of that
+   * name; or none.
    */
   readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
   /**
@@ -61,8 +98,9 @@ export interface Contents {
 
 /**
  * An archive, `name` in `folder`, as the packing tool makes one: an
- * `xrio-build.json` that names its build, a `chrome` its user may run and a
- * file of its resources at its top, compressed with xz.
+ * `xrio-build.json` that names its build, a `chrome` its user may run, or a
+ * macOS build's app bundle, and a file of its resources at its top,
+ * compressed with xz.
  */
 export const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
   const tree = `${folder}/${name}.tree`
@@ -91,22 +129,36 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     entries.push("personas")
   }
   const chrome = contents.chrome ?? "runnable"
-  const elf = elfFor(contents.machine ?? x64)
-  if (chrome === "link") symlinkSync("resources.pak", `${tree}/chrome`)
+  const macOS = contents.macOS === true
+  const executable = macOS ? macExecutable : "chrome"
+  const bytes = contents.executableBytes ?? (macOS ? machOFor(machOArm64) : elfFor(contents.machine ?? x64))
+  if (macOS) {
+    // The bundle's other parts, as the packing tool keeps them: its framework, and the link to its current version.
+    const framework = `${tree}/${macBundle}/Contents/Frameworks/Chromium Framework.framework`
+    mkdirSync(`${framework}/Versions/A`, { recursive: true })
+    writeFileSync(`${framework}/Versions/A/Chromium Framework`, machOFor(machOArm64, 6), { mode: 0o755 })
+    symlinkSync("A", `${framework}/Versions/Current`)
+    mkdirSync(`${tree}/${macBundle}/Contents/MacOS`)
+  }
+  if (chrome === "link") symlinkSync(macOS ? "../Info.plist" : "resources.pak", `${tree}/${executable}`)
   else if (chrome === "folder") {
-    mkdirSync(`${tree}/chrome`)
-    writeFileSync(`${tree}/chrome/chrome`, elf, { mode: 0o755 })
+    mkdirSync(`${tree}/${executable}`)
+    writeFileSync(`${tree}/${executable}/chrome`, bytes, { mode: 0o755 })
   } else if (chrome !== "none") {
-    writeFileSync(`${tree}/chrome`, chrome === "script" ? "#!/bin/sh\n" : elf, {
+    writeFileSync(`${tree}/${executable}`, chrome === "script" ? "#!/bin/sh\n" : bytes, {
       mode: chrome === "not runnable" ? 0o644 : 0o755
     })
   }
+  if (macOS) {
+    writeFileSync(`${tree}/${macBundle}/Contents/Info.plist`, "<plist/>")
+    // The whole bundle, each folder before what it holds, as the packing tool writes it.
+    entries.push(macBundle)
+  } else if (chrome === "folder") entries.push("chrome/chrome")
   // A folder's file alone, with no entry for the folder, as an archive may hold it.
-  if (chrome === "folder") entries.push("chrome/chrome")
   else if (chrome !== "none") entries.push("chrome")
   const archive = `${folder}/${name}`
-  // Named twice, `chrome` goes in twice, each a file of its own rather than a link to the first.
-  const [options, again] = chrome === "twice" ? [["--hard-dereference"], ["chrome"]] : [[], []]
+  // Named twice, the executable goes in twice, each a file of its own rather than a link to the first.
+  const [options, again] = chrome === "twice" ? [["--hard-dereference"], [executable]] : [[], []]
   execFileSync("tar", [...options, "-cJf", archive, "-C", tree, ...entries, ...again])
   return archive
 }
