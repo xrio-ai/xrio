@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds the xrio image from a commit of this repository, in two steps,
+# Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
-# holds the commit, pnpm and the package registry, and image Docker; and
-# saves a built image for the image workflow, with Docker and a Git checkout
-# that holds the image's commit.
+# holds the commit, pnpm and the package registry; image needs Docker; and
+# save, which saves a built image for the image workflow, needs Docker and a
+# Git checkout that holds the image's commit.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
@@ -115,11 +115,16 @@ remove_made_on_exit() {
 
 # Makes the folder $1, which must not exist, as one that remove_made removes:
 # it is named before mkdir runs, so that a signal while mkdir runs leaves
-# nothing either.
+# nothing either. When mkdir fails, the name is taken back before the exit,
+# since the folder may be another run's, made between the check and mkdir;
+# a signal runs its trap, not this branch, so it still finds the name.
 make_folder() {
   [[ ! -e $1 && ! -L $1 ]] || die "$1 exists"
   making=$1
-  mkdir -- "$1" || die "$1 cannot be made"
+  mkdir -- "$1" || {
+    making=""
+    die "$1 cannot be made"
+  }
   made+=("$1")
   making=""
 }
@@ -145,12 +150,17 @@ export_commit() {
   "${git[@]}" archive --format=tar "$commit" | tar -x -f - -C "$into" || die "the commit $commit could not be exported"
 }
 
+# Whether $1 is a commit's full name in lowercase hexadecimal digits, as Git
+# gives it for SHA-1 objects, 40 digits, or SHA-256 ones, 64.
+is_commit() {
+  [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+}
+
 context() {
   (($# == 6 || $# == 8)) || usage
   local dir=$1 commit=$2 archive=$3 archive_sum=$4 download=$5 download_sum=$6
   shift 6
-  # A commit's full name, as Git gives it for SHA-1 or SHA-256 objects.
-  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
+  is_commit "$commit" || die "$commit is not a commit's full name in lowercase hexadecimal digits"
   # The build's arguments, left as the positional parameters, as pack.sh
   # passes them on: bash 3.2, macOS's own, refuses an empty array's
   # "${a[@]}" under set -u, and takes an empty "$@".
@@ -214,7 +224,8 @@ image() {
   [[ -f $dir/build-args && -f $dir/Dockerfile ]] || die "$dir holds no context that build.sh context wrote"
   local arguments=()
   while IFS= read -r line; do
-    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ || $line =~ ^XRIO_REVISION=([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ ]] ||
+      { [[ $line == XRIO_REVISION=* ]] && is_commit "${line#XRIO_REVISION=}"; } ||
       die "$dir/build-args holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
@@ -223,18 +234,18 @@ image() {
 
 save() {
   (($# == 3)) || usage
-  local image=$1 package=$2 dir=$3 read id revision
+  local image=$1 package=$2 dir=$3 inspected id revision
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
   # The image's ID and the commit its label names, read in one call, so that
   # a tag moved between two reads cannot pair one image's ID with another's
   # commit; the image is then checked and saved by that ID.
-  read="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" ||
+  inspected="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" ||
     die "Docker has no image $image"
-  id=${read%% *}
-  revision=${read#* }
+  id=${inspected%% *}
+  revision=${inspected#* }
   [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Docker gave $image the ID '$id', not sha256:<64 hexadecimal digits>"
-  [[ $revision =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+  is_commit "$revision" ||
     die "$image ($id) names '$revision' in its label org.opencontainers.image.revision, not a commit"
   remove_made_on_exit
   make_folder "$dir"

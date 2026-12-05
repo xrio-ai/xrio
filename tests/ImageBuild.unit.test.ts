@@ -9,15 +9,16 @@
  * refuses a commit the checkout does not hold, a folder that is not the top
  * of a Git checkout, an input whose copy has another SHA-256, a download that
  * is not gzip, a sum not of 64 lowercase hexadecimal digits, a commit not
- * given by its full name, and a folder that exists; and it removes its
- * export, and the context it did not finish, when it fails or a signal ends
- * it. `image` refuses a context whose build arguments it cannot read, before
- * it runs Docker. `save`, against stand-ins for Docker and check-image.sh,
- * saves an image only once the check passed it.
+ * given by its full name, and a folder that exists; it removes its export,
+ * and the context it did not finish, when it fails or a signal ends it, and
+ * leaves the folder another run made first. `image` refuses a context whose
+ * build arguments it cannot read, before it runs Docker. `save`, against
+ * stand-ins for Docker and check-image.sh, saves an image only once the check
+ * passed it, and leaves no folder when a signal ends it.
  */
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -73,6 +74,26 @@ const waitFor = async (done: () => boolean, what: string, tries = 200): Promise<
   return waitFor(done, what, tries - 1)
 }
 
+/**
+ * Runs bash with `args` as the leader of a process group of its own, waits
+ * until the file `waiting` exists, which a stand-in writes once it waits, and
+ * ends the group with SIGTERM, as an interrupt from a terminal reaches every
+ * process of its group: the status the run ended with.
+ */
+const endedBySignal = async (
+  args: ReadonlyArray<string>,
+  options: { cwd?: string; env: NodeJS.ProcessEnv },
+  waiting: string
+) => {
+  const ran = spawn(realBash, args, { ...options, detached: true, stdio: "ignore" })
+  const ended = new Promise<number | null>((resolve) => ran.on("close", (code) => resolve(code)))
+  await waitFor(() => existsSync(waiting), "the stand-in did not start waiting")
+  // A group of the test's own child alone: never 0, which would be the test's own group.
+  assert.isAbove(ran.pid ?? 0, 0)
+  process.kill(-(ran.pid ?? 0), "SIGTERM")
+  return ended
+}
+
 describe("build.sh image", () => {
   let folder = ""
   const commit = "0123456789abcdef0123456789abcdef01234567"
@@ -106,10 +127,11 @@ describe("build.sh image", () => {
  * a stand-in for the commit's `infra/packages/pack.sh`, committed there, that
  * "packs" the package's folder as a listing of each file and its text, and a
  * stand-in for `pnpm` first on `PATH` that logs where it ran and what it was
- * asked, and a stand-in for `mkdir`, which waits, once it made the folder
- * a case names, until a signal ends it. So each case reads which files the
- * package, the Dockerfile and start.sh came from, and what is left after a
- * failure or a signal.
+ * asked, and a stand-in for `mkdir`, which, for the folder a case names,
+ * either waits once it made it, until a signal ends it, or finds it made
+ * first, as by another run. So each case reads which files the package, the
+ * Dockerfile and start.sh came from, and what is left after a failure or a
+ * signal.
  */
 describe("build.sh context", () => {
   const inputs = { archive: "the browser's archive", database: "the database" }
@@ -166,7 +188,15 @@ describe("build.sh context", () => {
     )
     writeFileSync(
       pathOf("bin", "mkdir"),
-      `#!/bin/sh\n"${realMkdir}" "$@" || exit\nfor last; do :; done\nif [ "$last" = "\${MKDIR_WAITS:-}" ]; then : > "$LOGS/waiting"; sleep 30; fi\n`,
+      [
+        "#!/bin/sh",
+        "for last; do :; done",
+        // Another run's mkdir of the same path, between build.sh's check and its own.
+        `if [ "$last" = "\${MKDIR_RACED:-}" ]; then "${realMkdir}" "$@"; fi`,
+        `"${realMkdir}" "$@" || exit`,
+        `if [ "$last" = "\${MKDIR_WAITS:-}" ]; then : > "$LOGS/waiting"; sleep 30; fi`,
+        ""
+      ].join("\n"),
       { mode: 0o755 }
     )
     writeFileSync(pathOf("browser.tar.xz"), inputs.archive)
@@ -350,40 +380,32 @@ describe("build.sh context", () => {
     assert.deepStrictEqual(leftBeside(), [])
   })
 
-  /**
-   * Runs context as the leader of a process group of its own, waits until a
-   * stand-in says it is waiting, and ends the group with SIGTERM, as an
-   * interrupt from a terminal reaches every process of its group: the status
-   * context ended with.
-   */
-  const endedBySignal = async (environment: Record<string, string>) => {
-    const ran = spawn(realBash, contextArgs(), {
-      cwd: folder,
-      detached: true,
-      env: environmentWith(environment),
-      stdio: "ignore"
-    })
-    const ended = new Promise<number | null>((resolve) => ran.on("close", (code) => resolve(code)))
-    await waitFor(() => readdirSync(pathOf("logs")).includes("waiting"), "the stand-in did not start waiting")
-    // A group of the test's own child alone: never 0, which would be the test's own group.
-    assert.isAbove(ran.pid ?? 0, 0)
-    process.kill(-(ran.pid ?? 0), "SIGTERM")
-    return ended
-  }
+  /** Runs context, and ends it with SIGTERM once a stand-in waits: the status it ended with. */
+  const contextEndedBySignal = (environment: Record<string, string>) =>
+    endedBySignal(contextArgs(), { cwd: folder, env: environmentWith(environment) }, pathOf("logs", "waiting"))
 
   it("removes the context when a signal ends it while it installs the export", async () => {
-    assert.strictEqual(await endedBySignal({ PNPM_WAITS: "1" }), 143)
+    assert.strictEqual(await contextEndedBySignal({ PNPM_WAITS: "1" }), 143)
     assert.deepStrictEqual(leftBeside(), [])
   })
 
   it("removes the context when a signal ends it while mkdir makes it", async () => {
-    assert.strictEqual(await endedBySignal({ MKDIR_WAITS: "context" }), 143)
+    assert.strictEqual(await contextEndedBySignal({ MKDIR_WAITS: "context" }), 143)
     assert.deepStrictEqual(leftBeside(), [])
   })
 
   it("removes the context when a signal ends it while mkdir makes the export's folder", async () => {
-    assert.strictEqual(await endedBySignal({ MKDIR_WAITS: pathOf("context", ".export") }), 143)
+    assert.strictEqual(await contextEndedBySignal({ MKDIR_WAITS: pathOf("context", ".export") }), 143)
     assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("leaves the context folder another run made between its check and its mkdir", () => {
+    const { status, stderr } = contextWith({}, { MKDIR_RACED: "context" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "context cannot be made")
+    assert.deepStrictEqual(leftBeside(), ["context"])
+    assert.deepStrictEqual(readdirSync(pathOf("context")), [])
+    assert.isFalse(packed())
   })
 
   it("refuses a database download that is not gzip, and leaves nothing", () => {
@@ -459,7 +481,12 @@ describe("build.sh save", () => {
     writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
     writeFileSync(
       pathOf("tree", "infra", "image", "check-image.sh"),
-      `printf '%s\\n' "the commit's check-image.sh" "$@" '${end}' >> "$LOG"\nexit "\${CHECK_STATUS:-0}"\n`
+      [
+        `printf '%s\\n' "the commit's check-image.sh" "$@" '${end}' >> "$LOG"`,
+        `if [ -n "\${CHECK_WAITS:-}" ]; then : > "$CHECK_WAITS"; sleep 30; fi`,
+        `exit "\${CHECK_STATUS:-0}"`,
+        ""
+      ].join("\n")
     )
     gitIn(pathOf("tree"), "init", "--quiet")
     gitIn(pathOf("tree"), "add", "--all")
@@ -490,31 +517,22 @@ describe("build.sh save", () => {
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
+  const saveArgs = (
+    dir: string
+  ) => [pathOf("tree", "infra", "image", "build.sh"), "save", "xrio:test", pathOf("xrio.tgz"), dir]
+  const environmentWith = (env: Record<string, string>) => ({
+    ...gitEnvironment,
+    LABEL: commit,
+    ...env,
+    LOG: pathOf("log"),
+    PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
+  })
   /** Runs save under umask 027: its status, standard error, and each call logged, as its words. */
   const save = (dir: string, env: Record<string, string> = {}) => {
-    const ran = spawnSync(
-      realBash,
-      [
-        "-c",
-        "umask 027 && exec \"$0\" \"$@\"",
-        realBash,
-        pathOf("tree", "infra", "image", "build.sh"),
-        "save",
-        "xrio:test",
-        pathOf("xrio.tgz"),
-        dir
-      ],
-      {
-        encoding: "utf8",
-        env: {
-          ...gitEnvironment,
-          LABEL: commit,
-          ...env,
-          LOG: pathOf("log"),
-          PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
-        }
-      }
-    )
+    const ran = spawnSync(realBash, ["-c", "umask 027 && exec \"$0\" \"$@\"", realBash, ...saveArgs(dir)], {
+      encoding: "utf8",
+      env: environmentWith(env)
+    })
     let logged = ""
     try {
       logged = readFileSync(pathOf("log"), "utf8")
@@ -545,11 +563,22 @@ describe("build.sh save", () => {
     assert.strictEqual(statSync(join(dir, "xrio-image.tar")).mode & 0o777, 0o644)
   })
 
-  it("saves nothing, and makes no folder, when check-image.sh does not pass the image", () => {
+  it("saves nothing, and leaves no folder, when check-image.sh does not pass the image", () => {
     const { calls, status, stderr } = save(pathOf("v0.1.0"), { CHECK_STATUS: "1" })
     assert.strictEqual(status, 1)
     assert.include(stderr, `check-image.sh of ${commit} did not pass xrio:test`)
     assert.deepStrictEqual(calls, [inspect, checked()])
+    assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+
+  it("leaves no folder when a signal ends it while check-image.sh runs", async () => {
+    const waiting = pathOf("waiting")
+    const status = await endedBySignal(
+      saveArgs(pathOf("v0.1.0")),
+      { env: environmentWith({ CHECK_WAITS: waiting }) },
+      waiting
+    )
+    assert.strictEqual(status, 143)
     assert.throws(() => statSync(pathOf("v0.1.0")))
   })
 
@@ -580,15 +609,21 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [inspect])
     assert.throws(() => statSync(pathOf("v0.1.0")))
   })
+
   it("checks the image with the check-image.sh of the commit its label names, not the checkout's", () => {
     writeFileSync(
       pathOf("tree", "infra", "image", "check-image.sh"),
       `printf '%s\\n' "the checkout's check-image.sh" '${end}' >> "$LOG"\nexit 1\n`
     )
     gitIn(pathOf("tree"), "commit", "--quiet", "--all", "--message", "a later commit")
-    const { calls, status, stderr } = save(pathOf("v0.1.0"))
+    const dir = pathOf("v0.1.0")
+    const { calls, status, stderr } = save(dir)
     assert.strictEqual(status, 0, stderr)
-    assert.deepStrictEqual(calls.slice(0, 2), [inspect, checked()])
+    assert.deepStrictEqual(calls, [
+      inspect,
+      checked(),
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+    ])
   })
 
   it("refuses an image whose label names no commit, before it makes the folder", () => {
