@@ -164,8 +164,9 @@ window.readSibling = async (change) => {
  * A page exactly `height` CSS pixels tall, and `width` wide when given,
  * that writes in `#viewport` the size of its viewport, its width without a
  * scroll bar and its device pixel ratio as it loads, and in `#resized` each
- * `resize` event and each other size it reads on any frame after, so that a
- * test can tell whether anything changed what the page's scripts read.
+ * `resize` event and each other size it reads on any frame after, each led by
+ * the number of frames the page had run when it came, so that a test can tell
+ * whether anything changed what the page's scripts read, and in which frame.
  */
 const tall = (height: number, width?: number) =>
   measured(
@@ -185,10 +186,11 @@ ${content}
 <script>
 const size = () => [innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(" ")
 const first = size()
-const changed = (what) => { document.getElementById("resized").textContent += what + ";" }
+let frames = 0
+const changed = (what) => { document.getElementById("resized").textContent += frames + " " + what + ";" }
 document.getElementById("viewport").textContent = first
 addEventListener("resize", () => changed("resize " + size()))
-const watch = () => { if (size() !== first) changed(size()); requestAnimationFrame(watch) }
+const watch = () => { frames++; if (size() !== first) changed(size()); requestAnimationFrame(watch) }
 requestAnimationFrame(watch)
 </script>`
 

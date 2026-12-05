@@ -2674,12 +2674,18 @@ export type ScreenshotOptions =
  *
  * The browser draws the whole page at the size of its viewport and its device
  * pixel ratio, and leaves both as they were. On the way, it sets the page's
- * viewport to one pixel by one and back, so each draw fires a `resize` event at
- * the page's window and at its `visualViewport`, in which those sizes read as
- * before, and a `change` event on each of its media queries whose result
- * differs at one pixel by one, its value as before. Now and then those sizes,
- * and a `change`'s value, read otherwise. Now and then, too, a page that runs
- * no frame loop is laid out at one pixel by one for a frame; in every capture
+ * viewport to one pixel by one and back, in two steps, so each draw fires a
+ * `resize` event at the page's window and at its `visualViewport`, and a
+ * `change` event on each of its media queries whose result differs at one
+ * pixel by one, in one of two orders. Where both steps reach the page before
+ * its next frame, it gets one of each, in which those sizes read as before,
+ * each `change`'s value as before. Where a frame of the page's runs between
+ * them, as on a loaded machine, it gets each twice: first in which its window
+ * reads one pixel by one, its `visualViewport` no more than that, and each
+ * `change`'s value is its result at that size, the sizes it also reads in
+ * that frame; then, before its next frame, in which they read as before, each
+ * `change`'s value as before. Now and then, too, a page that runs no frame
+ * loop is laid out at one pixel by one for a frame; in every capture
  * measured, of a still page of colored bands, the image still showed the page
  * at its own size, as the same page's image without that layout did. With
  * windows the page sometimes gets mouse events where the pointer rests. It
