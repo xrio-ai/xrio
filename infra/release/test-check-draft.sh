@@ -46,7 +46,14 @@ main([key.success])
 EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
-chmod +x "$work/bin/curl" "$work/bin/gh"
+# mv and sort as the system's, each failing where FAKE_FAILS names it, as
+# when temporary storage is full; each resolved before PATH holds the stand-ins.
+for tool in mv sort; do
+  # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_FAILS:-} == %s ]]; then echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
+done
+chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort"
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -255,6 +262,13 @@ grep -qF "the releases of o/r cannot be read" "$work/stderr" || fail "A page tha
 [[ ! -e $work/saved ]] || fail "A save without its second page wrote its file"
 if FAKE_RELEASES='{"message": "not a list"}' save; then fail "The save went on with a page that is no list"; fi
 [[ ! -e $work/saved ]] || fail "A save of a page that is no list wrote its file"
+# A page that cannot be joined to those before it, or lines that cannot be
+# sorted, leave no file.
+for tool in mv sort; do
+  if FAKE_FAILS=$tool save; then fail "The save went on with a $tool that failed"; fi
+  grep -qF "the releases of o/r cannot be read" "$work/stderr" || fail "A $tool that failed was not said"
+  [[ ! -e $work/saved ]] || fail "A save with a $tool that failed wrote its file"
+done
 : >"$work/other"
 if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" save o/r "$work/other" 2>"$work/stderr"; then
   fail "The save wrote over a file"
