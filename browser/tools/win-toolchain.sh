@@ -14,19 +14,22 @@
 # to cross-compiling for Windows, win_cross.md, has how to package a
 # toolchain from Visual Studio.
 #
-# Microsoft's license does not let the toolchain be passed on, so it is kept
-# only where its user alone can read it, and never where a copy of the
-# checkout, of this repository or of a staged build would take it along. Its
+# The toolchain is Microsoft's, and this project keeps it only where its user
+# alone can read it, and never where a copy of the checkout, of this
+# repository or of a staged build would take it along. Its
 # download hook is never run: it would mount the toolchain inside the
 # checkout's src, at third_party/depot_tools/win_toolchain/vs_files. Instead
 # the build mounts the folder itself and writes the record Chromium's build
 # reads, build/win_toolchain.json, with depot_tools' own script, which
 # checks the toolchain's hash and downloads nothing here.
 
-# Where builds, CI's staging (~/xrio/ci) and the copies that builds and tests
-# run from are kept on a machine that builds the browser.
-win_toolchain_shared_dir() {
+# Where builds, CI's staging and the copies that builds and tests run from
+# are kept on a machine that builds the browser. CI's staging, ~/xrio/ci, is
+# named on its own, since it may be a link to a folder elsewhere, which ~/xrio
+# would not hold.
+win_toolchain_shared_dirs() {
   echo "$HOME/xrio"
+  echo "$HOME/xrio/ci"
 }
 
 # The real path of a directory, with every link resolved, or nothing when it
@@ -66,8 +69,10 @@ win_toolchain_dir() {
   [[ -n $real ]] || die "XRIO_WIN_TOOLCHAIN names $dir, which is not a folder"
   # The checkout's folder holds src, its out/ folders and .gclient; the
   # repository is what is copied to be built and tested.
+  local shared=()
+  mapfile -t shared < <(win_toolchain_shared_dirs)
   # shellcheck disable=SC2154 # common.sh, sourced before this file, sets browser_dir.
-  require_toolchain_apart "$real" "$src/.." "$browser_dir/.." "$(win_toolchain_shared_dir)"
+  require_toolchain_apart "$real" "$src/.." "$browser_dir/.." "${shared[@]}"
   read -r mode owner < <(stat -c '%a %u' -- "$real") || die "cannot read $real's mode"
   [[ $owner == "$(id -u)" ]] || die "the Windows toolchain at $real must belong to the user who builds"
   (( (8#$mode & 8#077) == 0 )) || die "the Windows toolchain at $real must be readable by its user alone (mode 700), not $mode"
@@ -135,15 +140,20 @@ sys.exit(1 if vs_toolchain.ShouldUpdateToolchain() else 0)
   echo "Windows toolchain $hash from $win_toolchain_root"
 }
 
-# Removes the record and unmounts the toolchain. Safe to call when the setup
-# did not finish, or did not start.
+# Removes the record and unmounts the toolchain, and fails if either is left.
+# Safe to call when the setup did not finish, or did not start.
 win_toolchain_release() {
+  local status=0
   if [[ -n $win_toolchain_json ]]; then
-    rm -f "$win_toolchain_json"
+    rm -f "$win_toolchain_json" || status=1
   fi
   if $win_toolchain_mounted; then
-    fusermount -u "$win_toolchain_root/vs_files" ||
+    if fusermount -u "$win_toolchain_root/vs_files"; then
+      win_toolchain_mounted=false
+    else
       echo "error: could not unmount $win_toolchain_root/vs_files; the next Windows build unmounts it" >&2
-    win_toolchain_mounted=false
+      status=1
+    fi
   fi
+  return "$status"
 }

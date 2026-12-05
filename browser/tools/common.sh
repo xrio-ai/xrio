@@ -456,8 +456,6 @@ source_revisions() {
   done <<<"$dependencies"
 }
 
-# Identifies the listed native test binaries. build.sh writes this record only
-# after every listed executable was requested and the inputs stayed unchanged.
 # What an executable's file name ends with on a target system.
 executable_suffix() {
   if [[ $1 == win ]]; then echo .exe; fi
@@ -488,6 +486,8 @@ build_record_head() {
   echo "$revisions"
 }
 
+# Identifies the listed native test binaries. build.sh writes this record only
+# after every listed executable was requested and the inputs stayed unchanged.
 browser_native_tests_record() {
   local src=$1 out=$2 variant=$3 target_os=${4:-} binary
   local filter extra exe
@@ -548,11 +548,14 @@ directory_sha256() (
 # this record; a partial target build removes an earlier record instead of
 # leaving a browser from different inputs. On macOS the app bundle's
 # executable only loads the framework inside the bundle, where the browser's
-# code is, so the whole bundle identifies the browser.
+# code is, so the whole bundle identifies the browser. On Windows chrome.exe
+# loads chrome.dll, where the browser's code is, so both identify it.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3 target_os=${4:-} identity
+  local src=$1 out=$2 variant=$3 target_os=${4:-} identity exe dll
   if [[ $target_os == win ]]; then
-    identity="chrome $(sha256sum <"$out/chrome.exe" | cut -d' ' -f1)" || return
+    exe=$(sha256sum <"$out/chrome.exe") || return
+    dll=$(sha256sum <"$out/chrome.dll") || return
+    identity="chrome ${exe%% *}"$'\n'"chrome_dll ${dll%% *}"
   elif building_for_mac; then
     identity="chrome_app $(directory_sha256 "$out/Chromium.app")" || return
   else

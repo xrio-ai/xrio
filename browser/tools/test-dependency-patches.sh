@@ -69,7 +69,9 @@ dependency_pinned=$(git -C "$dependency" rev-parse HEAD)
 other_pinned=$(git -C "$other" rev-parse HEAD)
 
 # Stand-ins for depot_tools. gclient checks what sync.sh promises it: src and
-# every dependency detached, so that no branch is rebased.
+# every dependency detached, so that no branch is rebased, and Chromium's
+# win_toolchain hook turned off, so that a checkout that targets Windows
+# never mounts Microsoft's toolchain inside src.
 mkdir "$work/bin"
 cat >"$work/bin/gclient" <<'SH'
 #!/usr/bin/env bash
@@ -77,6 +79,7 @@ cat >"$work/bin/gclient" <<'SH'
 for repo in "$XRIO_TEST_SRC" "$XRIO_TEST_SRC"/third_party/dep "$XRIO_TEST_SRC"/third_party/other; do
   [[ -z $(git -C "$repo" branch --show-current) ]] || { echo "gclient found $repo on a branch" >&2; exit 1; }
 done
+[[ ${DEPOT_TOOLS_WIN_TOOLCHAIN-} == 0 ]] || { echo "gclient would run Chromium's win_toolchain hook" >&2; exit 1; }
 # Then, as gclient does, src goes to the release and each dependency to the
 # revision the release records for it.
 git -C "$XRIO_TEST_SRC" switch -q --detach "$XRIO_TEST_VERSION"
@@ -321,7 +324,7 @@ git -C "$src" am --abort
 
 echo "== sync.sh"
 dependency_xrio=$(git -C "$dependency" rev-parse xrio)
-check "sync.sh detaches src and the patched dependency before gclient" "$tools/sync.sh" "$src"
+check "sync.sh detaches src and the patched dependency, and turns off the Windows toolchain hook, before gclient" "$tools/sync.sh" "$src"
 check "the dependency's xrio branch is as it was" test "$(git -C "$dependency" rev-parse xrio)" = "$dependency_xrio"
 check "build.sh then refuses the unpatched checkout" refuses "is not on the xrio branch" build_gen
 check "the dependency is at its pinned revision" detached_at "$dependency" "$dependency_pinned"

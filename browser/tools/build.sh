@@ -101,7 +101,16 @@ fi
 if [[ $target_os == win ]]; then
   # shellcheck source=win-toolchain.sh
   source "$(dirname "$0")/win-toolchain.sh"
-  trap win_toolchain_release EXIT
+  # A build that leaves the toolchain mounted, or its record in the checkout,
+  # has not finished, whatever it compiled.
+  release_toolchain() {
+    local status=$?
+    if ! win_toolchain_release && ((status == 0)); then
+      status=1
+    fi
+    exit "$status"
+  }
+  trap release_toolchain EXIT
   win_toolchain_setup "$src"
 fi
 

@@ -69,12 +69,13 @@ for target in "$@"; do
   case $target in
     chrome)
       # For Windows, chrome.exe, which Chromium's build leaves without mode
-      # bits. On macOS, an app bundle whose executable loads the framework
+      # bits, and chrome.dll, which it loads. On macOS, an app bundle whose executable loads the framework
       # beside it, through the link a framework keeps to its current version,
       # here one of two that hold the same files; and a resource with a link
       # to it.
       if [[ -n $exe ]]; then
         executable=$out/chrome.exe
+        printf '%s\n' "${XRIO_TEST_CHROME_DLL:-browser}" >"$out/chrome.dll"
       elif [[ $(uname -s) == Darwin ]]; then
         app=$out/Chromium.app/Contents
         framework="$app/Frameworks/Chromium Framework.framework/Versions"
@@ -123,8 +124,10 @@ export XRIO_TEST_TARGETS="$work/targets.txt" XRIO_TEST_VERSION="$version"
 export XRIO_TEST_PRIORITY="$work/priority.txt"
 unset XRIO_BUILD_JOBS
 
+# The input identity of a variant, for the host's system or the one given.
 hash_variant() {
-  bash -c 'source "$1"; browser_input_hash "$2"' bash "$work/browser/tools/common.sh" "$1"
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  bash -c 'source "$1"; browser_input_hash "$2" "$3"' bash "$work/browser/tools/common.sh" "$1" "${2:-}"
 }
 
 check_chrome_record() {
@@ -400,6 +403,13 @@ release_before=$(hash_variant release)
 printf '\n# Font-list change\n' >>"$work/browser/fonts/sources.txt"
 [[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the font list"
 
+# A Windows build is cross-compiled on Linux only; the stand-in macOS above
+# checks that macOS refuses one.
+if [[ $(uname -s) != Linux ]]; then
+  echo "Default targets, build priority, fonts, browser and native build records and unit-test and font input identity passed; Windows builds are checked on Linux only."
+  exit 0
+fi
+
 # A Windows build. Microsoft's toolchain stands in as a folder laid out as
 # depot_tools lays it out, and the tools that mount it and check it as
 # scripts that record what they were asked: ciopfs, mountpoint and fusermount
@@ -431,6 +441,8 @@ cat >"$work/bin/fusermount" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $1 == -u ]] && grep -qxF "$2" "$XRIO_TEST_MOUNTS"
+# A mount still busy, as a process left running in it keeps it.
+[[ -z ${XRIO_TEST_UNMOUNT_FAILS:-} ]] || { echo "fusermount: $2: Device or resource busy" >&2; exit 1; }
 grep -vxF "$2" "$XRIO_TEST_MOUNTS" >"$XRIO_TEST_MOUNTS.new" || true
 mv "$XRIO_TEST_MOUNTS.new" "$XRIO_TEST_MOUNTS"
 STUB
@@ -487,24 +499,38 @@ printf '%s\n%s\n' "$toolchain" "--force --no-download --toolchain-dir . --output
 [[ ! -e $src/build/win_toolchain.json ]] || die "the Windows build left its toolchain record in the checkout"
 [[ ! -e $win_out/xrio_fonts ]] || die "the Windows build installed the Linux Sessions' fonts"
 {
-  echo "inputs $(bash -c 'source "$1"; browser_input_hash release win' bash "$work/browser/tools/common.sh")"
+  echo "inputs $(hash_variant release win)"
   echo "variant release"
   echo "target_os win"
   echo "source $(git -C "$src" rev-parse HEAD)"
   echo "chrome $(sha256sum <"$win_out/chrome.exe" | cut -d' ' -f1)"
+  echo "chrome_dll $(sha256sum <"$win_out/chrome.dll" | cut -d' ' -f1)"
 } | diff -u - "$win_out/XRIO_CHROME_BUILD.txt"
 grep -qx "content_unittests $(sha256sum <"$win_out/content_unittests.exe" | cut -d' ' -f1)" "$win_out/XRIO_NATIVE_TESTS_BUILD.txt" ||
   die "the Windows build's native test record does not name content_unittests.exe"
-[[ $(hash_variant release) != "$(bash -c 'source "$1"; browser_input_hash release win' bash "$work/browser/tools/common.sh")" ]] ||
+[[ $(hash_variant release) != "$(hash_variant release win)" ]] ||
   die "a Windows build's inputs are a Linux build's"
 release_before=$(hash_variant release)
-win_before=$(bash -c 'source "$1"; browser_input_hash release win' bash "$work/browser/tools/common.sh")
+win_before=$(hash_variant release win)
 printf '\n# Windows change\n' >>"$work/browser/args/win.gn"
 [[ $release_before == "$(hash_variant release)" ]] || die "a Linux build's inputs include args/win.gn"
-[[ $win_before != "$(bash -c 'source "$1"; browser_input_hash release win' bash "$work/browser/tools/common.sh")" ]] ||
+[[ $win_before != "$(hash_variant release win)" ]] ||
   die "a Windows build's inputs ignore args/win.gn"
 cp "$browser_dir/args/win.gn" "$work/browser/args/win.gn"
 
+# The browser's code is in chrome.dll, which chrome.exe loads: a change to it
+# alone changes the record.
+before=$(tail -n 2 "$win_out/XRIO_CHROME_BUILD.txt")
+XRIO_TEST_CHROME_DLL=changed win_build chrome || { cat "$work/build.log" >&2; die "the Windows build failed"; }
+[[ $(tail -n 2 "$win_out/XRIO_CHROME_BUILD.txt") != "$before" ]] || die "a change to chrome.dll alone left the Windows browser's record as it was"
+# A build that cannot unmount the toolchain has not finished, whatever it
+# compiled.
+if XRIO_TEST_UNMOUNT_FAILS=1 win_build chrome; then
+  die "a Windows build that could not unmount the toolchain succeeded"
+fi
+grep -qF "could not unmount $toolchain/vs_files" "$work/build.log" || { cat "$work/build.log" >&2; die "the failed unmount was not reported"; }
+[[ ! -e $src/build/win_toolchain.json ]] || die "a Windows build that could not unmount left its toolchain record"
+: >"$mounts"
 # A mount left by a build that was stopped is replaced.
 echo "$toolchain/vs_files" >>"$mounts"
 win_build chrome || { cat "$work/build.log" >&2; die "a Windows build after a stopped one failed"; }
@@ -540,6 +566,14 @@ for place in "$src/third_party/toolchain" "$work/toolchain" "$win_home/xrio/ci/t
   XRIO_WIN_TOOLCHAIN=$toolchain_work/link refused "must not be inside"
   rm -rf "$place" "$toolchain_work/link"
 done
+# CI's staging as a link to a folder outside ~/xrio, as a disk of its own
+# would be.
+mkdir -p "$win_home/xrio" "$toolchain_work/staging/toolchain"
+chmod 700 "$toolchain_work/staging/toolchain"
+rm -rf "$win_home/xrio/ci"
+ln -s "$toolchain_work/staging" "$win_home/xrio/ci"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/staging/toolchain refused "must not be inside $toolchain_work/staging"
+rm -rf "$win_home/xrio/ci" "$toolchain_work/staging"
 XRIO_WIN_TOOLCHAIN=/ refused "or hold it"
 chmod 750 "$toolchain"
 refused "must be readable by its user alone (mode 700), not 750"
