@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
+import { type EntryJson, forVersion, libraryInto } from "./BuildFolder.ts"
 import { maxMindDb, type WriteOptions as DatabaseOptions } from "./MaxMindDb.ts"
 
 /** The version of an archive's build, unless a test gives another. */
@@ -35,6 +36,8 @@ export interface Contents {
   readonly build?: string
   /** Its build's variant: `release` by default. */
   readonly variant?: string
+  /** The Persona schema its `xrio-build.json` gives its library: 1 by default. */
+  readonly personaSchema?: number
   /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
   readonly buildFile?: string | null
   /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
@@ -47,6 +50,13 @@ export interface Contents {
    * executables of that name; or none.
    */
   readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
+  /**
+   * How each entry of the Persona library it carries, `personas`, the
+   * Engine's own for its build's version, is changed; with none given it
+   * carries no library, which only the checks that load an archive's
+   * library read.
+   */
+  readonly carried?: (entry: EntryJson) => EntryJson
 }
 
 /**
@@ -65,7 +75,7 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
       build: contents.build ?? firstBuild,
       variant: contents.variant ?? "release",
       inputs: "1".repeat(64),
-      personaSchema: 1
+      personaSchema: contents.personaSchema ?? 1
     })
     : contents.buildFile
   if (buildFile !== null) {
@@ -74,6 +84,11 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     const at = inFolder ? "xrio-build.json/xrio-build.json" : "xrio-build.json"
     writeFileSync(`${tree}/${at}`, buildFile)
     entries.push(at)
+  }
+  const carried = contents.carried
+  if (carried !== undefined) {
+    libraryInto(tree, (entry) => carried(forVersion(contents.version ?? archiveVersion)(entry)))
+    entries.push("personas")
   }
   const chrome = contents.chrome ?? "runnable"
   const elf = elfFor(contents.machine ?? x64)

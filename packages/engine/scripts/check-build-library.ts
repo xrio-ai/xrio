@@ -9,12 +9,16 @@
  * FOLDER is where an archive made by `browser/tools/pack.py` was unpacked,
  * as a stage of CI's is. Its library, the `personas` folder, is held to
  * this Engine's checks for the version its `xrio-build.json` gives
- * (`SessionPool.libraryIn`). The packer takes the library's entries by
- * their version and schema alone, and CI's suites run a staged build with
- * the library of the commit they test in place of the stage's own, so
- * without this check nothing between packing and a user's install loads an
- * archive's own library: the first to would be every user's update, which
- * refuses the build. Nothing is started.
+ * (`SessionPool.libraryIn`), once that file gives the Persona schema this
+ * Engine's own library is in: a release reads its own schema alone, so a
+ * library in another is one this Engine never loads, which an Engine that
+ * reads that schema, as the one of the commit the archive was packed from,
+ * checks instead. The packer takes the library's entries by their version
+ * and schema alone, and CI's suites run a staged build with the library of
+ * the commit they test in place of the stage's own, so without this check
+ * nothing between packing and a user's install loads an archive's own
+ * library: the first to would be every user's update, which refuses the
+ * build. Nothing is started.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -24,8 +28,8 @@ import { Console, Effect, FileSystem, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { join } from "node:path"
 import { buildFileName, buildLibraryName } from "../src/Files.ts"
-import { BuildVersion } from "../src/ReleaseList.ts"
-import { libraryIn } from "../src/SessionPool.ts"
+import { BuildFile } from "../src/ReleaseList.ts"
+import { libraryIn, runnableBuilds } from "../src/SessionPool.ts"
 
 /** An archive's library cannot be loaded as the Engine loads it, and why. */
 class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("BuildLibraryProblem", {
@@ -34,16 +38,43 @@ class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("Bui
 
 const problem = (message: string) => new BuildLibraryProblem({ message })
 
-const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ version: BuildVersion })))
+// Each field of the build file apart, so that a refusal names the one the file lacks.
+const decodeVersion = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ version: BuildFile.fields.version }))
+)
+const decodePersonaSchema = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ personaSchema: BuildFile.fields.personaSchema }))
+)
 
 const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: string }) {
   const file = join(input.folder, buildFileName)
   const text = yield* (yield* FileSystem.FileSystem).readFileString(file).pipe(
     Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}`))
   )
-  const { version } = yield* decodeBuildFile(text).pipe(
+  const { version } = yield* decodeVersion(text).pipe(
     Effect.mapError((error) => problem(`${file} gives no build version: ${error.message}`))
   )
+  const { personaSchema: reads } = yield* runnableBuilds().pipe(
+    Effect.mapError((error) =>
+      problem(`This Engine's own Persona library cannot be read: ${error.entry}: ${error.reason}`)
+    )
+  )
+  if (reads === undefined) {
+    return yield* problem(
+      "This Engine's own Persona library gives no one Persona schema: it is empty, or its devices differ"
+    )
+  }
+  const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
+  const { personaSchema } = yield* decodePersonaSchema(text).pipe(
+    Effect.mapError((error) =>
+      problem(`${file} gives no Persona schema, and this Engine reads schema ${reads}: ${advice}: ${error.message}`)
+    )
+  )
+  if (personaSchema !== reads) {
+    return yield* problem(
+      `${file} gives Persona schema ${personaSchema}, and this Engine reads schema ${reads}: ${advice}`
+    )
+  }
   const library = join(input.folder, buildLibraryName)
   const entries = yield* libraryIn(library, version).pipe(
     Effect.mapError((error) =>

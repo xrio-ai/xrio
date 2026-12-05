@@ -313,6 +313,24 @@ export const BuildIdentifier = ContractBuildIdentifier
  */
 export const PersonaSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
 
+/**
+ * The fields of a build's `xrio-build.json` (`Files.buildFileName`), as
+ * `browser/tools/pack.py` writes them, that the Engine's scripts read: the
+ * build's version, its identifier, its variant, by which no DCHECK build
+ * reaches a user, and the Persona schema its library is in. The list's
+ * writer and the library's check each decode the fields they need from this
+ * one shape. Two shell tools read the file for themselves:
+ * `infra/release/release-files.sh` its version and the build's inputs, which
+ * the packer also writes and no script here reads, and
+ * `infra/ci-runner/stage-browser.sh` its identifier.
+ */
+export const BuildFile = Schema.Struct({
+  version: BuildVersion,
+  build: BuildIdentifier,
+  variant: Schema.String,
+  personaSchema: PersonaSchema
+})
+
 /** A downloaded file's SHA-256, an archive's or the location database's: 64 lowercase hexadecimal digits. */
 export const Sha256 = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{64}$/u, { message: "Expected a SHA-256 of 64 lowercase hexadecimal digits" })

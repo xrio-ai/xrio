@@ -6,13 +6,17 @@
 # sort and awk that fail where a case asks. Nothing reaches the network.
 # The script runs from a copy of this repository's layout whose draft list
 # check is this repository's, trusting a key made by this test, since no
-# test holds a private half of the keys a release trusts.
+# test holds a private half of the keys a release trusts, and whose library
+# check is this repository's own.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repository=$(cd "$here/../.." && pwd)
+# The names of a release's files, as check-draft.sh allows them.
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -21,6 +25,7 @@ earlier=browser-150.0.7800.11
 commit=cccccccccccccccccccccccccccccccccccccccc
 moved=dddddddddddddddddddddddddddddddddddddddd
 archive=xrio-browser-150.0.7800.12-linux-x64.tar.xz
+arm64=xrio-browser-150.0.7800.12-linux-arm64.tar.xz
 database=dbip-city-lite-2026-12.mmdb.gz
 credit="IP Geolocation by DB-IP (https://db-ip.com)"
 
@@ -45,11 +50,30 @@ const key = trustedKey(process.env.FAKE_RELEASE_KEY ?? "")
 if (key._tag !== "Success") throw new Error(`FAKE_RELEASE_KEY: ${key.failure}`)
 main([key.success])
 EOF
+ln -s "$repository/packages/engine/scripts/check-build-library.ts" "$work/repo/packages/engine/scripts/"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
 chmod +x "$work/bin/curl" "$work/bin/gh"
 # mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names it.
 bash "$here/fixtures/stand-ins.sh" "$work/bin" mv sort awk
+# mktemp as one without -p or --tmpdir, which not every mktemp has, for every
+# case, so that the check makes its temporary files with the forms every
+# mktemp takes; any other call runs the system's, resolved here, before
+# $work/bin is on PATH.
+real_mktemp=$(command -v mktemp) || fail "no mktemp on PATH"
+[[ $real_mktemp == /* && $real_mktemp != "$work/bin"/* ]] || fail "mktemp resolves to $real_mktemp"
+# shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
+printf '#!/usr/bin/env bash
+for argument in "$@"; do
+  if [[ $argument =~ ^-[A-Za-z]*p || $argument == --tmpdir* ]]; then
+    echo "mktemp: illegal option -- p" >&2
+    exit 1
+  fi
+done
+exec %q "$@"
+' \
+  "$real_mktemp" >"$work/bin/mktemp"
+chmod +x "$work/bin/mktemp"
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -59,21 +83,49 @@ key=$(node -e '
   console.log(Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64"))
 ' "$work/key.pem")
 
-# The draft's files, as a release run uploads them, in $work/draft.
-draft_files() {
+# The Persona schema the Engine's own library is in, which this
+# repository's library check reads.
+schema=$(node --input-type=module -e '
+  const { pathToFileURL } = await import("node:url")
+  const { ownPersonaSchema } = await import(pathToFileURL(process.argv[1] + "/packages/engine/test/BuildFolder.ts").href)
+  console.log(await ownPersonaSchema())
+' "$repository")
+
+# The draft's files, as a release run uploads them, in $work/draft: the
+# archive carries the Engine's own Persona library for its version, each
+# entry as <library>, a JavaScript statement, changes it, or none where it
+# is "none"; its xrio-build.json gives the library's Persona schema as
+# <schema>, the Engine's own by default. With ALSO_ARM64 set, a second
+# archive, $arm64, beside it, carries the Engine's library as that
+# statement changes it.
+draft_files() { # [<library>] [<schema>]
   rm -rf "$work/draft"
   mkdir "$work/draft"
   # As the packing tool and DB-IP make them, since the check reads each as the list's writer does.
   node --input-type=module -e '
     const { pathToFileURL } = await import("node:url")
-    const [folder, archive, database, repository] = process.argv.slice(1)
+    const [folder, archive, arm64, database, repository, change, personaSchema] = process.argv.slice(1)
     const files = await import(pathToFileURL(repository + "/packages/engine/test/ReleaseFiles.ts").href)
-    files.archiveIn(folder, archive, { version: "150.0.7800.12" })
+    const changed = (statement) => (entry) => {
+      new Function("entry", statement)(entry)
+      return entry
+    }
+    const version = "150.0.7800.12"
+    const carried = change === "none" ? undefined : changed(change)
+    files.archiveIn(folder, archive, { version, carried, personaSchema: Number(personaSchema) })
+    if (process.env.ALSO_ARM64 !== undefined) {
+      files.archiveIn(folder, arm64, {
+        version,
+        carried: changed(process.env.ALSO_ARM64),
+        machine: files.arm64,
+        personaSchema: Number(personaSchema)
+      })
+    }
     files.databaseIn(folder, database)
-  ' "$work/draft" "$archive" "$database" "$repository"
-  rm -rf "$work/draft/$archive.tree"
+  ' "$work/draft" "$archive" "$arm64" "$database" "$repository" "${1:-}" "${2:-$schema}"
+  rm -rf "$work/draft"/*.tree
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
-  (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
+  (cd "$work/draft" && sha256sum --binary -- xrio-browser-*.tar.xz >SHA256SUMS)
 }
 
 # Signs the list whose JSON is on standard input, and writes it as it is
@@ -116,29 +168,35 @@ earlier_list() { # [<change>]
 
 # Writes the draft's release-list.json, and release-list.unsigned.json, the
 # text it signs: the earlier list, or none when <on>
-# is "none", with a build added first that names the draft's archive and
-# database under the folder of <at>, a tag, issued later; signed as <signing>
+# is "none", with a build added first that names each of the draft's
+# archives, in the Engine's own Persona schema, and its database under the
+# folder of <at>, a tag, issued later; signed as <signing>
 # says (sign), after <change>, a JavaScript statement, changes it.
 signed_list() { # <at> [<on>] [<signing>] [<change>]
   node -e '
     const { createHash } = require("node:crypto")
     const fs = require("node:fs")
-    const [folder, archive, database, at, on, change, earlierFile] = process.argv.slice(1)
+    const [folder, database, at, on, change, earlierFile, schema, archiveName] = process.argv.slice(1)
     const base = "https://github.com/o/r/releases/download/" + at + "/"
     const file = (name) => {
       const bytes = fs.readFileSync(folder + "/" + name)
       return { url: base + name, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length }
     }
+    const downloads = Object.fromEntries(fs.readdirSync(folder).flatMap((name) => {
+      // The name of an archive as check-draft.sh allows it, its platform the second capture.
+      const platform = new RegExp(archiveName, "u").exec(name)?.[2]
+      const record = { ...file(name), executable: "chrome", build: "0123456789abcdef", personaSchema: Number(schema) }
+      return platform === undefined ? [] : [[platform, record]]
+    }))
     const newest = {
-      version: "150.0.7800.12", security: true,
-      downloads: { "linux-x64": { ...file(archive), executable: "chrome", build: "0123456789abcdef", personaSchema: 1 } },
+      version: "150.0.7800.12", security: true, downloads,
       locationDatabase: { ...file(database), buildEpoch: 1759536000 }
     }
     const earlier = on === "none" ? { builds: [] } : JSON.parse(JSON.parse(fs.readFileSync(earlierFile, "utf8")).list)
     const list = { ...earlier, issuedAt: 1764900000000, builds: [newest, ...earlier.builds] }
     new Function("list", change)(list)
     console.log(JSON.stringify(list))
-  ' "$work/draft" "$archive" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" >"$work/text"
+  ' "$work/draft" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" "$schema" "$archive_name" >"$work/text"
   # The writer's text, as the run uploads it beside the signed list.
   head -c -1 "$work/text" >"$work/draft/release-list.unsigned.json"
   sign "$work/draft/release-list.json" "${3:-signed}" <"$work/draft/release-list.unsigned.json"
@@ -216,14 +274,17 @@ save() {
     >"$work/stdout" 2>"$work/stderr"
 }
 # The check, with the draft as $work/draft holds it, unless FAKE_RELEASES is set.
+# The download folder is $work/folder, or CHECK_FOLDER, a folder named
+# relative to $work, where the check then runs.
 run() {
   rm -rf "$work/log" "$work/folder"
+  if [[ -n ${CHECK_FOLDER-} ]]; then rm -rf "${work:?}/$CHECK_FOLDER"; fi
   mkdir "$work/log"
   assets
-  PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+  (cd "$work" && PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     FAKE_RELEASES=${FAKE_RELEASES:-$(releases)} FAKE_ASSETS_DIR=$work/assets FAKE_RELEASE_KEY=$key FAKE_REPOSITORY=$repository \
     FAKE_RUN=${FAKE_RUN:-$(run_json success)} FAKE_JOBS=${FAKE_JOBS:-$(jobs_json success)} \
-    bash "$work/repo/infra/release/check-draft.sh" check o/r "$tag" 4242 "$work/saved" "$work/folder" \
+    bash "$work/repo/infra/release/check-draft.sh" check o/r "$tag" 4242 "$work/saved" "${CHECK_FOLDER:-$work/folder}") \
     >"$work/stdout" 2>"$work/stderr"
 }
 passes() { # <the case>
@@ -297,6 +358,7 @@ tr '\n' ' ' <"$work/log/gh" |
   fail "The releases were not read once at the start and once at the end"
 grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
 [[ -f $work/folder/release-list.json && -f $work/folder/$archive ]] || fail "The draft's files were not left in the folder"
+[[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 # The first release: none published before it, and a list of its build alone.
 R_PUBLISHED=none save
 signed_list "$tag" none
@@ -461,7 +523,45 @@ FAKE_RELEASES=$(untimed "$(releases)") passes "a release with no time published 
 save
 signed_list "$tag"
 
-# 7: read again at the end, from one answer.
+# 7: each archive's library, loaded as this checkout's Engine loads it.
+draft_files 'entry.device = { ...entry.device, browserVersion: "150.0.7800.13" }'
+signed_list "$tag"
+refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: The Persona library " \
+  "an archive whose library is for another version"
+grep -qF "the device is for Chrome 150.0.7800.13, not 150.0.7800.12" "$work/stderr" ||
+  fail "The refusal of a library for another version did not give the Engine's reason"
+draft_files 'entry.laterField = true'
+signed_list "$tag"
+refused "$archive carries a Persona library this checkout's Engine refuses: " "an archive whose library has a field this Engine does not know"
+draft_files none
+signed_list "$tag"
+refused "$archive cannot be unpacked for its Persona library: " "an archive with no library"
+# A library in another Persona schema than this Engine reads, which the
+# list says of the archive, is refused, not skipped: an Engine that reads it
+# checks it.
+other_schema=$((schema + 1))
+draft_files "entry.device = { ...entry.device, schemaVersion: $other_schema }" "$other_schema"
+signed_list "$tag" earlier signed "list.builds[0].downloads[\"linux-x64\"].personaSchema = $other_schema"
+refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: " \
+  "an archive whose library is in another Persona schema"
+grep -qF "xrio-build.json gives Persona schema $other_schema, and this Engine reads schema $schema: check it from a checkout whose Engine reads the archive's schema" \
+  "$work/stderr" || fail "The refusal of a library in another schema did not name both schemas"
+# Each archive is checked, not the first alone: $arm64, first by name, passes, and $archive is refused.
+ALSO_ARM64='' draft_files 'entry.laterField = true'
+signed_list "$tag"
+refused "$archive carries a Persona library this checkout's Engine refuses: " "a draft whose second archive's library is refused"
+if grep -qF "$arm64" "$work/stderr"; then fail "The refusal of the second archive's library named the first"; fi
+ALSO_ARM64='' draft_files
+signed_list "$tag"
+passes "a draft of two archives, each library passing"
+# A relative folder with a colon before its first slash, which GNU tar reads as a host's archive.
+CHECK_FOLDER=draft-05:00 passes "a draft downloaded into a relative folder with a colon"
+# The caller's TAR_OPTIONS do not reach tar: with them, nothing would be unpacked.
+draft_files
+signed_list "$tag"
+TAR_OPTIONS=--to-stdout passes "a draft checked with TAR_OPTIONS set"
+
+# 8: read again at the end, from one answer.
 signed_list "$tag"
 later=$(with_release '{"tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
 FAKE_RELEASES_LATER=$later refused "the browser releases at the end are not those of" "a release published during the check"
