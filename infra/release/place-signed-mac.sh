@@ -8,7 +8,9 @@
 # <release> is the folder gather-release.sh wrote, <name> the macOS
 # archive's name there, as the job files gave it, and <signed app> the tar
 # file of the signed app the job macos gave, already checked against the
-# SHA-256 it gave. browser/tools/pack.py --signed checks the signed app
+# SHA-256 it gave. <name> is a macOS archive's name as release-names.sh
+# gives it, and <release>/SHA256SUMS must name it and check against the
+# archives as they are. browser/tools/pack.py --signed checks the signed app
 # against the unsigned archive's and writes the signed archive, which then
 # takes the unsigned one's name. Then it writes <release>/SHA256SUMS again,
 # with the archives in the order it gave them, so that the release list,
@@ -29,7 +31,9 @@ signed=$3
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
-[[ $name =~ ^xrio-browser-[0-9]+(\.[0-9]+){3}-darwin-[a-z0-9]+\.tar\.xz$ ]] || die "$name is not a macOS archive's name"
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
+[[ $name =~ $archive_name && ${BASH_REMATCH[2]} == darwin-* ]] || die "$name is not a macOS archive's name"
 [[ -f $release/$name && ! -L $release/$name ]] || die "$release holds no archive $name"
 
 # Each line as sha256sum --binary writes it, for the archives release-files.sh
@@ -43,6 +47,7 @@ done <"$release/SHA256SUMS"
 listed=false
 for archive in "${names[@]}"; do [[ $archive != "$name" ]] || listed=true; done
 $listed || die "$release/SHA256SUMS does not name $name"
+(cd "$release" && sha256sum --check --strict --quiet SHA256SUMS) || die "$release/SHA256SUMS does not check against its archives"
 
 # Beside <release>, on the same file system, so that the archive is moved
 # into place, not copied.

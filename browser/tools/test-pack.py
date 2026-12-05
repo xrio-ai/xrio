@@ -1334,7 +1334,10 @@ VERSIONED = f"{FRAMEWORK}/Versions/{VERSION}"
 HELPER = f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app"
 PACKAGING = "Chromium Packaging"
 # The app's Info.plist as the build writes it, which signing writes again.
-INFO = {"CFBundleIdentifier": "org.chromium.Chromium", "CFBundleShortVersionString": VERSION, "CFBundleSignature": "Cr24"}
+INFO = {
+    "CFBundleIdentifier": "org.chromium.Chromium", "CFBundleShortVersionString": VERSION, "CFBundleSignature": "Cr24",
+    "NSHighResolutionCapable": True,
+}
 # What the stand-in macOS build's bundle and its packaging folder hold:
 # Mach-O files, which are stripped, a script, which keeps its mode as built,
 # and resources.
@@ -1705,10 +1708,10 @@ APP_FILES = {name for name in MAC_FILES if name.startswith("Chromium.app/")}
 SIGNATURE = b"codesign's signature, longer than the linker's"
 
 
-class MacSignedTest(unittest.TestCase):
-    """pack.py --signed, on the stand-in build's archive and its app as a
-    release signs it: each Mach-O file signed again, the Info.plist written
-    again in another format, and the seals and tickets signing adds."""
+class SignedApp:
+    """The stand-in macOS build's archive, and its app as a release signs it:
+    each Mach-O file signed again, the Info.plist written again in another
+    format, and the seals and tickets signing adds."""
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -1739,6 +1742,10 @@ class MacSignedTest(unittest.TestCase):
         with tarfile.open(path, "w") as tar:
             tar.add(self.app / "Chromium.app", arcname="Chromium.app")
         return path
+
+
+class MacSignedTest(SignedApp, unittest.TestCase):
+    """pack.py --signed, on SignedApp's archive and app."""
 
     def pack_signed(self, name="signed.tar.xz"):
         archive = self.root / name
@@ -1809,11 +1816,25 @@ class MacSignedTest(unittest.TestCase):
              "Chromium.app/Contents/Info.plist differs from the build's"),
             (lambda app: (app / pack.MAC_INFO_PLIST).write_bytes(b"<plist"),
              "Chromium.app/Contents/Info.plist differs from the build's"),
+            # A plist's true and 1 are other types, though Python's == takes
+            # them for equal.
+            (lambda app: (app / pack.MAC_INFO_PLIST).write_bytes(plistlib.dumps({**INFO, "NSHighResolutionCapable": 1})),
+             "Chromium.app/Contents/Info.plist differs from the build's"),
             (lambda app: Fixture.write(app / VERSIONED / "Resources/added.pak", b"added"),
              re.escape(f"it holds ['{VERSIONED}/Resources/added.pak'], which signing does not add")),
             (lambda app: Fixture.write(app / VERSIONED / "Resources/_CodeSignature/CodeResources", b"seal"),
              "which signing does not add"),
             (lambda app: Fixture.write(app / VERSIONED / "Resources/CodeResources", b"ticket"), "which signing does not add"),
+            # Where a seal or a ticket would go, of an app or a framework
+            # version the build does not hold.
+            (lambda app: Fixture.write(app / VERSIONED / "Resources/Other.app/Contents/CodeResources", b"ticket"),
+             "which signing does not add"),
+            (lambda app: Fixture.write(app / VERSIONED / "Resources/Other.app/Contents/_CodeSignature/CodeResources", b"seal"),
+             "which signing does not add"),
+            (lambda app: Fixture.write(app / FRAMEWORK / "Versions/B/_CodeSignature/CodeResources", b"seal"),
+             "which signing does not add"),
+            (lambda app: Fixture.write(app / VERSIONED / "Helpers/Other.xpc/Contents/_CodeSignature/CodeResources", b"seal"),
+             "which signing does not add"),
             (lambda app: (app / locale).unlink(), re.escape(f"it lacks ['{locale}']")),
             (relink, re.escape(f"its links differ from the build's: ['{FRAMEWORK}/Resources']")),
             (lambda app: (app / MAC_SCRIPT).chmod(0o644), f"{MAC_SCRIPT} has the mode 644, not 755 as built"),
@@ -1824,6 +1845,8 @@ class MacSignedTest(unittest.TestCase):
                 self.sign()
                 change(self.app)
                 tar = self.signed_tar()
+                # So that a case that packs, wrongly, leaves the next its own.
+                (self.root / "signed.tar.xz").unlink(missing_ok=True)
                 before = set(self.root.iterdir())
                 with self.assertRaisesRegex(pack.PackError, f"the signed app is not the build's, signed: .*{refusal}"):
                     pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz")
@@ -1842,8 +1865,11 @@ class MacSignedTest(unittest.TestCase):
             ([entry("/escape", data=b"x")], "which is not a relative path in its shortest form"),
             ([entry("Chromium.app/./x", data=b"x")], "which is not a relative path in its shortest form"),
             ([entry("Chromium.app/Out", tarfile.SYMTYPE, target=str(outside)), entry("Chromium.app/Out/x", data=b"x")],
-             "holds Chromium.app/Out/x twice, or below a file or a link"),
+             "holds Chromium.app/Out/x below a file or a link"),
             ([entry("Chromium.app/x", data=b"x"), entry("Chromium.app/x", data=b"y")], "holds Chromium.app/x twice"),
+            ([entry("Chromium.app/Contents", tarfile.DIRTYPE), entry("Chromium.app/Contents", tarfile.DIRTYPE)],
+             "holds Chromium.app/Contents twice"),
+            ([entry("Chromium.app/x", tarfile.DIRTYPE), entry("Chromium.app/x", data=b"x")], "holds Chromium.app/x twice"),
             ([entry("Chromium.app/x/y", data=b"x"), entry("Chromium.app/x", tarfile.SYMTYPE, target="z")],
              "holds Chromium.app/x as a folder and as a file or a link"),
             ([entry("Chromium.app/x", data=b"x"), entry("Chromium.app/y", tarfile.LNKTYPE, target="Chromium.app/x")],
@@ -1851,6 +1877,7 @@ class MacSignedTest(unittest.TestCase):
         ):
             with self.subTest(refusal=refusal):
                 tar = self.root / "made.tar"
+                (self.root / "signed.tar.xz").unlink(missing_ok=True)
                 with tarfile.open(tar, "w") as made:
                     for info, data in entries:
                         made.addfile(info, data)
@@ -1892,6 +1919,88 @@ class MacSignedTest(unittest.TestCase):
         self.assertEqual((status, refused), (0, 1))
         self.assertIn(f"archive {archive}: build {self.fixture.said(archive)['build']}, ", printed.getvalue())
         self.assertEqual(error.getvalue(), f"pack.py: {archive} exists already\n")
+
+
+PLACE = REPOSITORY / "infra/release/place-signed-mac.sh"
+MAC_ARCHIVE = f"xrio-browser-{VERSION}-darwin-arm64.tar.xz"
+LINUX_ARCHIVE = f"xrio-browser-{VERSION}-linux-x64.tar.xz"
+
+
+class PlaceSignedMacTest(SignedApp, unittest.TestCase):
+    """infra/release/place-signed-mac.sh, as the release's draft job runs it,
+    with this pack.py, on SignedApp's archive and app, in a release folder
+    as release-files.sh writes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.release = self.root / "release"
+        self.release.mkdir()
+        shutil.copy(self.unsigned, self.release / MAC_ARCHIVE)
+        (self.release / LINUX_ARCHIVE).write_bytes(b"linux")
+        (self.release / "dbip-city-lite-2026-12.mmdb.gz").write_bytes(b"database")
+        self.write_sums(LINUX_ARCHIVE, MAC_ARCHIVE)
+
+    def write_sums(self, *names):
+        with open(self.release / "SHA256SUMS", "w") as sums:
+            subprocess.run(["sha256sum", "--binary", "--", *names], cwd=self.release, stdout=sums, check=True)
+
+    def place(self, tar, name=MAC_ARCHIVE):
+        return subprocess.run(["bash", str(PLACE), str(self.release), name, str(tar)], capture_output=True, text=True)
+
+    def files(self):
+        """Every file of the release folder, by name, and what else the
+        folder beside it holds."""
+        held = {path.name: path.read_bytes() for path in self.release.iterdir()}
+        return held, sorted(path.name for path in self.root.iterdir())
+
+    def test_puts_the_signed_archive_in_place_and_writes_its_sums_again_in_their_order(self):
+        tar = self.signed_tar()
+        expected = self.root / "expected.tar.xz"
+        pack.pack_signed(self.unsigned, tar, expected)
+        _, beside = self.files()
+        placed = self.place(tar)
+        self.assertEqual(placed.returncode, 0, placed.stderr)
+        self.assertEqual((self.release / MAC_ARCHIVE).read_bytes(), expected.read_bytes())
+        self.assertEqual((self.release / LINUX_ARCHIVE).read_bytes(), b"linux")
+        sums = [line.split(" *") for line in (self.release / "SHA256SUMS").read_text().splitlines()]
+        self.assertEqual(sums, [[sha256(b"linux"), LINUX_ARCHIVE], [sha256(expected.read_bytes()), MAC_ARCHIVE]])
+        self.assertEqual(self.files()[1], beside)
+
+    def test_changes_nothing_when_pack_py_refuses_the_signed_app(self):
+        Fixture.write(self.app / VERSIONED / "Resources/added.pak", b"added")
+        tar = self.signed_tar()
+        before = self.files()
+        placed = self.place(tar)
+        self.assertNotEqual(placed.returncode, 0)
+        self.assertIn("which signing does not add", placed.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_refuses_a_name_an_archive_or_sums_it_cannot_place_and_changes_nothing(self):
+        def rewrite(text):
+            (self.release / "SHA256SUMS").write_text(text)
+
+        sums = (self.release / "SHA256SUMS").read_text()
+        for name, change, refusal in (
+            (LINUX_ARCHIVE, None, "is not a macOS archive's name"),
+            (f"../release/{MAC_ARCHIVE}", None, "is not a macOS archive's name"),
+            (f"{MAC_ARCHIVE}.part", None, "is not a macOS archive's name"),
+            (f"xrio-browser-{VERSION}-darwin-x64.tar.xz", None, "holds no archive"),
+            (MAC_ARCHIVE, lambda: self.write_sums(LINUX_ARCHIVE), f"SHA256SUMS does not name {MAC_ARCHIVE}"),
+            (MAC_ARCHIVE, lambda: rewrite(sums + "not a sum\n"), "a line sha256sum --binary does not write: not a sum"),
+            (MAC_ARCHIVE, lambda: (self.release / LINUX_ARCHIVE).write_bytes(b"another"),
+             "SHA256SUMS does not check against its archives"),
+        ):
+            with self.subTest(refusal=refusal, name=name):
+                (self.release / LINUX_ARCHIVE).write_bytes(b"linux")
+                rewrite(sums)
+                if change:
+                    change()
+                tar = self.signed_tar()
+                before = self.files()
+                placed = self.place(tar, name)
+                self.assertNotEqual(placed.returncode, 0)
+                self.assertIn(refusal, placed.stderr)
+                self.assertEqual(self.files(), before)
 
 
 class SignatureTest(unittest.TestCase):
@@ -2197,6 +2306,90 @@ def generated_mach_o(chance):
     header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, chance.choice([2, 6]), number, len(commands), 0, 0)
     expected = local > 0 if local is not None else bool(symbols)
     return header + commands + bytes(chance.randrange(0, 300)), expected
+
+
+def generated_signed_mach_o(chance):
+    """A thin 64-bit Mach-O file CHANCE writes, as a linker signs one: its
+    load commands in any order, an LC_SYMTAB, an LC_DYSYMTAB, a __LINKEDIT
+    segment and an LC_CODE_SIGNATURE among them, with other segments and a
+    UUID's command or not; then any bytes of code, then __LINKEDIT's bytes,
+    which end in a code signature of any length. Its bytes, where the
+    signature starts, and the offsets and lengths of the fields signing it
+    again changes: the signature's length and __LINKEDIT's two sizes."""
+    kinds = ["symtab", "dysymtab", "linkedit", "signature"]
+    kinds += chance.choices(["segment", "uuid"], k=chance.randrange(0, 5))
+    chance.shuffle(kinds)
+    sizes = {"symtab": 24, "dysymtab": 80, "linkedit": 72, "signature": 16, "segment": 72, "uuid": 24}
+    head = 32 + sum(sizes[kind] for kind in kinds)
+    code = bytes(chance.getrandbits(8) for _ in range(chance.randrange(0, 600)))
+    linked = bytes(chance.getrandbits(8) for _ in range(chance.randrange(0, 300)))
+    signature = bytes(chance.getrandbits(8) for _ in range(chance.randrange(0, 300)))
+    linked_at = head + len(code)
+    start = linked_at + len(linked)
+    commands, fields = b"", []
+    for kind in kinds:
+        at = 32 + len(commands)
+        if kind == "symtab":
+            commands += struct.pack("<6I", 0x2, 24, linked_at, 0, 0, 0)
+        elif kind == "dysymtab":
+            commands += struct.pack("<20I", 0xB, 80, *([0] * 18))
+        elif kind == "linkedit":
+            length = len(linked) + len(signature)
+            commands += struct.pack("<II16s4Q4I", 0x19, 72, b"__LINKEDIT", 0x100000, length, linked_at, length, 1, 1, 0, 0)
+            fields += [(at + 32, 8), (at + 48, 8)]
+        elif kind == "signature":
+            commands += struct.pack("<4I", 0x1D, 16, start, len(signature))
+            fields.append((at + 12, 4))
+        elif kind == "segment":
+            name = chance.choice([b"__TEXT", b"__DATA", b"__DATA_CONST", b"__PAGEZERO"])
+            offset = chance.randrange(0, linked_at + 1)
+            commands += struct.pack("<II16s4Q4I", 0x19, 72, name, 0, 0x4000, offset, linked_at - offset, 5, 5, 0, 0)
+        else:
+            commands += struct.pack("<II", 0x1B, 24) + bytes(chance.getrandbits(8) for _ in range(16))
+    header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, chance.choice([2, 6]), len(kinds), len(commands), 0, 0)
+    return header + commands + code + linked + signature, start, fields
+
+
+def signed_again_at(data, start, fields, signature):
+    """DATA, as generated_signed_mach_o() writes it, its code signature,
+    which starts at START, replaced by SIGNATURE, at the same place, with
+    the length FIELDS gives it, and __LINKEDIT's sizes, changed with it."""
+    data = bytearray(data)
+    grown = len(signature) - (len(data) - start)
+    for at, length in fields:
+        form = "<I" if length == 4 else "<Q"
+        value = len(signature) if length == 4 else struct.unpack_from(form, data, at)[0] + grown
+        struct.pack_into(form, data, at, value)
+    return bytes(data[:start]) + signature
+
+
+class GeneratedSignatureTest(unittest.TestCase):
+    """same_but_signature() on generated Mach-O files of many layouts."""
+
+    def test_passes_each_signed_again_and_refuses_a_change_before_its_signature(self):
+        chance = random.Random(1836)
+        with tempfile.TemporaryDirectory() as folder:
+            built, signed = Path(folder) / "built", Path(folder) / "signed"
+            for number in range(150):
+                data, start, fields = generated_signed_mach_o(chance)
+                built.write_bytes(data)
+                signature = bytes(chance.getrandbits(8) for _ in range(chance.randrange(0, 400)))
+                again = signed_again_at(data, start, fields, signature)
+                with self.subTest(number=number):
+                    signed.write_bytes(again)
+                    self.assertIs(pack.same_but_signature(built, signed, "a file"), True)
+                    free = {at + step for at, length in fields for step in range(length)}
+                    for at in chance.sample([at for at in range(start) if at not in free], 8):
+                        changed = bytearray(again)
+                        changed[at] ^= 1 << chance.randrange(8)
+                        signed.write_bytes(bytes(changed))
+                        # A change to a command's kind or length may leave no
+                        # signature to find, which refuses the file too.
+                        try:
+                            same = pack.same_but_signature(built, signed, "a file")
+                        except pack.PackError:
+                            same = False
+                        self.assertIs(same, False, f"a change at byte {at} passed")
 
 
 class LocalSymbolsTest(unittest.TestCase):

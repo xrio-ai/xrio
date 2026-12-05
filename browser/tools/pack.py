@@ -39,8 +39,9 @@ same files, links, link targets and modes; each Mach-O file the same bytes
 up to where its code signature starts, at the same place, but for the
 signature's length and the size of the segment that holds it; the app's
 Info.plist, which Chromium's signing writes again in its own format, the
-same keys and values; every other file the same bytes; and no file more
-but the seals signing adds and the notarization ticket it staples. The
+same keys and values of the same types; every other file the same bytes;
+and no file more but the seals signing adds to the app's own bundles and
+framework version and the notarization ticket it staples. The
 signature itself is codesign's to verify, on a Mac. Then it packs that app
 with the unsigned archive's Persona library, and leaves the packaging
 folder out: the archive's xrio-build.json gives the same version, variant,
@@ -1605,24 +1606,37 @@ def pack(src, repo, out, archive, variant="release"):
     return build, sizes, record.system.executable, built
 
 
+class Tree(NamedTuple):
+    """An archive as unpacked() unpacks it: the FOLDER its files are written
+    in, and the MODES of its files and the TARGETS of its symbolic links, each
+    by its path in the archive."""
+
+    folder: Path
+    modes: dict
+    targets: dict
+
+
 def unpacked(archive, folder):
     """Unpacks ARCHIVE, a tar file, compressed or not, into FOLDER, which it
-    makes: the modes of its files by their paths, EXECUTABLE where the
-    archive gives any execute bit and REGULAR otherwise, and the targets of
-    its symbolic links, for which it makes no link, so that nothing is
-    written through one. Refused: an entry other than a file, a folder or a
-    link, a name that is not a relative path in its shortest form, one given
-    twice, and a file or a link where another entry is, or below one."""
-    modes, links, folders = {}, {}, set()
+    makes: its Tree, each file's mode EXECUTABLE where the archive gives it
+    any execute bit and REGULAR otherwise. It makes no link on disk, so that
+    nothing is written through one. Refused: an entry other than a file, a
+    folder or a link, a name that is not a relative path in its shortest
+    form, a name given twice, a folder's too, and an entry below a file or a
+    link, or a file or a link where a folder is."""
+    modes, targets, given, folders = {}, {}, set(), set()
     folder.mkdir()
     with tarfile.open(archive) as tar:
         for member in tar:
             name = member.name
             if name in ("", ".") or name != posixpath.normpath(name) or posixpath.isabs(name) or ".." in name.split("/"):
                 raise PackError(f"{archive} holds {name!r}, which is not a relative path in its shortest form")
+            if name in given:
+                raise PackError(f"{archive} holds {name} twice")
+            given.add(name)
             parents = {str(parent) for parent in PurePosixPath(name).parents} - {"."}
-            if name in modes or name in links or parents & ({*modes} | {*links}):
-                raise PackError(f"{archive} holds {name} twice, or below a file or a link")
+            if parents & ({*modes} | {*targets}):
+                raise PackError(f"{archive} holds {name} below a file or a link")
             if member.isdir():
                 folders.add(name)
                 continue
@@ -1630,7 +1644,7 @@ def unpacked(archive, folder):
                 raise PackError(f"{archive} holds {name} as a folder and as a file or a link")
             folders |= parents
             if member.issym():
-                links[name] = member.linkname
+                targets[name] = member.linkname
             elif member.isfile():
                 path = folder / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1639,69 +1653,83 @@ def unpacked(archive, folder):
                 modes[name] = EXECUTABLE if member.mode & 0o111 else REGULAR
             else:
                 raise PackError(f"{archive} holds {name}, which is neither a file, a folder nor a link")
-    return modes, links
+    return Tree(folder, modes, targets)
 
 
-def made_by_signing(name):
-    """Whether NAME, a path in the app, is a file signing it adds: an app's
-    or a framework version's seal, _CodeSignature/CodeResources, or the
-    notarization ticket stapled to an app, Contents/CodeResources."""
+def made_by_signing(name, built):
+    """Whether NAME, a path in the signed app, is a file signing adds to the
+    app whose files BUILT names: the seal of an app the build holds,
+    <app>/Contents/_CodeSignature/CodeResources, or the notarization ticket
+    stapled to one, <app>/Contents/CodeResources, where the build holds the
+    app's Contents/Info.plist; or the seal of a framework version the build
+    holds a file in, <framework>/Versions/<version>/_CodeSignature/CodeResources."""
     path = PurePosixPath(name)
     if path.name != "CodeResources":
         return False
-    folder = path.parent.parent if path.parent.name == "_CodeSignature" else path.parent
-    bundle = folder.name == "Contents" and folder.parent.suffix in (".app", ".xpc")
-    return bundle or (path.parent.name == "_CodeSignature" and folder.parent.name == "Versions")
+    sealed = path.parent.name == "_CodeSignature"
+    folder = path.parent.parent if sealed else path.parent
+    if folder.name == "Contents" and folder.parent.suffix == ".app":
+        return f"{folder}/Info.plist" in built
+    framework_version = sealed and folder.parent.name == "Versions" and folder.parent.parent.suffix == ".framework"
+    return framework_version and any(other.startswith(f"{folder}/") for other in built)
 
 
-def same_but_signing(built, signed, name):
+def same_plist(built, signed):
+    """Whether the plist files at BUILT and SIGNED hold the same keys and
+    values, each of the same type, in any format: as plistlib writes each
+    again, with its keys sorted, which writes a true and a 1 differently,
+    though Python's == takes them for equal. An unreadable one is not."""
+    try:
+        with open(built, "rb") as before, open(signed, "rb") as after:
+            return plistlib.dumps(plistlib.load(before)) == plistlib.dumps(plistlib.load(after))
+    except (plistlib.InvalidFileException, ValueError, TypeError, OverflowError, ExpatError):
+        return False
+
+
+def same_as_built(built, signed, name):
     """Whether the file at SIGNED, NAME in the signed app, is the one at
     BUILT as signing leaves it: a Mach-O file signed again, as
-    same_but_signature() reads it; the app's Info.plist with the same keys
-    and values, which Chromium's signing writes again; any other file the
-    same, byte for byte."""
+    same_but_signature() reads it; the app's Info.plist, which Chromium's
+    signing writes again, as same_plist() reads it; any other file the same,
+    byte for byte."""
     if has_local_symbols_in(built) is not None:
         return same_but_signature(built, signed, name)
     if name == MAC_INFO_PLIST:
-        try:
-            with open(built, "rb") as before, open(signed, "rb") as after:
-                return plistlib.load(before) == plistlib.load(after)
-        except (plistlib.InvalidFileException, ValueError, ExpatError):
-            return False
+        return same_plist(built, signed)
     return filecmp.cmp(built, signed, shallow=False)
 
 
-def check_signed_app(built, built_modes, built_links, tree, modes, links):
-    """Refuses the signed app unpacked in TREE, whose files' modes MODES and
-    links' targets LINKS give by path, unless it is the app of the archive
-    unpacked in BUILT, as BUILT_MODES and BUILT_LINKS give it, signed: the
-    same links, files and modes, each file as same_but_signing() reads it,
-    and no file more than the ones made_by_signing() names. Gives those."""
+def check_signed_app(built, signed):
+    """Refuses SIGNED, the Tree of the signed app, unless it is the app of
+    BUILT, the Tree of the unsigned archive, signed: the same links, files
+    and modes, each file as same_as_built() reads it, and no file more than
+    those made_by_signing() names. Gives those."""
     prefix = f"{MAC_BUNDLE}/"
-    outside = sorted(name for name in {*modes, *links} if not name.startswith(prefix))
+    outside = sorted(name for name in {*signed.modes, *signed.targets} if not name.startswith(prefix))
     if outside:
         raise PackError(f"the signed app holds what is not in {MAC_BUNDLE}: {outside}")
-    app = {name: mode for name, mode in built_modes.items() if name.startswith(prefix)}
-    app_links = {name: target for name, target in built_links.items() if name.startswith(prefix)}
+    app = {name: mode for name, mode in built.modes.items() if name.startswith(prefix)}
+    targets = {name: target for name, target in built.targets.items() if name.startswith(prefix)}
     problems = []
-    other = sorted(name for name in {*links, *app_links} if links.get(name) != app_links.get(name))
+    other = sorted(name for name in {*signed.targets, *targets} if signed.targets.get(name) != targets.get(name))
     if other:
         problems.append(f"its links differ from the build's: {other}")
-    missing = sorted(set(app) - set(modes))
+    missing = sorted(set(app) - set(signed.modes))
     if missing:
         problems.append(f"it lacks {missing}")
-    added = sorted(set(modes) - set(app))
-    if any(not made_by_signing(name) for name in added):
-        problems.append(f"it holds {[name for name in added if not made_by_signing(name)]}, which signing does not add")
-    for name in sorted(set(app) & set(modes)):
-        if modes[name] != app[name]:
-            problems.append(f"{name} has the mode {modes[name]:o}, not {app[name]:o} as built")
-        else:
-            try:
-                if not same_but_signing(built / name, tree / name, name):
-                    problems.append(f"{name} differs from the build's")
-            except PackError as error:
-                problems.append(str(error))
+    added = sorted(set(signed.modes) - set(app))
+    unsigned_added = [name for name in added if not made_by_signing(name, app)]
+    if unsigned_added:
+        problems.append(f"it holds {unsigned_added}, which signing does not add")
+    for name in sorted(set(app) & set(signed.modes)):
+        if signed.modes[name] != app[name]:
+            problems.append(f"{name} has the mode {signed.modes[name]:o}, not {app[name]:o} as built")
+            continue
+        try:
+            if not same_as_built(built.folder / name, signed.folder / name, name):
+                problems.append(f"{name} differs from the build's")
+        except PackError as error:
+            problems.append(str(error))
     if problems:
         raise PackError(f"the signed app is not the build's, signed: {'; '.join(problems)}")
     return added
@@ -1709,36 +1737,36 @@ def check_signed_app(built, built_modes, built_links, tree, modes, links):
 
 def pack_signed(unsigned, signed, archive):
     """Packs into ARCHIVE the macOS build whose archive pack() wrote as
-    UNSIGNED, with its app as SIGNED, a tar file of the signed app alone,
-    holds it, checked by check_signed_app(): that app, as signed, and the
-    unsigned archive's Persona library and build file, which gives the same
-    version, variant, inputs and Persona schema, and the identifier of what
-    this archive ships. Its packaging folder stays out. The archive's
-    identifier, and the sizes of its files by their paths in it."""
+    UNSIGNED, with its app as signed in SIGNED, a tar file of that app
+    alone, once check_signed_app() has checked it: the signed app, the
+    unsigned archive's Persona library, and a build file that gives the
+    same version, variant, inputs and Persona schema, and the identifier of
+    what this archive ships. The packaging folder stays out. Gives the
+    archive's identifier, and the sizes of its files by their paths in it."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
-        built, tree = Path(scratch) / "built", Path(scratch) / "tree"
-        built_modes, built_links = unpacked(unsigned, built)
+        built = unpacked(unsigned, Path(scratch) / "built")
         known = {MAC_BUNDLE, MAC_PACKAGING, PERSONAS, BUILD_FILE}
-        unknown = sorted(name for name in {*built_modes, *built_links} if name.split("/")[0] not in known)
-        if MAC_EXECUTABLE not in built_modes or BUILD_FILE not in built_modes or unknown:
+        unknown = sorted(name for name in {*built.modes, *built.targets} if name.split("/")[0] not in known)
+        if MAC_EXECUTABLE not in built.modes or BUILD_FILE not in built.modes or unknown:
             raise PackError(f"{unsigned} is no archive of a macOS build that pack.py wrote: it holds {unknown}")
         try:
-            with open(built / BUILD_FILE) as file:
+            with open(built.folder / BUILD_FILE) as file:
                 said = json.load(file)
         except ValueError:
             said = None
         if not (isinstance(said, dict) and all(isinstance(said.get(key), str) for key in ("version", "variant", "inputs"))
                 and type(said.get("personaSchema")) is int):
             raise PackError(f"{unsigned}'s {BUILD_FILE} gives no version, variant, inputs and Persona schema")
-        modes, links = unpacked(signed, tree)
-        for name in check_signed_app(built, built_modes, built_links, tree, modes, links):
+        tree = unpacked(signed, Path(scratch) / "tree")
+        modes, links = tree.modes, tree.targets
+        for name in check_signed_app(built, tree):
             modes[name] = REGULAR
-        for name in sorted(name for name in built_modes if name.startswith(f"{PERSONAS}/")):
-            copy_hashed(built / name, tree / name)
-            modes[name] = built_modes[name]
-        build = payload_identifier(said["inputs"], tree, modes, links)
+        for name in sorted(name for name in built.modes if name.startswith(f"{PERSONAS}/")):
+            copy_hashed(built.folder / name, tree.folder / name)
+            modes[name] = built.modes[name]
+        build = payload_identifier(said["inputs"], tree.folder, modes, links)
         build_file = {
             "version": said["version"],
             "build": build,
@@ -1746,10 +1774,10 @@ def pack_signed(unsigned, signed, archive):
             "inputs": said["inputs"],
             "personaSchema": said["personaSchema"],
         }
-        (tree / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
+        (tree.folder / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
         modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
-        write(partial, tree, modes, links)
+        write(partial, tree.folder, modes, links)
         sizes = check(partial, modes, links)
         publish(partial, archive)
     return build, sizes
