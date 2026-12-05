@@ -5,7 +5,17 @@ import { AccessList, FolderOwner, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
-import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs"
 import { join, win32 } from "node:path"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -312,6 +322,29 @@ describe("the Engine's private files", () => {
         assert.deepStrictEqual(yield* AccessList.read(directory), list)
         assert.strictEqual(yield* FolderOwner.ownerOf(directory), localService)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses a junction to nothing as a state directory and as a part above it, making nothing",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const gone = join(parent, "gone")
+        mkdirSync(gone)
+        const junction = join(parent, "state")
+        symlinkSync(gone, junction, "junction")
+        rmSync(gone, { recursive: true })
+        // Read as missing, since it leads nowhere, and found in the way of each make, it would be made again without
+        // end; each open ends, refused, well before the case's limit.
+        for (const given of [junction, join(junction, "inner")]) {
+          const refused = yield* Effect.flip(Storage.openStateDirectory(given))
+          assert.strictEqual(refused.path, junction, given)
+          assert.include(refused.reason, "it is a link or a junction to", given)
+          assert.include(refused.reason, "which does not exist, so the path leads nowhere", given)
+        }
+        assert.deepStrictEqual(readdirSync(parent), ["state"])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    15_000
   )
 
   it.effect.runIf(onWindows)(

@@ -467,32 +467,38 @@ const deniedIn = (list: AccessList, user: string): ReadonlySet<string> =>
  * might then pass as this user's. For the same reason it changes no folder
  * whose OWNER RIGHTS entry gives the owner more than reading the list, since
  * that entry passes on to what the folder holds, whose owner may be another
- * account. Nor does it change one that has no list
- * at all, or that denies an account it cannot name to `icacls`, as `LA`
- * where this user is not that account. The reason gives the `icacls`
- * commands that make the folder private, for the user to run once they have
- * checked what it holds.
+ * account. Nor does it change one that has no list at all, or whose list
+ * holds an entry that denies, whoever it names: a folder is changed only
+ * where the change takes nothing away, so that what it decides is never
+ * half made, and which groups this user is in is not read. The reason gives
+ * the `icacls` commands that make the folder private, for the user to run
+ * once they have checked what it holds, and names an entry that denies an
+ * account `icacls` cannot name, as `LA` where this user is not that
+ * account, for the user to remove first.
  */
 export const repairRefusal = (folder: string, list: AccessList, user: string): string | undefined => {
-  const steps = (removed: ReadonlyArray<string>) =>
+  const steps = (removed: ReadonlyArray<string>, undenied: ReadonlyArray<string>) =>
     [
       `icacls "${folder}" /grant:r *${user}:(OI)(CI)F *${system}:(OI)(CI)F *${ownerRights}:(OI)(CI)(RC)`,
       `icacls "${folder}" /inheritance:r`,
       ...(removed.length === 0
         ? []
-        : [`icacls "${folder}" /remove ${removed.map((trustee) => `*${trustee}`).join(" ")}`])
+        : [`icacls "${folder}" /remove ${removed.map((trustee) => `*${trustee}`).join(" ")}`]),
+      ...(undenied.length === 0
+        ? []
+        : [`icacls "${folder}" /remove:d ${undenied.map((trustee) => `*${trustee}`).join(" ")}`])
     ].join(", then ")
   const unchanged = "xrio changes no folder another account could reach meanwhile"
   if (list.entries === undefined) {
     return `it has no access list, so any account may reach it and what it holds, and ${unchanged}: check what it `
-      + `holds, then run ${steps([])}`
+      + `holds, then run ${steps([], [])}`
   }
   const others = [...new Set(list.entries.map((entry) => identifierOf(entry.trustee)))].filter((trustee) =>
     !mayBeNamed(trustee, user)
   )
   if (others.length > 0) {
     return `its access list names ${others.map(named).join(", ")}, and ${unchanged}: check what it holds, then run `
-      + steps(others.filter((trustee) => trustee.startsWith("S-")))
+      + steps(others.filter((trustee) => trustee.startsWith("S-")), [])
   }
   if (
     list.entries.some((entry) =>
@@ -501,12 +507,15 @@ export const repairRefusal = (folder: string, list: AccessList, user: string): s
   ) {
     // The first command gives OWNER RIGHTS the reading of the list alone, in place of what it gave.
     return `its access list gives the owner of it and of what it holds, which may be another account, more than `
-      + `reading the list, by an OWNER RIGHTS entry, and ${unchanged}: check what it holds, then run ${steps([])}`
+      + `reading the list, by an OWNER RIGHTS entry, and ${unchanged}: check what it holds, then run ${steps([], [])}`
   }
-  const unnamed = [...deniedIn(list, user)].filter((trustee) => !trustee.startsWith("S-"))
-  if (unnamed.length > 0) {
-    return `its access list denies ${unnamed.join(", ")}, an account xrio cannot name to icacls: remove that entry, `
-      + `then run ${steps([])}`
+  const denied = [...deniedIn(list, user)]
+  if (denied.length > 0) {
+    const unnamed = denied.filter((trustee) => !trustee.startsWith("S-"))
+    return `its access list denies ${denied.map(named).join(", ")}, which may keep this user from what xrio makes in `
+      + `it, and xrio changes no folder whose list denies anything: check what it holds, ${
+        unnamed.length === 0 ? "" : `remove the entry that denies ${unnamed.join(", ")}, which icacls cannot name, `
+      }then run ${steps([], denied.filter((trustee) => trustee.startsWith("S-")))}`
   }
   return undefined
 }
@@ -805,9 +814,9 @@ const icacls = (path: string, args: ReadonlyArray<string>) => runProgram(path, "
  * no wider than before: this user's, the system's and the owner's grants are
  * set, which all within it take from it; then what it took from above is
  * dropped, or kept as entries of its own, as `icacls` keeps them under a
- * user's temporary folder on a hosted runner; then each entry that denies is
- * removed, which `repairRefusal` lets name only this user, the system, the
- * administrators and OWNER RIGHTS. An entry within keeps any grant of its
+ * user's temporary folder on a hosted runner. A list that denies anything
+ * is refused before either step (`repairRefusal`), so none is left to
+ * remove. An entry within keeps any grant of its
  * own, which `problemWithin` refuses. The folder's own list is then read
  * again, and the call fails unless it is in the one form of a private folder
  * (`folderListProblem`).
@@ -824,9 +833,6 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
     `*${ownerRights}:(OI)(CI)(RC)`
   ])
   yield* icacls(folder, [folder, "/inheritance:r"])
-  for (const trustee of deniedIn(yield* read(folder), identifier)) {
-    yield* icacls(folder, [folder, "/remove:d", `*${trustee}`])
-  }
   const problem = yield* ownProblem(folder)
   return problem === undefined ? undefined : yield* new AccessListUnavailable({
     path: folder,
@@ -909,25 +915,55 @@ export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(funct
   })
 })
 
+/** What `lstat` gives of the entry at `path`, or `undefined` for one removed meanwhile. */
+const present = (path: string) =>
+  Effect.tryPromise({
+    try: () => lstat(path).catch((cause: unknown) => (isMissing(cause) ? undefined : Promise.reject(cause))),
+    catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
+  })
+
 /**
- * The first file within the folder at `folder`, at any depth, that has
- * another name as well (a hard link), or `undefined` when none has. An
- * entry removed meanwhile, as a running Engine removes what it caches, is
- * passed over.
+ * The first entry within the folder at `folder`, at any depth, that is not
+ * this user's to make private by setting the folder's list, with why, or
+ * `undefined` when none is: a file that has another name as well, a hard
+ * link, whose names share one list, so that the list of a name outside the
+ * folder would change with it, as a hosted runner showed; or an entry owned
+ * by another account than this user, `identifier`, the system and the
+ * Administrators group (`ownerProblemOf`), which may have changed its list,
+ * read or changed it, and put the list back before the folder passed on an
+ * OWNER RIGHTS entry that keeps it out. Each owner is read through
+ * `node:ffi` (`FolderOwner.ownerOf`). An entry removed meanwhile, as a
+ * running Engine removes what it caches, is passed over.
  */
-const linkedWithin = Effect.fn("AccessList.linkedWithin")(function*(folder: string) {
+const heldWithin = Effect.fn("AccessList.heldWithin")(function*(folder: string, identifier: string) {
   const entries = yield* Effect.tryPromise({
     try: () => readdir(folder, { recursive: true, withFileTypes: true }),
     catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
   })
   for (const entry of entries) {
-    if (!entry.isFile()) continue
     const path = win32.join(entry.parentPath, entry.name)
-    const info = yield* Effect.tryPromise({
-      try: () => lstat(path).catch((cause: unknown) => (isMissing(cause) ? undefined : Promise.reject(cause))),
-      catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
-    })
-    if (info !== undefined && info.nlink > 1) return path
+    const info = yield* present(path)
+    if (info === undefined) continue
+    if (info.isFile() && info.nlink > 1) {
+      return {
+        path,
+        reason: "it is also a file of another name, a hard link, whose access list it shares, so setting its folder's "
+          + "list would change that file's too: remove one of its names, and xrio makes the folder private"
+      }
+    }
+    const owner = yield* Effect.result(FolderOwner.ownerOf(path))
+    if (Result.isFailure(owner)) {
+      // Unread because it was removed meanwhile, it is passed over; otherwise the failure stands.
+      if ((yield* present(path)) === undefined) continue
+      return yield* new AccessListUnavailable({ path: owner.failure.path, reason: owner.failure.reason })
+    }
+    const problem = ownerProblemOf(owner.success, identifier)
+    if (problem !== undefined) {
+      return {
+        path,
+        reason: `${problem}, so it may already have read or changed it: remove it, and xrio makes the folder private`
+      }
+    }
   }
   return undefined
 })
@@ -936,7 +972,8 @@ const linkedWithin = Effect.fn("AccessList.linkedWithin")(function*(folder: stri
  * Makes the folder at `folder` private to this account, as `makePrivate`
  * does, unless its own list is already in the one form of a private folder
  * (`folderListProblem`). One whose list names another account, or that has
- * none, is refused and left as it is (`repairRefusal`). Unless `within` is
+ * none, or that denies anything, is refused and left as it is
+ * (`repairRefusal`). Unless `within` is
  * false, as for a folder only just made in one already private, it fails,
  * naming the entry and changing nothing, when an entry within is not private
  * (`problemWithin`), since another account may already have read it:
@@ -944,16 +981,21 @@ const linkedWithin = Effect.fn("AccessList.linkedWithin")(function*(folder: stri
  * - before the folder's list is changed, where it is not private: each entry
  *   is judged as it stands, grants it takes from above the folder included,
  *   since `makePrivate` drops those with the folder's, and so the sign that
- *   another account could read the entry. Its owner is not asked about yet,
- *   since what the folder then passes on keeps the owner out;
+ *   another account could read the entry. No OWNER RIGHTS entry is asked
+ *   for yet, since the folder then passes one on, and its owner is read
+ *   below;
  * - after, where an entry's own list is all that can still give another
  *   account a right, or leave its owner its own.
  *
  * Before the folder's list is changed, whether `within` is false or not, a
- * file within that has another name as well, a hard link, is refused,
- * naming it, and nothing is changed: setting the folder's list passes it on
- * to each file within, and a file's names share one list, so the list of a
- * file outside the folder would change with it, as a hosted runner showed.
+ * file within that has another name as well, a hard link, and an entry
+ * within that another account owns, are refused, naming them, and nothing is
+ * changed (`heldWithin`): setting the folder's list passes it on to each
+ * file within, and a file's names share one list, so the list of a file
+ * outside the folder would change with it, as a hosted runner showed; and
+ * an owner may have rewritten an entry's list and put it back. A folder
+ * already private passes on an OWNER RIGHTS entry to all it holds, which
+ * keeps any owner out, so its open reads no owner within.
  *
  * Setting a list passes it on to every entry the folder holds, which takes
  * as long as the folder is large, so a folder already private is left as it
@@ -977,14 +1019,8 @@ export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
           + "private"
       })
     }
-    const linked = yield* linkedWithin(folder)
-    if (linked !== undefined) {
-      return yield* new AccessListUnavailable({
-        path: linked,
-        reason: "it is also a file of another name, a hard link, whose access list it shares, so setting its folder's "
-          + "list would change that file's too: remove one of its names, and xrio makes the folder private"
-      })
-    }
+    const held = yield* heldWithin(folder, identifier)
+    if (held !== undefined) return yield* new AccessListUnavailable(held)
     yield* makePrivate(folder)
   }
   const after = judged ? yield* problemWithin(folder) : undefined

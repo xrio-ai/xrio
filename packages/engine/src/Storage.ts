@@ -1919,9 +1919,11 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * - a folder that was there must be owned so, and is given the one private
  *   list, an access list that gives this user and the system every right,
  *   an owner other than this user only the reading of the list, and no one
- *   else any, only where its list names no other account; one that another
- *   account owns, or whose list names one, is refused, with what to do, and
- *   left as it is.
+ *   else any, only where its list names no other account and denies
+ *   nothing, and no entry within is another account's or a hard link; one
+ *   that another account owns, whose list names one or denies anything, or
+ *   that holds such an entry, is refused, with what to do, and left as it
+ *   is.
  *
  * The owners are read through `node:ffi`, so on Windows a Node without it
  * is refused, naming the release needed. Any account may open a file by its
@@ -1959,6 +1961,11 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
 })
+
+/** Why a part of a state directory's path that is a link to `target`, which does not exist, is refused. */
+const leadsNowhere = (target: string) =>
+  `it is a link or a junction to ${target}, which does not exist, so the path leads nowhere: remove it, or name `
+  + "another folder"
 
 /** An access list's failure as Storage's, with its path and its reason. */
 const fromAccessList = (error: AccessList.AccessListUnavailable) =>
@@ -2001,7 +2008,8 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
  * the top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
- * one that was there before. A folder that was there is then made private
+ * one that was there before. A part that is a link or a junction to nothing
+ * that exists is refused, naming it. A folder that was there is then made private
  * (`AccessList.ensurePrivate`), or, where another account owns it
  * (`checkOwnFolder`) or its list names one, refused and left as it is.
  */
@@ -2010,6 +2018,7 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
+  const fileSystem = yield* FileSystem.FileSystem
   let made = false
   for (;;) {
     // Refused for a `..` among the parts still missing.
@@ -2017,7 +2026,16 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     const [next] = missing
     if (next === undefined) break
     yield* refuseSharedParent(reached, directory)
-    const placed = yield* AccessList.makePrivateFolder(paths.join(reached, next)).pipe(Effect.mapError(fromAccessList))
+    const part = paths.join(reached, next)
+    // A link or a junction that leads to nothing that exists reads as a missing part, and each make would find it
+    // there, without end.
+    const link = yield* fileSystem.readLink(part).pipe(Effect.option)
+    if (Option.isSome(link)) return yield* new StorageUnavailable({ path: part, reason: leadsNowhere(link.value) })
+    const placed = yield* AccessList.makePrivateFolder(part).pipe(Effect.mapError(fromAccessList))
+    // An entry that appeared meanwhile is taken as one there before, once it resolves; one that does not is refused.
+    if (!placed && (yield* realPathOf(part)) === undefined) {
+      return yield* new StorageUnavailable({ path: part, reason: leadsNowhere("an entry that does not exist") })
+    }
     made = placed && missing.length === 1
   }
   const resolved = yield* realPathOf(directory)

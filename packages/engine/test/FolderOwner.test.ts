@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
 import * as FolderOwner from "../src/FolderOwner.ts"
+import * as FfiProcess from "./FfiProcess.ts"
+import * as OwnerProcess from "./OwnerProcess.ts"
 
 /** LocalSystem's security identifier, as Windows writes it into a buffer: revision 1, one part, authority 5, 18. */
 const systemSid = Buffer.from([1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0])
@@ -146,6 +149,46 @@ describe("FolderOwner.functionsOf", () => {
       const failed = yield* Effect.flip(FolderOwner.functionsOf("C:\\x", module, "26.13.1"))
       assert.include(failed.reason, "Windows' security functions could not be opened: Error: no such library")
     }))
+})
+
+describe.runIf(FfiProcess.hasFfi)("FolderOwner on a Node whose node:ffi is turned off", () => {
+  it.effect(
+    "refuses the owner's read with the release it needs, where the Engine judges an owner",
+    () =>
+      Effect.gen(function*() {
+        const folder = mkdtempSync(join(tmpdir(), "folder-owner-"))
+        try {
+          const { printed } = yield* OwnerProcess.run("owner", folder, ["--no-experimental-ffi"])
+          assert.deepStrictEqual(
+            printed,
+            Option.some({ _tag: "AccessListUnavailable", reason: FolderOwner.withoutFfi(process.versions.node) })
+          )
+        } finally {
+          rmSync(folder, { recursive: true, force: true })
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  // Only Windows reads owners as a state directory opens.
+  it.effect.runIf(process.platform === "win32")(
+    "refuses the open of a state directory with the release it needs, as an Engine started outside xrio",
+    () =>
+      Effect.gen(function*() {
+        const parent = mkdtempSync(join(tmpdir(), "folder-owner-"))
+        try {
+          const { printed } = yield* OwnerProcess.run("open", join(parent, "state"), ["--no-experimental-ffi"])
+          assert.deepStrictEqual(
+            printed,
+            Option.some({ _tag: "StorageUnavailable", reason: FolderOwner.withoutFfi(process.versions.node) })
+          )
+          assert.deepStrictEqual(readdirSync(parent), [])
+        } finally {
+          rmSync(parent, { recursive: true, force: true })
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
 })
 
 /** Runs Windows' own `icacls` with `args`. */

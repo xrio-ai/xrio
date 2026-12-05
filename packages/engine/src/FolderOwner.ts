@@ -6,11 +6,13 @@ import { sidText } from "./SocketCalls.ts"
 // On Windows, who owns a file or a folder, read through `node:ffi` from
 // Windows' own security functions. An owner may read and change its entry's
 // access list whatever the list says, unless an OWNER RIGHTS entry takes
-// that away, so a list alone does not say who may change an entry. No
-// program Windows ships gives the owner as a security identifier in less
-// than a fifth of a second, which a command's open of the state directory
-// cannot spend; these calls take well under a millisecond. Every call is
-// synchronous: it holds the event loop while it runs.
+// that away, so a list alone does not say who may change an entry. Windows
+// PowerShell, the one program Windows ships that was measured giving the
+// owner as a security identifier, took 181 to 280 ms warm on a hosted runner
+// to read a folder's and its parent's, against the 100 ms a client command's
+// open of the state directory may take; these calls took under 0.1 ms warm
+// and 2.8 ms cold. Every call is synchronous: it holds the event loop while
+// it runs.
 
 /** The owner of a file or folder could not be read: why, with its path. */
 export class OwnerUnreadable extends Schema.TaggedError<OwnerUnreadable>()("OwnerUnreadable", {
@@ -99,10 +101,14 @@ export const withoutFfi = (version: string) =>
  * libraries, or the failure, for `path`, that it cannot: where this Node has
  * no `node:ffi` (`withoutFfi`), or a library could not be opened.
  */
-export const functionsOf = (path: string, module: object | undefined, version: string) => {
-  if (!hasFfi(module)) return Effect.fail(new OwnerUnreadable({ path, reason: withoutFfi(version) }))
+export const functionsOf = Effect.fn("FolderOwner.functionsOf")(function*(
+  path: string,
+  module: object | undefined,
+  version: string
+) {
+  if (!hasFfi(module)) return yield* new OwnerUnreadable({ path, reason: withoutFfi(version) })
   const { dlopen } = module
-  return Effect.try({
+  return yield* Effect.try({
     try: (): OwnerFunctions => ({
       kernel: dlopen("kernel32.dll", kernelSignatures).functions,
       security: dlopen("advapi32.dll", securitySignatures).functions
@@ -110,7 +116,7 @@ export const functionsOf = (path: string, module: object | undefined, version: s
     catch: (cause) =>
       new OwnerUnreadable({ path, reason: `Windows' security functions could not be opened: ${String(cause)}` })
   })
-}
+})
 
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `accctrl.h`.
 const READ_CONTROL = 0x00020000
@@ -132,8 +138,8 @@ const SID_MAX_LENGTH = 68
  * or a junction at `path` is not followed, so that the owner read is the
  * entry's own, not that of where it leads.
  */
-export const ownerWith = (functions: OwnerFunctions, path: string) =>
-  Effect.try({
+export const ownerWith = Effect.fn("FolderOwner.ownerWith")(function*(functions: OwnerFunctions, path: string) {
+  const read = yield* Effect.try({
     try: () => {
       const { kernel, security } = functions
       const handle = kernel.CreateFileW(
@@ -181,11 +187,9 @@ export const ownerWith = (functions: OwnerFunctions, path: string) =>
       }
     },
     catch: (cause) => new OwnerUnreadable({ path, reason: `reading its owner failed: ${String(cause)}` })
-  }).pipe(
-    Effect.flatMap((read) =>
-      "owner" in read ? Effect.succeed(read.owner) : Effect.fail(new OwnerUnreadable({ path, reason: read.failure }))
-    )
-  )
+  })
+  return "owner" in read ? read.owner : yield* new OwnerUnreadable({ path, reason: read.failure })
+})
 
 /** The owner functions, opened once a process. */
 let opened: OwnerFunctions | undefined
