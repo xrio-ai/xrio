@@ -17,10 +17,10 @@
  * holds the file's copyright line and that license's whole text as the
  * repository holds it, and which its head lists by that name.
  *
- * That the packed contract, TypeScript SDK and Python SDK carry the two files
- * is held by the checks of the packed packages,
- * `infra/packages/license-files.sh` and `sdks/python/check.sh`; the `xrio`
- * package is not packed by a check yet.
+ * That each package carries the two files as packed is held by the checks of
+ * the packed packages: `infra/packages/license-files.sh`, which
+ * `check-packed.sh` runs on the contract and the TypeScript SDK and
+ * `check-command.sh` on the `xrio` package, and `sdks/python/check.sh`.
  */
 import { Schema } from "effect"
 import { readFileSync } from "node:fs"
