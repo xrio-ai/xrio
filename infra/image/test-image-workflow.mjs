@@ -64,7 +64,7 @@ const rules = {
   trigger: (workflow) => {
     const problems = []
     const on = workflow.on ?? {}
-    if (!same(Object.keys(on).sort(), ["push", "release", "workflow_dispatch"])) {
+    if (!same(Object.keys(on).toSorted(), ["push", "release", "workflow_dispatch"])) {
       problems.push(`trigger: starts on ${Object.keys(on).join(", ")}`)
     }
     if (!same(Object.keys(on.push ?? {}), ["tags"])) problems.push("trigger: the push names more than tags")
@@ -88,7 +88,7 @@ const rules = {
       ghcr: { actions: "read", contents: "read", packages: "write" },
       "docker-hub": { actions: "read", contents: "read" }
     }
-    if (!same(Object.keys(workflow.jobs ?? {}).sort(), Object.keys(expected).sort())) {
+    if (!same(Object.keys(workflow.jobs ?? {}).toSorted(), Object.keys(expected).toSorted())) {
       problems.push(`permissions: the jobs are ${Object.keys(workflow.jobs ?? {}).join(", ")}`)
     }
     for (const [name, permissions] of Object.entries(expected)) {
@@ -236,6 +236,7 @@ const replace = (from, to, count = 1) => (source) => {
   if (parts.length - 1 !== count) throw new Error(`the edit's text is found ${parts.length - 1} times: ${from}`)
   return parts.join(to)
 }
+/** @type {Array<[rule: string, what: string, edit: (source: string) => string]>} */
 const edits = [
   ["trigger", "a tag pattern that takes any v tag", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v*\"")],
   ["trigger", "a pattern without its last number", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v[0-9]+.[0-9]+\"")],
@@ -376,7 +377,7 @@ for (const [rule, what, edit] of edits) {
   try {
     edited = edit(text)
   } catch (error) {
-    failures.push(`the edit "${what}": ${error.message}`)
+    failures.push(`the edit "${what}": ${error instanceof Error ? error.message : String(error)}`)
     continue
   }
   const problems = problemsOf(edited)
@@ -386,11 +387,11 @@ for (const [rule, what, edit] of edits) {
 }
 
 if (failures.length > 0) {
-  console.error(failures.join("\n"))
+  for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
-console.log(
+process.stdout.write(
   `image.yml holds its ${
     Object.keys(rules).length
-  } rules, and each of the ${edits.length} edits breaks the rule it names`
+  } rules, and each of the ${edits.length} edits breaks the rule it names\n`
 )
