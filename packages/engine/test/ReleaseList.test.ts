@@ -373,7 +373,7 @@ describe("ReleaseList", () => {
     assert.deepStrictEqual(ReleaseList.nextBuild(both, at("156.0.8078.80"), of156), {
       _tag: "Replaces",
       version: "156.0.8078.81",
-      build: undefined,
+      build: "0".repeat(16),
       installable: true
     })
     // With .82 alone, it needs a newer release, by its schema; with a release that reads a later one, an earlier.
@@ -607,7 +607,8 @@ describe("ReleaseList", () => {
       versions: ["156.0.8078.95", "156.0.8078.95"],
       installable: [],
       personaSchemas: new Map(),
-      builds: new Map()
+      // Each record's build, though neither can be installed: the first is the one the update would take.
+      builds: new Map([["156.0.8078.95", { chosen: "0".repeat(16), inOrder: ["0".repeat(16), "0".repeat(16)] }]])
     })
   })
 
