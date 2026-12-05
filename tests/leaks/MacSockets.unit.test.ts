@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import {
   browserProcesses,
+  connectedAmong,
   descendants,
   listedMemberships,
   listedProcesses,
@@ -63,7 +64,7 @@ describe("listedProcesses and descendants", () => {
   )
 })
 
-describe("openSockets and listeningAmong", () => {
+describe("openSockets, listeningAmong and connectedAmong", () => {
   // As lsof -n -P -a -p <pid> -i -T s -F pctPnT printed a node process's
   // listening TCP socket, unconnected UDP socket and connected UDP socket.
   const listed = [
@@ -125,6 +126,29 @@ describe("openSockets and listeningAmong", () => {
       { process: "node 88570", protocol: "tcp", local: { address: "127.0.0.1", port: 52412 } },
       { process: "node 88570", protocol: "udp", local: { address: "127.0.0.1", port: 60434 } },
       { process: "Chromium Helper 88571", protocol: "udp", local: { address: "::", port: 5353 } }
+    ])
+  })
+
+  it("keeps the sockets connected to a host off the loopback, a UDP socket that sent nothing among them", () => {
+    // As lsof printed a node process's UDP socket on the loopback, connected
+    // to an address off it, which had sent no datagram.
+    const quiet = ["p77120", "cnode", "f11", "tIPv4", "PUDP", "n127.0.0.1:52666->203.0.113.9:9"].join("\n")
+    assert.deepStrictEqual(connectedAmong(openSockets(`${listed}\n${quiet}`)), [
+      {
+        pid: 88571,
+        process: "Chromium Helper",
+        protocol: "tcp",
+        local: { address: "2001:db8::7", port: 50000 },
+        remote: { address: "2001:db8::9", port: 443 },
+        state: "ESTABLISHED"
+      },
+      {
+        pid: 77120,
+        process: "node",
+        protocol: "udp",
+        local: { address: "127.0.0.1", port: 52666 },
+        remote: { address: "203.0.113.9", port: 9 }
+      }
     ])
   })
 

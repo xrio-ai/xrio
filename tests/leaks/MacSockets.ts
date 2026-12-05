@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { basename } from "node:path"
 import { output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
-import type { Endpoint, ListeningSocket, Membership } from "./Sockets.ts"
+import { type Endpoint, isLoopback, type ListeningSocket, type Membership } from "./Sockets.ts"
 
 /** A process as `ps -axo pid=,ppid=,comm=` lists it: its ID, its parent's, and its executable's name. */
 export interface ListedProcess {
@@ -113,6 +113,18 @@ export const listeningAmong = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArra
       (socket.protocol === "tcp" && socket.state === "LISTEN")
       ? [{ process: `${socket.process} ${socket.pid}`, protocol: socket.protocol, local: socket.local }]
       : []
+  )
+
+/**
+ * The sockets among `sockets` connected to a host off the loopback, TCP or
+ * UDP: a connected UDP socket that sends nothing makes no packet, so only
+ * its listing shows it.
+ */
+export const connectedAmong = (
+  sockets: ReadonlyArray<OpenSocket>
+): ReadonlyArray<OpenSocket & { readonly remote: Endpoint }> =>
+  sockets.flatMap((socket) =>
+    socket.remote === undefined || isLoopback(socket.remote.address) ? [] : [{ ...socket, remote: socket.remote }]
   )
 
 /**

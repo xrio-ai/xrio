@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { BlockList, isIPv6 } from "node:net"
 import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
+import type { ListeningSocket } from "./Sockets.ts"
 
 /** A process as a capture marks a packet with it: its name, as the kernel keeps it, and its ID. */
 interface Marked {
@@ -88,6 +89,22 @@ export const sentFor = (packet: CapturedPacket, executables: ReadonlySet<string>
   packet.direction !== "in" && packet.process?.name !== lookups &&
   [packet.process, packet.effective].some((marked) => marked !== undefined && isNamed(marked.name, executables))
 
+/** A socket that listens, as `reachesListener` finds it among others: its protocol, address and port. */
+export const listenerKey = ({ protocol, local }: ListeningSocket) => `${protocol} ${local.address} ${local.port}`
+
+/**
+ * Whether `packet` goes to one of the sockets `listeners` names by
+ * `listenerKey`, by its protocol, address and port. A socket on IPv4's
+ * any-address takes IPv4's addresses, and one on IPv6's takes both
+ * families', as Node opens it unless told to take IPv6's alone.
+ */
+export const reachesListener = (packet: CapturedPacket, listeners: ReadonlySet<string>) => {
+  const to = packet.destination
+  if (to?.port === undefined) return false
+  const anyAddresses = isIPv6(to.address) ? ["::"] : ["0.0.0.0", "::"]
+  return [to.address, ...anyAddresses].some((address) => listeners.has(`${packet.protocol} ${address} ${to.port}`))
+}
+
 /**
  * Addresses of the machine's own network, which a failure's message names
  * as such and not by address: private, shared, link-local and unique local
@@ -151,11 +168,6 @@ export const droppedIn = (messages: ReadonlyArray<string>) =>
     return count === undefined ? dropped : dropped + Number(count)
   }, 0)
 
-/** Whether a `tcpdump` runs on the machine, whoever started it, by its name. */
-const captureRuns = Effect.fn("Capture.captureRuns")(function*() {
-  return (yield* output("pgrep", ["-x", "tcpdump"], [0, 1])).trim() !== ""
-})
-
 /**
  * Captures, until the scope closes or `stop`, every packet on every
  * interface of this Mac, the loopback's among them, through `pktap`, with
@@ -163,11 +175,14 @@ const captureRuns = Effect.fn("Capture.captureRuns")(function*() {
  * file the test makes and only its user may read. `packets` reads what it
  * has captured so far, and `stop` ends the capture and reads it whole,
  * failing if the kernel dropped any packet, which the capture then lacks.
- * The file is deleted as the scope closes. A `pktap` interface that came
- * after the capture started and is left once no `tcpdump` runs, as by one
- * killed before it could remove its own, is destroyed by its own name, and
- * the run says so; while any `tcpdump` runs, none is, since the interface
- * may be that capture's.
+ * The file is deleted as the scope closes.
+ *
+ * tcpdump adds a `pktap` interface as it starts and removes it as it ends,
+ * and names it nowhere, so a capture cannot tell its own from another's
+ * that started meanwhile. A `pktap` interface that came after the capture
+ * started and is still there once it has ended, as one killed before it
+ * could remove its own leaves, is named in a warning and left as it is,
+ * since another capture may hold it.
  */
 export const startCapture = Effect.fn("Capture.startCapture")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -176,14 +191,19 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   yield* fileSystem.writeFileString(file, "", { mode: 0o600 })
   yield* Effect.addFinalizer(() => fileSystem.remove(file).pipe(Effect.ignore))
   const before = new Set(yield* pktapInterfaces())
+  // Added before the capture starts, so it runs once the capture has ended.
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
-      if (yield* captureRuns()) return
-      for (const left of (yield* pktapInterfaces()).filter((name) => !before.has(name))) {
-        yield* Effect.logWarning(`The capture left the interface ${left}: destroying it`)
-        yield* output("sudo", ["-n", "ifconfig", left, "destroy"])
+      const left = (yield* pktapInterfaces()).filter((name) => !before.has(name))
+      if (left.length > 0) {
+        yield* Effect.logWarning(
+          `The pktap interfaces ${left.join(", ")} came during the capture and are left as they are, ` +
+            "since another capture may hold them"
+        )
       }
-    }).pipe(Effect.orDie)
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logWarning(`Could not list the pktap interfaces: ${Cause.pretty(cause)}`))
+    )
   )
   const handle = yield* spawner.spawn(
     ChildProcess.make("sudo", [

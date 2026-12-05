@@ -6,7 +6,15 @@ import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { createServer } from "node:http"
-import { type CapturedPacket, describedSent, sentFor, shownAddress, startCapture } from "./Capture.ts"
+import {
+  type CapturedPacket,
+  describedSent,
+  listenerKey,
+  reachesListener,
+  sentFor,
+  shownAddress,
+  startCapture
+} from "./Capture.ts"
 import { type CommandError, output } from "./Command.ts"
 import {
   counts,
@@ -19,7 +27,7 @@ import {
   withoutSearchDomains
 } from "./Fixtures.ts"
 import { isNamed, type MacBrowser, macBrowser } from "./MacBrowser.ts"
-import { listeningAmong, macMemberships, macSockets, socketsOf } from "./MacSockets.ts"
+import { connectedAmong, listeningAmong, macMemberships, macSockets, type OpenSocket, socketsOf } from "./MacSockets.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
 import { asFindings, poll, type Readings } from "./Poll.ts"
 import {
@@ -46,7 +54,12 @@ type Findings = Readonly<Record<string, unknown>>
 interface Watch {
   /** Whether a browser has looked up `name` since the watch started. */
   readonly lookedUp: (name: string) => Effect.Effect<boolean, WitnessError, Requirements>
-  /** The packets that have left the machine since the watch started, described, the browsers' alone where the machine can tell. */
+  /**
+   * The packets that have left the machine since the watch started,
+   * described, the browsers' alone where the machine can tell; on macOS
+   * also those to a socket on its loopback that none of the test's servers
+   * listens on, which do not leave it.
+   */
   readonly sent: Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /** The multicast groups joined since the watch started, as `poll` reads them. */
   readonly joined: Effect.Effect<Readings>
@@ -67,12 +80,15 @@ export interface Machine {
   readonly controls: (controlName: string) => Effect.Effect<void, WitnessError, Requirements>
   /** Starts watching, from before the browsers start until `stop`. */
   readonly watch: Effect.Effect<Watch, WitnessError, Requirements | Scope.Scope>
+  /** The sockets of the browser whose process is `root` that listen off the loopback, described, for `poll`. */
+  readonly listening: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /**
-   * The sockets of the browser whose process is `root` that listen off the
-   * loopback, and on macOS also those connected to a host off it,
-   * described, for `poll`.
+   * The sockets of the browser whose process is `root` that are connected
+   * to a host off the loopback, described, for `poll`: on macOS, where a
+   * connection that sends nothing makes no packet; on Linux none, since
+   * nothing the browser sends reaches past the namespace.
    */
-  readonly sockets: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
+  readonly connected: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /** Whether a browser's join of a group shows however many processes already hold it, as one of the controls needs. */
   readonly seesEveryJoin: boolean
   /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
@@ -140,9 +156,10 @@ const linux: Machine = {
       })
     } satisfies Watch
   }),
-  sockets: Effect.fn("Machine.sockets")(function*(root: number) {
+  listening: Effect.fn("Machine.listening")(function*(root: number) {
     return offLoopback(yield* listeningSockets(root))
   }),
+  connected: Effect.fn("Machine.connected")(() => Effect.succeed<ReadonlyArray<string>>([])),
   seesEveryJoin: true,
   cutsOff: true,
   quiet: { resolved: "[]", sent: [], joined: [] }
@@ -219,8 +236,49 @@ const joinedOnMac = Effect.map(
   (groups) => groups.filter(({ group }) => !joinedByTheKernel(group.replace(/%.*$/, "")))
 )
 
-/** The ports the test's own process listens on: its servers', and the Relay's, which runs in it. */
-const ownPorts = Effect.map(socketsOf([process.pid]), (open) => listeningAmong(open).map(({ local }) => local.port))
+/** The sockets the test's own process listens on, its servers' and the Relay's, which runs in it, by `listenerKey`. */
+const ownListeners = Effect.map(socketsOf([process.pid]), (open) => listeningAmong(open).map(listenerKey))
+
+/** The sockets among `open` connected to a host off the loopback, for a failure's message. */
+const describedConnected = (open: ReadonlyArray<OpenSocket>) =>
+  connectedAmong(open).map(({ pid, process, protocol, remote }) =>
+    `${process} ${pid}: ${protocol} connected to ${shownAddress(remote.address)}.${remote.port}`
+  )
+
+/**
+ * Where the macOS control's UDP socket is connected, an address reserved
+ * for documentation, which no host has, and the discard port: connecting a
+ * UDP socket sends nothing.
+ */
+const controlPeer = { address: "203.0.113.9", port: 9 }
+
+/**
+ * Connects a UDP socket on the loopback to `controlPeer` until the scope
+ * closes, as a browser would connect one it has not yet sent on, for the
+ * macOS control of the connections witness. Bound to the loopback first, it
+ * never takes datagrams from off the Mac.
+ */
+const connectControlSocket = Effect.fn("Machine.connectControlSocket")(function*() {
+  const socket = createSocket("udp4")
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      socket.close()
+    })
+  )
+  yield* Effect.callback<void, LeakSetupError>((resume) => {
+    // Without a callback, a failed bind or connect is an `error` event.
+    socket.once(
+      "error",
+      (error) =>
+        resume(Effect.fail(new LeakSetupError({ message: `The connection control's socket: ${error.message}` })))
+    )
+    socket.once("connect", () => resume(Effect.void))
+    socket.bind(0, "127.0.0.1", () => socket.connect(controlPeer.port, controlPeer.address))
+  })
+  // A later error, which nothing here waits for, would otherwise end the
+  // test's process; the control's own reading says what was missing.
+  socket.on("error", () => {})
+})
 
 /**
  * macOS's witnesses, which read the whole Mac and tell the browsers'
@@ -232,10 +290,12 @@ const ownPorts = Effect.map(socketsOf([process.pid]), (open) => listeningAmong(o
  * - a capture of every interface through `pktap`, with the process the
  *   system marks each packet with, and the process a service such as
  *   trustd sends it for: no packet of the browsers' may leave the Mac, nor
- *   reach a port on the loopback that none of the test's servers listens
- *   on, since the loopback is the Mac's, not the test's alone;
- * - `lsof`, for the sockets of each browser's processes, connected ones
- *   among them, since a connection that sends nothing makes no packet;
+ *   reach a port on the loopback where none of the test's servers listens,
+ *   by protocol, address and port, since the loopback is the Mac's, not
+ *   the test's alone;
+ * - `lsof`, for the sockets of each browser's processes that listen, and
+ *   those connected to a host off the loopback, since a connection that
+ *   sends nothing makes no packet;
  * - `netstat -g`, for the groups the Mac has joined, by interface;
  * - nsurlsessiond's log, which names the application each background
  *   download session is for.
@@ -261,20 +321,37 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
   })
   const browsers = (entries: ReadonlyArray<Lookup>) =>
     entries.filter((lookup) => isNamed(lookup.process, browser.executables))
-  /** The packets among `packets` that the browsers sent off the Mac, or to a port on its loopback not among `ports`. */
-  const sentAmong = (packets: ReadonlyArray<CapturedPacket>, ports: ReadonlySet<number>) =>
+  /**
+   * The packets among `packets` that the browsers sent off the Mac, or to a
+   * port on its loopback where none of `listeners`, by `listenerKey`,
+   * listens.
+   */
+  const sentAmong = (packets: ReadonlyArray<CapturedPacket>, listeners: ReadonlySet<string>) =>
     tallied(
       packets.filter((packet) => sentFor(packet, browser.executables)).flatMap((packet) => {
         const to = packet.destination
         if (to === undefined || !isLoopback(to.address)) return [describedSent(packet)]
-        return to.port === undefined || ports.has(to.port)
+        return to.port === undefined || reachesListener(packet, listeners)
           ? []
-          : [`${describedSent(packet)}, a port no server of the test's listens on`]
+          : [`${describedSent(packet)}, where no server of the test's listens`]
       })
     )
   return {
     controls: Effect.fn("Machine.controls")(function*(controlName: string) {
       yield* hashOf(controlName)
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* connectControlSocket()
+        yield* until(
+          Effect.map(
+            socketsOf([process.pid]),
+            (open) =>
+              connectedAmong(open).some(({ protocol, remote }) =>
+                protocol === "udp" && remote.address === controlPeer.address && remote.port === controlPeer.port
+              )
+          ),
+          `lsof's listing of the test's UDP socket connected to ${controlPeer.address}, which sent nothing`
+        )
+      }))
       yield* Effect.scoped(Effect.gen(function*() {
         yield* joinControlGroup()
         yield* until(
@@ -309,13 +386,13 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
       const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-phone-home-" })
       const entriesBefore = (yield* log.entries).length
       const groupsBefore = new Set((yield* joinedOnMac).map(describedMembership))
-      const portsBefore = yield* ownPorts
+      const listenersBefore = yield* ownListeners
       const capture = yield* startCapture(directory)
       const groups = yield* poll(
         Effect.map(joinedOnMac, (all) => all.map(describedMembership).filter((group) => !groupsBefore.has(group)))
       )
-      const listened = yield* poll(Effect.map(ownPorts, (ports) => ports.map(String)))
-      const ports = Effect.map(listened.seen, ({ found }) => new Set([...portsBefore, ...found.map(Number)]))
+      const ownListened = yield* poll(ownListeners)
+      const listeners = Effect.map(ownListened.seen, ({ found }) => new Set([...listenersBefore, ...found]))
       const since = Effect.map(log.entries, (entries) => entries.slice(entriesBefore))
       return {
         lookedUp: Effect.fn("Machine.lookedUp")(function*(name: string) {
@@ -323,7 +400,7 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
           return browsers(lookupsAmong(yield* since)).some((lookup) => lookup.hash === hash)
         }),
         sent: Effect.gen(function*() {
-          return sentAmong(yield* capture.packets, yield* ports)
+          return sentAmong(yield* capture.packets, yield* listeners)
         }),
         joined: groups.seen,
         stop: Effect.fn("Machine.stop")(function*(expected: ReadonlyArray<string>) {
@@ -336,7 +413,7 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
               browsers(lookupsAmong(entries)).filter((lookup) => !expectedHashes.has(lookup.hash))
                 .map((lookup) => `${lookup.process}: <dn:${lookup.hash}>`)
             ),
-            sent: sentAmong(packets, yield* ports),
+            sent: sentAmong(packets, yield* listeners),
             joined: asFindings(yield* groups.stop),
             downloadSessions: tallied(
               entries.filter((entry): entry is DownloadSession =>
@@ -347,16 +424,11 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
         })
       } satisfies Watch
     }),
-    sockets: Effect.fn("Machine.sockets")(function*(root: number) {
-      const open = yield* macSockets(root, browser.executables)
-      return [
-        ...offLoopback(listeningAmong(open)),
-        ...open.flatMap(({ pid, process, protocol, remote }) =>
-          remote === undefined || isLoopback(remote.address)
-            ? []
-            : [`${process} ${pid}: ${protocol} connected to ${shownAddress(remote.address)}.${remote.port}`]
-        )
-      ]
+    listening: Effect.fn("Machine.listening")(function*(root: number) {
+      return offLoopback(listeningAmong(yield* macSockets(root, browser.executables)))
+    }),
+    connected: Effect.fn("Machine.connected")(function*(root: number) {
+      return describedConnected(yield* macSockets(root, browser.executables))
     }),
     seesEveryJoin: false,
     cutsOff: false,

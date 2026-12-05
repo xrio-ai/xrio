@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { type CapturedPacket, capturedPacket, describedSent, droppedIn, sentFor, shownAddress } from "./Capture.ts"
+import {
+  type CapturedPacket,
+  capturedPacket,
+  describedSent,
+  droppedIn,
+  listenerKey,
+  reachesListener,
+  sentFor,
+  shownAddress
+} from "./Capture.ts"
 import { isNamed } from "./MacBrowser.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
@@ -164,6 +173,49 @@ const ending = (dropped: number) => [
   `${dropped} packets dropped by kernel`
 ]
 
+/** A packet the browser sent over `protocol` to `address` and `port`. */
+const sentTo = (protocol: "tcp" | "udp", address: string, port: number): CapturedPacket => ({
+  process: { name: "Chromium Helper", pid: 7 },
+  direction: "out",
+  destination: { address, port },
+  protocol
+})
+
+describe("reachesListener", () => {
+  const tcpOnLoopback = new Set([
+    listenerKey({ process: "node 1", protocol: "tcp", local: { address: "127.0.0.1", port: 49152 } })
+  ])
+
+  it("matches a packet to a listener by its protocol, address and port, not by its port alone", () => {
+    assert.isTrue(reachesListener(sentTo("tcp", "127.0.0.1", 49152), tcpOnLoopback))
+    assert.isFalse(reachesListener(sentTo("udp", "::1", 49152), tcpOnLoopback))
+    assert.isFalse(reachesListener(sentTo("udp", "127.0.0.1", 49152), tcpOnLoopback))
+    assert.isFalse(reachesListener(sentTo("tcp", "127.0.0.2", 49152), tcpOnLoopback))
+    assert.isFalse(reachesListener(sentTo("tcp", "127.0.0.1", 49153), tcpOnLoopback))
+    assert.isFalse(
+      reachesListener({ ...sentTo("tcp", "127.0.0.1", 49152), destination: { address: "127.0.0.1" } }, tcpOnLoopback)
+    )
+  })
+
+  it("takes IPv4's any-address for IPv4's addresses, and IPv6's for both families'", () => {
+    const anyV4 = new Set([
+      listenerKey({ process: "node 1", protocol: "udp", local: { address: "0.0.0.0", port: 53 } })
+    ])
+    assert.isTrue(reachesListener(sentTo("udp", "127.0.0.1", 53), anyV4))
+    assert.isFalse(reachesListener(sentTo("udp", "::1", 53), anyV4))
+    const anyV6 = new Set([listenerKey({ process: "node 1", protocol: "tcp", local: { address: "::", port: 80 } })])
+    assert.isTrue(reachesListener(sentTo("tcp", "::1", 80), anyV6))
+    assert.isTrue(reachesListener(sentTo("tcp", "127.0.0.1", 80), anyV6))
+    assert.isFalse(reachesListener(sentTo("udp", "127.0.0.1", 80), anyV6))
+  })
+})
+
+/** A count as tcpdump writes it in what it says as it ends: "packet" for one, "packets" otherwise. */
+const counted = (count: number, what: string) => `${count} ${count === 1 ? "packet" : "packets"} ${what}`
+
+const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }))
+const Padding = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))
+
 describe("droppedIn", () => {
   it("reads the packets the kernel dropped from what tcpdump says as it ends, and none when it says nothing of them", () => {
     assert.strictEqual(droppedIn(ending(0)), 0)
@@ -171,4 +223,23 @@ describe("droppedIn", () => {
     assert.strictEqual(droppedIn(["1 packet dropped by kernel"]), 1)
     assert.strictEqual(droppedIn(["tcpdump: data link type PKTAP"]), 0)
   })
+
+  it.prop(
+    "sums any counts of dropped packets, however padded, among tcpdump's other lines, and gives none without one",
+    [Schema.Array(Schema.Tuple([Count, Padding, Count, Count])).check(Schema.isMaxLength(5)), Count, Count],
+    ([drops, captured, received]) => {
+      const others = [
+        "tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP), snapshot length 230 bytes",
+        counted(captured, "captured"),
+        counted(received, "received by filter")
+      ]
+      const lines = drops.flatMap(([dropped, padding, capturedAfter, receivedAfter]) => [
+        `${" ".repeat(padding)}${counted(dropped, "dropped by kernel")}${" ".repeat(padding)}`,
+        counted(capturedAfter, "captured"),
+        counted(receivedAfter, "received by filter")
+      ])
+      assert.strictEqual(droppedIn([...others, ...lines]), drops.reduce((sum, [dropped]) => sum + dropped, 0))
+      assert.strictEqual(droppedIn(others), 0)
+    }
+  )
 })

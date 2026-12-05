@@ -327,20 +327,27 @@ const httpsNavigations = Effect.fn("PhoneHome.httpsNavigations")(function*(conne
   return { all: counted(navigationsByScheme), nonUnique: counted(`${navigationsByScheme}NonUniqueHostname`) }
 })
 
+/** The readings so far of a browser's sockets, as `Machine` reads them. */
+interface SocketReadings {
+  /** Those that listen off the loopback. */
+  readonly listening: Effect.Effect<Readings>
+  /** Those connected to a host off the loopback, which only macOS reads. */
+  readonly connected: Effect.Effect<Readings>
+}
+
 /** How a control's browser differs from the Engine's, and how long it is watched or what for. */
 interface Control {
   readonly settings?: Browser.RequestSettings
   readonly webRtcPolicy?: Browser.WebRtcPolicy
   /**
    * How long to watch the browser after `use`, `watchedFor` by default, or
-   * what to watch for, given the readings so far of the sockets the browser
-   * listens on: waited for within a bound, after which the control's checks
-   * say what is missing.
+   * what to watch for, given the readings so far of its sockets: waited for
+   * within a bound, after which the control's checks say what is missing.
    */
   readonly watch?:
     | Duration.Input
     | ((
-      listened: Effect.Effect<Readings>
+      sockets: SocketReadings
     ) => Effect.Effect<boolean, unknown, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>)
 }
 
@@ -349,9 +356,10 @@ interface Control {
  * NetLog, trusting the echo server's certificate by `pin`. Runs `use`,
  * watches the browser, then closes it and reads its NetLog, which Chromium
  * completes as it exits. Returns what `use` returned, what the NetLog names,
- * the readings of the sockets its processes listen on off the loopback, as
- * `machine` reads them (what they found and why any failed), taken every
- * 250 milliseconds from when it first answers until it is asked to close,
+ * the readings of its processes' sockets, as `machine` reads them (what they
+ * found and why any failed): those that listen off the loopback, and on
+ * macOS those connected to a host off it, each taken every 250 milliseconds
+ * from when it first answers until it is asked to close,
  * its HTTPS navigations as `httpsNavigations` counts them, and its exit
  * code. With `XRIO_NETLOG_DIR`, the NetLog is written there, as
  * `<name>.json`, so that it is kept whatever happens.
@@ -375,16 +383,19 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       ...(control.settings === undefined ? {} : { settings: control.settings }),
       switches: [`--log-net-log=${netLog}`]
     })
-    const listening = yield* poll(machine.sockets(browser.pid))
+    const listening = yield* poll(machine.listening(browser.pid))
+    const connecting = yield* poll(machine.connected(browser.pid))
     const used = yield* use(browser)
-    if (typeof control.watch === "function") yield* readUntil(control.watch(listening.seen))
-    else yield* Effect.sleep(control.watch ?? watchedFor)
+    if (typeof control.watch === "function") {
+      yield* readUntil(control.watch({ listening: listening.seen, connected: connecting.seen }))
+    } else yield* Effect.sleep(control.watch ?? watchedFor)
     const listened = yield* listening.stop
+    const connected = yield* connecting.stop
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
     const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
     const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
-    return { name, used, netLog: reading, listened, navigated, exitCode }
+    return { name, used, netLog: reading, listened, connected, navigated, exitCode }
   },
   Effect.scoped
 )
@@ -567,7 +578,8 @@ layer(
               }))
             ),
             unread: browser.netLog.unread,
-            listened: asFindings(browser.listened)
+            listened: asFindings(browser.listened),
+            connected: asFindings(browser.connected)
           }])),
           exitTargets: exit.targets.filter((target) => {
             const host = Destinations.hostOf(target)
@@ -582,9 +594,9 @@ layer(
         )
         assert.deepStrictEqual(findings, {
           exitCodes: ["idle: 0", "session: 0", "regular: 0"],
-          idle: { elsewhere: [], unread: [], listened: [] },
-          session: { elsewhere: [], unread: [], listened: [] },
-          regular: { elsewhere: [], unread: [], listened: [] },
+          idle: { elsewhere: [], unread: [], listened: [], connected: [] },
+          session: { elsewhere: [], unread: [], listened: [], connected: [] },
+          regular: { elsewhere: [], unread: [], listened: [], connected: [] },
           exitTargets: [],
           machine: machine.quiet
         })
@@ -603,8 +615,8 @@ layer(
       // page's forms once its server communication is on. Where the machine
       // does not cut the browser off, as on macOS, the request leaves it,
       // with the page's form signatures alone, and shows that the capture
-      // and the sockets witness, which reads the browser's connection to the
-      // server, can fail. There the page also asks for a port on the
+      // and the connections witness, which reads the browser's connection
+      // to the server, can fail. There the page also asks for a port on the
       // loopback that the test listened on and closed before the watch,
       // which shows that the capture can fail for a port no server of the
       // test's listens on.
@@ -637,7 +649,7 @@ layer(
               feature !== "AutofillServerCommunication"
             )
           },
-          watch: machine.cutsOff ? 0 : (listened) => Effect.map(listened, ({ found }) => found.length > 0)
+          watch: machine.cutsOff ? 0 : ({ connected }) => Effect.map(connected, ({ found }) => found.length > 0)
         })
         return { asking: run, sentForAutofill: yield* watch.sent }
       }))
@@ -655,8 +667,8 @@ layer(
           `No packet to the closed port on the loopback was seen: ${JSON.stringify(sentForAutofill)}`
         )
         assert.isNotEmpty(
-          asking.listened.found,
-          `No connection of Autofill's request was seen; failed readings: ${JSON.stringify(asking.listened.failed)}`
+          asking.connected.found,
+          `No connection of Autofill's request was seen; failed readings: ${JSON.stringify(asking.connected.failed)}`
         )
       }
 
@@ -704,9 +716,9 @@ layer(
             (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
           ), {
           webRtcPolicy: "default",
-          watch: (listened) =>
+          watch: ({ listening }) =>
             Effect.gen(function*() {
-              return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
+              return (yield* watch.sent).length > 0 && (yield* listening).found.length > 0 &&
                 (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
             })
         })
