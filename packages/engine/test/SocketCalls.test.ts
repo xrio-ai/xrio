@@ -465,8 +465,11 @@ describe("SocketCalls.tokenUserAccount", () => {
 // Stand-ins for the functions node:ffi opens from Windows' libraries, each
 // returning what the system returns for a call that succeeds, though none
 // writes a record; a case replaces one with `throwing`. node:ffi throws where
-// it cannot make a call as its signature says. No such throw was seen on
-// Windows Server 2025, so only a stand-in can give one.
+// it cannot make a call as its signature says: on Node 26.13.1 on Linux, a
+// function it opened from libc threw a TypeError, ERR_INVALID_ARG_VALUE, for
+// an argument its signature does not take, and getRawPointer threw one,
+// ERR_INVALID_ARG_TYPE, for a value that is not a buffer. No such throw was
+// seen from these calls on Windows Server 2025, so only a stand-in gives one.
 const windowsFunctions: SocketCalls.WindowsFunctions = {
   ipHelper: { GetExtendedTcpTable: () => 0 },
   kernel: {

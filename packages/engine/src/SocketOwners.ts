@@ -89,8 +89,9 @@ export interface Owners {
    *
    * It gives a user only when it is certain the connection is that user's,
    * and fails on every doubt, since the Relay serves a connection it gives
-   * the browser's user and closes any other. Each system's lookup lists the
-   * ways it can be in doubt beside its code, with the test that holds each.
+   * the browser's user and closes any other. On macOS and Windows, each
+   * lookup lists the ways it can be in doubt beside its code, with the test
+   * that holds each.
    */
   readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<User, OwnerUnknown | ConnectionClosed>
 }

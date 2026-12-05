@@ -151,7 +151,11 @@ export interface WindowsCalls {
   readonly ownAccount: string
 }
 
-/** The calls could not be made ready: the system's library could not be opened. */
+/**
+ * The calls could not be made ready: the system's library could not be
+ * opened, or a call made while they are made ready failed or threw, as the
+ * read of the account this process runs as on Windows.
+ */
 export class SocketCallsUnavailable extends Schema.TaggedError<SocketCallsUnavailable>()("SocketCallsUnavailable", {
   reason: Schema.String
 }) {}
@@ -390,16 +394,27 @@ export const parseProcess = (record: Uint8Array): ProcessIdentity | undefined =>
 }
 
 /**
+ * A call made while the calls are made ready, whose throw fails with
+ * {@link SocketCallsUnavailable}, saying that `what` failed and why.
+ */
+const starting = <A>(what: string, call: () => A) =>
+  Effect.try({
+    try: call,
+    catch: (cause) => new SocketCallsUnavailable({ reason: `${what}: ${String(cause)}` })
+  })
+
+/** The functions `open` opens from the library at `path`. */
+const opened = <A>(path: string, open: () => { readonly functions: A }) =>
+  starting(`${path} could not be opened`, () => open().functions)
+
+/**
  * Opens libproc at `path`, `/usr/lib/libproc.dylib` by default, for the
  * calls of {@link Libproc}. The records it reads are laid out as xnu
  * declares them, which the tests check on macOS.
  */
 export const libproc = Effect.fn("SocketCalls.libproc")(function*(path: string = "/usr/lib/libproc.dylib") {
   const { dlopen } = yield* ffi
-  const { functions } = yield* Effect.try({
-    try: () => dlopen(path, libprocSignatures),
-    catch: (cause) => new SocketCallsUnavailable({ reason: `${path} could not be opened: ${String(cause)}` })
-  })
+  const functions = yield* opened(path, () => dlopen(path, libprocSignatures))
   // Buffers reused by every call, grown when a list fills one: the calls are
   // synchronous, so no two use one at once.
   let processes = Buffer.alloc(4 * 4096)
@@ -537,20 +552,6 @@ export const tokenUserAccount = (record: Uint8Array, address: bigint): string | 
   const at = BigInt.asUintN(64, viewOf(record).getBigUint64(0, true) - address)
   return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
 }
-
-/**
- * A call made while the calls are made ready, whose throw fails with
- * {@link SocketCallsUnavailable}, saying that `what` failed and why.
- */
-const starting = <A>(what: string, call: () => A) =>
-  Effect.try({
-    try: call,
-    catch: (cause) => new SocketCallsUnavailable({ reason: `${what}: ${String(cause)}` })
-  })
-
-/** The functions `open` opens from the library at `path`. */
-const opened = <A>(path: string, open: () => { readonly functions: A }) =>
-  starting(`${path} could not be opened`, () => open().functions)
 
 /**
  * The Windows functions the calls of {@link WindowsCalls} make, as
