@@ -162,8 +162,10 @@ export const sayDatabaseStep = (
  * names a newer security build, or, with no browser to compare with, any, but
  * no build this release runs qualifies by its version, the newest of them is
  * refused before any build is downloaded, naming the release of `xrio` it
- * needs; a build that qualifies is chosen whatever its download, which may
- * then fail its check. A build whose archive's Persona library this release
+ * needs, and so is a rebuild of the browser's own version whose Persona
+ * library is in a schema this release does not read, the browser kept; a
+ * build that qualifies is chosen whatever its download, which may then fail
+ * its check. A build whose archive's Persona library this release
  * cannot use, which the list cannot show, is said and passed over, by its
  * identifier, for the next that qualifies, another record of its version
  * among them, and with none left the update fails; a named build of Xrio

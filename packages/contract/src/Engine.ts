@@ -89,8 +89,9 @@ export const BrowserProduct = Schema.String.check(
  * The browser the Engine runs, as it says of itself once started: the
  * browser its Session Pool started first, its headless one, which the
  * release check compares with, so that the two name one browser. A later
- * browser of the pool, of another version, as after its file was changed
- * in place under a running Engine, is not named. Its product and version
+ * browser of the pool, of another version or another build of its version,
+ * as after its file, or a link to it, was changed under a running Engine,
+ * is not named, nor compared by the release check. Its product and version
  * are given only where the browser reports a product of the usual form
  * (`BrowserProduct`), since a browser can report anything as its product,
  * and whether it is Xrio Browser always. Nothing of the file it was started

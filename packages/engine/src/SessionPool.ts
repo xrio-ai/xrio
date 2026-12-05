@@ -249,7 +249,13 @@ export class SessionPool extends Context.Service<SessionPool, {
    * archive's file says one (`buildIdentifierOf`), read the same before its
    * launch and once it answers: none for Chrome, a build run from its output
    * directory, a file that cannot be read, or a link to the build changed
-   * while it started. A link changed and changed back meanwhile is not seen.
+   * while it started. A link changed to another build and back while it
+   * started is not seen: both reads give the build the link names, which the
+   * release check then compares, though the other one runs. No install does
+   * that, since it changes a link once; binding the identifier to the file
+   * launched would need the launch to resolve the link itself, or a read of
+   * the process's own file, which names the shell for a script and is
+   * Linux's alone.
    */
   readonly browserBuild: string | undefined
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
@@ -918,11 +924,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const proxyCountry = routeCountry(yield* routeFor(proxySource, "check", undefined))
 
   const startBrowser = Effect.fn("SessionPool.startBrowser")(function*(headed: boolean) {
+    // Read before the launch and again once the browser answers (`browserBuild` below).
+    const buildBefore = yield* buildIdentifierOf(options.browser.executablePath)
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
     // policy and the display of its kind.
-    // Read before the launch and again once the browser answers (`browserBuild` below).
-    const buildBefore = yield* buildIdentifierOf(options.browser.executablePath)
     const { connection, version } = yield* (options.launch ?? Browser.launch)({
       ...options.browser,
       headless: !headed,

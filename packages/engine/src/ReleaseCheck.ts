@@ -81,22 +81,21 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * `ReleaseList.nextBuild` chooses for the Engine's browser from the list
    * this release goes by, where that build replaces the browser, is newer
    * than it, as a later version or a rebuild of its own, and its download can
-   * be installed (`Update`): once for each
-   * claim of the day's read at most, which this Engine holds, and which the
-   * claim `Update` carries lets an installer hold across Engines, so that an
-   * install that failed is tried again at the first day's claim after it has
-   * ended, and never for a list no key this release trusts verifies, since
-   * none is kept; and never while an install it was handed still runs. It
-   * gives the version of the build it made the default, or found the
-   * default, where that build stands for the one handed, as new, one this
-   * release runs, and not a build of its version that the list puts after
-   * it (`ReleaseList.standsFor`), whoever installed it, or none, which the
-   * check's warning says, as done, from then on. It runs beside the check's
-   * turns, so that the next claim comes when it is due however long it
-   * takes. An Engine
-   * that closes interrupts it, and so does the check's end once Storage
-   * finds a newer Engine's version of the database (`run`), with no warning:
-   * a newer release's Engine on the state directory checks for itself. What
+   * be installed (`Update`): once for each claim of the day's read at most,
+   * which this Engine holds, and which the claim `Update` carries lets an
+   * installer hold across Engines, so that an install that failed is tried
+   * again at the first day's claim after it has ended, and never for a list
+   * no key this release trusts verifies, since none is kept; and never while
+   * an install it was handed still runs. It gives the version of the build it
+   * made the default, or found the default, where that build stands for the
+   * one handed, as new, one this release runs, and not a build of its
+   * version that the list puts after it (`ReleaseList.standsFor`), whoever
+   * installed it, or none, which the check's warning says, as done, from then
+   * on. It runs beside the check's turns, so that the next claim comes when
+   * it is due however long it takes. An Engine that closes interrupts it,
+   * and so does the check's end once Storage finds a newer Engine's version
+   * of the database (`run`), with no warning: a newer release's Engine on the
+   * state directory checks for itself. What
    * it did, or why it did nothing, is its own to say; a failure of it is
    * warned of, and the check goes on. It may need the state directory as
    * the Engine's Storage opened it, which the check gives it, to keep there
@@ -114,7 +113,9 @@ export interface RunningBrowser {
   /**
    * Its build's identifier, as its archive's file gives it
    * (`SessionPool.browserBuild`), where it does, so that a rebuild of its
-   * version on the list is told from it; none for any other browser.
+   * version on the list is told from it; none for any other browser. It is
+   * the pool's first browser's, as its version is: a later browser of
+   * another build is not compared, as the contract's `EngineBrowser` says.
    */
   readonly build: string | undefined
   /**
@@ -235,9 +236,11 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * its major version with a library in a later Persona schema than it reads,
  * and an earlier one for a build of an earlier major version or schema; or,
  * where that version cannot be told, the release made for it, with no
- * direction. Each is `newer`, of a build newer than the browser, but the
- * last, of a build this release is made for that is not newer than the
- * browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
+ * direction. With no newer build, a rebuild of the browser's own version in
+ * a Persona schema this release does not read is told the same way, by both
+ * builds' identifiers. Each is `newer`, of a build newer than the browser,
+ * but the last, of a build this release is made for that is not newer than
+ * the browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
  * Where `autoUpdate` said, for the build chosen, which build it made the
  * default (`installed`), that is said, as done, in place of the update: what
  * the default is now, which a later install may have changed, is

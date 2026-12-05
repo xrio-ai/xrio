@@ -2052,11 +2052,13 @@ describe("ReleaseCheck's autoUpdate", () => {
       const served = installableList(["156.0.8078.80", "156.0.8078.90", "156.0.8078.95", "157.0.8100.10"])
       const { server, storage } = yield* setUp(() => [200, json, served])
       const url = `${server.origin}/releases.json`
-      const { handed } = yield* updating(storage, url)
+      // Its build known, so that a newer version is seen to replace no build by its identifier.
+      const { handed } = yield* updating(storage, url, { ...running, build: "b".repeat(16) })
       yield* eventually(() => handed.length === 1, "the build handed")
       const [update] = handed
       assert.strictEqual(update?.version, "156.0.8078.95")
       assert.strictEqual(update?.replaces, "156.0.8078.80")
+      assert.isUndefined(update?.replacesBuild)
       assert.strictEqual(update?.platform, "linux-x64")
       assert.strictEqual(update?.listUrl.href, url)
       // The claim it is handed under, this Engine's own read's.
@@ -2107,6 +2109,7 @@ describe("ReleaseCheck's autoUpdate", () => {
       assert.strictEqual(handed[0]?.version, "156.0.8078.80")
       assert.strictEqual(handed[0]?.build, rebuilt)
       assert.strictEqual(handed[0]?.replaces, "156.0.8078.80")
+      assert.strictEqual(handed[0]?.replacesBuild, built)
       yield* eventually(() => logged.length === 1, "the warning")
       assert.deepStrictEqual(logged, [
         `A newer security build of Xrio Browser 156.0.8078.80, its build ${rebuilt}, is available: this Engine runs its `

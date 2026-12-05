@@ -423,7 +423,7 @@ describe("ReleaseList", () => {
         inOrder: [rebuilt, built]
       }]])
     )
-    const replaces: ReleaseList.Next = {
+    const rebuild: ReleaseList.Next = {
       _tag: "Rebuild",
       version: "156.0.8078.81",
       build: rebuilt,
@@ -431,7 +431,7 @@ describe("ReleaseList", () => {
       installable: true
     }
     assert.isTrue(ReleaseList.isNewerBuild(found, "156.0.8078.81", known("156.0.8078.81", built)))
-    assert.deepStrictEqual(ReleaseList.nextBuild(found, known("156.0.8078.81", built), of156), replaces)
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, known("156.0.8078.81", built), of156), rebuild)
     // The rebuild itself, a build whose identifier is not known, and one the list does not name, as one packed by
     // hand, are replaced by none of their version, since the list does not say which came later.
     for (const running of [rebuilt, undefined, other]) {
@@ -447,8 +447,8 @@ describe("ReleaseList", () => {
     )
     assert.isUndefined(ReleaseList.nextBuild(reversed, known("156.0.8078.81", built), of156))
     // A rebuild in a Persona schema this release does not read, listed before the build it runs, needs the release
-    // that reads it, told with both builds; the build listed before it, or one whose identifier is not known, needs
-    // none.
+    // that reads it, told with both builds; the rebuild itself, a build whose identifier is not known, and one the
+    // list does not name need none.
     const otherSchema = ReleaseList.foundIn(
       listOfSchemas([["156.0.8078.81", 2, rebuilt], ["156.0.8078.81", 1, built]]),
       listUrl,
@@ -490,7 +490,7 @@ describe("ReleaseList", () => {
       1
     )
     assert.deepStrictEqual(notSecurity.versions, ["156.0.8078.81"])
-    assert.deepStrictEqual(ReleaseList.nextBuild(notSecurity, known("156.0.8078.81", built), of156), replaces)
+    assert.deepStrictEqual(ReleaseList.nextBuild(notSecurity, known("156.0.8078.81", built), of156), rebuild)
     // A newer version still replaces any build of an earlier one, its identifier aside.
     const newer = ReleaseList.foundIn(
       listOfSchemas([["156.0.8078.82", 1, other], ["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]]),
