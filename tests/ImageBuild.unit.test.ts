@@ -7,11 +7,13 @@
  * files hold, with the commit and each input's SHA-256 as the Dockerfile's
  * arguments and the location database unpacked from its gzip download; it
  * refuses a commit the checkout does not hold, a folder that is not the top
- * of a Git checkout, an input whose copy has another SHA-256, a download that
- * is not gzip, a sum not of 64 lowercase hexadecimal digits, a commit not
- * given by its full name, and a folder that exists; it removes its export,
- * and the context it did not finish, when it fails or a signal ends it, and
- * leaves the folder another run made first. `image` refuses a context whose
+ * of a Git checkout, a browser archive, a database download or a release list
+ * that is not a file, an option other than --release-list, an input whose
+ * copy has another SHA-256, a download that is not gzip, a sum not of 64
+ * lowercase hexadecimal digits, a commit not given by its full name, and a
+ * folder that exists; it removes its export, and the context it did not
+ * finish, when it fails or a signal ends it, and leaves the folder another
+ * run made first. `image` refuses a context whose
  * build arguments it cannot read, before it runs Docker. `save`, against
  * stand-ins for Docker and check-image.sh, saves an image only once the check
  * passed it, and leaves no folder when a signal ends it.
@@ -206,16 +208,23 @@ describe("build.sh context", () => {
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
-  type Overrides = { commit?: string; archiveSum?: string; databaseSum?: string; extra?: ReadonlyArray<string> }
+  type Overrides = {
+    commit?: string
+    archive?: string
+    archiveSum?: string
+    download?: string
+    downloadSum?: string
+    extra?: ReadonlyArray<string>
+  }
   const contextArgs = (overrides: Overrides = {}) => [
     inTree("infra", "image", "build.sh"),
     "context",
     "context",
     overrides.commit ?? first,
-    "browser.tar.xz",
+    overrides.archive ?? "browser.tar.xz",
     overrides.archiveSum ?? sha256(inputs.archive),
-    "database.mmdb.gz",
-    overrides.databaseSum ?? downloadSum,
+    overrides.download ?? "database.mmdb.gz",
+    overrides.downloadSum ?? downloadSum,
     ...(overrides.extra ?? [])
   ]
   const environmentWith = (more: Record<string, string>) => ({
@@ -410,14 +419,14 @@ describe("build.sh context", () => {
 
   it("refuses a database download that is not gzip, and leaves nothing", () => {
     writeFileSync(pathOf("database.mmdb.gz"), inputs.database)
-    const { status, stderr } = contextWith({ databaseSum: sha256(inputs.database) })
+    const { status, stderr } = contextWith({ downloadSum: sha256(inputs.database) })
     assert.strictEqual(status, 1)
     assert.include(stderr, "does not unpack as gzip")
     assert.deepStrictEqual(leftBeside(), [])
   })
 
   it("refuses an input whose SHA-256 is not the one given, and keeps no copy of it", () => {
-    const { status, stderr } = contextWith({ databaseSum: sha256("another database") })
+    const { status, stderr } = contextWith({ downloadSum: sha256("another database") })
     assert.strictEqual(status, 1)
     assert.include(stderr, `has the SHA-256 ${downloadSum}, not ${sha256("another database")}`)
     assert.deepStrictEqual(leftBeside(), [])
@@ -431,6 +440,31 @@ describe("build.sh context", () => {
       assert.deepStrictEqual(leftBeside(), [], sum)
     }
     assert.isFalse(packed())
+  })
+
+  // copy_checked refuses such a path too, but only once the workspace is
+  // installed and the package packed, so each case asks that neither the pnpm
+  // nor the pack.sh stand-in ran.
+  it("refuses a browser archive that is not a file, before it installs or packs anything", () => {
+    mkdirSync(pathOf("archive-folder"))
+    for (const archive of ["missing.tar.xz", "archive-folder"]) {
+      const { status, stderr } = contextWith({ archive })
+      assert.strictEqual(status, 1, archive)
+      assert.include(stderr, `${archive} is not a file`, archive)
+      assert.deepStrictEqual(readdirSync(pathOf("logs")), [], archive)
+      assert.deepStrictEqual(leftBeside(), ["archive-folder"], archive)
+    }
+  })
+
+  it("refuses a database download that is not a file, before it installs or packs anything", () => {
+    mkdirSync(pathOf("download-folder"))
+    for (const given of ["missing.mmdb.gz", "download-folder"]) {
+      const { status, stderr } = contextWith({ download: given })
+      assert.strictEqual(status, 1, given)
+      assert.include(stderr, `${given} is not a file`, given)
+      assert.deepStrictEqual(readdirSync(pathOf("logs")), [], given)
+      assert.deepStrictEqual(leftBeside(), ["download-folder"], given)
+    }
   })
 
   it("refuses a commit not given by its full name in lowercase hexadecimal digits, before it makes the folder", () => {
