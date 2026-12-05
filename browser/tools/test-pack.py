@@ -10,6 +10,7 @@ readers of ELF section headers, of Mach-O load commands and of
 browser/fonts/sources.txt are also checked on generated input."""
 
 import contextlib
+import datetime
 import errno
 import hashlib
 import importlib.util
@@ -1870,6 +1871,9 @@ class MacSignedTest(SignedApp, unittest.TestCase):
             ([entry("Chromium.app/Contents", tarfile.DIRTYPE), entry("Chromium.app/Contents", tarfile.DIRTYPE)],
              "holds Chromium.app/Contents twice"),
             ([entry("Chromium.app/x", tarfile.DIRTYPE), entry("Chromium.app/x", data=b"x")], "holds Chromium.app/x twice"),
+            # A folder below a link, listed before the link.
+            ([entry("Chromium.app/x/y", tarfile.DIRTYPE), entry("Chromium.app/x", tarfile.SYMTYPE, target="z")],
+             "holds Chromium.app/x as a folder and as a file or a link"),
             ([entry("Chromium.app/x/y", data=b"x"), entry("Chromium.app/x", tarfile.SYMTYPE, target="z")],
              "holds Chromium.app/x as a folder and as a file or a link"),
             ([entry("Chromium.app/x", data=b"x"), entry("Chromium.app/y", tarfile.LNKTYPE, target="Chromium.app/x")],
@@ -2001,6 +2005,33 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
                 self.assertNotEqual(placed.returncode, 0)
                 self.assertIn(refusal, placed.stderr)
                 self.assertEqual(self.files(), before)
+
+
+class SamePlistTest(unittest.TestCase):
+    """same_plist() of two plists, by their keys, values and types, in
+    either format."""
+
+    def test_holds_types_and_a_dates_fraction_of_a_second_and_passes_another_format(self):
+        moment = datetime.datetime(2026, 12, 5, 18, 0, 0, 250000)
+        with tempfile.TemporaryDirectory() as folder:
+            before, after = Path(folder) / "before.plist", Path(folder) / "after.plist"
+            for built, signed, same in (
+                ({"a": True, "b": moment}, {"a": True, "b": moment}, True),
+                ({"a": True, "b": moment.replace(microsecond=0)}, {"a": True, "b": moment.replace(microsecond=0)}, True),
+                ({"a": True}, {"a": 1}, False),
+                ({"a": 1}, {"a": 1.0}, False),
+                ({"b": moment}, {"b": moment.replace(microsecond=500000)}, False),
+            ):
+                for form in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+                    with self.subTest(built=built, signed=signed, form=form):
+                        before.write_bytes(plistlib.dumps(built, fmt=plistlib.FMT_BINARY))
+                        after.write_bytes(plistlib.dumps(signed, fmt=form))
+                        # XML keeps whole seconds alone, so a date with a
+                        # fraction written as XML is another date.
+                        fraction = form == plistlib.FMT_XML and any(
+                            isinstance(value, datetime.datetime) and value.microsecond for value in signed.values()
+                        )
+                        self.assertIs(pack.same_plist(before, after), same and not fraction)
 
 
 class SignatureTest(unittest.TestCase):
@@ -2366,7 +2397,7 @@ def signed_again_at(data, start, fields, signature):
 class GeneratedSignatureTest(unittest.TestCase):
     """same_but_signature() on generated Mach-O files of many layouts."""
 
-    def test_passes_each_signed_again_and_refuses_a_change_before_its_signature(self):
+    def test_passes_each_signed_again_and_refuses_eight_sampled_changes_before_its_signature(self):
         chance = random.Random(1836)
         with tempfile.TemporaryDirectory() as folder:
             built, signed = Path(folder) / "built", Path(folder) / "signed"

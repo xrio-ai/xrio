@@ -1638,7 +1638,7 @@ def unpacked(archive, folder):
             if parents & ({*modes} | {*targets}):
                 raise PackError(f"{archive} holds {name} below a file or a link")
             if member.isdir():
-                folders.add(name)
+                folders |= parents | {name}
                 continue
             if name in folders:
                 raise PackError(f"{archive} holds {name} as a folder and as a file or a link")
@@ -1677,11 +1677,15 @@ def made_by_signing(name, built):
 def same_plist(built, signed):
     """Whether the plist files at BUILT and SIGNED hold the same keys and
     values, each of the same type, in any format: as plistlib writes each
-    again, with its keys sorted, which writes a true and a 1 differently,
-    though Python's == takes them for equal. An unreadable one is not."""
+    again in its binary format, with its keys sorted, which writes a true
+    and a 1 differently, though Python's == takes them for equal, and keeps
+    a date's fraction of a second, which its XML format drops. An unreadable
+    one is not."""
     try:
         with open(built, "rb") as before, open(signed, "rb") as after:
-            return plistlib.dumps(plistlib.load(before)) == plistlib.dumps(plistlib.load(after))
+            return plistlib.dumps(plistlib.load(before), fmt=plistlib.FMT_BINARY) == plistlib.dumps(
+                plistlib.load(after), fmt=plistlib.FMT_BINARY
+            )
     except (plistlib.InvalidFileException, ValueError, TypeError, OverflowError, ExpatError):
         return False
 
@@ -1760,13 +1764,12 @@ def pack_signed(unsigned, signed, archive):
                 and type(said.get("personaSchema")) is int):
             raise PackError(f"{unsigned}'s {BUILD_FILE} gives no version, variant, inputs and Persona schema")
         tree = unpacked(signed, Path(scratch) / "tree")
-        modes, links = tree.modes, tree.targets
         for name in check_signed_app(built, tree):
-            modes[name] = REGULAR
+            tree.modes[name] = REGULAR
         for name in sorted(name for name in built.modes if name.startswith(f"{PERSONAS}/")):
             copy_hashed(built.folder / name, tree.folder / name)
-            modes[name] = built.modes[name]
-        build = payload_identifier(said["inputs"], tree.folder, modes, links)
+            tree.modes[name] = built.modes[name]
+        build = payload_identifier(said["inputs"], tree.folder, tree.modes, tree.targets)
         build_file = {
             "version": said["version"],
             "build": build,
@@ -1775,10 +1778,10 @@ def pack_signed(unsigned, signed, archive):
             "personaSchema": said["personaSchema"],
         }
         (tree.folder / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
-        modes[BUILD_FILE] = REGULAR
+        tree.modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
-        write(partial, tree.folder, modes, links)
-        sizes = check(partial, modes, links)
+        write(partial, tree.folder, tree.modes, tree.targets)
+        sizes = check(partial, tree.modes, tree.targets)
         publish(partial, archive)
     return build, sizes
 
