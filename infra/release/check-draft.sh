@@ -54,9 +54,13 @@
 # It runs from a checkout of the repository with its packages installed
 # (pnpm install), for the list's and the libraries' checks; it needs curl,
 # node, sha256sum, tar and gh, which verifies the attestations and reads the
-# token from GITHUB_TOKEN. It talks to GitHub's REST API through
-# github-api.sh, which keeps the token out of curl's arguments; nothing
-# printed holds it.
+# token from GITHUB_TOKEN. The token must be able to push to the repository:
+# GitHub lists draft releases only to those who can, so with any other token
+# save would pass while another tag's draft waits, and check would find no
+# draft. Each command reads that first, from the repository's permissions as
+# GitHub gives them for the token, and refuses a token that cannot push. It
+# talks to GitHub's REST API through github-api.sh, which keeps the token out
+# of curl's arguments; nothing printed holds it.
 set -euo pipefail
 
 die() {
@@ -105,6 +109,15 @@ identity() {
   '
 }
 
+# Refuses a token that cannot push to <owner/name>, to which GitHub lists no
+# draft release, by the repository's permissions as GitHub gives them for
+# the token; <work> holds the answer.
+can_push() { # <owner/name> <work>
+  github --fail-with-body --output "$2/repository.json" "$api/repos/$1" || die "$1 cannot be read with GITHUB_TOKEN"
+  json 'return value.permissions?.push === true ? "" : undefined' <"$2/repository.json" >/dev/null ||
+    die "GITHUB_TOKEN cannot push to $1, and GitHub lists draft releases only to those who can: use a token that can"
+}
+
 if [[ ${1-} == save ]]; then
   (($# == 3)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>"
   repository=$2
@@ -113,6 +126,7 @@ if [[ ${1-} == save ]]; then
   [[ ! -e $saved && ! -L $saved ]] || die "$saved exists already: name a new file"
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
+  can_push "$repository" "$work"
   if ! all_releases "$repository" "$work/releases.json" || ! release_lines "$work/releases.json" "$work/lines"; then
     die "the releases of $repository cannot be read"
   fi
@@ -138,6 +152,7 @@ github_needs "$repository"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+can_push "$repository" "$work"
 
 # 1 and 8: the releases of one answer, <releases>, are those saved, with
 # this tag's draft.
@@ -287,4 +302,7 @@ cmp -s "$work/kept" "$work/checked" ||
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
 tag_on_run "at the end"
 
-echo "Every check passed. Publish the draft now, with nothing else first: gh release edit $tag -R $repository --draft=false"
+# gh takes GH_TOKEN before GITHUB_TOKEN and before its stored login, so a
+# read-only GH_TOKEN left in the shell would publish nothing: the command
+# names the credential it publishes with.
+echo "Every check passed. Publish the draft now, with nothing else first, and GH_TOKEN set to a token that can write the repository's releases: GH_TOKEN=... gh release edit $tag -R $repository --draft=false"

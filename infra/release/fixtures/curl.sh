@@ -5,6 +5,9 @@
 # scripts make and records each: its arguments in $FAKE_LOG/calls, one per
 # line, and what it read from its standard input in $FAKE_LOG/input, each
 # call's after a line "--". Nothing reaches the network. It answers from:
+# - FAKE_PUSH, whether the token can push to the repository o/r, as its
+#   permissions give it: true by default, false, or none for an answer that
+#   gives no permissions;
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
 #   FAKE_RELEASES_LATER, when set, the first page once a draft is made or a
@@ -78,6 +81,13 @@ drafted=
 pages_fail=${FAKE_PAGES_FAIL:-}
 [[ $pages_fail != later ]] || pages_fail=$drafted
 case "$method $url" in
+  "GET https://api.example/repos/o/r")
+    if [[ ${FAKE_PUSH:-true} == none ]]; then
+      echo '{"full_name": "o/r"}' | answer
+    else
+      printf '{"full_name": "o/r", "permissions": {"admin": false, "push": %s, "pull": true}}\n' "${FAKE_PUSH:-true}" | answer
+    fi
+    ;;
   "GET "*/releases\?per_page=100\&page=*)
     if [[ -n $pages_fail ]]; then
       echo '{"message": "Server Error"}' | answer
