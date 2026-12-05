@@ -64,22 +64,23 @@ key=$(node -e '
 # The draft's files, as a release run uploads them, in $work/draft: the
 # archive carries the Engine's own Persona library for its version, each
 # entry as <library>, a JavaScript statement, changes it, or none where it
-# is "none".
-draft_files() { # [<library>]
+# is "none"; its xrio-build.json gives the library's Persona schema as
+# <schema>, 1 by default.
+draft_files() { # [<library>] [<schema>]
   rm -rf "$work/draft"
   mkdir "$work/draft"
   # As the packing tool and DB-IP make them, since the check reads each as the list's writer does.
   node --input-type=module -e '
     const { pathToFileURL } = await import("node:url")
-    const [folder, archive, database, repository, change] = process.argv.slice(1)
+    const [folder, archive, database, repository, change, personaSchema] = process.argv.slice(1)
     const files = await import(pathToFileURL(repository + "/packages/engine/test/ReleaseFiles.ts").href)
     const library = change === "none" ? undefined : (entry) => {
       new Function("entry", change)(entry)
       return entry
     }
-    files.archiveIn(folder, archive, { version: "150.0.7800.12", library })
+    files.archiveIn(folder, archive, { version: "150.0.7800.12", library, personaSchema: Number(personaSchema) })
     files.databaseIn(folder, database)
-  ' "$work/draft" "$archive" "$database" "$repository" "${1:-}"
+  ' "$work/draft" "$archive" "$database" "$repository" "${1:-}" "${2:-1}"
   rm -rf "$work/draft/$archive.tree"
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
   (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
@@ -484,6 +485,15 @@ refused "$archive carries a Persona library this checkout's Engine refuses: " "a
 draft_files none
 signed_list "$tag"
 refused "$archive cannot be unpacked for its Persona library: " "an archive with no library"
+# A library in another Persona schema than this Engine reads, which the
+# list says of the archive, is refused, not skipped: an Engine that reads it
+# checks it.
+draft_files 'entry.device = { ...entry.device, schemaVersion: 2 }' 2
+signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].personaSchema = 2'
+refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: " \
+  "an archive whose library is in another Persona schema"
+grep -qF "xrio-build.json gives Persona schema 2, and this Engine reads schema 1: check it from a checkout whose Engine reads the archive's schema" \
+  "$work/stderr" || fail "The refusal of a library in another schema did not name both schemas"
 # The caller's TAR_OPTIONS do not reach tar: with them, nothing would be unpacked.
 draft_files
 signed_list "$tag"

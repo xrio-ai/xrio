@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { personaLibraryVersion } from "../src/SessionPool.ts"
+import { personaLibraryVersion, runnableBuilds } from "../src/SessionPool.ts"
 import { type EntryJson, forVersion, libraryInto } from "./BuildFolder.ts"
 
 const script = fileURLToPath(new URL("../scripts/check-build-library.ts", import.meta.url))
@@ -18,6 +18,13 @@ const script = fileURLToPath(new URL("../scripts/check-build-library.ts", import
 /** The version the Engine's own library is for: the tests' archives are of it. */
 const version = Option.getOrThrow(
   await Effect.runPromise(personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
+)
+
+/** The Persona schema the Engine's own library is in, which the tests' archives give unless a case says otherwise. */
+const schema = Option.getOrThrow(
+  Option.fromNullishOr(
+    (await Effect.runPromise(runnableBuilds().pipe(Effect.provide(NodeServices.layer)))).personaSchema
+  )
 )
 
 /** Another version of the same major, for which the Engine's library has no device. */
@@ -31,7 +38,7 @@ const other = version.replace(/\d+$/u, (patch) => String(Number(patch) + 1))
  */
 const checked = (
   carried: ((entry: EntryJson) => EntryJson) | "empty" | "none" = (entry) => entry,
-  buildFile: string | false = JSON.stringify({ version, build: "0".repeat(16) })
+  buildFile: string | false = JSON.stringify({ version, build: "0".repeat(16), personaSchema: schema })
 ) => {
   const folder = mkdtempSync(join(tmpdir(), "xrio-build-library-"))
   try {
@@ -70,6 +77,28 @@ describe("check-build-library", () => {
         `check-build-library: The Persona library ${library} is refused for Xrio Browser ${version}: `
       )
       assert.include(ran.stderr, why)
+    }
+  })
+
+  it("fails, before loading the library, where the archive's xrio-build.json gives another Persona schema or none", () => {
+    const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
+    for (
+      const [buildFile, why] of [
+        [
+          { version, build: "0".repeat(16), personaSchema: schema + 1 },
+          `xrio-build.json gives Persona schema ${schema + 1}, and this Engine reads schema ${schema}: ${advice}`
+        ],
+        [
+          { version, build: "0".repeat(16) },
+          `xrio-build.json gives no Persona schema, and this Engine reads schema ${schema}: ${advice}: `
+        ]
+      ] as const
+    ) {
+      // A library this Engine refuses, which the schema's refusal comes before.
+      const ran = checked(forVersion(other), JSON.stringify(buildFile))
+      assert.strictEqual(ran.status, 1, ran.stdout)
+      assert.include(ran.stderr, why)
+      assert.notInclude(ran.stderr, "is refused for Xrio Browser")
     }
   })
 

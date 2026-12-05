@@ -9,7 +9,11 @@
  * FOLDER is where an archive made by `browser/tools/pack.py` was unpacked,
  * as a stage of CI's is. Its library, the `personas` folder, is held to
  * this Engine's checks for the version its `xrio-build.json` gives
- * (`SessionPool.libraryIn`). The packer takes the library's entries by
+ * (`SessionPool.libraryIn`), once that file gives the Persona schema this
+ * Engine's own library is in: a release reads its own schema alone, so a
+ * library in another is one this Engine never loads, which an Engine that
+ * reads that schema, as the one of the commit the archive was packed from,
+ * checks instead. The packer takes the library's entries by
  * their version and schema alone, and CI's suites run a staged build with
  * the library of the commit they test in place of the stage's own, so
  * without this check nothing between packing and a user's install loads an
@@ -24,8 +28,8 @@ import { Console, Effect, FileSystem, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { join } from "node:path"
 import { buildFileName, buildLibraryName } from "../src/Files.ts"
-import { BuildVersion } from "../src/ReleaseList.ts"
-import { libraryIn } from "../src/SessionPool.ts"
+import { BuildVersion, PersonaSchema } from "../src/ReleaseList.ts"
+import { libraryIn, runnableBuilds } from "../src/SessionPool.ts"
 
 /** An archive's library cannot be loaded as the Engine loads it, and why. */
 class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("BuildLibraryProblem", {
@@ -35,6 +39,7 @@ class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("Bui
 const problem = (message: string) => new BuildLibraryProblem({ message })
 
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ version: BuildVersion })))
+const decodeSchema = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ personaSchema: PersonaSchema })))
 
 const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: string }) {
   const file = join(input.folder, buildFileName)
@@ -44,6 +49,25 @@ const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: s
   const { version } = yield* decodeBuildFile(text).pipe(
     Effect.mapError((error) => problem(`${file} gives no build version: ${error.message}`))
   )
+  const { personaSchema: reads } = yield* runnableBuilds().pipe(
+    Effect.mapError((error) =>
+      problem(`This Engine's own Persona library cannot be read: ${error.entry}: ${error.reason}`)
+    )
+  )
+  if (reads === undefined) {
+    return yield* problem("This Engine's own Persona library is in more than one Persona schema, so it reads none")
+  }
+  const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
+  const { personaSchema } = yield* decodeSchema(text).pipe(
+    Effect.mapError((error) =>
+      problem(`${file} gives no Persona schema, and this Engine reads schema ${reads}: ${advice}: ${error.message}`)
+    )
+  )
+  if (personaSchema !== reads) {
+    return yield* problem(
+      `${file} gives Persona schema ${personaSchema}, and this Engine reads schema ${reads}: ${advice}`
+    )
+  }
   const library = join(input.folder, buildLibraryName)
   const entries = yield* libraryIn(library, version).pipe(
     Effect.mapError((error) =>

@@ -36,6 +36,8 @@ export interface Contents {
   readonly build?: string
   /** Its build's variant: `release` by default. */
   readonly variant?: string
+  /** The Persona schema its `xrio-build.json` gives its library: 1 by default. */
+  readonly personaSchema?: number
   /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
   readonly buildFile?: string | null
   /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
@@ -72,7 +74,7 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
       build: contents.build ?? firstBuild,
       variant: contents.variant ?? "release",
       inputs: "1".repeat(64),
-      personaSchema: 1
+      personaSchema: contents.personaSchema ?? 1
     })
     : contents.buildFile
   if (buildFile !== null) {
