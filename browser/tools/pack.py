@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Pack a Linux or Windows build of Xrio Browser into an archive of the form
-`xrio browser update` downloads and unpacks. The release list carries
-Linux archives alone so far: its writer refuses a Windows one.
+"""Pack a Linux, Windows or macOS build of Xrio Browser into an archive of
+the form `xrio browser update` downloads and unpacks. The release list
+carries Linux archives alone so far: its writer refuses the others.
 
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
@@ -17,16 +17,17 @@ stages each build CI tests as it unpacks it from its archive, so that
 pack.py alone decides what a stage holds and how its binaries are stripped.
 
 With --list, it prints the files of OUT the archive takes from the build
-itself, the installer's and libffmpeg.so, or a Windows build's as below,
-one path in OUT per line, for a build of any variant, and writes nothing.
-It chooses them as below, and of the checks below runs those of the choice
-alone: build.sh's record names inputs and a chrome, its settings are no
-newer than it, the files the installer requires are among what the build
-made, every other file the list names is one too or one the packer names
-as left out, and the build made no pseudo-locale pack. The rest, the inputs,
-chrome's checksum and each file's time, are the packing's. Staging lists
-the files to hold them to its own checks while it runs the build's native
-tests, before it packs the build.
+itself, the installer's and libffmpeg.so, or a Windows or macOS build's as
+below, a macOS build's links among them, one path in OUT per line, for a
+build of any variant, and writes nothing. It chooses them as below, and of
+the checks below runs those of the choice alone: build.sh's record names
+inputs and the browser, its settings are no newer than it, the files the
+installer requires are among what the build made, every other file the
+list names is one too or one the packer names as left out, and the build
+made no pseudo-locale pack. The rest, the inputs, the browser's checksum
+and each file's time, are the packing's. Staging lists the files to hold
+them to its own checks while it runs the build's native tests, before it
+packs the build.
 
 With --library, it writes into FOLDER, which must not exist, what an
 archive of REPO's browser version carries of its Persona library: its
@@ -38,24 +39,31 @@ carry with that commit's Engine before any build is made.
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT
 and the target system the record names, must be REPO's, its variant
-VARIANT, its chrome the one recorded there, and a Windows build's
-chrome.dll too; no file of OUT the archive takes may be newer than the
-record or change while it is copied, and the record must read the same
-once every file is copied. So an output directory with a chrome left from
-another version or other patches is refused, and so is one that a build
-started while it packs changes.
+VARIANT, and its browser the one recorded there: chrome, a Windows build's
+chrome.dll too, and a macOS build's whole Chromium.app. No file of OUT the
+archive takes may be newer than the record or change while it is copied,
+and the record must read the same once every file is copied. So an output
+directory with a browser left from another version or other patches is
+refused, and so is one that a build started while it packs changes.
+
+What a build's archive takes is its target system's description, LINUX,
+WINDOWS or MACOS, each a System: its executable and the record's lines
+that identify it, its list's source, what it leaves out, what it strips,
+whether it ships fonts, and the generated files that must be no newer than
+the record.
 
 The archive's xrio-build.json gives the build's Chromium version, its
 variant, by which the release list's writer refuses a DCHECK build's
 archive, those inputs, the Persona schema its library is in, the
 schemaVersion every device of it gives, which the list says of the archive
 so that a release that reads another schema is told so before it downloads
-the archive, and the archive's identifier: a hash of those inputs
-and of everything else the archive ships, each file's path, mode and bytes,
-the Persona library among them, but not of xrio-build.json itself. So any
-change to the files it ships or to what they were built from, a rebuild of
-one Chromium version or a library corrected for it, gives another
-identifier, and two packings of one build give the same.
+the archive, and the archive's identifier: a hash of those inputs and of
+everything else the archive ships, each file's path, mode and bytes and
+each link's path and target, the Persona library among them, but not of
+xrio-build.json itself. So any change to the files it ships or to what
+they were built from, a rebuild of one Chromium version or a library
+corrected for it, gives another identifier, and two packings of one build
+give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
 folder, its binaries and resources, as its InstallerConfig, in Chromium's
@@ -125,6 +133,31 @@ as the build's source, as the build compiled it, not from the checkout as
 it stands: a checkout moved on since the build, while OUT still holds it,
 may list fewer files, and would have the build packed without them.
 
+A macOS build, whose record names chrome_app, build.sh's checksum of the
+whole Chromium.app, is packed as that app bundle, as Chromium's own
+packaging takes it, copying the whole bundle with rsync --archive
+(chrome/installer/mac/signing/pipeline.py, by commands.copy_files): every
+file and symbolic link in it, at its path in OUT, its copy held to that
+checksum. The framework's links, its Versions/Current and those through
+it, go in as links. It reads no list and runs no gn: the build removes the
+framework's other versions itself, keeping only its own and Current
+(chrome/BUILD.gn's clean_up_old_versions, by
+chrome/tools/build/mac/clean_up_old_versions.py), and the checksum ties
+what is packed to the build, so a file an earlier build of other settings
+left in the bundle is in the checksum, and packed, as Chromium's packaging
+would copy it. It leaves nothing out. A link whose target is absolute, is
+not written in its shortest form, leaves the bundle by its text or where
+the system resolves it, or names nothing there or a folder that holds
+nothing, and a pseudo-locale's folder, named as build/config/locales.gni's
+locales_as_apple_outputs names a locale's, are refused. Each file goes in
+with mode 0755 where the build gave it any execute bit, and 0644
+otherwise. Its Mach-O files are stripped of their local and debugging
+symbols with SRC's own llvm-strip, -x -S, as Chromium's official build
+strips every binary it links (build/config/apple/BUILD.gn's strip_all); so
+it packs on the Mac, with the checkout it was built in. To them it adds
+the Persona library and the build file, and no fonts, since a macOS build
+applies no Persona and a Session on a Mac presents the Mac's own.
+
 No archive holds a file MICROSOFT_FILES names, which Chromium's build copies
 into a Windows output from Microsoft's toolchain: Xrio ships none of that
 toolchain. A list that takes one is refused before any file is copied or
@@ -135,10 +168,11 @@ that copy, which is what goes into the archive: a file changed in OUT or
 REPO while it packs is packed as it was checked, or refused. Two packings of
 one build give the same archive, byte for byte: its entries are sorted,
 owned by no one, dated 0 and compressed at a fixed preset. Once written, the
-archive is read back and refused, and removed, if it holds a file the list
-does not name, misses one it names, holds an ELF file with a symbol table
-or a file MICROSOFT_FILES names; and it is published only where no file has
-appeared meanwhile.
+archive is read back and refused, and removed, if it holds a file or a link
+the list does not name, misses one it names, holds a link to another target
+than the list's, an ELF file with a symbol table, a Mach-O file with local
+symbols or a file MICROSOFT_FILES names; and it is published only where no
+file has appeared meanwhile.
 """
 
 import argparse
@@ -148,6 +182,7 @@ import hashlib
 import json
 import lzma
 import os
+import posixpath
 import re
 import shlex
 import struct
@@ -158,7 +193,7 @@ import tempfile
 import types
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 # What the installer installs that the archive leaves out, by the name it
 # installs it under, with why.
@@ -223,8 +258,13 @@ MICROSOFT_FILES = (
     "msvcp140_atomic_wait.dll", "vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
 )
 
-# The executable build.sh records, by the target system its record names.
-EXECUTABLES = {"linux": "chrome", "win": "chrome.exe"}
+# The app bundle a macOS build makes, named after the unbranded product, and
+# its executable, which only loads the framework inside it.
+MAC_BUNDLE = "Chromium.app"
+MAC_EXECUTABLE = f"{MAC_BUNDLE}/Contents/MacOS/Chromium"
+
+# The checkout's own llvm-strip, the one Chromium's build strips with.
+LLVM_STRIP = "third_party/llvm-build/Release+Asserts/bin/llvm-strip"
 
 # Chromium's Linux installer depends on this locale's pack (its BUILD.gn's
 # packaging_files), though its module finds locales by what the build has.
@@ -273,6 +313,14 @@ class File:
     source: Path
     mode: int
     strip: bool = False
+
+
+@dataclass(frozen=True)
+class Link:
+    """One symbolic link of the archive, and its target, relative to the
+    folder that holds it."""
+
+    target: str
 
 
 def at_source(src, record, path):
@@ -425,11 +473,12 @@ def windows_files(src, out, record):
     """The files of the Windows build in OUT, whose record is RECORD, that
     Chromium's Windows installer list in SRC, as the build compiled it,
     names in the sections its archive step takes, as taken_of_list takes
-    them with LEFT_OUT_ON_WINDOWS: the path of each in OUT, which is its
-    path in the archive, and its File. Such a file that OUT lacks, a name
-    of those sections that matches nothing in OUT or the dependencies and
-    that neither NOT_MADE_ON_WINDOWS nor LEFT_OUT_ON_WINDOWS names, or a
-    missing chrome.exe, chrome.dll or English locale, is an error."""
+    them with what its description leaves out, LEFT_OUT_ON_WINDOWS: the
+    path of each in OUT, which is its path in the archive, and its File.
+    Such a file that OUT lacks, a name of those sections that matches
+    nothing in OUT or the dependencies and that neither NOT_MADE_ON_WINDOWS
+    nor LEFT_OUT_ON_WINDOWS names, or a missing chrome.exe, chrome.dll or
+    English locale, is an error."""
     step = archive_step(out, record.written)
     try:
         made = made_of(generated_lines(out / step.chrome_runtime_deps, record.written))
@@ -439,7 +488,7 @@ def windows_files(src, out, record):
     release_list.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
     # Names the archive goes without whether or not the build made them, by
     # pattern: the list's parser gives its names in lower case.
-    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS} | {name.lower() for name in LEFT_OUT_ON_WINDOWS}
+    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS} | {name.lower() for name in record.system.left_out}
     listed = set()
     unmatched = []
     for section in sections_of(step, release_list):
@@ -461,7 +510,7 @@ def windows_files(src, out, record):
             "knows no Windows build of Xrio Browser makes"
         )
     files = {}
-    for name in taken_of_list(listed, made, LEFT_OUT_ON_WINDOWS):
+    for name in taken_of_list(listed, made, record.system.left_out):
         path = out / name
         if not path.is_file():
             raise PackError(f"{out} has no {name}, which this build makes and Chromium's installer list names")
@@ -510,14 +559,130 @@ def pseudo_locale(path):
     return PurePosixPath(path).stem.split("_")[0] in PSEUDO_LOCALES
 
 
-def installer_files(installer, out, made):
+def pseudo_locale_folder(name):
+    """Whether NAME, a folder of a macOS bundle, is the .lproj folder of a
+    pseudo-locale or of a gendered form of one, which the bundle names with
+    _ for -, as en_XA.lproj and en_XA_FEMININE.lproj, as
+    build/config/locales.gni's locales_as_apple_outputs names a locale's."""
+    return any(
+        name == f"{locale.replace('-', '_')}{form}.lproj" for locale in PSEUDO_LOCALES for form in GENDERED_FORMS
+    )
+
+
+def below(folder):
+    """The paths of everything below FOLDER but its folders, symbolic links
+    to folders among them, links not followed: an error if a folder cannot
+    be read, rather than a folder left out."""
+
+    def refuse(error):
+        raise error
+
+    for parent, folders, names in os.walk(folder, onerror=refuse):
+        for name in folders:
+            if os.path.islink(os.path.join(parent, name)):
+                yield Path(parent, name)
+        for name in names:
+            yield Path(parent, name)
+
+
+def holds_anything(folder):
+    """Whether FOLDER holds a file or a link at any depth, links not
+    followed, as below() finds them: what the archive needs to hold the
+    folder at all, since it holds a folder only as the one an entry is in.
+    An error if a folder cannot be read, as below() refuses one."""
+    return next(below(folder), None) is not None
+
+
+def mac_files(src, out, record):
+    """The files and symbolic links of the app bundle the macOS build in OUT,
+    whose record is RECORD, made: everything in it build.sh's checksum
+    covers, by its path in OUT, which is its path in the archive; a Mach-O
+    file to be stripped, and each file EXECUTABLE where the build gave it
+    any execute bit and REGULAR otherwise. The bundle is its own list, so
+    SRC is not read. Refused: a name the checksum would write escaped,
+    anything but a file, a folder or a link, a link that is absolute, is not
+    written in its shortest form, leaves the bundle by its text or by where
+    the system resolves it, names nothing in it or a folder that holds
+    nothing, a pseudo-locale's folder, and a bundle without its executable."""
+    bundle = out / MAC_BUNDLE
+    if not bundle.is_dir():
+        raise PackError(f"{out} has no {MAC_BUNDLE}: build chrome with build.sh")
+    # A link's target as the system resolves it, through any other link,
+    # against the bundle's own resolved path.
+    resolved_bundle = Path(os.path.realpath(bundle))
+    files = {}
+    for path in below(bundle):
+        name = path.relative_to(out).as_posix()
+        # sha256sum escapes such a name, which the checksum then holds as
+        # no path of the bundle.
+        if "\n" in name or "\\" in name:
+            raise PackError(f"{name!r} is a name build.sh's checksum of {MAC_BUNDLE} writes escaped")
+        locale = next((part for part in PurePosixPath(name).parts if pseudo_locale_folder(part)), None)
+        if locale is not None:
+            raise PackError(
+                f"{name} is in {locale}, a pseudo-locale's folder, which Chrome does not ship: "
+                "build with enable_pseudolocales = false, as browser/args/common.gn sets it"
+            )
+        if path.is_symlink():
+            target = os.readlink(path)
+            inside = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            resolved = Path(os.path.realpath(path))
+            if (posixpath.isabs(target) or not inside.startswith(f"{MAC_BUNDLE}/")
+                    or not resolved.is_relative_to(resolved_bundle)):
+                raise PackError(f"{name} links to {target}, outside {MAC_BUNDLE}")
+            # A target in its shortest form passes only through the folders
+            # above its link and down through what it names, all of which the
+            # archive holds; one that enters a folder only to leave it again
+            # passes through a folder the archive need not hold.
+            if target != posixpath.normpath(target):
+                raise PackError(
+                    f"{name} links to {target}, which is not written in its shortest form, "
+                    f"{posixpath.normpath(target)}, so a folder it passes through may not be in the archive"
+                )
+            if not path.exists():
+                raise PackError(f"{name} links to {target}, which is nothing in {MAC_BUNDLE}")
+            if resolved.is_dir() and not holds_anything(resolved):
+                raise PackError(
+                    f"{name} links to {target}, a folder that holds nothing, which the archive cannot hold, "
+                    "so the link would lead nowhere once unpacked"
+                )
+            files[name] = Link(target)
+        elif path.is_file():
+            built = os.stat(path).st_mode
+            files[name] = File(path, EXECUTABLE if built & 0o111 else REGULAR, has_local_symbols_in(path) is not None)
+        else:
+            raise PackError(f"{name} is neither a file, a folder nor a link")
+    if not isinstance(files.get(MAC_EXECUTABLE), File):
+        raise PackError(f"{out} has no {MAC_EXECUTABLE}: build chrome with build.sh")
+    return files
+
+
+def bundle_checksum(bundle, hashes, links):
+    """build.sh's checksum of the bundle at BUNDLE, a path in the archive,
+    from HASHES, the SHA-256 of each copied file by its path in the archive,
+    and LINKS, the target of each link by its path there, as common.sh's
+    directory_sha256 writes it: the SHA-256 of sha256sum's line for each
+    file, then a line for each link, with its target, each by its path from
+    BUNDLE as ./PATH, in byte order. Modes and folders are none of it."""
+    prefix = f"{bundle}/"
+
+    def relative(entries):
+        return sorted((f"./{name[len(prefix):]}".encode(), value) for name, value in entries.items() if name.startswith(prefix))
+
+    files = "\n".join(f"{sha256}  {name.decode()}" for name, sha256 in relative(hashes))
+    linked = "\n".join(f"link {name.decode()} -> {target}" for name, target in relative(links))
+    return hashlib.sha256(f"{files}\n{linked}\n".encode()).hexdigest()
+
+
+def installer_files(installer, out, made, left_out_by_path):
     """What the installer installs in Chrome's folder for the build in OUT,
     as its InstallerConfig lists it for an unbranded build, without the
     setuid sandbox and what LEFT_OUT names, as taken_of_list takes it with
-    MADE, the files this build makes, and LEFT_OUT_ON_LINUX: the archive
-    path of each file, and its File. An optional artifact the build lacks is
-    left out; a required one it lacks, or a required folder that holds
-    nothing this build makes, is an error. The installer lists locale packs
+    MADE, the files this build makes, and LEFT_OUT_BY_PATH, what the Linux
+    description leaves out by its path in OUT: the archive path of each
+    file, and its File. An optional artifact the build lacks is left out; a
+    required one it lacks, or a required folder that holds nothing this
+    build makes, is an error. The installer lists locale packs
     by what OUT holds. A binary the installer takes as its stripped copy,
     NAME.stripped, which only its own targets build, is taken as NAME and
     stripped here."""
@@ -564,7 +729,7 @@ def installer_files(installer, out, made):
                 required_folders.append(source)
         else:
             listed[source] = (str(destination), File(path, artifact.mode, strip))
-    taken = taken_of_list(listed, made, LEFT_OUT_ON_LINUX)
+    taken = taken_of_list(listed, made, left_out_by_path)
     for folder in required_folders:
         if not any(name.startswith(f"{folder}/") for name in taken):
             raise PackError(f"{folder}, which Chromium's installer requires, holds nothing this build makes")
@@ -618,10 +783,11 @@ def persona_files(repo):
     return {f"{PERSONAS}/{path.name}": File(path, REGULAR) for path in entries}
 
 
-def build_files(installer, out, made):
-    """The files the archive takes from the build itself, by their paths in
-    it: the installer's, then libffmpeg.so."""
-    files = installer_files(installer, out, made)
+def build_files(installer, out, made, left_out_by_path):
+    """The files the archive takes from the Linux build in OUT, by their
+    paths in it: the installer's, as installer_files takes them with MADE
+    and LEFT_OUT_BY_PATH, then libffmpeg.so."""
+    files = installer_files(installer, out, made, left_out_by_path)
     ffmpeg = out / "libffmpeg.so"
     if not ffmpeg.is_file():
         raise PackError(f"{out} has no libffmpeg.so, which a component build of FFmpeg needs beside chrome")
@@ -631,14 +797,17 @@ def build_files(installer, out, made):
     return files
 
 
+def linux_files(src, out, record):
+    """The files the archive takes from the Linux build in OUT, whose record
+    is RECORD, by their paths in it: its Linux installer's, as SRC's history
+    holds it at the build's source, with libffmpeg.so."""
+    return build_files(installer_of(src, record), out, runtime_deps(src, out), record.system.left_out)
+
+
 def taken_from_build(src, out, record):
-    """The files the archive takes from the build in OUT, whose record is
-    RECORD, by their paths in it: by Chromium's Windows installer list for a
-    Windows build, and otherwise by its Linux installer, with libffmpeg.so."""
-    if record.system == "win":
-        files = windows_files(src, out, record)
-    else:
-        files = build_files(installer_of(src, record), out, runtime_deps(src, out))
+    """The files and links the archive takes from the build in OUT, whose
+    record is RECORD, by their paths in it, by its system's list."""
+    files = record.system.taken(src, out, record)
     refuse_microsoft_files(files)
     return files
 
@@ -653,13 +822,51 @@ def refuse_microsoft_files(names):
 
 
 def plan(src, repo, out, record):
-    """Every file the archive holds but the build file, by its path in it:
-    the build's, then a Linux build's fonts, then the Persona library."""
+    """Every file and link the archive holds but the build file, by its path
+    in it: the build's, then its fonts where its system ships them, then the
+    Persona library."""
     files = taken_from_build(src, out, record)
-    if record.system == "linux":
+    if record.system.fonts:
         files.update(font_files(out))
     files.update(persona_files(repo))
     return files
+
+
+class Stripping(NamedTuple):
+    """How a system's binaries are stripped: COMMAND, given the checkout's
+    src, the command that writes its last argument, stripped, to the file
+    its -o names; READER, has_symbol_table or has_local_symbols, which gives
+    False for a stripped binary; and STRIPPED, what such a binary is, for the
+    refusal of one the command left as it was."""
+
+    command: Callable
+    reader: Callable
+    stripped: str
+
+
+@dataclass(frozen=True)
+class System:
+    """How a build for one target system is packed. EXECUTABLE is its
+    browser's executable, by its path in the archive; IDENTITY the lines of
+    build.sh's record that identify the browser, each with the file or the
+    bundle it gives the SHA-256 of, by its path there; GRAPH the files gn gen
+    wrote that must be no newer than the record; and INPUTS what
+    browser-inputs.sh is given after the variant, for the build's inputs.
+    TAKEN is its list: given the checkout's src, the output directory and
+    the record, the files and links the archive takes from the build, by
+    their paths in it; LEFT_OUT what its list names that the archive leaves
+    out, by its path in the output directory, with why. FONTS is
+    whether the fonts Sessions present go with them, and STRIPPING how the
+    binaries the list marks are stripped, None where it marks none."""
+
+    executable: str
+    identity: tuple
+    graph: tuple
+    inputs: tuple
+    taken: Callable
+    left_out: dict
+    fonts: bool
+    stripping: Optional[Stripping]
 
 
 class FileIdentity(NamedTuple):
@@ -675,16 +882,15 @@ class FileIdentity(NamedTuple):
 @dataclass(frozen=True)
 class Record:
     """build.sh's record of the last build of chrome in an output directory:
-    the inputs and chrome's SHA-256 it names, the revision of src it
-    compiled, the target system, linux or win, chrome.dll's SHA-256 for a
-    Windows build, and its text and file, by which it is told from a record
-    written since."""
+    the inputs it names, the revision of src it compiled, the description of
+    the system it was built for, the SHA-256 of each of the lines that
+    identify its browser, by the line's name, and its text and file, by
+    which it is told from a record written since."""
 
     inputs: str
-    chrome: str
     source: str
-    system: str
-    chrome_dll: Optional[str]
+    system: System
+    checksums: dict
     text: bytes
     file: FileIdentity
 
@@ -697,9 +903,9 @@ class Record:
 
 def read_record(out, variant):
     """build.sh's record of the last build of chrome in OUT, whose lines are
-    each a name and a value, naming its inputs, chrome's SHA-256 and the
-    revision of src it compiled once each: a build of VARIANT, or of any
-    variant when VARIANT is None."""
+    each a name and a value, naming its inputs, the revision of src it
+    compiled and each line its system identifies the browser by once each:
+    a build of VARIANT, or of any variant when VARIANT is None."""
     path = out / "XRIO_CHROME_BUILD.txt"
     try:
         with open(path, "rb") as file:
@@ -711,42 +917,47 @@ def read_record(out, variant):
     for line in text.decode(errors="replace").splitlines():
         name, _, value = line.partition(" ")
         fields.setdefault(name, []).append(value)
-    inputs, chrome, sources, variants, systems, dlls = (
-        fields.get(name, []) for name in ("inputs", "chrome", "source", "variant", "target_os", "chrome_dll")
-    )
-    if not (len(inputs) == len(chrome) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0]) and SHA256.fullmatch(chrome[0])):
-        raise PackError(f"{path} names no inputs or no chrome: build chrome with build.sh")
+    inputs, sources, variants, systems = (fields.get(name, []) for name in ("inputs", "source", "variant", "target_os"))
+    if not (len(inputs) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0])):
+        raise PackError(f"{path} names no inputs: build chrome with build.sh")
     if not (len(sources) == 1 and REVISION.fullmatch(sources[0])):
         raise PackError(f"{path} names no source revision: build chrome with build.sh")
     if variant is not None and variants != [variant]:
         raise PackError(f"{path} is of a {' '.join(variants) or 'unnamed'} build, not a {variant} one")
-    # build.sh names the target system only for a Windows build.
-    if systems not in ([], ["win"]):
+    # build.sh names the target system only for a Windows build, which it
+    # makes on Linux; a build for the system it runs on is a macOS one if
+    # its record names the app bundle.
+    if systems == ["win"]:
+        system = WINDOWS
+    elif systems:
         raise PackError(f"{path} names the target system {' '.join(systems)}, which pack.py does not pack")
-    system = "win" if systems else "linux"
-    chrome_dll = None
-    if system == "win":
-        if not (len(dlls) == 1 and SHA256.fullmatch(dlls[0])):
-            raise PackError(f"{path} names no chrome.dll: build chrome with build.sh")
-        chrome_dll = dlls[0]
-    return Record(inputs[0], chrome[0], sources[0], system, chrome_dll, text, file_identity(stat))
+    else:
+        system = MACOS if "chrome_app" in fields else LINUX
+    checksums = {}
+    for line, name in system.identity:
+        values = fields.get(line, [])
+        if not (len(values) == 1 and SHA256.fullmatch(values[0])):
+            raise PackError(f"{path} names no {name}: build chrome with build.sh")
+        checksums[line] = values[0]
+    return Record(inputs[0], sources[0], system, checksums, text, file_identity(stat))
 
 
 # The settings build.sh writes for gn, which `gn desc` evaluates the build
 # files with, and the file gn gen writes from them, without which `gn desc`
 # takes OUT for no build directory. A Windows build's list also reads
-# toolchain.ninja, where gn gen writes the installer's archive step.
+# toolchain.ninja, where gn gen writes the installer's archive step. A
+# macOS build's list reads none: its bundle is its list.
 GRAPH = ("args.gn", "build.ninja")
 WINDOWS_GRAPH = GRAPH + ("toolchain.ninja",)
 
 
 def check_graph(out, written, system):
-    """Refuses OUT unless its settings are the ones of the build for SYSTEM
-    whose record was written at WRITTEN: no file of GRAPH, or of
-    WINDOWS_GRAPH for a Windows build, newer than the record. Settings
-    written again since, by `build.sh --gen-only` or by hand, may have gn
-    name files that build did not make, which an earlier build left there."""
-    for name in WINDOWS_GRAPH if system == "win" else GRAPH:
+    """Refuses OUT unless its settings are the ones of the build for SYSTEM,
+    a description, whose record was written at WRITTEN: no file of the
+    system's graph newer than the record. Settings written again since, by
+    `build.sh --gen-only` or by hand, may have gn name files that build did
+    not make, which an earlier build left there."""
+    for name in system.graph:
         try:
             generated = os.stat(out / name).st_mtime_ns
         except FileNotFoundError:
@@ -756,9 +967,10 @@ def check_graph(out, written, system):
 
 
 def inputs_of(repo, variant, system):
-    """The hash of what a build of REPO's VARIANT for SYSTEM is made from."""
+    """The hash of what a build of REPO's VARIANT for SYSTEM, a description,
+    is made from."""
     result = subprocess.run(
-        ["bash", str(repo / "infra/ci-runner/browser-inputs.sh"), str(repo), variant] + (["win"] if system == "win" else []),
+        ["bash", str(repo / "infra/ci-runner/browser-inputs.sh"), str(repo), variant, *system.inputs],
         capture_output=True,
         text=True,
     )
@@ -811,14 +1023,81 @@ def has_symbol_table(read):
     return any(struct.unpack_from(order + "I", table, index * shentsize + 4)[0] == SHT_SYMTAB for index in range(shnum))
 
 
-def has_symbol_table_in(path):
-    """has_symbol_table of the file at PATH."""
+# A thin 64-bit little-endian Mach-O file's magic, as an arm64 Mac's
+# binaries start, and the load commands that give its symbol table and how
+# that table is split: its local symbols, then its defined and undefined
+# external ones.
+MH_MAGIC_64 = b"\xcf\xfa\xed\xfe"
+LC_SYMTAB = 0x2
+LC_DYSYMTAB = 0xB
+# The magic of the Mach-O files no arm64 build makes: 32-bit, big-endian, and
+# universal ones, which hold one such file for each architecture.
+OTHER_MACH_O = (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf")
+UNIVERSAL = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+# Fewer architectures than a universal file's count, which a Java class file,
+# of the same magic, gives its version in place of: 20, as file(1) reads it.
+MOST_ARCHITECTURES = 20
+# More bytes of load commands than any binary of Chromium's has by far.
+MOST_COMMAND_BYTES = 1 << 24
+
+
+def has_local_symbols(read):
+    """Whether the Mach-O file whose bytes READ(offset, length) gives has
+    local symbols, which `strip -x` removes, as its LC_DYSYMTAB command
+    counts them; with no such command, whether it has any symbol, as its
+    LC_SYMTAB counts them. None for a file that is not Mach-O; refused for
+    one of a form no arm64 build makes, or whose load commands are cut short
+    or run past their size."""
+    header = read(0, 32)
+    magic = header[:4]
+    if magic in OTHER_MACH_O or (
+        magic in UNIVERSAL and len(header) >= 8 and struct.unpack_from(">I", header, 4)[0] < MOST_ARCHITECTURES
+    ):
+        raise PackError("a Mach-O file is 32-bit, big-endian or universal, which no arm64 build makes")
+    if magic != MH_MAGIC_64:
+        return None
+    if len(header) < 32:
+        raise PackError("a Mach-O file's header is cut short")
+    count, size = struct.unpack_from("<II", header, 16)
+    if size > MOST_COMMAND_BYTES:
+        raise PackError(f"a Mach-O file gives {size} bytes of load commands, more than {MOST_COMMAND_BYTES}")
+    commands = read(32, size)
+    if len(commands) < size:
+        raise PackError("a Mach-O file's load commands are cut short")
+    offset, symbols, local = 0, None, None
+    for _ in range(count):
+        if offset + 8 > size:
+            raise PackError("a Mach-O file's load commands run past their size")
+        command, length = struct.unpack_from("<II", commands, offset)
+        if length < 8 or offset + length > size:
+            raise PackError("a Mach-O file's load commands run past their size")
+        if command == LC_SYMTAB and length >= 16:
+            symbols, = struct.unpack_from("<I", commands, offset + 12)
+        elif command == LC_DYSYMTAB and length >= 16:
+            local, = struct.unpack_from("<I", commands, offset + 12)
+        offset += length
+    return local > 0 if local is not None else bool(symbols)
+
+
+def read_with(reader, path):
+    """What READER, has_symbol_table or has_local_symbols, gives of the file
+    at PATH."""
     with open(path, "rb") as file:
         def read(offset, length):
             file.seek(offset)
             return file.read(length)
 
-        return has_symbol_table(read)
+        return reader(read)
+
+
+def has_symbol_table_in(path):
+    """has_symbol_table of the file at PATH."""
+    return read_with(has_symbol_table, path)
+
+
+def has_local_symbols_in(path):
+    """has_local_symbols of the file at PATH."""
+    return read_with(has_local_symbols, path)
 
 
 def file_identity(stat):
@@ -853,45 +1132,109 @@ def copy_hashed(source, target, built_before=None):
     return Copied(digest.hexdigest(), length)
 
 
-def strip_in_place(path, name):
-    """Strips PATH of its symbols, as Chromium's installer strips: refused if
-    it still has a symbol table."""
-    stripped = path.with_name(path.name + ".stripped")
-    result = subprocess.run(["strip", "-o", str(stripped), str(path)], capture_output=True, text=True)
+def host_strip(src):
+    """The host's strip, as Chromium's Linux installer strips, which needs
+    nothing of the checkout SRC."""
+    return ["strip"]
+
+
+def llvm_strip(src):
+    """SRC's own llvm-strip, of local and debugging symbols, as Chromium's
+    official macOS build strips every binary it links (its
+    build/config/apple:strip_all)."""
+    return [str(src / LLVM_STRIP), "-x", "-S"]
+
+
+def strip_in_place(path, name, stripping, src, scratch):
+    """Strips PATH, the copy of NAME, as STRIPPING says, with the checkout
+    whose src is SRC, writing the stripped file in a folder of its own in
+    SCRATCH, outside the copies, where it can take the place of no other
+    copy, and under PATH's own name, since llvm-strip signs a Mach-O file
+    the linker signed again by the name of the file it writes: refused if it
+    is not a stripped binary once it has run."""
+    folder = Path(tempfile.mkdtemp(dir=scratch))
+    stripped = folder / path.name
+    result = subprocess.run([*stripping.command(src), "-o", str(stripped), str(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PackError(f"strip failed for {name}: {result.stderr.strip()}")
     os.replace(stripped, path)
-    if has_symbol_table_in(path) is not False:
-        raise PackError(f"{name} is no ELF file without a symbol table once stripped")
+    folder.rmdir()
+    if read_with(stripping.reader, path) is not False:
+        raise PackError(f"{name} is no {stripping.stripped} once stripped")
 
 
-def copy_and_check(files, tree, repo, out, record, version):
-    """Copies FILES into TREE, by their archive paths, and checks the
-    copies: those of OUT were built no later than its record, which is still
-    as it was read, chrome, and a Windows build's chrome.dll, are the ones
-    the record names, a Linux build's fonts are those sources.txt lists with
-    their checksums, and every Persona library entry is for VERSION, in one
-    Persona schema. Then strips the binaries. Gives the length of chrome as
-    it was copied, before it was stripped, and that schema."""
+LINUX = System(
+    executable="chrome",
+    identity=(("chrome", "chrome"),),
+    graph=GRAPH,
+    inputs=(),
+    taken=linux_files,
+    left_out=LEFT_OUT_ON_LINUX,
+    fonts=True,
+    stripping=Stripping(host_strip, has_symbol_table, "ELF file without a symbol table"),
+)
+
+# A Windows build's binaries are taken as built: the build writes their
+# symbols, where it writes any, into .pdb files its list does not name. A
+# Session on Windows presents the machine's own fonts.
+WINDOWS = System(
+    executable="chrome.exe",
+    identity=(("chrome", "chrome.exe"), ("chrome_dll", "chrome.dll")),
+    graph=WINDOWS_GRAPH,
+    inputs=("win",),
+    taken=windows_files,
+    left_out=LEFT_OUT_ON_WINDOWS,
+    fonts=False,
+    stripping=None,
+)
+
+# A macOS build leaves nothing of its bundle out, as Chromium's packaging
+# copies it whole (chrome/installer/mac/signing/pipeline.py). Its build
+# records no target system, and its inputs are hashed as a Linux build's,
+# browser-inputs.sh knowing no other. A macOS build applies no Persona, so a
+# Session on a Mac presents the Mac's fonts.
+MACOS = System(
+    executable=MAC_EXECUTABLE,
+    identity=(("chrome_app", MAC_BUNDLE),),
+    graph=(),
+    inputs=(),
+    taken=mac_files,
+    left_out={},
+    fonts=False,
+    stripping=Stripping(llvm_strip, has_local_symbols, "Mach-O file without local symbols"),
+)
+
+
+def copy_and_check(files, tree, src, repo, out, record, version):
+    """Copies the files of FILES into TREE, by their archive paths, and
+    checks the copies: those of OUT were built no later than its record,
+    which is still as it was read; the browser is the one the record
+    identifies, a bundle by the files and links of FILES in it; fonts,
+    where the system ships them, are those sources.txt lists, with their
+    checksums; and every Persona library entry is for VERSION, in one
+    Persona schema. Then strips the binaries the list marks, with the
+    checkout whose src is SRC. Gives the length of the browser's executable
+    as it was copied, before it was stripped, and that schema."""
     copied = {
-        name: copy_hashed(file.source, tree / name, record.written if file.source.is_relative_to(out) else None)
-        for name, file in files.items()
+        name: copy_hashed(entry.source, tree / name, record.written if entry.source.is_relative_to(out) else None)
+        for name, entry in files.items()
+        if isinstance(entry, File)
     }
     if read_record(out, variant=None) != record:
         raise PackError(f"{out}'s build record changed while it was packed: pack once no build runs there")
     hashes = {name: copy.sha256 for name, copy in copied.items()}
-    executable = EXECUTABLES[record.system]
-    if hashes[executable] != record.chrome:
-        raise PackError(f"{executable} is not the one build.sh recorded: build chrome with build.sh")
-    if record.chrome_dll is not None and hashes["chrome.dll"] != record.chrome_dll:
-        raise PackError("chrome.dll is not the one build.sh recorded: build chrome with build.sh")
-    if record.system == "linux":
+    links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
+    for line, name in record.system.identity:
+        checksum = hashes[name] if name in hashes else bundle_checksum(name, hashes, links)
+        if checksum != record.checksums[line]:
+            raise PackError(f"{name} is not the one build.sh recorded: build chrome with build.sh")
+    if record.system.fonts:
         check_fonts(repo, hashes)
     schema = library_schema(tree, files, version)
-    for name, file in sorted(files.items()):
-        if file.strip:
-            strip_in_place(tree / name, name)
-    return copied[executable].length, schema
+    for name, entry in sorted(files.items()):
+        if isinstance(entry, File) and entry.strip:
+            strip_in_place(tree / name, name, record.system.stripping, src, tree.parent)
+    return copied[record.system.executable].length, schema
 
 
 def check_fonts(repo, hashes):
@@ -927,11 +1270,19 @@ def library_schema(tree, files, version):
     return schemas.pop()
 
 
-def payload_identifier(inputs, tree, modes):
-    """The identifier of a build of INPUTS that ships TREE: a hash of the
-    inputs, then of each file's path, mode and bytes, in sorted order."""
+def payload_identifier(inputs, tree, modes, links):
+    """The identifier of a build of INPUTS that ships TREE's files, whose
+    modes MODES gives by name, and the symbolic links LINKS gives the
+    targets of: a hash of the inputs, then of each file's path, mode and
+    bytes and each link's path and target, in sorted order. A build without
+    links has the identifier it had before archives held any."""
     digest = hashlib.sha256(f"inputs {inputs}\n".encode())
-    for name in sorted(modes):
+    for name in sorted({*modes, *links}):
+        if name in links:
+            # Neither a path nor a target holds a NUL, so none is taken for
+            # another.
+            digest.update(f"link {name}\0{links[name]}\n".encode())
+            continue
         file = hashlib.sha256()
         with open(tree / name, "rb") as content:
             for block in iter(lambda: content.read(1 << 20), b""):
@@ -940,56 +1291,83 @@ def payload_identifier(inputs, tree, modes):
     return digest.hexdigest()[:16]
 
 
-def tar_entry(name, kind, mode, size=0):
-    """A tar entry for NAME that holds nothing of the machine that packed
-    it: no owner, no date."""
+def tar_entry(name, kind, mode, size=0, target=""):
+    """A tar entry for NAME, of TARGET for a link, that holds nothing of the
+    machine that packed it: no owner, no date."""
     info = tarfile.TarInfo(name)
     info.type = kind
     info.mode = mode
     info.size = size
+    info.linkname = target
     info.mtime = 0
     info.uid = info.gid = 0
     info.uname = info.gname = ""
     return info
 
 
-def write(archive, tree, modes):
-    """Writes the archive of TREE's files, whose modes MODES gives by name:
-    each folder before what it holds, every entry in sorted order."""
-    names = sorted(modes)
+# A symbolic link's mode in the archive, as Linux gives every link: what
+# counts is its target's own.
+LINK = 0o777
+
+
+def write(archive, tree, modes, links):
+    """Writes the archive of TREE's files, whose modes MODES gives by name,
+    and of the symbolic links LINKS gives the targets of: each folder
+    before what it holds, every entry in sorted order."""
+    names = sorted({*modes, *links})
     folders = sorted({str(parent) for name in names for parent in PurePosixPath(name).parents if str(parent) != "."})
     with lzma.open(archive, "xb", format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=PRESET) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
             for folder in folders:
                 tar.addfile(tar_entry(folder, tarfile.DIRTYPE, FOLDER))
             for name in names:
+                if name in links:
+                    tar.addfile(tar_entry(name, tarfile.SYMTYPE, LINK, target=links[name]))
+                    continue
                 with open(tree / name, "rb") as content:
                     size = os.fstat(content.fileno()).st_size
                     tar.addfile(tar_entry(name, tarfile.REGTYPE, modes[name], size), content)
 
 
-def check(archive, expected):
+# How much of each of the archive's files check() keeps as it reads it, so
+# that both binary readers read a header from it, not again from the file's
+# start: an ELF header is 64 bytes, a Mach-O header 32.
+HEAD = 64
+
+
+def check(archive, expected, links=None):
     """Refuses ARCHIVE unless it holds no file MICROSOFT_FILES names, its
-    files are EXPECTED's paths, no more and no fewer, it holds nothing but
-    files and folders, and none of its ELF files has a symbol table: the
-    archive's sizes by path."""
-    sizes = {}
-    unstripped = []
+    files are EXPECTED's paths and its symbolic links those LINKS gives the
+    targets of, no more and no fewer, it holds nothing but files, folders
+    and links, none of its ELF files has a symbol table and none of its
+    Mach-O files has local symbols: the archive's file sizes by path."""
+    links = links or {}
+    sizes, found = {}, {}
+    unstripped, local = [], []
     with tarfile.open(archive, "r:xz") as tar:
         for member in tar:
             if member.isdir():
                 continue
+            if member.issym():
+                found[member.name] = member.linkname
+                continue
             if not member.isfile():
-                raise PackError(f"{archive} holds {member.name}, which is neither a file nor a folder")
+                raise PackError(f"{archive} holds {member.name}, which is neither a file, a folder nor a link")
             sizes[member.name] = member.size
             content = tar.extractfile(member)
-            position = 0
+            head = content.read(HEAD)
+            position = len(head)
 
             def read(offset, length):
-                # Forward only, as the archive is read once from its start,
-                # skipping a block at a time; behind what was read, the
-                # bytes are read again from the member's start.
+                # The head as kept; past it, forward only, as the archive is
+                # read once from its start, skipping a block at a time;
+                # behind what was read, the bytes are read again from the
+                # member's start.
                 nonlocal position
+                if offset + length <= len(head):
+                    return head[offset : offset + length]
+                if offset < len(head):
+                    return head[offset:] + read(len(head), offset + length - len(head))
                 if offset < position:
                     content.seek(0)
                     position = 0
@@ -1004,14 +1382,21 @@ def check(archive, expected):
 
             if has_symbol_table(read):
                 unstripped.append(member.name)
+            if has_local_symbols(read):
+                local.append(member.name)
     microsoft = sorted(name for name in sizes if PurePosixPath(name).name.lower() in MICROSOFT_FILES)
     if microsoft:
         raise PackError(f"{archive} holds files of Microsoft's toolchain: {microsoft}")
     extra, missing = sorted(set(sizes) - set(expected)), sorted(set(expected) - set(sizes))
     if extra or missing:
         raise PackError(f"{archive} holds files the list does not name, {extra}, or misses ones it names, {missing}")
+    other = sorted(name for name in {*found, *links} if found.get(name) != links.get(name))
+    if other:
+        raise PackError(f"{archive} holds links other than the list's, or misses ones it names: {other}")
     if unstripped:
         raise PackError(f"{archive} holds binaries with a symbol table: {unstripped}")
+    if local:
+        raise PackError(f"{archive} holds Mach-O files with local symbols: {local}")
     return sizes
 
 
@@ -1049,8 +1434,8 @@ def write_library(repo, folder):
 
 def pack(src, repo, out, archive, variant="release"):
     """Packs the build of VARIANT in OUT into ARCHIVE: the archive's
-    identifier, the sizes of its files by their paths in it, the path of
-    chrome's executable in it, and its size as it was built."""
+    identifier, the sizes of its files by their paths in it, the path of the
+    browser's executable in it, and its size as it was built."""
     if archive.exists():
         raise PackError(f"{archive} exists already")
     version = browser_version(repo)
@@ -1063,9 +1448,10 @@ def pack(src, repo, out, archive, variant="release"):
     # Beside the archive, which may be large, and gone however packing ends.
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
         tree = Path(scratch) / "tree"
-        built, persona_schema = copy_and_check(files, tree, repo, out, record, version)
-        modes = {name: file.mode for name, file in files.items()}
-        build = payload_identifier(inputs, tree, modes)
+        built, persona_schema = copy_and_check(files, tree, src, repo, out, record, version)
+        modes = {name: entry.mode for name, entry in files.items() if isinstance(entry, File)}
+        links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
+        build = payload_identifier(inputs, tree, modes, links)
         build_file = {
             "version": version,
             "build": build,
@@ -1076,19 +1462,22 @@ def pack(src, repo, out, archive, variant="release"):
         (tree / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
         modes[BUILD_FILE] = REGULAR
         partial = Path(scratch) / "archive.tar.xz"
-        write(partial, tree, modes)
-        sizes = check(partial, modes)
+        write(partial, tree, modes, links)
+        sizes = check(partial, modes, links)
         publish(partial, archive)
-    return build, sizes, EXECUTABLES[record.system], built
+    return build, sizes, record.system.executable, built
 
 
 def build_paths(src, out):
-    """The paths in OUT of the files the archive takes from the build itself,
-    sorted, for a build of any variant: what --list prints."""
+    """The paths in OUT of the files and links the archive takes from the
+    build itself, sorted, for a build of any variant: what --list prints. A
+    link's is its path in the archive, as a macOS build's every path is."""
     record = read_record(out, variant=None)
     check_graph(out, record.written, record.system)
     files = taken_from_build(src, out, record)
-    return sorted(file.source.relative_to(out).as_posix() for file in files.values())
+    return sorted(
+        name if isinstance(entry, Link) else entry.source.relative_to(out).as_posix() for name, entry in files.items()
+    )
 
 
 def main(arguments):
@@ -1122,7 +1511,7 @@ def main(arguments):
             return 1
         print("\n".join(paths))
         return 0
-    parser = argparse.ArgumentParser(description="Pack a Linux or Windows build of Xrio Browser.")
+    parser = argparse.ArgumentParser(description="Pack a Linux, Windows or macOS build of Xrio Browser.")
     parser.add_argument(
         "--variant",
         choices=("release", "dcheck"),

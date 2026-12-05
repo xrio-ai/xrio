@@ -148,3 +148,9 @@ third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb
 . chrome/tools/build/win/create_installer_archive.py 0b57a2f1d2c5b8f88d18cbaf9e54d1b7420ba5e5 browser/tools/test-pack.py
 . chrome/app/main_dll_loader_win.cc 9d457efe7dac46fb0bd46a6b0838f966516156f5 browser/tools/pack.py
 . ui/gl/init/gl_initializer_win.cc 9824b147746246117d558141603b4358423c175a browser/tools/pack.py
+. build/config/apple/BUILD.gn add2395d6bc5305fbd41620b93b459c469436b8b browser/tools/pack.py
+. build/config/apple/BUILD.gn add2395d6bc5305fbd41620b93b459c469436b8b browser/tools/test-pack.py
+. build/config/locales.gni 736f5f1d23e7e4abe8ee939cf36da6dcb7870acb browser/tools/pack.py
+. chrome/installer/mac/signing/commands.py f637e1636b86657a8e294a89ad0c18186f90fcc7 browser/tools/pack.py
+. chrome/installer/mac/signing/pipeline.py 7aa84e2e9d94466bef37655f80b203815b96e470 browser/tools/pack.py
+. chrome/tools/build/mac/clean_up_old_versions.py 904f663874ad7f0cbe97a96f24c3a9f5e23beec8 browser/tools/pack.py
