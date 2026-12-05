@@ -371,6 +371,11 @@ tr '\n' ' ' <"$work/log/gh" |
 grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
 [[ -f $work/folder/release-list.json && -f $work/folder/$archive ]] || fail "The draft's files were not left in the folder"
 grep -qx 'https://api.example/repos/o/r' "$work/log/calls" || fail "The check did not read whether its token can push"
+[[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
+# A GH_TOKEN of the caller's own, which gh takes before GITHUB_TOKEN, is not
+# the one the attestations are verified with.
+GH_TOKEN=ghs_aTokenOfTheCallersShell0123456789 FAKE_GH_ACCEPTS=$token passes "a GH_TOKEN left in the caller's shell"
+token_kept "a GH_TOKEN left in the caller's shell"
 
 # A token that cannot push, to which GitHub lists no draft, is refused before
 # anything else is read, with that reason rather than a draft not found.
@@ -380,7 +385,6 @@ for push in false none; do
     "a check with a token that cannot push ($push)"
   [[ $(grep -c '^https://' "$work/log/calls") -eq 1 ]] || fail "The check read more than whether its token can push ($push)"
 done
-[[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 # The first release: none published before it, and a list of its build alone.
 R_PUBLISHED=none save
 signed_list "$tag" none

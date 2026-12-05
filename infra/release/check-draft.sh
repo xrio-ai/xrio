@@ -53,8 +53,8 @@
 #
 # It runs from a checkout of the repository with its packages installed
 # (pnpm install), for the list's and the libraries' checks; it needs curl,
-# node, sha256sum, tar and gh, which verifies the attestations and reads the
-# token from GITHUB_TOKEN. The token must be able to push to the repository:
+# node, sha256sum, tar and gh, which verifies the attestations with the
+# token from GITHUB_TOKEN, given to it as GH_TOKEN, which gh takes first. The token must be able to push to the repository:
 # GitHub lists draft releases only to those who can, so with any other token
 # save would pass while another tag's draft waits, and check would find no
 # draft. Each command reads that first, from the repository's permissions as
@@ -112,7 +112,7 @@ identity() {
 # Refuses a token that cannot push to <owner/name>, to which GitHub lists no
 # draft release, by the repository's permissions as GitHub gives them for
 # the token; <work> holds the answer.
-can_push() { # <owner/name> <work>
+needs_push() { # <owner/name> <work>
   github --fail-with-body --output "$2/repository.json" "$api/repos/$1" || die "$1 cannot be read with GITHUB_TOKEN"
   json 'return value.permissions?.push === true ? "" : undefined' <"$2/repository.json" >/dev/null ||
     die "GITHUB_TOKEN cannot push to $1, and GitHub lists draft releases only to those who can: use a token that can"
@@ -126,7 +126,7 @@ if [[ ${1-} == save ]]; then
   [[ ! -e $saved && ! -L $saved ]] || die "$saved exists already: name a new file"
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  can_push "$repository" "$work"
+  needs_push "$repository" "$work"
   if ! all_releases "$repository" "$work/releases.json" || ! release_lines "$work/releases.json" "$work/lines"; then
     die "the releases of $repository cannot be read"
   fi
@@ -152,7 +152,7 @@ github_needs "$repository"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-can_push "$repository" "$work"
+needs_push "$repository" "$work"
 
 # 1 and 8: the releases of one answer, <releases>, are those saved, with
 # this tag's draft.
@@ -247,7 +247,9 @@ cmp -s "$work/summed" "$work/archives" || die "SHA256SUMS does not name each arc
 
 # 5: each archive's attestation.
 for archive in "${archives[@]}"; do
-  gh attestation verify "$archive" -R "$repository" --signer-workflow "$repository/$workflow" \
+  # GH_TOKEN, which gh takes before GITHUB_TOKEN, as the token checked above,
+  # so that one of the caller's own left in the shell is not the one used.
+  GH_TOKEN=$GITHUB_TOKEN gh attestation verify "$archive" -R "$repository" --signer-workflow "$repository/$workflow" \
     --source-ref "refs/tags/$tag" --source-digest "$commit" >/dev/null ||
     die "${archive##*/} has no attestation of $workflow for $tag at $commit"
 done
