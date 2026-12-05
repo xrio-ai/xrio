@@ -92,21 +92,23 @@ export interface SettingNames {
 /**
  * The kinds of setting that a file found by itself in the working directory
  * may not set, since someone else may have written it, as in a cloned
- * repository: one that names a program to run; one that names a place data
- * is sent, or whether it is, such as whether the release check asks its
- * list; one that names where state lives or how long it is kept, or a
- * file the Engine reads as its own, so that such a file can neither move nor
- * discard what the user's Engine keeps; and one that relaxes a refusal or a
- * bound, a limit loosened included, whatever value it holds, as one that
- * can send a Site more requests than the user chose, or raise a bound the
- * user's own file lowered, since a file found there is applied over it.
+ * repository: one that names a program to run, or has one installed, such
+ * as whether the Engine installs a newer browser by itself, so that such a
+ * file cannot choose what runs next; one that names a place data is sent, or
+ * whether it is, such as whether the release check asks its list; one that
+ * names where state lives or how long it is kept, or a file the Engine reads
+ * as its own, so that such a file can neither move nor discard what the
+ * user's Engine keeps; and one that relaxes a refusal or a bound, a limit
+ * loosened included, whatever value it holds, as one that can send a Site
+ * more requests than the user chose, or raise a bound the user's own file
+ * lowered, since a file found there is applied over it.
  * `none` is a setting of none of them: one that changes only a price.
  */
 export type Kind = "program" | "destination" | "state" | "relaxes" | "none"
 
 /** A kind of setting in words, for the refusal of one set where it may not be. */
 const kindWords: { readonly [K in Exclude<Kind, "none">]: string } = {
-  program: "names a program to run",
+  program: "names a program to run, or has one installed",
   destination: "names a place data is sent, or whether it is sent",
   state: "names where state lives or how long it is kept, or a file the Engine reads as its own",
   relaxes: "relaxes a refusal or a bound"

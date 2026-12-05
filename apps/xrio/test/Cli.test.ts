@@ -1420,7 +1420,12 @@ describe("xrio's settings", () => {
       }
       for (
         const [text, key, words, instead] of [
-          ["browser: /tmp/not-a-browser\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"],
+          [
+            "browser: /tmp/not-a-browser\n",
+            "browser",
+            "names a program to run, or has one installed",
+            "--browser, XRIO_BROWSER_PATH"
+          ],
           [
             "otlpEndpoint: http://127.0.0.1:4318\n",
             "otlpEndpoint",
@@ -1444,7 +1449,12 @@ describe("xrio's settings", () => {
             "--release-check, XRIO_RELEASE_CHECK"
           ],
           // Nor autoUpdate, which installs the browser the next Engine runs.
-          ["autoUpdate: false\n", "autoUpdate", "names a program to run", "--auto-update, XRIO_AUTO_UPDATE"],
+          [
+            "autoUpdate: false\n",
+            "autoUpdate",
+            "names a program to run, or has one installed",
+            "--auto-update, XRIO_AUTO_UPDATE"
+          ],
           [
             "releaseList: https://releases.test/browsers.json\n",
             "releaseList",
@@ -1491,7 +1501,7 @@ describe("xrio's settings", () => {
             ""
           ],
           // One with no value is refused as one of its kind, with where to set it.
-          ["browser:\n", "browser", "names a program to run", "--browser, XRIO_BROWSER_PATH"]
+          ["browser:\n", "browser", "names a program to run, or has one installed", "--browser, XRIO_BROWSER_PATH"]
         ] as const
       ) {
         yield* fileSystem.writeFileString(path, text)
@@ -1524,11 +1534,13 @@ describe("xrio's settings", () => {
       const harmless = yield* run(["config", "show"])
       assert.strictEqual(harmless.code, 0, harmless.stderr)
       assert.deepStrictEqual(shownRow(harmless.stdout, "pricePerGigabyte"), { source: "folder-file", value: "4.5" })
+      // The line says what such a file may not set, each of the four kinds in the words its refusal gives.
       assert.include(
         harmless.stdout,
-        `Working directory's file (folder-file): ${
-          JSON.stringify(path)
-        }: it may set no key that names a program to run; or that names a place data is sent`
+        `Working directory's file (folder-file): ${JSON.stringify(path)}: it may set no key that names a program to `
+          + "run, or has one installed; or that names a place data is sent, or whether it is sent; or that names where "
+          + "state lives or how long it is kept, or a file the Engine reads as its own; or that relaxes a refusal or a "
+          + "bound\n"
       )
       // A key with no value, of none of the kinds, is refused as before.
       yield* fileSystem.writeFileString(path, "pricePerGigabyte:\n")
