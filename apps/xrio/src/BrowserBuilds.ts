@@ -514,7 +514,7 @@ const makeRemovable: (path: string) => Effect.Effect<void, never, FileSystem.Fil
 })
 
 /** What an install says of another that holds the browser directory's lock longer than it waits. */
-const busy = "another xrio browser install or update is installing a build"
+const busy = "another install is installing a build"
 
 /** How long an install waits for another's to publish its build before it gives up, by default. */
 const lockWait = Duration.seconds(30)
@@ -573,6 +573,13 @@ export interface InstallOptions {
    * it is the switch itself.
    */
   readonly madeDefaultBy?: MadeDefaultBy | undefined
+  /**
+   * Run right after the default file's rename makes this build the default,
+   * in the same step a stop does not cut, and only where this install made
+   * that switch: so that a caller stopped after it can tell its own switch
+   * from another install's of the same build, which leaves the same default.
+   */
+  readonly whenSwitched?: Effect.Effect<void> | undefined
 }
 
 /**
@@ -853,6 +860,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           placed = true
           yield* pointTo(resolved, defaultFile, name, record, options.madeDefaultBy)
           published = true
+          yield* options.whenSwitched ?? Effect.void
           return {
             executablePath: joinedAsWritten(folder, listed.executable),
             current: version,

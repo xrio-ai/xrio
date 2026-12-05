@@ -285,3 +285,13 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     const ran: Ran = { ...written, code }
     return ran
   }))
+
+/**
+ * Where the location database is by default for a user whose home folder is
+ * `home`, with no XDG variable set: in `~/Library/Caches/xrio` on macOS, and
+ * in `~/.cache/xrio` on Linux.
+ */
+export const defaultDatabaseIn = (home: string) =>
+  process.platform === "darwin"
+    ? `${home}/Library/Caches/xrio/dbip-city-lite.mmdb`
+    : `${home}/.cache/xrio/dbip-city-lite.mmdb`

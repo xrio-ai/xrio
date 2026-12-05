@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The location database a release gives beside its build of Xrio Browser,
- * fetched by `xrio browser install` and `update` into the place the setting
- * gives by default (`Folders.defaultLocationDatabase`), through the step both
- * take (`LocationDatabaseStep.take`), so that the Engine finds one
- * without downloading anything itself. The file the release list names is
+ * fetched by `xrio browser install` and `update`, and by `autoUpdate` once it
+ * has installed a build, into the place the setting gives by default
+ * (`Folders.defaultLocationDatabase`), through the step each takes
+ * (`LocationDatabaseStep.take`), so that an Engine finds one as it starts,
+ * with nothing to download then. The file the release list names is
  * DB-IP Lite City as DB-IP publishes it, compressed with gzip; it is
  * verified by the length and the SHA-256 the list gives before anything of
  * it is used, unpacked, and put in place by a rename, so that an Engine
@@ -32,7 +33,7 @@ const lockWait = Duration.seconds(30)
 const lockNameOf = (file: string) => `.${basename(file)}.lock`
 
 /** What a wait for that lock says where it gives up. */
-const lockBusy = "another xrio browser install or update is putting a location database"
+const lockBusy = "another install is putting a location database"
 
 /**
  * What a fetch records beside the database it put in place, in a file of its
