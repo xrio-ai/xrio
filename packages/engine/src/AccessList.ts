@@ -31,10 +31,10 @@ import * as EntrySecurity from "./EntrySecurity.ts"
  * same handle as its list (`readEntry`), and must be this user, the system
  * or the administrators (`ownerProblemOf`). The private list gives any other
  * owner of what the folder holds nothing but reading the list (OWNER
- * RIGHTS). A folder's list
- * does not keep other accounts from what it holds as a `0700` folder does on
- * Linux: Windows lets any account open a file by its full path through
- * folders it may not list, so each entry within is judged too.
+ * RIGHTS). A folder's list does not keep other accounts from what it holds
+ * as a `0700` folder does on Linux: Windows lets any account open a file by
+ * its full path through folders it may not list, so each entry within is
+ * judged too.
  */
 
 /** An access list cannot be read or set: why, with the entry it is about. */
@@ -156,14 +156,15 @@ const groupNames: { readonly [Identifier in string]?: string } = {
 const administratorsGroup = "S-1-5-32-544"
 
 /**
- * Whether `identifier` is an administrator's: the Administrators group, or
- * an administrator account, whose identifier ends in `-500`, as the
- * machine's own is. An administrator may take any entry's ownership, and so
- * its list, so a grant to them opens nothing to anyone who could not reach
- * it already, as on Linux a mode does not keep root out.
+ * Whether `identifier` is the administrators': the Administrators group of
+ * this machine, and no account by the last number of its identifier, since
+ * an account ending in `-500`, the built-in Administrator of its own domain,
+ * may be of another domain than this machine's. An administrator may take
+ * any entry's ownership, and so its list, so a grant to the group opens
+ * nothing to anyone who could not reach it already, as on Linux a mode does
+ * not keep root out.
  */
-const isAdministrator = (identifier: string) =>
-  identifier === administratorsGroup || /^S-1-5-21-\d+-\d+-\d+-500$/u.test(identifier)
+const isAdministrator = (identifier: string) => identifier === administratorsGroup
 
 /** `identifier`, a security identifier, as a refusal names it: with its group's name where it is a well-known one. */
 const named = (identifier: string) =>
@@ -745,9 +746,6 @@ export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(fol
 
 const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
-/** Whether `cause` is Node's error for an entry that does not exist. */
-export const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
-
 /**
  * Fails, changing nothing, unless the folder at `folder`, which was already
  * there, is private to this account with all it holds: its own list in the
@@ -768,16 +766,25 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(f
 })
 
 /**
+ * Why the entry at `path`, held in a private folder, as the browser
+ * directory's default file, is not one that folder may hold, or `undefined`
+ * when it is, or when nothing is there: judged as the walk judges an entry
+ * within it, one folder down (`heldProblem`): no link or junction, one name,
+ * and a list exactly what the folder passes on to an entry of its kind.
+ */
+export const heldEntryProblem = Effect.fn("AccessList.heldEntryProblem")(function*(path: string) {
+  const passing = passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
+  return yield* heldProblem(path, 1, passing, yield* user)
+})
+
+/**
  * Why the folder at `folder`, held in a private folder, as a build's folder
  * in the browser directory, is not private as all such a folder holds must
  * be, or `undefined` when it is: read as an entry within the folder it is
- * in, one folder down, its own list exactly what that folder passes on to a
- * folder (`heldProblem`), and then what it holds (`problemWithin`).
+ * in (`heldEntryProblem`), and then what it holds (`problemWithin`).
  */
 export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  const passing = passedAtDepth((yield* read(win32.dirname(folder))).entries ?? [])
-  const problem = yield* heldProblem(folder, 1, passing, yield* user)
-  return problem ?? (yield* problemWithin(folder))
+  return (yield* heldEntryProblem(folder)) ?? (yield* problemWithin(folder))
 })
 
 /**
@@ -797,9 +804,10 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifi
  * ever read as PowerShell. The list is set again once the folder is made,
  * private already, since the call that makes it keeps the list without the
  * mark that its entries are passed on as inherited: what the folder holds
- * would take them as entries of its own. It calls .NET alone and no cmdlet: a cmdlet loads
- * its module first, which with no more environment than Windows' folder
- * took 13 s or more on a hosted runner, where this takes about 0.2 s.
+ * would take them as entries of its own. It calls .NET alone and no cmdlet:
+ * a cmdlet loads its module first, which with no more environment than
+ * Windows' folder took 13 s or more on a hosted runner, where this takes
+ * about 0.2 s.
  */
 const makeFolderScript = [
   "$ErrorActionPreference = 'Stop'",

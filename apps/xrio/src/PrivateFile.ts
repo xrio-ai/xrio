@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList } from "@xrio-dev/engine"
+import { AccessList, SystemErrors } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, PlatformError, Result } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
@@ -105,10 +105,11 @@ export const accessProblem = (
  * account (`WindowsAccess`), or none on any other system. It is read by the
  * path, from a handle on the entry at `file` itself, a link there read as
  * itself and not followed (`AccessList.read`): a caller checks that the
- * entry is still the one it read, and only an account that may change the folder can
- * put another in its place meanwhile, which in a private folder is this one:
- * one `xrio` made is private from the call that made it, and one that was
- * there before was used only if it was private already, with all it held.
+ * entry is still the one it read, and only an account that may change the
+ * folder can put another in its place meanwhile, which in a private folder
+ * is this one: one `xrio` made is private from the call that made it, and
+ * one that was there before was used only if it was private already, with
+ * all it held.
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined
@@ -117,12 +118,11 @@ export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(fi
   )
 })
 
-/** The system's error code of `cause`, a failure of a file system call, when it has one. */
-export const codeOf = (cause: unknown) =>
-  cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
+/** The system's error code of `cause`, a failure of a file system call, when it has one (`SystemErrors.codeOf`). */
+export const codeOf = SystemErrors.codeOf
 
-/** Whether `cause` is Node's error with the system's error `code`, as `ENOENT`. */
-export const hasCode = (cause: unknown, code: string): boolean => codeOf(cause) === code
+/** Whether `cause` is Node's error with the system's error `code`, as `ENOENT` (`SystemErrors.hasCode`). */
+export const hasCode = SystemErrors.hasCode
 
 /** What `read` finds at a file's place. */
 export type Found =

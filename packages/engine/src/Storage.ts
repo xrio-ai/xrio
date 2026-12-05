@@ -29,6 +29,7 @@ import { join, win32 } from "node:path"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
+import * as SystemErrors from "./SystemErrors.ts"
 
 /**
  * The Engine's state is out of reach: its directory is not a folder, belongs
@@ -1808,7 +1809,7 @@ const realPathOf = (path: string) =>
           const text = bytes.toString("utf8")
           return Buffer.from(text, "utf8").equals(bytes) ? text : Promise.reject(notUtf8)
         },
-        (cause: unknown) => (AccessList.isMissing(cause) ? undefined : Promise.reject(cause))
+        (cause: unknown) => (SystemErrors.isMissing(cause) ? undefined : Promise.reject(cause))
       ),
     catch: (cause) =>
       new StorageUnavailable({

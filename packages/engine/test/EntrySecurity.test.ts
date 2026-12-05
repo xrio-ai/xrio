@@ -76,6 +76,7 @@ interface Calls {
   closed: Array<bigint>
   freed: Array<bigint>
   statted: Array<string>
+  named: Array<string>
 }
 
 const handle = 0x44n
@@ -94,7 +95,8 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
  * `acl`, with each step replaceable: whether a plain open and an open with
  * backup semantics give a handle, the status of the read, the descriptor's
  * flags, whether the owner is there, whether reading its length throws, how
- * `lstat` ends, and whether a list is given at all.
+ * `lstat` ends, whether a list is given at all, and what reading an entry's
+ * security by its name gives, Windows' error 5 unless said.
  */
 const standIns = (
   calls: Calls,
@@ -111,6 +113,7 @@ const standIns = (
     readonly lengthThrows?: boolean
     readonly lstat?: Error
     readonly listPointer?: false
+    readonly named?: number | "throws"
   } = {}
 ): EntrySecurity.SecurityFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
@@ -145,6 +148,13 @@ const standIns = (
         given.writeBigUInt64LE(descriptor, 0)
         return 0
       },
+      GetNamedSecurityInfoW: (name, objectType, information, _owner, _group, _dacl, _sacl, given) => {
+        calls.named.push(name.toString("utf16le"))
+        assert.deepStrictEqual([objectType, information], [1, 0x1 | 0x4])
+        if (steps.named === "throws") throw new Error("access violation")
+        if (steps.named === 0) given.writeBigUInt64LE(descriptor, 0)
+        return steps.named ?? 5
+      },
       GetSecurityDescriptorControl: (given, control) => {
         assert.strictEqual(given, descriptor)
         if (steps.control === false) return 0
@@ -169,7 +179,7 @@ const standIns = (
   }
 }
 
-const newCalls = (): Calls => ({ opened: [], read: [], closed: [], freed: [], statted: [] })
+const newCalls = (): Calls => ({ opened: [], read: [], closed: [], freed: [], statted: [], named: [] })
 
 /** The entries `privateEntries` are, as this module gives them. */
 const privateList = [
@@ -271,9 +281,30 @@ describe("EntrySecurity.entryWith", () => {
         assert.deepStrictEqual(calls.statted, ["\\\\?\\C:\\state\\x"])
         assert.deepStrictEqual(calls.closed, [])
       }
-      // Still there, as lstat reads it: refused.
-      const there = yield* Effect.flip(EntrySecurity.entryWith(standIns(newCalls(), undefined, shut), "C:\\x"))
-      assert.strictEqual(there.reason, "it could not be opened to read its access list")
+      // Still there, as lstat reads it: refused, with Windows' error where reading its security by its name gives one,
+      // and refused all the same where that read gives none, or throws.
+      const refusal = "it is there, but it could not be opened to read its owner and access list, plainly or with "
+        + "backup semantics"
+      for (
+        const [named, reason, freed] of [
+          [undefined, `${refusal}; reading them by its name, Windows gave error 5`, []],
+          [1314, `${refusal}; reading them by its name, Windows gave error 1314`, []],
+          [0, refusal, [descriptor]],
+          ["throws", refusal, []]
+        ] as const
+      ) {
+        const calls = newCalls()
+        const there = yield* Effect.flip(
+          EntrySecurity.entryWith(
+            standIns(calls, undefined, named === undefined ? shut : { ...shut, named }),
+            "C:\\state\\x"
+          )
+        )
+        assert.strictEqual(there.path, "C:\\state\\x")
+        assert.strictEqual(there.reason, reason, String(named))
+        assert.deepStrictEqual(calls.named, ["\\\\?\\C:\\state\\x\0"], String(named))
+        assert.deepStrictEqual(calls.freed, [...freed], String(named))
+      }
       // Whether it is there cannot be read, by any failure but ENOENT: refused, with the system's words.
       for (const code of ["EACCES", "EPERM", "EBUSY", "ENOTDIR", "ELOOP", "EIO"]) {
         const failed = yield* Effect.flip(
@@ -282,7 +313,8 @@ describe("EntrySecurity.entryWith", () => {
         assert.strictEqual(failed.path, "C:\\x")
         assert.strictEqual(
           failed.reason,
-          `it could not be opened to read its access list, and whether it is there could not be read: ${code}: as the `
+          `it could not be opened to read its owner and access list, and whether it is there could not be read: ${code}: `
+            + "as the "
             + "system says",
           code
         )
@@ -553,10 +585,27 @@ describe.runIf(process.platform === "win32")("EntrySecurity on Windows", () => {
       // Opened with backup semantics where this account's backup privilege is enabled, as a hosted runner's is, and
       // not opened at all where it is not.
       const refused = yield* Effect.flip(EntrySecurity.entryOf(hidden))
-      assert.oneOf(refused.reason, [
-        "this user may not read its access list",
-        "it could not be opened to read its access list"
-      ])
+      assert.isTrue(
+        refused.reason === "this user may not read its access list"
+          || refused.reason.startsWith("it is there, but it could not be opened to read its owner and access list"),
+        refused.reason
+      )
+      // Read by its name, as a refusal of an entry neither open reaches reads it for its words, its security gives
+      // Windows' own error as the call's result: access denied (5), whatever this account's backup privilege.
+      const functions = yield* EntrySecurity.functionsOf(hidden, NodeFfi.load(), process.versions.node)
+      const descriptorOut = Buffer.alloc(8)
+      const status = functions.security.GetNamedSecurityInfoW(
+        Buffer.from(`${win32.toNamespacedPath(hidden)}\0`, "utf16le"),
+        1,
+        0x1 | 0x4,
+        Buffer.alloc(8),
+        0n,
+        Buffer.alloc(8),
+        0n,
+        descriptorOut
+      )
+      if (status === 0) functions.kernel.LocalFree(descriptorOut.readBigUInt64LE(0))
+      assert.strictEqual(status, 5)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads the owner Windows set, and of a junction its own, not that of the folder it leads to", () =>

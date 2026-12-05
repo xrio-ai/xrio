@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Deferred, Duration, Effect, Exit, Fiber, FileSystem } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, FileSystem, Option } from "effect"
 import { vi } from "vitest"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
@@ -111,6 +111,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
       yield* Deferred.await(stopped)
       assert.strictEqual(yield* fileSystem.readFileString(file), "held\n")
     }))
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "refuses, on Windows, a file another entry was put in the place of between its read and its open",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const file = joinedAsWritten(folder, "current.json")
+        yield* fileSystem.writeFileString(file, "{}")
+        const other = joinedAsWritten(folder, "other.json")
+        yield* fileSystem.writeFileString(other, "[]")
+        const opening = yield* Deferred.make<void>()
+        const { promise: released, resolve: release } = Promise.withResolvers<void>()
+        files.heldOpen = { path: file, reached: () => Deferred.doneUnsafe(opening, Exit.void), released }
+        const reading = yield* Effect.forkChild(Effect.flip(OwnFiles.readOwn(file)))
+        yield* Deferred.await(opening)
+        // Read as itself already, the entry at the name is now another file, put in its place by a rename.
+        yield* fileSystem.rename(other, file)
+        release()
+        const refused = yield* Fiber.join(reading)
+        assert.strictEqual(refused.message, "another entry was put in its place as it was opened")
+        // Left as it is, the file read again is taken.
+        assert.deepStrictEqual(yield* OwnFiles.readOwn(file), Option.some("[]"))
+      })
+  )
 
   it.effect("takes no lock whose file cannot be closed: it fails, runs nothing, and leaves no lock behind", () =>
     Effect.gen(function*() {

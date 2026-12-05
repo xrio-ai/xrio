@@ -20,6 +20,9 @@ import { listOf, machineAdministrator } from "./Lists.ts"
 /** A user's security identifier, of the form Windows gives a local account's. */
 const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
 
+/** The built-in Administrator of another domain than this user's: an account ending in 500. */
+const foreignAdministrator = "S-1-5-21-1111111111-2222222222-3333333333-500"
+
 /** `text`, a list as the tests write it, as the Engine reads it from Windows (`Lists.listOf`). */
 const parsed = listOf
 
@@ -132,11 +135,17 @@ describe("AccessList.problemOf", () => {
     assert.isUndefined(AccessList.problemOf(inherited, user))
   })
 
-  it("takes a grant to the administrators, or to the machine's administrator account, for none", () => {
-    const list = parsed(
-      `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;LA)(A;;FA;;;S-1-5-32-544)(A;;FA;;;${user})(A;;RC;;;OW)`
-    )
+  it("takes a grant to the Administrators group for none, and no account by the last number of its identifier", () => {
+    const list = parsed(`D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;;FA;;;S-1-5-32-544)(A;;FA;;;${user})(A;;RC;;;OW)`)
     assert.isUndefined(AccessList.problemOf(list, user))
+    // An account ending in 500, the built-in Administrator of its own domain, this machine's or another's, is named.
+    for (const administrator of [machineAdministrator, foreignAdministrator]) {
+      const granting = parsed(`D:AI(A;ID;FA;;;SY)(A;;FR;;;${administrator})(A;;FA;;;${user})(A;;RC;;;OW)`)
+      assert.strictEqual(
+        AccessList.problemOf(granting, user),
+        `other users may read it (its access list lets ${administrator} read it)`
+      )
+    }
   })
 
   it("refuses a grant to anyone else, naming whom, by what it lets them do", () => {
@@ -305,6 +314,28 @@ describe("AccessList.folderListProblem, of an entry with a condition", () => {
         assert.include(AccessList.refusalOf(list, user), "name a folder that does not exist yet", entry)
       }
     }
+  })
+})
+
+describe("AccessList, of another domain's Administrator", () => {
+  it("refuses a grant to an account ending in 500 on a folder's own list, within it, and by the parent rule", () => {
+    const own = AccessList.privateList(user)
+    const folder = parsed(`${own}(A;OICI;FR;;;${foreignAdministrator})`)
+    assert.strictEqual(
+      AccessList.folderListProblem(folder, user),
+      `other users may read it (its access list lets ${foreignAdministrator} read it)`
+    )
+    const toFile = AccessList.passedOn(parsed(own).entries ?? [], "File")
+    const within = parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)(A;ID;FA;;;${foreignAdministrator})`)
+    assert.include(
+      AccessList.entryProblem(within, toFile, user),
+      `others may change it (its access list lets ${foreignAdministrator} change it)`
+    )
+    const parent = parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)(A;;0x4;;;${foreignAdministrator})`)
+    assert.strictEqual(
+      AccessList.parentListProblem(parent, user),
+      `its access list lets ${foreignAdministrator} add, rename or delete what it holds`
+    )
   })
 })
 
