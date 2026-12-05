@@ -263,6 +263,11 @@ jobs_json() { # <attestation's conclusion> [<files job's conclusion>] [<total co
   printf '{"total_count": %s, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "%s"}]}' \
     "${3:-2}" "${2:-success}" "$1"
 }
+# The jobs of a run that held the job signing the macOS app, which ended <conclusion>.
+macos_jobs_json() { # <conclusion>
+  printf '{"total_count": 3, "jobs": [%s, {"name": "the macOS app, signed", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
+    "$files_job" "$1"
+}
 
 # The saved releases: <earlier> published, unless R_PUBLISHED is "none", before the tag.
 save() {
@@ -426,6 +431,20 @@ FAKE_JOBS=$(jobs_json skipped) refused "a run whose attestation was skipped or f
 FAKE_JOBS=$(jobs_json success failure) refused "not every job of the run 4242 passed" "a failed job"
 FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$files_job]}" refused "\"an attestation of each archive\" among them" "a run with no attestation job"
 FAKE_JOBS=$(jobs_json success success 3) refused "not every job of the run 4242 passed" "a run with more jobs than one page lists"
+FAKE_JOBS=$(jobs_json success skipped) refused "not every job of the run 4242 passed" "a skipped job other than the macOS app's"
+FAKE_JOBS=$(macos_jobs_json failure) refused "not every job of the run 4242 passed" "a failed signing of the macOS app"
+FAKE_JOBS=$(macos_jobs_json cancelled) refused "not every job of the run 4242 passed" "a cancelled signing of the macOS app"
+FAKE_JOBS=$(macos_jobs_json skipped) passes "the macOS app's signing skipped, with no macOS archive in the draft"
+# A macOS archive is in the draft only from a run that signed its app.
+darwin=xrio-browser-150.0.7800.12-darwin-arm64.tar.xz
+cp "$work/draft/$archive" "$work/draft/$darwin"
+FAKE_JOBS=$(macos_jobs_json skipped) refused "the draft holds $darwin, a macOS archive, and the run's job \"the macOS app, signed\" was skipped" \
+  "a macOS archive from a run that skipped its signing"
+FAKE_JOBS=$(macos_jobs_json success) run || true
+if grep -qF "a macOS archive, and the run's job" "$work/stderr"; then
+  fail "A macOS archive from a run that signed its app is refused as unsigned"
+fi
+rm "$work/draft/$darwin"
 FAKE_TAG_SHAS=$moved refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
 
 # 3: the draft's files, each uploaded by this run, and its text.

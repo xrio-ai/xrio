@@ -16,16 +16,18 @@
 # 1. The browser releases are <saved>'s, and this tag's draft beside them:
 #    none published, removed or with its list replaced since the save.
 # 2. <run> is the release workflow's, run on the push of <tag>, completed,
-#    and every job of it passed, the attestation's among them; and <tag>
-#    names the commit it ran on.
+#    and every job of it passed, the attestation's among them, but the job
+#    that signs the macOS app, which is skipped when the release holds no
+#    macOS archive; and <tag> names the commit it ran on.
 # 3. <tag>'s release is a draft whose every file was uploaded by the
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
 #    run's; it holds only the files a release run uploads and the signed
 #    list, release-list.json, which are downloaded once, the location
 #    database's credit among them, and its text gives the credit's line.
-# 4. SHA256SUMS names each archive and no other file, and each archive
-#    matches it.
+# 4. A macOS archive, of a platform darwin-<processor>, is in the draft
+#    only if the job that signs the macOS app passed. SHA256SUMS names each
+#    archive and no other file, and each archive matches it.
 # 5. GitHub's attestation of each archive verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
@@ -88,8 +90,10 @@ source "$here/github-api.sh"
 source "$here/release-names.sh"
 
 workflow=.github/workflows/release.yml
-# The display name of the release workflow's job that attests the archives.
+# The display names of the release workflow's job that attests the archives,
+# and of its job that signs the macOS app.
 attest_job="an attestation of each archive"
+macos_job="the macOS app, signed"
 # Who uploads a release run's files: the workflow's token.
 uploader="github-actions[bot]"
 
@@ -217,13 +221,16 @@ ran=$(json '
 read -r commit started ended <<<"$ran"
 github --fail-with-body --output "$work/jobs.json" "$api/repos/$repository/actions/runs/$run/jobs?per_page=100" ||
   die "the jobs of the run $run cannot be read"
-json '
+# Whether the macOS app was signed, or its job skipped, as step 4 reads it.
+macos=$(json '
+  const [attest, macos] = args
   const jobs = value.jobs
   if (!Array.isArray(jobs) || jobs.length === 0 || value.total_count !== jobs.length) return undefined
-  if (!jobs.every((job) => job.conclusion === "success")) return undefined
-  return jobs.some((job) => job.name === args[0]) ? "" : undefined
-' "$attest_job" <"$work/jobs.json" >/dev/null ||
-  die "not every job of the run $run passed, \"$attest_job\" among them: a run whose attestation was skipped or failed is not published"
+  const passed = (job) => job.conclusion === "success" || (job.name === macos && job.conclusion === "skipped")
+  if (!jobs.every(passed) || !jobs.some((job) => job.name === attest)) return undefined
+  return jobs.some((job) => job.name === macos && job.conclusion === "success") ? "signed" : "skipped"
+' "$attest_job" "$macos_job" <"$work/jobs.json") ||
+  die "not every job of the run $run passed, \"$attest_job\" among them, but \"$macos_job\", skipped when the release holds no macOS archive: a run whose attestation was skipped or failed is not published"
 tag_on_run "at the start"
 
 # 3: the draft, each of its files uploaded by this run, and each downloaded once.
@@ -268,6 +275,10 @@ for file in "$folder"/*; do
   fi
 done
 ((${#archives[@]} > 0)) || die "the draft holds no archive"
+for entry in "${platformed[@]}"; do
+  [[ ${entry%%=*} != darwin-* || $macos == signed ]] ||
+    die "the draft holds ${entry##*/}, a macOS archive, and the run's job \"$macos_job\" was skipped: its app is not signed"
+done
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
 sed -E 's/^[0-9a-f]{64} [ *]//' "$folder/SHA256SUMS" | LC_ALL=C sort >"$work/summed"
