@@ -6,7 +6,7 @@ import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import { engineKeyForm } from "xrio-contract"
-import { withAutoUpdate } from "./AutoUpdate.ts"
+import { lastInstall, withAutoUpdate } from "./AutoUpdate.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import * as Lines from "./EngineLines.ts"
@@ -284,6 +284,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         key,
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
+        // What `autoUpdate` last installed on this state directory, whichever Engine installed it.
+        lastAutoUpdate: lastInstall(opened.path),
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),

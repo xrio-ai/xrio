@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Storage } from "@xrio-dev/engine"
-import { Duration, Effect, Option, Sink, Stdio } from "effect"
+import { DateTime, Duration, Effect, Option, Sink, Stdio } from "effect"
 import { parse } from "../src/ConfigFile.ts"
 import * as Lines from "../src/EngineLines.ts"
 import { startProblem } from "../src/FetchCommand.ts"
@@ -142,6 +142,20 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
       releaseCheck: { state: "newer", version: "156.0.8078.95", warning: `A newer build is at ${key}` }
     })),
     "; the release check warns: A newer build is at"
+  ],
+  [
+    "what it runs, a check that finds no newer build, and the last install autoUpdate made",
+    onStdout(Lines.describedLine({
+      browser: { product: "HeadlessChrome/156.0.8078.95", version: "156.0.8078.95", xrioBrowser: true },
+      releaseCheck: { state: "current" },
+      lastAutoUpdate: {
+        version: "156.0.8078.95",
+        build: "0123456789abcdef",
+        installedAt: DateTime.makeUnsafe("2026-12-05T01:02:03.004Z")
+      }
+    })),
+    "It runs Xrio Browser 156.0.8078.95; the release check finds no newer security build; autoUpdate last installed "
+    + "Xrio Browser 156.0.8078.95, build 0123456789abcdef, at 2026-12-05T01:02:03.004Z"
   ],
   [
     "what it runs, Xrio Browser, and a check that has read no list",

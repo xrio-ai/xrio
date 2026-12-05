@@ -32,6 +32,7 @@ import { createServer, IncomingMessage, maxHeaderSize, STATUS_CODES } from "node
 import { BlockList, isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import {
+  type AutoUpdateInstall,
   bearerScheme,
   EngineKey,
   engineKeyForm,
@@ -903,7 +904,8 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * jobs' results, parts' answers and followers' events, sent as `sending`
  * says (`RestHandlers.Sending`), its default unless given, and the settings
  * it runs with, `options.settings`, in `GET /v1/engine`'s answer to a
- * request `fromThisMachine` admits; its proof that it holds the key file's
+ * request `fromThisMachine` admits, which gives every request it answers
+ * the last install `autoUpdate` made, as `options.lastAutoUpdate` reads it; its proof that it holds the key file's
  * key, to any request on loopback (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its
  * process (`RestHandlers.Proving`). The MCP server's crawl tool signs a
@@ -913,6 +915,7 @@ export const routes = (
   options: Access & {
     readonly sending?: RestHandlers.Sending
     readonly settings?: EngineSettings
+    readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
     readonly webhookSecret?: WebhookSecret | undefined
     readonly stop?: Effect.Effect<void>
     readonly instance?: string | undefined
@@ -926,7 +929,11 @@ export const routes = (
         Layer.provide([
           RestHandlers.layer({
             sending: options.sending,
-            describing: { settings: options.settings, showsSettings: fromThisMachine(options) },
+            describing: {
+              settings: options.settings,
+              showsSettings: fromThisMachine(options),
+              lastAutoUpdate: options.lastAutoUpdate
+            },
             proving: {
               key: options.key,
               // A test's listener with no record proves the empty instance, as a record with none is read.
@@ -1145,6 +1152,12 @@ export type ServerOptions = Access & {
   readonly sending?: RestHandlers.Sending
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
+  /**
+   * A read of the last install `autoUpdate` made on the Engine's state
+   * directory (`AutoUpdate.lastInstall`), made for each `GET /v1/engine`,
+   * which gives it; none unless given.
+   */
+  readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**
    * The secret the MCP server's crawl tool signs a Crawl's webhook
    * deliveries with, the settings' own; with none, the tool refuses a webhook.

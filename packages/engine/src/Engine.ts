@@ -842,11 +842,19 @@ export const layer = (
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
           // On the Fetcher's own pool, which the build shares, so that it
-          // reads the browser that pool started, and closes before it. The
-          // core size limit comes first, whichever builds the pool.
+          // reads the browser that pool started, and closes before it, and
+          // given the state directory as Storage opened it, for `autoUpdate`.
+          // The core size limit comes first, whichever builds the pool.
           return options.releaseCheck === undefined
             ? Layer.mergeAll(engine, ReleaseCheck.statusOff, outdatedLayer)
-            : Layer.mergeAll(engine, ReleaseCheck.layer(options.releaseCheck).pipe(Layer.provide(pool)), outdatedLayer)
+            : Layer.mergeAll(
+              engine,
+              ReleaseCheck.layer(options.releaseCheck).pipe(
+                Layer.provide(pool),
+                Layer.provide(Layer.succeed(Storage.StateDirectory, stateDirectory))
+              ),
+              outdatedLayer
+            )
               .pipe(
                 Layer.provide(CoreSizeLimit.layer)
               )

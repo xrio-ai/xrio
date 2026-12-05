@@ -9,7 +9,7 @@ import { type Duration, Effect, Exit, Option, Result, Schema, Scope } from "effe
 import { isUtf8 } from "node:buffer"
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { BuildVersion as ContractBuildVersion } from "xrio-contract"
+import { BuildIdentifier as ContractBuildIdentifier, BuildVersion as ContractBuildVersion } from "xrio-contract"
 import * as ReleaseKeys from "./ReleaseKeys.ts"
 
 /**
@@ -285,11 +285,10 @@ export const Executable = Schema.String.check(Schema.makeFilter((executable: str
  * lowercase hexadecimal digits, a hash of what the build was made from and of
  * every other file its archive holds. So a rebuild of one version, as with a
  * corrected Persona library, has an identifier of its own, and so does each
- * platform's archive of one build.
+ * platform's archive of one build. The contract's, so that a build read here
+ * is one `GET /v1/engine` can name.
  */
-export const BuildIdentifier = Schema.String.check(
-  Schema.isPattern(/^[0-9a-f]{16}$/u, { message: "Expected a build identifier of 16 lowercase hexadecimal digits" })
-)
+export const BuildIdentifier = ContractBuildIdentifier
 
 /** A downloaded file's SHA-256, an archive's or the location database's: 64 lowercase hexadecimal digits. */
 export const Sha256 = Schema.String.check(

@@ -2228,4 +2228,46 @@ describe("ReleaseCheck's autoUpdate", () => {
       yield* settle
       assert.deepStrictEqual(handed.map(({ version }) => version), ["156.0.8078.90", "156.0.8078.95"])
     }).pipe(Effect.scoped))
+
+  it.effect("tells, once an install has ended, what the list kept since it began names, not the one it was handed from", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp(() => [200, json, installableList(["156.0.8078.90"])])
+      const url = `${server.origin}/releases.json`
+      // An earlier day's read kept a list naming .90; today another Engine has claimed the day's read, under way.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, installableList(["156.0.8078.90"])),
+          sql`INSERT INTO release_checks (list, checked_at) VALUES (${VerifiedLists.keyOf(urlOf(url))}, 0)`
+        ))
+      const ends = yield* Deferred.make<string | undefined>()
+      const handed: Array<string> = []
+      const autoUpdate = (update: ReleaseCheck.Update) =>
+        Effect.andThen(Effect.sync(() => handed.push(update.version)), Deferred.await(ends))
+      const fiber = yield* Effect.forkScoped(
+        ReleaseCheck.run({ list: urlOf(url), autoUpdate }, running, "linux-x64", report).pipe(
+          trusting(),
+          Effect.provide(storage)
+        )
+      )
+      yield* Effect.addFinalizer(() => stop(fiber))
+      yield* eventually(() => handed.length === 1, "the build handed")
+      // While it installs, that read is kept, naming .95 alone, and the next turn tells of it.
+      yield* withStorage(storage, (sql) =>
+        Effect.andThen(
+          keepServed(url, listing(2, "156.0.8078.95")),
+          sql`UPDATE release_checks SET read_claim = checked_at`
+        ))
+      yield* TestClock.adjust("5 seconds")
+      const later = `${newer}, and xrio browser update installs it`
+      yield* eventually(() => logged.at(-1) === later, "the later list's warning")
+      // The install of .90 ends: what is told stays the later list's.
+      yield* Deferred.succeed(ends, "156.0.8078.90")
+      yield* settle
+      assert.strictEqual(logged.at(-1), later)
+      assert.deepStrictEqual(reported.at(-1), { state: "newer", version: "156.0.8078.95", warning: later })
+      assert.deepStrictEqual(handed, ["156.0.8078.90"])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
 })

@@ -5,7 +5,7 @@ import { Playbook, SessionPool } from "@xrio-dev/engine"
 import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -409,7 +409,7 @@ const browserOf = (reads: Reads) =>
 describe.skipIf(process.platform === "win32")("comparable's default build", () => {
   it.effect("is one value whichever build is the default, and two for two browser directories", () =>
     Effect.gen(function*() {
-      const [madeFor = ""] = [releaseRuns.madeFor]
+      const madeFor = releaseRuns.madeFor ?? ""
       const first = yield* cacheWithDefault(madeFor)
       const before = yield* readsFor([], { XDG_CACHE_HOME: first })
       // Another build made the default in the same browser directory, as an update while an Engine runs.
@@ -427,5 +427,26 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       // A browser a setting names is its path, whichever file that is.
       const named = yield* readsFor(["--browser", "/stand-in"], { XDG_CACHE_HOME: first })
       assert.notDeepEqual(browserOf(named), browserOf(before))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is one browser directory's however its path is written, and follows a link moved to another", () =>
+    Effect.gen(function*() {
+      const madeFor = releaseRuns.madeFor ?? ""
+      const first = yield* cacheWithDefault(madeFor)
+      const second = yield* cacheWithDefault(madeFor)
+      const before = yield* readsFor([], { XDG_CACHE_HOME: first })
+      // One folder, written with a `.` in its path, and through a link to it.
+      const dotted = yield* readsFor([], { XDG_CACHE_HOME: `${first}/.` })
+      assert.deepStrictEqual(browserOf(dotted), browserOf(before))
+      const links = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const link = join(links, "cache")
+      symlinkSync(first, link)
+      assert.deepStrictEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: link })), browserOf(before))
+      // The link moved to another cache folder, whose browser directory has a default of its own: that one's.
+      unlinkSync(link)
+      symlinkSync(second, link)
+      const moved = yield* readsFor([], { XDG_CACHE_HOME: link })
+      assert.notDeepEqual(browserOf(moved), browserOf(before))
+      assert.deepStrictEqual(browserOf(moved), browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

@@ -24,7 +24,7 @@ import type { SqlError } from "effect/sql/SqlError"
 import type { ReleaseCheckState } from "xrio-contract"
 import * as ReleaseList from "./ReleaseList.ts"
 import { runnableBuilds, SessionPool } from "./SessionPool.ts"
-import { failedLocked, lockWait, reasonOf, retryingOnLock, Storage } from "./Storage.ts"
+import { failedLocked, lockWait, reasonOf, retryingOnLock, StateDirectory, Storage } from "./Storage.ts"
 import * as VerifiedLists from "./VerifiedLists.ts"
 
 /**
@@ -45,8 +45,12 @@ export interface Update {
   readonly platform: string
 }
 
-/** How the Engine checks for a newer build. */
-export interface ReleaseCheckOptions {
+/**
+ * How the Engine checks for a newer build. `R` is what `autoUpdate` needs:
+ * by default the state directory as the Engine's Storage opened it, which
+ * the check's Layer gives it (`layer`); `run` takes it given already.
+ */
+export interface ReleaseCheckOptions<R = StateDirectory> {
   /** The release list to read. */
   readonly list: ReleaseList.ReleaseListUrl
   /**
@@ -56,17 +60,22 @@ export interface ReleaseCheckOptions {
    * this release goes by, where that build replaces the browser, is newer
    * than it, and its download can be installed (`Update`): once for each
    * claim of the day's read at most, so that an install that failed is
-   * tried again at the next day's claim, and never for a list no key this
-   * release trusts verifies, since none is kept; and never while an install
-   * it was handed still runs. It gives the version of the build the next
-   * Engine that starts runs, where that build stands for the one handed, as
-   * new and one this release runs, whoever installed it, or none, which the
-   * check's warning says from then on. It runs beside the check's turns, so
-   * that the next claim comes when it is due however long it takes, and an
-   * Engine that closes interrupts it. What it did, or why it did nothing,
-   * is its own to say; a failure of it is warned of, and the check goes on.
+   * tried again at the first day's claim after it has ended, and never for
+   * a list no key this release trusts verifies, since none is kept; and
+   * never while an install it was handed still runs. It gives the version of
+   * the build the next Engine that starts runs, where that build stands for
+   * the one handed, as new and one this release runs, whoever installed it,
+   * or none, which the check's warning says from then on. It runs beside the
+   * check's turns, so that the next claim comes when it is due however long
+   * it takes. An Engine that closes interrupts it, and so does the check's
+   * end once Storage finds a newer Engine's version of the database (`run`),
+   * with no warning: a newer release's Engine on the state directory checks
+   * for itself. What it did, or why it did nothing, is its own to say; a
+   * failure of it is warned of, and the check goes on. It may need the
+   * state directory as the Engine's Storage opened it, which the check
+   * gives it, to keep a record there of what it installed.
    */
-  readonly autoUpdate?: ((update: Update) => Effect.Effect<string | undefined>) | undefined
+  readonly autoUpdate?: ((update: Update) => Effect.Effect<string | undefined, never, R>) | undefined
 }
 
 /** The browser the Engine runs, as the check compares it with the list. */
@@ -627,8 +636,10 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
  * build once between them, whichever list names it, and the next day's
  * claim hands it again. Where `autoUpdate` says which build the next Engine
  * that starts runs in its place, the warning names it from then on
- * (`warningOf`). A look that fails hands nothing, and the next turn looks
- * again.
+ * (`warningOf`), told from a new look at the list this release goes by once
+ * the install has ended, since a turn beside it may have told of a later
+ * list, and nothing new where that look fails. A look that fails hands
+ * nothing, and the next turn looks again.
  */
 const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   list: ReleaseList.ReleaseListUrl,
@@ -662,7 +673,13 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   })
   if (current === undefined) return
   carried.installed = { handed: next.version, current }
-  yield* warnOf(found, browser, carried)
+  // From a new look, since turns ran beside the install and may have told of a later list; where it fails,
+  // nothing new is told, and the next turn tells it.
+  const now = yield* VerifiedLists.newest(list).pipe(
+    Effect.map((keptNow) => foundOf(keptNow, list, platform)),
+    Effect.orElseSucceed(() => undefined)
+  )
+  yield* warnOf(now, browser, carried)
 })
 
 /** Whether the check reads the list for `browser`: Xrio Browser, whose version is four whole numbers. */
@@ -699,7 +716,7 @@ export const startingState = (browser: Pick<RunningBrowser, "xrioBrowser" | "ver
  */
 export const run = Effect.fn("ReleaseCheck.run")(
   function*(
-    options: ReleaseCheckOptions,
+    options: ReleaseCheckOptions<never>,
     browser: RunningBrowser,
     platform: string,
     report: (state: ReleaseCheckState) => Effect.Effect<void> = () => Effect.void
@@ -807,14 +824,21 @@ export class ReleaseCheckStatus extends Context.Service<ReleaseCheckStatus, {
  * has found (`ReleaseCheckStatus`): `notRead` until a read is known, for a
  * browser it reads the list for, and `off` for another, which it reads
  * nothing for (`reads`). It stops as the Engine stops writing (`run`).
+ * It gives `autoUpdate` the state directory as Storage opened it.
  */
 export const layer = (
   options: ReleaseCheckOptions
-): Layer.Layer<ReleaseCheckStatus, never, SessionPool | Storage | FileSystem.FileSystem | Path.Path> =>
+): Layer.Layer<
+  ReleaseCheckStatus,
+  never,
+  SessionPool | Storage | StateDirectory | FileSystem.FileSystem | Path.Path
+> =>
   Layer.effect(
     ReleaseCheckStatus,
     Effect.gen(function*() {
       const pool = yield* SessionPool
+      const stateDirectory = yield* StateDirectory
+      const { autoUpdate } = options
       const found = yield* Ref.make(startingState({ xrioBrowser: pool.xrioBrowser, version: pool.browserVersion }))
       // As `xrio browser update` asks it. A library that cannot be read is warned of, and no build taken as runnable.
       const runnable = yield* runnableBuilds(process.platform).pipe(
@@ -829,7 +853,12 @@ export const layer = (
       )
       yield* Effect.forkScoped(
         run(
-          options,
+          {
+            list: options.list,
+            autoUpdate: autoUpdate === undefined
+              ? undefined
+              : (update) => autoUpdate(update).pipe(Effect.provideService(StateDirectory, stateDirectory))
+          },
           { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, runnable },
           ReleaseList.thisPlatform(),
           (state) => Ref.set(found, state)

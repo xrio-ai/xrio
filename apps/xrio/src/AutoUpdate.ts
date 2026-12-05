@@ -6,14 +6,57 @@
  * browser directory, as `xrio browser update` installs one
  * (`BrowserBuilds.install`), and the next Engine that starts runs it. The
  * Engine's own browser, and every Session on it, keep the build they run,
- * which stays on disk: no build is replaced under an open Session.
+ * which stays on disk: no build is replaced under an open Session. The last
+ * install it made is recorded in the state directory (`lastInstall`), which
+ * `GET /v1/engine` and `xrio status` give.
  */
-import { type Engine, type ReleaseCheck, ReleaseList, SessionPool } from "@xrio-dev/engine"
-import { Effect, type FileSystem, Option, type Path, Result, Schema } from "effect"
+import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { DateTime, Effect, FileSystem, Option, type Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import { randomUUID } from "node:crypto"
+import { AutoUpdateInstall } from "xrio-contract"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
+import { joinedAsWritten } from "./Folders.ts"
 import { printableLine } from "./Output.ts"
+import * as OwnFiles from "./OwnFiles.ts"
 import { browserDirectoryOf, describeSource, type Reads } from "./Settings.ts"
+
+/** The file in the state directory that holds the last install `autoUpdate` made (`lastInstall`). */
+export const recordName = "auto-update.json"
+
+const RecordText = Schema.fromJsonString(AutoUpdateInstall)
+const decodeRecord = Schema.decodeUnknownOption(RecordText)
+
+/**
+ * Records `made` as the last install `autoUpdate` made on `stateDirectory`,
+ * the state directory as the Engine's Storage opened it: whole to a file of
+ * its own, created `0600`, then renamed in place of the record before, so
+ * that a reader finds one record whole. The file of its own is removed if
+ * the rename does not take it.
+ */
+const record = Effect.fn("AutoUpdate.record")(function*(stateDirectory: string, made: AutoUpdateInstall) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const file = joinedAsWritten(stateDirectory, recordName)
+  const partial = joinedAsWritten(stateDirectory, `.${recordName}.${randomUUID()}`)
+  const text = yield* Schema.encodeEffect(RecordText)(made)
+  yield* fileSystem.writeFileString(partial, `${text}\n`, { flag: "wx", mode: Storage.privateFile }).pipe(
+    Effect.andThen(fileSystem.chmod(partial, Storage.privateFile)),
+    Effect.andThen(fileSystem.rename(partial, file)),
+    Effect.ensuring(Effect.ignore(fileSystem.remove(partial, { force: true })))
+  )
+})
+
+/**
+ * The last install `autoUpdate` made on `stateDirectory`, the state
+ * directory as the Engine's Storage opened it, as it recorded it
+ * (`recordName`), or none where it has made none, or where its record
+ * cannot be read (`OwnFiles.readOwn`) or is not one.
+ */
+export const lastInstall = (stateDirectory: string): Effect.Effect<Option.Option<AutoUpdateInstall>> =>
+  OwnFiles.readOwn(joinedAsWritten(stateDirectory, recordName)).pipe(
+    Effect.map(Option.flatMap(decodeRecord)),
+    Effect.orElseSucceed(() => Option.none())
+  )
 
 /** The list's download of a build handed to install cannot be used, and why. */
 class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallable", {
@@ -22,7 +65,9 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
 
 /**
  * Installs `update` in `directory` and makes it the build this release runs
- * by default: nothing where that build stands for it already
+ * by default, recording that it did in `stateDirectory` in the same step
+ * (`record`, `BrowserBuilds.InstallOptions.madeDefault`), a record that
+ * cannot be written warned of: nothing where that build stands for it already
  * (`ReleaseList.standsFor`), as one an earlier day's install, another
  * Engine's or `xrio browser update` installed; otherwise its download, as
  * the list gives it, through `BrowserBuilds.install`, which checks its
@@ -36,7 +81,7 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * install failed.
  */
 const install = Effect.fn("AutoUpdate.install")(
-  function*(directory: string, update: ReleaseCheck.Update) {
+  function*(directory: string, stateDirectory: string, update: ReleaseCheck.Update) {
     const { list, listUrl, platform, replaces, version } = update
     const runnable = yield* SessionPool.runnableBuilds(process.platform)
     const installed = yield* BrowserBuilds.current(directory, runnable)
@@ -47,7 +92,17 @@ const install = Effect.fn("AutoUpdate.install")(
     if (Result.isFailure(usable)) {
       return yield* new NotInstallable({ message: `Xrio Browser ${version} cannot be installed: ${usable.failure}` })
     }
-    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable)
+    const services = yield* Effect.context<FileSystem.FileSystem>()
+    const madeDefault = (made: { readonly version: string; readonly build: string }) =>
+      Effect.flatMap(DateTime.now, (installedAt) => record(stateDirectory, { ...made, installedAt })).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(`autoUpdate installed Xrio Browser ${version}, and could not record it`).pipe(
+            Effect.annotateLogs({ reason: error.message })
+          )
+        ),
+        Effect.provideContext(services)
+      )
+    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, { madeDefault })
     if (done.madeCurrentByAnother) return done.current
     yield* Effect.logWarning(
       `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `
@@ -55,7 +110,7 @@ const install = Effect.fn("AutoUpdate.install")(
     ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
     return done.current
   },
-  (effect, _directory, update) =>
+  (effect, _directory, _stateDirectory, update) =>
     Effect.catch(
       effect,
       (error) =>
@@ -97,6 +152,11 @@ export const withAutoUpdate = Effect.fn("AutoUpdate.withAutoUpdate")(function*(
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >()
-  const autoUpdate = (update: ReleaseCheck.Update) => install(directory, update).pipe(Effect.provideContext(services))
+  // The state directory as the Engine's Storage opened it, which the release check gives.
+  const autoUpdate = (update: ReleaseCheck.Update) =>
+    Effect.flatMap(
+      Storage.StateDirectory,
+      ({ path }) => install(directory, path, update).pipe(Effect.provideContext(services))
+    )
   return { ...options, releaseCheck: { ...releaseCheck, autoUpdate } }
 })

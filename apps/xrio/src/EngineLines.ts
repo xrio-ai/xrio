@@ -27,7 +27,7 @@
  * @module
  */
 import type { Storage } from "@xrio-dev/engine"
-import { Duration, Schema } from "effect"
+import { DateTime, Duration, Schema } from "effect"
 import { type EngineDescription, ReleaseCheckState } from "xrio-contract"
 import type { ReadDescription, UnknownReleaseCheck } from "./EngineAsked.ts"
 import type { EngineRecordUnavailable } from "./EngineRecord.ts"
@@ -153,13 +153,24 @@ const browserWords = ({ product, version, xrioBrowser }: EngineDescription["brow
     ? "a browser other than Xrio Browser, of a product it does not report in the usual form"
     : `${valueCut(product)}, not Xrio Browser`
 
+/** The last install `autoUpdate` made on the state directory, as `describedLine` words it, if it gives one. */
+const lastAutoUpdateWords = (made: ReadDescription["lastAutoUpdate"]) =>
+  made === undefined
+    ? ""
+    : `; autoUpdate last installed Xrio Browser ${made.version}, build ${made.build}, at `
+      + DateTime.formatIso(made.installedAt)
+
 /**
- * The browser the running Engine runs, and what its release check has
- * found, as it says of itself (`GET /v1/engine`), on standard output after
- * `runningLine`, as the terminal shows it.
+ * The browser the running Engine runs, what its release check has found,
+ * and the last install `autoUpdate` made, where it gives one, as it says of
+ * itself (`GET /v1/engine`), on standard output after `runningLine`, as the
+ * terminal shows it.
  */
-export const describedLine = (described: Pick<ReadDescription, "browser" | "releaseCheck">) =>
-  printableLine(`It runs ${browserWords(described.browser)}; ${releaseCheckWords(described.releaseCheck)}`)
+export const describedLine = (described: Pick<ReadDescription, "browser" | "releaseCheck" | "lastAutoUpdate">) =>
+  printableLine(
+    `It runs ${browserWords(described.browser)}; ${releaseCheckWords(described.releaseCheck)}`
+      + lastAutoUpdateWords(described.lastAutoUpdate)
+  )
 
 /**
  * The running Engine did not say what it runs, on standard output after

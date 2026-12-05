@@ -171,8 +171,9 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
- * executable's path, as the system resolves it, and whether its folder is
- * this user's alone (`isOwnPrivateFolder`). Its build's identifier and its
+ * executable's path, as the system resolves it, the path of the default
+ * file that names it, in the directory as the system resolves it, and
+ * whether its folder is this user's alone (`isOwnPrivateFolder`). Its build's identifier and its
  * archive's SHA-256 are known only where its folder's record says the same
  * build as the default file, so that a default file naming one build and
  * the folder of another is never taken for either. None when the folder is
@@ -212,6 +213,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     build: recorded ? found.build : undefined,
     sha256: recorded ? found.sha256 : undefined,
     executablePath,
+    defaultFile: file,
     alone
   })
 })
@@ -219,6 +221,13 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
 /** The build a release runs by default, as `current` reads it. */
 export interface Default extends Installed {
   readonly executablePath: string
+  /**
+   * The default file that names it (`currentName`), in the browser directory
+   * as the system resolves it, so that two ways of writing one directory, or
+   * a link to it, give one path, and a link moved to another directory gives
+   * that one's.
+   */
+  readonly defaultFile: string
   /** Whether its folder is this user's alone (`isOwnPrivateFolder`), so that it may be trusted as installed. */
   readonly alone: boolean
 }
@@ -467,6 +476,16 @@ export interface InstallOptions {
    * one this release runs (`ReleaseList.standsFor`).
    */
   readonly keeps?: ((installed: Default) => boolean) | undefined
+  /**
+   * Run in the step that makes this build the default, once the default file
+   * names it, while the lock is held, and never where another install's
+   * build is kept or anything before it failed: as `autoUpdate` records
+   * what it installed. It fails in nothing, since the build is the default
+   * by then, and says itself what went wrong.
+   */
+  readonly madeDefault?:
+    | ((installed: Pick<Installed, "version"> & { readonly build: string }) => Effect.Effect<void>)
+    | undefined
 }
 
 /**
@@ -622,8 +641,8 @@ const startTimeout = Duration.seconds(30)
  *   version as its name, or, where a folder of that version is there
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
- *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
- *   cut. The default of a release that runs other builds, or of one on
+ *   SHA-256 (`pointTo`), each by a rename, then `options.madeDefault` runs,
+ *   all as one step a stop does not cut. The default of a release that runs other builds, or of one on
  *   another platform, is left as it is. So an install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
  *   part of one. A loss of power soon after can still leave the build's own
@@ -721,6 +740,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           placed = true
           yield* pointTo(resolved, defaultFile, name, record)
           published = true
+          if (options.madeDefault !== undefined) yield* options.madeDefault({ version, build: record.build })
           return {
             executablePath: joinedAsWritten(folder, listed.executable),
             current: version,

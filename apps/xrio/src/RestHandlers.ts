@@ -19,6 +19,7 @@ import { HttpIncomingMessage, type HttpServerRequest, HttpServerResponse } from 
 import { HttpApiBuilder, OpenApi } from "effect/http-api"
 import { IncomingMessage, ServerResponse } from "node:http"
 import {
+  type AutoUpdateInstall,
   BrowserProduct,
   BuildVersion,
   decodeBatchRequest,
@@ -167,9 +168,11 @@ export const describedBrowser = (
     : { xrioBrowser: pool.xrioBrowser }
 
 /**
- * The settings part of the Engine's description (`EngineDescription`,
- * `GET /v1/engine`): the settings it runs with (`Settings.comparable`), if it
- * was given them, and which requests they are given to (`Server.routes`).
+ * The parts of the Engine's description (`EngineDescription`,
+ * `GET /v1/engine`) its server is given: the settings it runs with
+ * (`Settings.comparable`), if it was given them, and which requests they are
+ * given to (`Server.routes`); and a read of the last install `autoUpdate`
+ * made on its state directory, if it was given one, made for each request.
  * Its browser and its release check's state the handler takes from the
  * Engine itself.
  */
@@ -177,6 +180,8 @@ export interface Describing {
   readonly settings?: EngineSettings | undefined
   /** Whether `request` is given the settings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
+  /** The last install `autoUpdate` made on the state directory (`AutoUpdate.lastInstall`), as read now. */
+  readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
 }
 
 /** A description with no settings, as a test's handlers give. */
@@ -259,16 +264,20 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
             Effect.succeed({ data: { status: "ok" as const }, meta: { requestId } })))
         .handle("describe", ({ request }) =>
           withRequestId("RestApi.describe", (requestId) =>
-            Effect.map(releaseCheck.current, (found) => ({
-              data: {
-                browser,
-                releaseCheck: found,
-                ...(describing.settings !== undefined && describing.showsSettings(request)
-                  ? { settings: describing.settings }
-                  : {})
-              },
-              meta: { requestId }
-            }))))
+            Effect.map(
+              Effect.all([releaseCheck.current, describing.lastAutoUpdate ?? Effect.succeedNone]),
+              ([found, lastAutoUpdate]) => ({
+                data: {
+                  browser,
+                  releaseCheck: found,
+                  ...(Option.isSome(lastAutoUpdate) ? { lastAutoUpdate: lastAutoUpdate.value } : {}),
+                  ...(describing.settings !== undefined && describing.showsSettings(request)
+                    ? { settings: describing.settings }
+                    : {})
+                },
+                meta: { requestId }
+              })
+            )))
         .handleRaw("prove", ({ request }) =>
           withRequestId("RestApi.prove", (requestId) =>
             Effect.gen(function*() {
@@ -337,8 +346,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
               }
               return { data: { status: "stopping" as const }, meta: { requestId } }
             }), { stopsTheEngine: true }))
-        .handle("openApi", () =>
-          Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
+        .handle("openApi", () => Effect.succeed(document).pipe(Effect.withSpan("RestApi.openApi")))
     }))
 
 /**
