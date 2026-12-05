@@ -621,16 +621,59 @@ interface Host {
   readonly version: string
 }
 
+/** Where a source map names one of its sources: by a path, or by a URL, or by a URL that cannot be read. */
+export type SourceLocation =
+  | { readonly _tag: "Path" }
+  /** `url` as the map gives it, joined to its root; `resolved`, the URL it resolves to, with no query or fragment. */
+  | { readonly _tag: "Url"; readonly url: string; readonly resolved: URL }
+  | { readonly _tag: "Unreadable"; readonly url: string }
+
 /**
- * The URL a map's source names, as the source map format resolves it: the
- * source, when it is a URL itself; else the source after `sourceRoot`, with a
- * `/` between them where the root ends in none, when the root is a URL.
- * Nothing for a source given by a path.
+ * Where a map's source is, as the source map format reads it: a URL, when the
+ * source is one itself, or when `sourceRoot` is one and the source follows it,
+ * with a `/` between them where the root ends in none; a path otherwise. A URL
+ * is resolved, its `.` and `..` segments included, and its query and fragment
+ * dropped, since they name no file.
  */
-const sourceUrlOf = (sourceRoot: string, source: string): string | undefined => {
-  if (hasScheme(source)) return source
-  if (!hasScheme(sourceRoot)) return undefined
-  return `${sourceRoot}${sourceRoot.endsWith("/") ? "" : "/"}${source}`
+export const sourceLocationOf = (sourceRoot: string, source: string): SourceLocation => {
+  const url = hasScheme(source)
+    ? source
+    : hasScheme(sourceRoot)
+    ? `${sourceRoot}${sourceRoot.endsWith("/") ? "" : "/"}${source}`
+    : undefined
+  if (url === undefined) return { _tag: "Path" }
+  if (!URL.canParse(url)) return { _tag: "Unreadable", url }
+  const resolved = new URL(url)
+  resolved.search = ""
+  resolved.hash = ""
+  return { _tag: "Url", url, resolved }
+}
+
+/** Where a URL a map resolves to lies in a package's source tree. */
+export type TreePlace =
+  | { readonly _tag: "Outside" }
+  /** In a folder of the package's own code, by its path under the tree's root. */
+  | { readonly _tag: "Own"; readonly path: string }
+  /** A file of another project's code, by its key in the tree's `embedded`. */
+  | { readonly _tag: "Work"; readonly file: string; readonly work: EmbeddedWork }
+  /** Under the root, but in no folder of its own code and no file the tree names. */
+  | { readonly _tag: "Unplaced" }
+
+/**
+ * Where `resolved` lies in `tree`, whose root, folders of its own code and
+ * files of other projects' code are resolved as URLs too, so that
+ * `webpack://pdf.js/./src/` and `webpack://pdf.js/src/` are one folder.
+ */
+export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
+  const under = (inside: string) => new URL(inside, tree.root).href
+  const root = under("")
+  if (!resolved.href.startsWith(root)) return { _tag: "Outside" }
+  const work = Object.entries(tree.embedded).find(([file]) => under(file) === resolved.href)
+  if (work !== undefined) return { _tag: "Work", file: work[0], work: work[1] }
+  if (tree.own.some((folder) => resolved.href.startsWith(under(folder)))) {
+    return { _tag: "Own", path: resolved.href.slice(root.length) }
+  }
+  return { _tag: "Unplaced" }
 }
 
 /**
@@ -644,15 +687,15 @@ const sourceUrlOf = (sourceRoot: string, source: string): string | undefined => 
  * several packages names its siblings (`../../tldts-core/src/`), is that
  * package's; one in no package fails, since what the module holds of it
  * cannot be listed. A source given by a URL, as a bundler's own scheme
- * (`webpack://`) or where a package's sources are published, is resolved as
- * a URL, its `.` and `..` segments included, and names a package by a
- * `node_modules` folder in it. One in no package is read by `host`'s tree at
- * its version (`record.trees`): a file the tree names as another project's,
- * or a file in a folder of `host`'s own code. Any other fails, since whose
- * code it names cannot be told: one outside the tree, as a later build may
- * name its files under another namespace, or in no folder the tree names,
- * and any such URL of a host that no tree names at its version. A module
- * without a source map embeds none that can be seen.
+ * (`webpack://`) or where a package's sources are published, is resolved
+ * (`sourceLocationOf`) and names a package by a `node_modules` folder in its
+ * path. One in no package is placed by `host`'s tree at its version
+ * (`record.trees`, `placeInTree`): a file the tree names as another
+ * project's, or a file in a folder of `host`'s own code. Any other fails,
+ * since whose code it names cannot be told: one outside the tree, as a later
+ * build may name its files under another namespace, or in no folder the tree
+ * names, and any such URL of a host that no tree names at its version. A
+ * module without a source map embeds none that can be seen.
  */
 const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(function*(
   module: string,
@@ -674,22 +717,19 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     new NoticesProblem({ message: `the source map of ${module} names ${named}, ${why}` })
   for (const source of sources) {
     if (source === null) continue
-    const url = sourceUrlOf(root, source)
-    if (url === undefined) {
-      const folder = packageFolderOf(path.resolve(map.folder, root, source))
-      if (folder === undefined) {
-        return yield* problem(source, "which is in no package, so what the module holds of it cannot be listed")
-      }
-      if (packageNameOf(folder) !== host.name) embedded.packages.push(packageNameOf(folder))
-      continue
-    }
-    if (!URL.canParse(url)) return yield* problem(url, "which cannot be read as a URL")
-    const resolved = new URL(url).href
-    const folder = packageFolderOf(resolved)
+    const location = sourceLocationOf(root, source)
+    if (location._tag === "Unreadable") return yield* problem(location.url, "which cannot be read as a URL")
+    const folder = packageFolderOf(
+      location._tag === "Path" ? path.resolve(map.folder, root, source) : location.resolved.pathname
+    )
     if (folder !== undefined) {
       if (packageNameOf(folder) !== host.name) embedded.packages.push(packageNameOf(folder))
       continue
     }
+    if (location._tag === "Path") {
+      return yield* problem(source, "which is in no package, so what the module holds of it cannot be listed")
+    }
+    const { url } = location
     if (tree === undefined) {
       const namedAt = record.trees.filter((candidate) => candidate.host === host.name)
       return yield* problem(
@@ -700,22 +740,17 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
             namedAt.map((candidate) => nameAndVersion({ name: candidate.host, version: candidate.hostVersion })).join(
               ", "
             )
-          } has it: read the files of ${host.name} ${host.version} again, and name its tree in sourceTrees`
+          } has it: read the files of ${nameAndVersion(host)} again, and name its tree in sourceTrees`
       )
     }
-    const under = (inside: string) => new URL(inside, tree.root).href
-    if (!resolved.startsWith(under(""))) {
+    const place = placeInTree(tree, location.resolved)
+    if (place._tag === "Outside") {
       return yield* problem(
         url,
         `which is in no package and not under ${tree.root}, where sourceTrees names ${host.name}'s files, so whose it is cannot be told`
       )
     }
-    const work = Object.entries(tree.embedded).find(([file]) => under(file) === resolved)
-    if (work !== undefined) {
-      embedded.works.push(work)
-      continue
-    }
-    if (!tree.own.some((ownFolder) => resolved.startsWith(under(ownFolder)))) {
+    if (place._tag === "Unplaced") {
       return yield* problem(
         url,
         `which is outside ${
@@ -723,6 +758,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
         }'s own code and not named as another project's: read whose it is and its license, and name it in sourceTrees`
       )
     }
+    if (place._tag === "Work") embedded.works.push([place.file, place.work])
   }
   return embedded
 })
@@ -740,7 +776,8 @@ const readEmbedded = Effect.fn("ThirdPartyNotices.readEmbedded")(function*(
   const kept = record.packages.filter((embedded) => embedded.name === name && embedded.host === host.name)
   const embedded = kept.find((candidate) => candidate.hostVersion === host.version)
   if (embedded === undefined) {
-    const keptFor = kept.map((candidate) => `${candidate.host} ${candidate.hostVersion}`).join(", ")
+    const keptFor = kept.map((candidate) => nameAndVersion({ name: candidate.host, version: candidate.hostVersion }))
+      .join(", ")
     return yield* new NoticesProblem({
       message: `${nameAndVersion(host)} embeds ${name}, whose license text this repository ${
         kept.length === 0 ? "does not keep" : `keeps only as ${keptFor} embeds it`
@@ -909,13 +946,13 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
  * name and version, with the license its manifest declares, the copyright
  * lines of its own code's headers where the record's trees name them, its
  * license and notice files at its root and in each of its folders that a
- * module comes from, as it ships them, and the workspace's patch that changes it, if one
- * does (`patchedDependencies` in `pnpm-workspace.yaml`). Two copies of one
- * version that ship different files are each listed. A package that a
- * dependency's module embeds, as its source map's `sources` name it by a
- * `node_modules` folder or by a path outside the dependency's own folder, is
- * listed too, with the version and the license text the record keeps for it
- * as that version of the dependency embeds it. So is each file of other
+ * module comes from, as it ships them, and the workspace's patch that
+ * changes it, if one does (`patchedDependencies` in `pnpm-workspace.yaml`).
+ * Two copies of one version that ship different files are each listed. A
+ * package that a dependency's module embeds, as its source map's `sources`
+ * name it by a `node_modules` folder or by a path outside the dependency's
+ * own folder, is listed too, with the version and the license text the
+ * record keeps for it as that version of the dependency embeds it. So is each file of other
  * projects' code in a dependency's own source tree that its module embeds, as
  * its map names it there, with the copyright lines of its header and its
  * license's text. The record is `options.record`, or else this module's own:
@@ -985,7 +1022,7 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
     packages.set(folder, folders)
     if (dependency !== undefined) {
       const embedded = embeds.get(folder) ?? {
-        host: { folder, ...(yield* readManifest(folder)) },
+        host: yield* Effect.map(readManifest(folder), ({ name, version }) => ({ folder, name, version })),
         packages: new Set<string>(),
         works: new Map<string, EmbeddedWork>()
       }

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parseSync } from "rolldown/experimental"
 import {
   embeddedPackages,
   type EmbeddedRecord,
@@ -17,6 +18,8 @@ import {
   packageFolderOf,
   packageNameOf,
   patchSelectorOf,
+  placeInTree,
+  sourceLocationOf,
   sourceMapReferenceOf,
   sourceTrees,
   writeThirdPartyNotices
@@ -110,10 +113,14 @@ const headerCopyrightLines = (source: string): ReadonlyArray<string> =>
     /Copyright .*/.exec(line) ?? []
   )
 
-/** The copyright lines of every comment of `code`, a file a compiler built, which keeps its source's comments. */
+/**
+ * The copyright lines of every comment of `code`, a file a compiler built,
+ * which keeps its source's comments: read as the bundler's parser reads
+ * JavaScript, so that a string or a regular expression holding `//` is none.
+ */
 const commentCopyrightLines = (code: string): ReadonlyArray<string> =>
-  [...code.matchAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g)].flatMap(([comment]) =>
-    comment.split("\n").flatMap((line) => /Copyright .*/.exec(line) ?? [])
+  parseSync("built.js", code).comments.flatMap(({ value }) =>
+    value.split("\n").flatMap((line) => /Copyright .*/.exec(line) ?? [])
   )
 
 /**
@@ -147,19 +154,14 @@ const outerEmbedding = (sources: ReadonlyArray<string>, kept: string): Files => 
 /** The module of `outer` that `outerEmbedding` writes. */
 const outerModules = (root: string) => [storedModule(root, "outer", "1.0.0", "main.js")]
 
-/** The notices of `outer`, whose module's map names `sources` under `sourceRoot`, from `outerRecord`'s MIT record. */
-const outerNotices = (sourceRoot: string | undefined, sources: ReadonlyArray<string>) =>
-  notices(
-    {
-      ...host("outer", {
-        "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
-        "main.js.map": JSON.stringify({ ...(sourceRoot === undefined ? {} : { sourceRoot }), sources })
-      }),
-      "kept/outer@1.0.0/work/LICENSE": "MIT, as kept\n"
-    },
-    outerModules,
-    { record: outerRecord("MIT") }
-  )
+/** `outer`, whose module's map names `sources` under `sourceRoot`, with the text `outerRecord` keeps for its work. */
+const outerMapped = (sourceRoot: string | undefined, sources: ReadonlyArray<string>): Files => ({
+  ...host("outer", {
+    "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+    "main.js.map": JSON.stringify({ ...(sourceRoot === undefined ? {} : { sourceRoot }), sources })
+  }),
+  "kept/outer@1.0.0/work/LICENSE": "MIT, as kept\n"
+})
 
 describe("writeThirdPartyNotices", () => {
   it.effect("writes each package once, by name, with its license and its license and notice files as it ships them", () =>
@@ -599,26 +601,31 @@ describe("writeThirdPartyNotices", () => {
       const work = "work, embedded in outer 1.0.0 as vendor/work.js"
       // Its own code and the named file, under a root that ends in no slash,
       // as the source map format joins them, and through `..`.
-      const resolved = yield* outerNotices("webpack://outer/src", ["main.js", "../vendor/work.js"])
+      const resolved = yield* notices(
+        outerMapped("webpack://outer/src", ["main.js", "../vendor/work.js"]),
+        outerModules,
+        { record: outerRecord("MIT") }
+      )
       assert.strictEqual(resolved.result._tag, "Success")
       assert.deepStrictEqual(listedIn(resolved.text), ["outer 1.0.0", work])
       // A source whose `..` leaves the folder of its own code, or a package's
-      // folder, for a file the tree does not name.
+      // folder, for a file the tree does not name; and one whose query names
+      // the host's own package, which names no file.
       const strays = [
         ["webpack://outer/src/", "../vendor/decoder.ts"],
         [undefined, "webpack://outer/./src/../vendor/decoder.ts"],
-        [undefined, "webpack://outer/./node_modules/inner/../../vendor/decoder.ts"]
+        [undefined, "webpack://outer/./node_modules/inner/../../vendor/decoder.ts"],
+        [undefined, "webpack://outer/vendor/decoder.js?input=/node_modules/outer/index.js"]
       ] as const
       for (const [sourceRoot, source] of strays) {
-        const { result } = yield* outerNotices(sourceRoot, [source])
-        assert.isTrue(result._tag === "Failure", `${sourceRoot ?? ""}${source} passed`)
-        if (result._tag === "Failure") {
-          assert.include(
-            result.failure.message,
-            "which is outside outer 1.0.0's own code and not named as another project's"
-          )
-        }
+        const failed = yield* failure(outerMapped(sourceRoot, [source]), outerModules, { record: outerRecord("MIT") })
+        assert.include(failed?.message, "which is outside outer 1.0.0's own code and not named as another project's")
       }
+      // A URL the parser refuses, as one whose host opens a bracket it does not close.
+      const unreadable = yield* failure(outerMapped(undefined, ["webpack://[x/a.js"]), outerModules, {
+        record: outerRecord("MIT")
+      })
+      assert.include(unreadable?.message, "names webpack://[x/a.js, which cannot be read as a URL")
     }))
 
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
@@ -829,6 +836,48 @@ describe("the copyright lines this test reads", () => {
       "Copyright 2020 A Holder",
       "Copyright 2021 Another"
     ])
+  })
+
+  it("are none of a string or a regular expression that holds what starts a comment", () => {
+    const code = [
+      "\"use strict\";",
+      "const terms = \"See https://example.org for Copyright and Terms\";",
+      "const quoted = '/* Copyright 2020 Not A Comment */';",
+      "const pattern = /\\/\\/ Copyright 2020 Not A Comment either/;",
+      "// Copyright 2022 The Only Holder",
+      ""
+    ].join("\n")
+    assert.deepStrictEqual(commentCopyrightLines(code), ["Copyright 2022 The Only Holder"])
+  })
+})
+
+describe("sourceLocationOf and placeInTree", () => {
+  const tree = sourceTrees.find((candidate) => candidate.host === "domutils")
+  it("place a source as the writer and the test of the dependencies both read it", () => {
+    assert.isDefined(tree, "domutils's tree is not named")
+    if (tree === undefined) return
+    const commit = tree.root.slice(0, -1)
+    /** Where `source` under `sourceRoot` lies in the tree. */
+    const placed = (sourceRoot: string, source: string) => {
+      const location = sourceLocationOf(sourceRoot, source)
+      return location._tag === "Url" ? placeInTree(tree, location.resolved) : location
+    }
+    // The root as TypeScript writes it, with and without its last slash, and
+    // with `./`, a query or a fragment.
+    for (
+      const [sourceRoot, source] of [
+        [`${commit}/src/`, "stringify.ts"],
+        [`${commit}/src`, "stringify.ts"],
+        [`${commit}/`, "./src/stringify.ts"],
+        [`${commit}/src/`, "stringify.ts?v=1#top"]
+      ] as const
+    ) {
+      assert.deepStrictEqual(placed(sourceRoot, source), { _tag: "Own", path: "src/stringify.ts" }, sourceRoot + source)
+    }
+    assert.deepStrictEqual(placed(`${commit}/src/`, "../vendor/decoder.ts"), { _tag: "Unplaced" })
+    assert.deepStrictEqual(placed("https://example.com/", "src/stringify.ts"), { _tag: "Outside" })
+    assert.deepStrictEqual(placed("", "../src/stringify.ts"), { _tag: "Path" })
+    assert.deepStrictEqual(placed("", "webpack://[x/a.js"), { _tag: "Unreadable", url: "webpack://[x/a.js" })
   })
 })
 
@@ -1152,11 +1201,11 @@ describe("the xrio command's dependencies", () => {
           const map = Schema.decodeUnknownSync(SourceMap)(
             reference._tag === "Inline" ? reference.json : readFileSync(join(dirname(codeFile), reference.path), "utf8")
           )
-          map.sources.forEach((name, index) => {
-            // A tree's root is a URL, which a map's sourceRoot may start, as TypeScript's do.
-            const source = name === null ? "" : `${map.sourceRoot ?? ""}${name}`
-            const file = source.startsWith(tree.root) ? source.slice(tree.root.length) : ""
-            if (!tree.own.some((folder) => file.startsWith(folder))) return
+          map.sources.forEach((source, index) => {
+            // Placed as the writer places it.
+            const location = source === null ? undefined : sourceLocationOf(map.sourceRoot ?? "", source)
+            const place = location?._tag === "Url" ? placeInTree(tree, location.resolved) : undefined
+            if (place?._tag !== "Own") return
             const content = map.sourcesContent?.[index]
             assert.isTrue(
               content !== undefined && content !== null || map.sources.length === 1,
@@ -1165,8 +1214,7 @@ describe("the xrio command's dependencies", () => {
             ownFiles += 1
             const lines = typeof content === "string" ? headerCopyrightLines(content) : commentCopyrightLines(code)
             for (const line of lines) {
-              const path = file.replace(/^\.\//, "")
-              assert.isTrue(named(line, path), `${tree.host}'s notice does not name ${line}, of ${path}`)
+              assert.isTrue(named(line, place.path), `${tree.host}'s notice does not name ${line}, of ${place.path}`)
             }
           })
         }
