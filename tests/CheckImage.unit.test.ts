@@ -39,9 +39,9 @@ import {
   rmSync,
   writeFileSync
 } from "node:fs"
-import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 import { afterEach, assert, beforeAll, beforeEach, describe, it } from "vitest"
 import { creditsMark } from "../infra/image/BrowserCredits.ts"
 
@@ -59,33 +59,65 @@ const copied = [
 /** The name the image is given by. */
 const imageName = "xrio:check"
 
-/** The programs the stand-in and the image's scripts run, each by the path PATH gives it before the test changes PATH. */
-const programs = ["bash", "sh", "env", "rm", "cat", "sha256sum", "grep", "sort", "awk", "tar"] as const
+/** The programs the stand-ins and the image's scripts run, each by the path PATH gives it before the test changes PATH. */
+const programs = [
+  "bash",
+  "sh",
+  "env",
+  "rm",
+  "cat",
+  "sha256sum",
+  "grep",
+  "sort",
+  "awk",
+  "tar",
+  "sleep",
+  "timeout"
+] as const
 type Program = (typeof programs)[number]
+
+/** How long, in seconds, the stand-in for `timeout` lets its command run, whatever limit it was given. */
+const timeoutLimit = 2
+
+/**
+ * How long, in seconds, the stand-in's `docker wait` waits on a container
+ * that runs before it refuses, so that a run whose `docker wait` nothing
+ * ends, as without `timeout`, still ends, and fails the case by its calls.
+ */
+const waitLimit = 20
 
 /**
  * The stand-in for `docker`, run by `bash`. Its state, in
- * `$XRIO_FIXTURE_STATE`: `calls`, each call; `count`, the containers made;
- * and in `containers/`, for each container, its command, its variables and
- * its core size limit, what it wrote if it ran detached, its exit status
- * once it ended, and `running` while it serves, which the image's `xrio`
- * writes. A container runs when it starts, to its end, so `docker wait` on
- * one that still runs fails at once, as `timeout` ends it after 60 s with
- * Docker. A container made without a core size limit of its own gets 0, as
- * a daemon's default-ulimits can set for every container, so that the check
- * holds only by the limits it asks for. It refuses a call or an option it
- * does not know, and a call on a container it did not make, or, for
- * `docker exec`, one that no longer runs.
+ * `$XRIO_FIXTURE_STATE`: `calls`, one line for each call, with each word as
+ * bash's `printf %q` quotes it; `count`, the containers made; and in
+ * `containers/`, for each container, its command, its variables and its
+ * core size limit, what it wrote if it ran detached, its exit status once it
+ * ended, and `running` while it serves, which the image's `xrio` writes. A
+ * container runs when it starts, to its end, so a `docker wait` on one that
+ * still runs waits, as Docker's does, until `timeout` ends it. A container
+ * made without a core size limit of its own gets 0, as a daemon's
+ * default-ulimits can set for every container, so that the check holds only
+ * by the limits it asks for. It compares each call's words one by one with
+ * the calls it knows, and refuses a call or an option it does not know, and
+ * a call on a container it did not make, or, for `docker exec`, one that no
+ * longer runs.
  */
 const standIn = (bash: string) =>
   `#!${bash}
 set -u
 state=$XRIO_FIXTURE_STATE image=$XRIO_FIXTURE_IMAGE
 root=$image/root containers=$XRIO_FIXTURE_STATE/containers
-echo "docker $*" >> "$state/calls"
+
+# The words given, each after a space and quoted, so that a word holding
+# spaces stays one word in what is written.
+words() {
+  printf ' %q' "$@"
+}
+
+echo "docker$(words "$@")" >> "$state/calls"
 
 refuse() {
-  echo "docker stand-in: $*" >&2
+  echo "docker stand-in: $1" >&2
   exit 125
 }
 
@@ -98,7 +130,9 @@ in_root() {
   printf '%s' "$text"
 }
 
-# Refuses, as Docker does, a container it did not make.
+# Refuses a container it did not make, with Docker's error, for rm -f too,
+# which Docker may let pass, so that the script removing a container it never
+# made fails a case.
 made() {
   [[ -e $containers/$1.command ]] || { echo "Error: No such container: $1" >&2; exit 1; }
 }
@@ -124,7 +158,8 @@ run() {
 
 case $1 in
   image)
-    [[ $* == "image inspect --format {{.Config.User}} $XRIO_FIXTURE_IMAGE_NAME" ]] || refuse "a call it does not know: $*"
+    (($# == 5)) && [[ $2 == inspect && $3 == --format && $4 == '{{.Config.User}}' && $5 == "$XRIO_FIXTURE_IMAGE_NAME" ]] ||
+      refuse "a call it does not know:$(words "$@")"
     "$XRIO_FIXTURE_CAT" "$image/user"
     ;;
   create)
@@ -137,8 +172,8 @@ case $1 in
         --entrypoint) entrypoint=$2 && shift 2 ;;
         # A variable named alone, which Docker takes from its own environment if it is set there.
         --env) [[ ! -v $2 ]] || env+=("$2=\${!2}") && shift 2 ;;
-        --ulimit) [[ $2 == core=* ]] || refuse "a limit it does not know: $2"; core=\${2#core=} && shift 2 ;;
-        -*) refuse "an option it does not know: $1" ;;
+        --ulimit) [[ $2 == core=* ]] || refuse "a limit it does not know:$(words "$2")"; core=\${2#core=} && shift 2 ;;
+        -*) refuse "an option it does not know:$(words "$1")" ;;
         *) break ;;
       esac
     done
@@ -165,11 +200,11 @@ case $1 in
       case $1 in
         --attach) attach=1 ;;
         --interactive) interactive=1 ;;
-        *) refuse "an option it does not know: $1" ;;
+        *) refuse "an option it does not know:$(words "$1")" ;;
       esac
       shift
     done
-    (($# == 1)) || refuse "a call it does not know: start $*"
+    (($# == 1)) || refuse "a call it does not know: start$(words "$@")"
     id=$1
     made "$id"
     if [[ -n $attach && -n $interactive && -e $containers/$id.interactive ]]; then
@@ -184,23 +219,26 @@ case $1 in
     fi
     ;;
   wait)
-    (($# == 2)) || refuse "a call it does not know: $*"
+    (($# == 2)) || refuse "a call it does not know:$(words "$@")"
     made "$2"
-    [[ ! -e $containers/$2.running ]] || { echo "docker stand-in: $2 still runs" >&2; exit 1; }
-    "$XRIO_FIXTURE_CAT" "$containers/$2.status"
+    for ((waited = 0; waited < ${waitLimit * 20}; waited++)); do
+      [[ -e $containers/$2.running ]] || exec "$XRIO_FIXTURE_CAT" "$containers/$2.status"
+      "$XRIO_FIXTURE_SLEEP" 0.05
+    done
+    refuse "$2 still runs after ${waitLimit} s"
     ;;
   logs)
-    (($# == 2)) || refuse "a call it does not know: $*"
+    (($# == 2)) || refuse "a call it does not know:$(words "$@")"
     made "$2"
     "$XRIO_FIXTURE_CAT" "$containers/$2.logs"
     ;;
   inspect)
-    (($# == 4)) && [[ $2 == --format && $3 == '{{.State.Running}}' ]] || refuse "a call it does not know: $*"
+    (($# == 4)) && [[ $2 == --format && $3 == '{{.State.Running}}' ]] || refuse "a call it does not know:$(words "$@")"
     made "$4"
     if [[ -e $containers/$4.running ]]; then echo true; else echo false; fi
     ;;
   exec)
-    (($# >= 3)) && [[ $2 != -* ]] || refuse "a call it does not know: $*"
+    (($# >= 3)) && [[ $2 != -* ]] || refuse "a call it does not know:$(words "$@")"
     made "$2"
     [[ -e $containers/$2.running ]] || { echo "Error response from daemon: container $2 is not running" >&2; exit 1; }
     shift 2
@@ -209,18 +247,34 @@ case $1 in
     in_image "\${args[@]}"
     ;;
   rm)
-    (($# >= 3)) && [[ $2 == -f ]] || refuse "a call it does not know: $*"
+    (($# >= 3)) && [[ $2 == -f ]] || refuse "a call it does not know:$(words "$@")"
     shift 2
     for id; do
-      [[ $id != -* ]] || refuse "an option it does not know: $id"
+      [[ $id != -* ]] || refuse "an option it does not know:$(words "$id")"
       made "$id"
     done
     for id; do "$XRIO_FIXTURE_RM" -f -- "$containers/$id".*; done
     ;;
   *)
-    refuse "a call it does not know: $*"
+    refuse "a call it does not know:$(words "$@")"
     ;;
 esac
+`
+
+/**
+ * The stand-in for `timeout`, run by `bash`: it writes its call to
+ * `$XRIO_FIXTURE_STATE/calls`, as the stand-in for `docker` writes one, and
+ * runs the real `timeout`, at `real`, with its command at a limit of
+ * `timeoutLimit` seconds, so that a `docker wait` the script bounds ends
+ * within that, not after the script's limit.
+ */
+const timeoutStandIn = (bash: string, real: string) =>
+  `#!${bash}
+set -u
+echo "timeout$(printf ' %q' "$@")" >> "$XRIO_FIXTURE_STATE/calls"
+[[ \${1:-} =~ ^[0-9]+$ ]] || { echo "timeout stand-in: a call it does not know" >&2; exit 125; }
+shift
+exec '${real}' ${timeoutLimit} "$@"
 `
 
 /** A resource pack of Chromium's format 5 holding `resource` alone, as the browser stores one, plain. */
@@ -348,13 +402,70 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
         XRIO_FIXTURE_SH: realPath("sh"),
         XRIO_FIXTURE_ENV: realPath("env"),
         XRIO_FIXTURE_CAT: realPath("cat"),
-        XRIO_FIXTURE_RM: realPath("rm")
+        XRIO_FIXTURE_RM: realPath("rm"),
+        XRIO_FIXTURE_SLEEP: realPath("sleep")
       }
     })
     return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr }
   }
 
-  const calls = () => readFileSync(pathOf("state", "calls"), "utf8")
+  /**
+   * Each call the stand-ins took, in order, as its words: bash reads each
+   * line back as its `printf %q` wrote it, and prints the words' count, then
+   * each word, each ended by a NUL.
+   */
+  const calls = (): ReadonlyArray<ReadonlyArray<string>> => {
+    const read = spawnSync(
+      realPath("bash"),
+      [
+        "-c",
+        "while IFS= read -r line; do eval \"words=($line)\"; printf '%s\\0' \"${#words[@]}\" \"${words[@]}\"; done < \"$1\"",
+        "calls",
+        pathOf("state", "calls")
+      ],
+      { encoding: "utf8" }
+    )
+    assert.strictEqual(read.status, 0, read.stderr)
+    const fields = read.stdout.split("\0")
+    const taken: Array<ReadonlyArray<string>> = []
+    for (let at = 0; at < fields.length - 1; at += 1 + Number(fields[at])) {
+      taken.push(fields.slice(at + 1, at + 1 + Number(fields[at])))
+    }
+    return taken
+  }
+  /** Each `docker create`, as the words after the options the script's every create gives. */
+  const creates = () => {
+    const made = calls().filter((call) => call[0] === "docker" && call[1] === "create")
+    const prefix = made[0]?.[3]?.replace(/-0$/, "") ?? ""
+    assert.match(prefix, /^xrio-image-check-\d+$/)
+    return made.map((create, index) => {
+      assert.deepStrictEqual(create.slice(0, 10), [
+        "docker",
+        "create",
+        "--name",
+        `${prefix}-${index}`,
+        "--security-opt",
+        `seccomp=${pathOf("tree", "infra", "image", "seccomp.json")}`,
+        "--shm-size",
+        "2g",
+        "--tmpfs",
+        "/tmp:size=256m"
+      ])
+      return create.slice(10)
+    })
+  }
+  /** The ID of the container made with `options`, which the stand-in names by the count of containers made. */
+  const madeWith = (options: ReadonlyArray<string>) =>
+    `container-${creates().findIndex((create) => isDeepStrictEqual(create, options)) + 1}`
+
+  /** The image as its users start it, by the options after those every create gives. */
+  const withoutKey = ["--ulimit", "core=1", imageName]
+  const atHardZero = ["--env", "XRIO_API_KEY", "--ulimit", "core=0", imageName]
+  const unlimited = ["--env", "XRIO_API_KEY", "--ulimit", "core=-1", imageName]
+  /** A create that runs one shell command of the check's, its last word, with or without its standard input. */
+  const shell = ["--entrypoint", "/bin/sh", imageName, "-c"]
+  const shellReading = ["--interactive", ...shell]
+
   /** What the run left: containers the stand-in holds, and folders the script made. */
   const leftOver = () => [
     ...readdirSync(pathOf("state", "containers")).map((name) => `containers/${name}`),
@@ -371,10 +482,12 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
   })
 
   beforeEach(() => {
-    folder = mkdtempSync(join(tmpdir(), "xrio-check-image-"))
+    folder = mkdtempSync("/tmp/xrio-check-image-")
     packs = true
     // The stand-in writes the prepared root into the image's shell commands as it is, in a quoted string
-    // and in a grep pattern, where a period matches itself among other characters.
+    // and in a grep pattern, where a period matches itself among other characters. So the folder is under
+    // /tmp, which this file, on Linux alone, always has, and not under TMPDIR, which may hold a space or a
+    // quote; and the root is held to characters those read as themselves.
     assert.match(root(), /^[\w./-]+$/)
     for (const path of copied) {
       mkdirSync(dirname(pathOf("tree", path)), { recursive: true })
@@ -431,6 +544,7 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     put("bin/docker", standIn(realPath("bash")), 0o755)
     // So that the script's wait of up to 60 s, a second at a time, for the Engine to say it listens takes no time.
     put("bin/sleep", `#!${realPath("sh")}\nexit 0\n`, 0o755)
+    put("bin/timeout", timeoutStandIn(realPath("bash"), realPath("timeout")), 0o755)
     put("state/count", "0\n")
     mkdirSync(pathOf("state", "containers"))
     mkdirSync(pathOf("state", "home"))
@@ -442,33 +556,31 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     const ran = run()
     assert.strictEqual(ran.status, 0, ran.stderr)
     assert.strictEqual(ran.stdout.split("\n").at(-2), `check-image.sh: ${imageName} passed`)
-    const creates = calls().split("\n").filter((call) => call.startsWith("docker create "))
-    assert.isAbove(creates.length, 0)
+    assert.deepStrictEqual(calls().filter((call) => call[1] === "image"), [
+      ["docker", "image", "inspect", "--format", "{{.Config.User}}", imageName]
+    ])
+    const options = creates()
+    const shells = options.filter((create) =>
+      [shell, shellReading].some((form) => isDeepStrictEqual(create.slice(0, -1), form))
+    )
+    assert.isAbove(shells.length, 0)
     // The image as its users start it: without a server's key, at 1 byte; with one, at a hard limit of 0; and with
     // one and no limit, so that the Engine's own limit of 1 byte shows the image lowers an unlimited one.
-    assert.deepStrictEqual(
-      creates.filter((create) => !create.includes(" --entrypoint ")).map((create) =>
-        create.split(" --tmpfs /tmp:size=256m ")[1]
-      ),
-      [
-        `--ulimit core=1 ${imageName}`,
-        `--env XRIO_API_KEY --ulimit core=0 ${imageName}`,
-        `--env XRIO_API_KEY --ulimit core=-1 ${imageName}`
-      ]
-    )
-    for (const create of creates) {
-      assert.include(
-        create,
-        ` --security-opt seccomp=${
-          pathOf("tree", "infra", "image", "seccomp.json")
-        } --shm-size 2g --tmpfs /tmp:size=256m `
-      )
-    }
+    assert.deepStrictEqual(options.filter((create) => !shells.includes(create)), [withoutKey, atHardZero, unlimited])
     assert.deepStrictEqual(leftOver(), [])
   })
 
-  /** Each broken input, made by `breaks` on the prepared one, and the start of what the script says of it. */
-  const refusals: ReadonlyArray<{ name: string; breaks: () => void; says: () => string }> = [
+  /**
+   * Each broken input, made by `breaks` on the prepared one, the start of
+   * what the script says of it, and, where it waits on a container that does
+   * not end, each container it waited on, by the options it was made with.
+   */
+  const refusals: ReadonlyArray<{
+    name: string
+    breaks: () => void
+    says: () => string
+    waitsOn?: ReadonlyArray<ReadonlyArray<string>>
+  }> = [
     {
       name: "a packed package without its NOTICE",
       breaks: () => rmSync(pathOf("package/package/NOTICE")),
@@ -556,7 +668,8 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     {
       name: "an Engine that serves without a server's key",
       breaks: () => xrio(serves, serves),
-      says: () => "xrio serve without a server's key had not ended after 60 s"
+      says: () => "xrio serve without a server's key had not ended after 60 s",
+      waitsOn: [withoutKey]
     },
     {
       name: "an Engine that ends with 0 without a server's key",
@@ -571,7 +684,8 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     {
       name: "an entry point that runs xrio at a hard core size limit of 0",
       breaks: () => program("usr/local/bin/xrio-start", `exec xrio "$@"`),
-      says: () => "the image at a hard core size limit of 0 had not ended after 60 s"
+      says: () => "the image at a hard core size limit of 0 had not ended after 60 s",
+      waitsOn: [withoutKey, atHardZero]
     },
     {
       name: "an entry point that ends at a hard core size limit of 0 without saying how to start it",
@@ -616,13 +730,20 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     }
   ]
 
-  for (const { name, breaks, says } of refusals) {
+  for (const { name, breaks, says, waitsOn } of refusals) {
     it(`refuses ${name}, saying so, and leaves nothing`, () => {
       breaks()
       const ran = run()
       assert.strictEqual(ran.status, 1, ran.stderr)
       const said = ran.stderr.trimEnd().split("\n").find((line) => line.startsWith("check-image.sh: ")) ?? ran.stderr
       assert.isTrue(said.startsWith(`check-image.sh: ${says()}`), said)
+      if (waitsOn !== undefined) {
+        // Each wait the script bounds at 60 s, the last one ended by that bound.
+        assert.deepStrictEqual(
+          calls().filter((call) => call[0] === "timeout"),
+          waitsOn.map((options) => ["timeout", "60", "docker", "wait", madeWith(options)])
+        )
+      }
       assert.deepStrictEqual(leftOver(), [])
     })
   }
