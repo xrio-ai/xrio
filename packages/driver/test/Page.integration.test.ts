@@ -597,16 +597,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           const drawsSoFar = Effect.gen(function*() {
             yield* twoFrames(page)
             const draws = drawsOf(viewportOf(yield* Page.content(page)).changes, viewport)
-            return draws._tag === "Neither" ? assert.fail(`${path}: ${draws.changes}`) : draws.draws
+            return draws._tag === "Neither" ? assert.fail(`${path}: ${draws.why}`) : draws.draws
           })
-          // A capture draws the page once, and a second time only where its
-          // first image missed the cut, which at a whole device pixel ratio it
-          // never does: so twice at most for a page that is cut, at a
-          // fractional ratio.
-          const drawsPerCapture = ["/very-tall", "/very-wide"].includes(path) && !Number.isInteger(viewport.ratio)
-            ? 2
-            : 1
-          const data = yield* Page.screenshot(page, { format: "png", wholePage })
+          // Each draw is one whole page the capture asked of the browser: once,
+          // and again where its first image missed the cut.
+          const asked = { wholePages: 0 }
+          const counted = countingWholePages(page, asked)
+          const data = yield* Page.screenshot(counted, { format: "png", wholePage })
           const size = Png.sizeOfBase64(data)
           // Its height is taken to grow with the viewport's width from how it
           // was laid out, a strip below a page whose height did not grow.
@@ -626,13 +623,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           // The largest image, as one message of the browser's and one string here, is far within a string's limit.
           assert.isBelow(data.length, constants.MAX_STRING_LENGTH / 10, path)
           const first = yield* drawsSoFar
-          assert.isAtLeast(first, 1, path)
-          assert.isAtMost(first, drawsPerCapture, path)
+          assert.isAtLeast(asked.wholePages, 1, path)
+          assert.strictEqual(first, asked.wholePages, path)
           // A second whole page, for a second draw.
-          yield* Page.screenshot(page, { format: "png", wholePage })
-          const second = (yield* drawsSoFar) - first
-          assert.isAtLeast(second, 1, path)
-          assert.isAtMost(second, drawsPerCapture, path)
+          yield* Page.screenshot(counted, { format: "png", wholePage })
+          assert.isAbove(asked.wholePages, first, path)
+          assert.strictEqual(yield* drawsSoFar, asked.wholePages, path)
         }
       })
   )
@@ -935,6 +931,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 })
 
+/**
+ * `page`, with each whole page asked of the browser through it counted in
+ * `asked`: a capture with a clip, which the browser draws beyond the
+ * viewport, as a viewport's capture it does not.
+ */
+const countingWholePages = (page: Page.Page, asked: { wholePages: number }): Page.Page => ({
+  ...page,
+  send: <M extends Connection.CommandName>(method: M, ...args: Connection.CommandArgs<M>) => {
+    const [params] = args
+    if (method === "Page.captureScreenshot" && typeof params === "object" && params !== null && "clip" in params) {
+      asked.wholePages += 1
+    }
+    return page.send(method, ...args)
+  }
+})
+
 /** What a page of `tall` or `measured` read of its viewport, in CSS pixels: its size, its width without a scroll bar, and its device pixel ratio. */
 interface Read {
   readonly width: number
@@ -991,9 +1003,8 @@ const viewportOf = (html: string): { readonly viewport: Read; readonly changes: 
  * world, made before the first step, waits for. Sent on the first's answer
  * alone, the second now and then reaches the page before that frame. The
  * page may draw more frames at one pixel before the second step reaches it,
- * as `drawsOf` allows. Ends
- * once the page has drawn two more frames, the `resize` at its own size
- * coming with the first.
+ * as `drawsOf` allows. Ends once the page has drawn two more frames, the
+ * `resize` at its own size coming with the first.
  */
 const atOnePixelThenBack = Effect.fn("atOnePixelThenBack")(function*(page: Page.Page) {
   const world = yield* IsolatedWorld.make(page)
@@ -1060,12 +1071,12 @@ const listening = Effect.fn("listening")(function*(page: Page.Page, origin: stri
   // What the page heard as it loaded: where a scroll bar takes room, as
   // on Linux, a resize of its visual viewport, which the scroll bar
   // narrows, by the time two frames have run.
-  let settled: ReadonlyArray<string> = []
-  while (settled.length === 0) {
+  let written: ReadonlyArray<string> = []
+  while (written.length === 0) {
     yield* Effect.sleep("50 millis")
-    settled = yield* read("settled")
+    written = yield* read("settled")
   }
-  const [sizes = "", ...matches] = settled
+  const [sizes = "", ...matches] = written
   // The page's three queries, each with its result, so that the check of
   // their events has something to check.
   assert.deepStrictEqual(matches.map((query) => query.replace(/ (true|false)$/, "")), [
@@ -1074,8 +1085,8 @@ const listening = Effect.fn("listening")(function*(page: Page.Page, origin: stri
     "(prefers-reduced-motion: reduce)"
   ])
   const loaded = (yield* read("heard")).length
-  const settledAs: Settled = { sizes: listensSizesOf(sizes), matches }
-  return { settled: settledAs, since: Effect.map(read("heard"), (events) => events.slice(loaded)) }
+  const settled: Settled = { sizes: listensSizesOf(sizes), matches }
+  return { settled, since: Effect.map(read("heard"), (events) => events.slice(loaded)) }
 })
 
 /**
@@ -1184,16 +1195,16 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
  * How many whole-page draws `changes`, what a page of `tall` or `measured`
  * with `viewport` wrote after it loaded, hold, and how many of them came in
  * the second of the two orders `Page.screenshot` gives, as `Drawn`; or, as
- * `Neither`, the changes as one line for a failure's message, naming the
- * first that fits neither order. The browser draws a whole page in two
- * steps, a view of one pixel by one and then the page's own. In the first
- * order, both reach the page before its next frame: one `resize`, in which
- * the page reads its viewport and ratio as before. In the second, a frame or
- * more of the page's run between them: a `resize` in which it reads one pixel
- * by one; that size read in each of the page's frames until the next step, a
- * run with no other size in it; then a `resize` in which it reads them as
- * before, before the next frame's read. At its own size, the page's
- * width without a scroll bar reads as before or as the whole viewport's,
+ * `Neither`, with in `why` the changes as one line for a failure's message,
+ * naming the first that fits neither order. The browser draws a whole page
+ * in two steps, a view of one pixel by one and then the page's own. In the
+ * first order, both reach the page before its next frame: one `resize`, in
+ * which the page reads its viewport and ratio as before. In the second, a
+ * frame or more of the page's run between them: a `resize` in which it reads
+ * one pixel by one; that size read in each of the page's frames until the
+ * next step, a run with no other size in it; then a `resize` in which it
+ * reads them as before, before the next frame's read. At its own size, the
+ * page's width without a scroll bar reads as before or as the whole viewport's,
  * since the browser hides the scroll bar as it draws, and at one pixel by one
  * likewise, as that pixel less the scroll bar's width or as the whole pixel.
  * A read at its own size on a frame between draws is no draw.
@@ -1203,7 +1214,7 @@ const drawsOf = (
   viewport: Read
 ):
   | { readonly _tag: "Drawn"; readonly draws: number; readonly secondOrder: number }
-  | { readonly _tag: "Neither"; readonly changes: string } =>
+  | { readonly _tag: "Neither"; readonly why: string } =>
 {
   const own = ({ read }: Change) =>
     read.width === viewport.width && read.height === viewport.height && read.ratio === viewport.ratio &&
@@ -1243,9 +1254,7 @@ const drawsOf = (
     } else {
       return {
         _tag: "Neither",
-        changes: `change ${index + 1} of ${changes.length} fits neither order: ${
-          changes.map(({ line }) => line).join(";")
-        }`
+        why: `change ${index + 1} of ${changes.length} fits neither order: ${changes.map(({ line }) => line).join(";")}`
       }
     }
   }
