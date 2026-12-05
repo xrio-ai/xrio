@@ -77,6 +77,10 @@ jobs:
       - name: Start the listener watch
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      # Node 26.13.1, which install-windows-tools.sh pins: a release with
+      # node:ffi, through which the Engine reads who connects to a Session's
+      # port and who owns the state directory, and without which xrio does not
+      # start on Windows.
       - name: Install Node and pnpm
         run: bash infra/ci-runner/install-windows-tools.sh node
       - run: pnpm install --frozen-lockfile
@@ -187,6 +191,7 @@ jobs:
       - name: Start the listener watch
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      # Node with node:ffi, as the Engine's job says.
       - name: Install Node, pnpm, uv, and Python 3.10 and 3.15
         run: bash infra/ci-runner/install-windows-tools.sh node python
       - run: pnpm install --frozen-lockfile
