@@ -37,7 +37,13 @@
 #    writer writes from the archives and the location database; and the rest
 #    of it the list of the newest published release in <saved>, which is
 #    downloaded, or nothing with none published.
-# 7. Read again, right before it ends, from one answer: the browser releases
+# 7. Each archive's Persona library passes this checkout's Engine, as it
+#    loads the library of each build it starts (check-build-library.ts in
+#    this repository's packages/engine/scripts): its xrio-build.json and
+#    personas/, unpacked by tar given PATH alone, as xrio browser install
+#    unpacks, into a folder of the check's own, never into <folder>. Nothing
+#    else between packing and a user's update loads an archive's own library.
+# 8. Read again, right before it ends, from one answer: the browser releases
 #    are still <saved>'s with this draft; the draft is the same release, with
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
@@ -46,8 +52,8 @@
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
-# (pnpm install), for the list's check; it needs curl, node, sha256sum and
-# gh, which verifies the attestations and reads the token from GITHUB_TOKEN.
+# (pnpm install), for the list's and the libraries' checks; it needs curl,
+# node, sha256sum, tar and gh, which verifies the attestations and reads the token from GITHUB_TOKEN.
 # It talks to GitHub's REST API through github-api.sh, which keeps the token
 # out of curl's arguments; nothing printed holds it.
 set -euo pipefail
@@ -132,7 +138,7 @@ root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# 1 and 7: the releases of one answer, <releases>, are those saved, with
+# 1 and 8: the releases of one answer, <releases>, are those saved, with
 # this tag's draft.
 as_saved() { # <releases> <when>
   release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
@@ -246,7 +252,18 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
   ${earlier_list[@]+"${earlier_list[@]}"} \
   "$folder/release-list.json" "${platformed[@]}" || die "release-list.json fails the draft list's check"
 
-# 7: read again, from one answer.
+# 7: each archive's library, loaded as this checkout's Engine loads it.
+for archive in "${archives[@]}"; do
+  unpacked=$(mktemp -d -p "$work")
+  # PATH alone, so that no variable of the caller's, as TAR_OPTIONS, changes how it unpacks.
+  env -i PATH="$PATH" tar -xf "$archive" -C "$unpacked" xrio-build.json personas 2>"$work/tar" ||
+    die "${archive##*/} cannot be unpacked for its Persona library: $(<"$work/tar")"
+  node "$root/packages/engine/scripts/check-build-library.ts" "$unpacked" >/dev/null 2>"$work/library" ||
+    die "${archive##*/} carries a Persona library this checkout's Engine refuses: $(<"$work/library")"
+  rm -rf -- "$unpacked"
+done
+
+# 8: read again, from one answer.
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the end"
 as_saved "$work/releases.json" "at the end"
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release at the end"

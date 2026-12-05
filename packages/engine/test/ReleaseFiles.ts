@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
+import { type EntryJson, forVersion, libraryInto } from "./BuildFolder.ts"
 import { maxMindDb, type WriteOptions as DatabaseOptions } from "./MaxMindDb.ts"
 
 /** The version of an archive's build, unless a test gives another. */
@@ -47,6 +48,12 @@ export interface Contents {
    * executables of that name; or none.
    */
   readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
+  /**
+   * Its Persona library, `personas`: the Engine's own, for its build's
+   * version, each entry passed through this; by default it carries none,
+   * which only the checks that load an archive's library read.
+   */
+  readonly library?: (entry: EntryJson) => EntryJson
 }
 
 /**
@@ -74,6 +81,11 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     const at = inFolder ? "xrio-build.json/xrio-build.json" : "xrio-build.json"
     writeFileSync(`${tree}/${at}`, buildFile)
     entries.push(at)
+  }
+  const library = contents.library
+  if (library !== undefined) {
+    libraryInto(tree, (entry) => library(forVersion(contents.version ?? archiveVersion)(entry)))
+    entries.push("personas")
   }
   const chrome = contents.chrome ?? "runnable"
   const elf = elfFor(contents.machine ?? x64)

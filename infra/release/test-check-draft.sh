@@ -6,7 +6,8 @@
 # sort and awk that fail where a case asks. Nothing reaches the network.
 # The script runs from a copy of this repository's layout whose draft list
 # check is this repository's, trusting a key made by this test, since no
-# test holds a private half of the keys a release trusts.
+# test holds a private half of the keys a release trusts, and whose library
+# check is this repository's own.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -45,6 +46,7 @@ const key = trustedKey(process.env.FAKE_RELEASE_KEY ?? "")
 if (key._tag !== "Success") throw new Error(`FAKE_RELEASE_KEY: ${key.failure}`)
 main([key.success])
 EOF
+ln -s "$repository/packages/engine/scripts/check-build-library.ts" "$work/repo/packages/engine/scripts/"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
 chmod +x "$work/bin/curl" "$work/bin/gh"
@@ -59,18 +61,25 @@ key=$(node -e '
   console.log(Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64"))
 ' "$work/key.pem")
 
-# The draft's files, as a release run uploads them, in $work/draft.
-draft_files() {
+# The draft's files, as a release run uploads them, in $work/draft: the
+# archive carries the Engine's own Persona library for its version, each
+# entry as <library>, a JavaScript statement, changes it, or none where it
+# is "none".
+draft_files() { # [<library>]
   rm -rf "$work/draft"
   mkdir "$work/draft"
   # As the packing tool and DB-IP make them, since the check reads each as the list's writer does.
   node --input-type=module -e '
     const { pathToFileURL } = await import("node:url")
-    const [folder, archive, database, repository] = process.argv.slice(1)
+    const [folder, archive, database, repository, change] = process.argv.slice(1)
     const files = await import(pathToFileURL(repository + "/packages/engine/test/ReleaseFiles.ts").href)
-    files.archiveIn(folder, archive, { version: "150.0.7800.12" })
+    const library = change === "none" ? undefined : (entry) => {
+      new Function("entry", change)(entry)
+      return entry
+    }
+    files.archiveIn(folder, archive, { version: "150.0.7800.12", library })
     files.databaseIn(folder, database)
-  ' "$work/draft" "$archive" "$database" "$repository"
+  ' "$work/draft" "$archive" "$database" "$repository" "${1:-}"
   rm -rf "$work/draft/$archive.tree"
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
   (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
@@ -297,6 +306,7 @@ tr '\n' ' ' <"$work/log/gh" |
   fail "The releases were not read once at the start and once at the end"
 grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
 [[ -f $work/folder/release-list.json && -f $work/folder/$archive ]] || fail "The draft's files were not left in the folder"
+[[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 # The first release: none published before it, and a list of its build alone.
 R_PUBLISHED=none save
 signed_list "$tag" none
@@ -461,7 +471,25 @@ FAKE_RELEASES=$(untimed "$(releases)") passes "a release with no time published 
 save
 signed_list "$tag"
 
-# 7: read again at the end, from one answer.
+# 7: each archive's library, loaded as this checkout's Engine loads it.
+draft_files 'entry.device = { ...entry.device, browserVersion: "150.0.7800.13" }'
+signed_list "$tag"
+refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: The Persona library " \
+  "an archive whose library is for another version"
+grep -qF "the device is for Chrome 150.0.7800.13, not 150.0.7800.12" "$work/stderr" ||
+  fail "The refusal of a library for another version did not give the Engine's reason"
+draft_files 'entry.laterField = true'
+signed_list "$tag"
+refused "$archive carries a Persona library this checkout's Engine refuses: " "an archive whose library has a field this Engine does not know"
+draft_files none
+signed_list "$tag"
+refused "$archive cannot be unpacked for its Persona library: " "an archive with no library"
+# The caller's TAR_OPTIONS do not reach tar: with them, nothing would be unpacked.
+draft_files
+signed_list "$tag"
+TAR_OPTIONS=--to-stdout passes "a draft checked with TAR_OPTIONS set"
+
+# 8: read again at the end, from one answer.
 signed_list "$tag"
 later=$(with_release '{"tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
 FAKE_RELEASES_LATER=$later refused "the browser releases at the end are not those of" "a release published during the check"
