@@ -25,6 +25,9 @@ const licenses: ReadonlySet<string> = new Set([
   "BSD-3-Clause",
   // fontconfig's configuration files, which keep fontconfig's license.
   "HPND-sell-variant",
+  // Docker's AppArmor profile for containers, which the image's profile
+  // keeps with Docker's license.
+  "Apache-2.0",
   // The driver's types of the DevTools protocol, generated from Xrio's own
   // domain and from Chromium's and V8's definitions, whose descriptions they
   // keep.
@@ -90,7 +93,10 @@ const cComments = commentSyntax({ lineMark: "//", block: { open: "/*", close: "*
 /** CSS's comments: block comments from `/*` only, as C's. */
 const cssComments = commentSyntax({ block: { open: "/*", close: "*/", innerMark: "*" } })
 
-/** The comments of the shells, Python, GN, the DevTools protocol's PDL, TOML, YAML and the settings files: `#`. */
+/**
+ * The comments of the shells, Python, GN, the DevTools protocol's PDL, TOML,
+ * YAML, AppArmor's profiles and the settings files: `#`.
+ */
 const hashComments = commentSyntax({ lineMark: "#" })
 
 /** The comments of HTML and XML: `<!--` to `-->`, after the document's declarations. */
@@ -101,6 +107,7 @@ const markupComments = commentSyntax({ block: { open: "<!--", close: "-->" }, de
  * own, each with its language's comments.
  */
 const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
+  [".apparmor", hashComments],
   [".cc", cComments],
   [".conf", markupComments],
   [".css", cssComments],
