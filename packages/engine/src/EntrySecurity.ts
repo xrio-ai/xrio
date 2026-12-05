@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, Option, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
 import { win32 } from "node:path"
 import * as NodeFfi from "./NodeFfi.ts"
@@ -69,10 +69,6 @@ const securitySignatures = {
     arguments: ["pointer", "uint32", "uint32", "buffer", "uint64", "buffer", "uint64", "buffer"],
     return: "uint32"
   },
-  GetNamedSecurityInfoW: {
-    arguments: ["buffer", "uint32", "uint32", "buffer", "uint64", "buffer", "uint64", "buffer"],
-    return: "uint32"
-  },
   GetSecurityDescriptorControl: { arguments: ["pointer", "buffer", "buffer"], return: "int32" },
   GetLengthSid: { arguments: ["pointer"], return: "uint32" }
 } as const
@@ -98,24 +94,10 @@ export interface SecurityFunctions {
     readonly LocalFree: (memory: bigint) => bigint
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
   }
-  /**
-   * From `advapi32.dll`: read an open entry's owner and list, or an entry's
-   * by its name, each giving Windows' error as its result; a descriptor's
-   * flags; and an identifier's length.
-   */
+  /** From `advapi32.dll`: read an open entry's owner and list, its descriptor's flags, and an identifier's length. */
   readonly security: {
     readonly GetSecurityInfo: (
       handle: bigint,
-      objectType: number,
-      information: number,
-      owner: Buffer,
-      group: bigint,
-      dacl: Buffer,
-      sacl: bigint,
-      descriptor: Buffer
-    ) => number
-    readonly GetNamedSecurityInfoW: (
-      name: Buffer,
       objectType: number,
       information: number,
       owner: Buffer,
@@ -229,40 +211,17 @@ const missing = (functions: SecurityFunctions, path: string) =>
   })
 
 /**
- * Why the entry at `path`, absolute, which is there, is refused when neither
- * open gave a handle: that it is there and could not be opened, plainly or
- * with backup semantics, to read its owner and list, with Windows' own error
- * where reading them by its name (`GetNamedSecurityInfoW`) gives one, as its
- * result. `node:ffi` keeps no error a call leaves for `GetLastError` from the
- * runtime's own calls between, so the opens' own errors are not read. What
- * the read by name gives is used for these words alone, never to take the
- * entry: whatever it gives, the entry is refused.
+ * Why an entry still there is refused when neither open gave a handle: that
+ * it is there and could not be opened, plainly or with backup semantics, to
+ * read its owner and list. Windows' own error is not read: the opens leave it
+ * for `GetLastError`, which `node:ffi` does not keep from the runtime's own
+ * calls between, and reading the entry's security by its name, which gives
+ * its error as its result, read on a hosted runner the security of a file
+ * whose list was denied to this user, as its elevated process may, so it
+ * gives no error to tell for an entry neither open reaches.
  */
-const unopenedReason = Effect.fn("EntrySecurity.unopenedReason")(function*(
-  functions: SecurityFunctions,
-  path: string
-) {
-  const reason = "it is there, but it could not be opened to read its owner and access list, plainly or with "
-    + "backup semantics"
-  const descriptor = Buffer.alloc(8)
-  const status = yield* Effect.option(Effect.try(() =>
-    functions.security.GetNamedSecurityInfoW(
-      Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le"),
-      SE_FILE_OBJECT,
-      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-      Buffer.alloc(8),
-      0n,
-      Buffer.alloc(8),
-      0n,
-      descriptor
-    )
-  ))
-  if (Option.isNone(status)) return reason
-  if (status.value !== 0) return `${reason}; reading them by its name, Windows gave error ${status.value}`
-  // Read by its name after all, meanwhile: what Windows gave is freed, and the entry is still refused.
-  yield* Effect.ignore(Effect.try(() => functions.kernel.LocalFree(descriptor.readBigUInt64LE(0))))
-  return reason
-})
+const unopened = "it is there, but it could not be opened to read its owner and access list, plainly or with backup "
+  + "semantics"
 
 /**
  * What the entry at `path`, absolute, is, read through `functions` from one
@@ -363,7 +322,7 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(function
   })
   if (read === undefined) {
     if (yield* missing(functions, path)) return undefined
-    return yield* new EntryUnreadable({ path, reason: yield* unopenedReason(functions, path) })
+    return yield* new EntryUnreadable({ path, reason: unopened })
   }
   return "found" in read ? read.found : yield* new EntryUnreadable({ path, reason: read.failure })
 })
