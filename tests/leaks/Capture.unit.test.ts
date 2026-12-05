@@ -291,7 +291,9 @@ const scripted = (answers: ReadonlyArray<readonly [number, Counts]>) => {
       Effect.as(counts),
       Effect.timeoutOption(within),
       Effect.flatMap((answered) =>
-        answered._tag === "Some" ? Effect.succeed(answered.value) : Effect.fail("no counts within the time given")
+        answered._tag === "Some"
+          ? Effect.succeed(answered.value)
+          : Effect.fail(new CommandError({ message: "no counts within the time given" }))
       )
     )
   }
@@ -313,7 +315,8 @@ describe("catchUp", () => {
       const failure = yield* Effect.flip(
         catchUp(scripted([[10, counts(5, 10)], [400, counts(10, 12)]]), Duration.millis(300))
       )
-      assert.strictEqual(failure, "no counts within the time given")
+      assert.instanceOf(failure, CommandError)
+      assert.strictEqual(failure.message, "no counts within the time given")
     }))
 
   it.live("fails where tcpdump is still behind once the bound has passed", () =>

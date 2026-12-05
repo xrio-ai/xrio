@@ -37,11 +37,17 @@ const loopbackSocket = Effect.fn("Capture.loopbackSocket")(function*() {
 })
 
 /** Sends `bytes` from `socket` to `port` on 127.0.0.1, once the system has taken it. */
-const send = (socket: Socket, port: number, bytes: Buffer) =>
-  Effect.callback<void, LeakSetupError>((resume) => {
-    socket.send(bytes, port, "127.0.0.1", (error) =>
-      resume(error === null ? Effect.void : Effect.fail(new LeakSetupError({ message: `A send: ${error.message}` }))))
+const send = Effect.fn("Capture.send")(function*(socket: Socket, port: number, bytes: Buffer) {
+  yield* Effect.callback<void, LeakSetupError>((resume) => {
+    socket.send(
+      bytes,
+      port,
+      "127.0.0.1",
+      (error) =>
+        resume(error === null ? Effect.void : Effect.fail(new LeakSetupError({ message: `A send: ${error.message}` })))
+    )
   })
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("Capture", (it) => {
   it.effect.skipIf(process.platform !== "darwin" || !machineRunsHere)(

@@ -9,11 +9,11 @@ import { promises as dns } from "node:dns"
 import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
-import { networkInterfaces } from "node:os"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
 import { endsOf, key as connectionKey } from "../reference/Connection.ts"
+import { interfaceAddressList } from "./Addresses.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -50,14 +50,8 @@ const notTheMachine = new Set(["exit0", "far0"])
  * Every address the machine has in the namespace, but the exit's and the
  * targets': loopback, `leak0`'s and the resolvers', which no page may learn.
  */
-export const machineAddresses = (): ReadonlySet<string> => {
-  const found = new Set<string>()
-  for (const [name, entries] of Object.entries(networkInterfaces())) {
-    if (notTheMachine.has(name)) continue
-    for (const entry of entries ?? []) found.add(entry.address.toLowerCase())
-  }
-  return found
-}
+export const machineAddresses = (): ReadonlySet<string> =>
+  new Set(interfaceAddressList().filter(({ name }) => !notTheMachine.has(name)).map(({ address }) => address))
 
 /**
  * The lines of an SDP that can carry the machine's addresses: its candidates

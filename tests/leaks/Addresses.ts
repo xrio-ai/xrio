@@ -67,17 +67,30 @@ export const canonicalAddress = (address: string): string => {
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".")
 }
 
+/** An address of one of this machine's interfaces: the interface's name, the address, and whether it is internal. */
+export interface InterfaceAddress {
+  readonly name: string
+  readonly address: string
+  readonly internal: boolean
+}
+
+/**
+ * Every address of this machine's interfaces, the one reading of them that
+ * the tests filter as each needs: the address in lower case, as the system
+ * gives it.
+ */
+export const interfaceAddressList = (): ReadonlyArray<InterfaceAddress> =>
+  Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
+    (entries ?? []).map((entry) => ({ name, address: entry.address.toLowerCase(), internal: entry.internal }))
+  )
+
 /**
  * The addresses of this machine's interfaces but its loopback's, whatever
  * their scope, each as `canonicalAddress` writes it: a global address of the
  * machine's names it as much as a private one does.
  */
 const interfaceAddresses = (): ReadonlySet<string> =>
-  new Set(
-    Object.values(networkInterfaces()).flatMap((entries) =>
-      (entries ?? []).filter((entry) => !entry.internal).map((entry) => canonicalAddress(entry.address))
-    )
-  )
+  new Set(interfaceAddressList().filter(({ internal }) => !internal).map(({ address }) => canonicalAddress(address)))
 
 /**
  * `address` for a failure's message or a log line: one of the machine's own
