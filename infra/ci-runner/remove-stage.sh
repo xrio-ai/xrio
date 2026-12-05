@@ -31,12 +31,15 @@ die() {
 # Each is checked before any is removed, so that a mistyped one removes none.
 # The folder that holds the stage is resolved, and the stage's own name is
 # judged as given, so that no spelling of a link, "link/." or "link//"
-# among them, leads to the folder it names.
+# among them, leads to the folder it names. An empty name is refused too,
+# since dirname gives "." for it, the working directory, which may be builds.
 stages=() ci=
 for given in "$@"; do
   name=$(basename -- "$given")
-  [[ $name != . && $name != .. ]] || die "$given is not a stage: give the stage's own folder"
-  parent=$(cd "$(dirname -- "$given")" 2>/dev/null && pwd -P) || die "$given is not a folder"
+  [[ -n $name && $name != . && $name != .. ]] || die "'$given' is not a stage: give the stage's own folder"
+  # Physically, -P, so that "link/.." is the folder above the link's target,
+  # as the system resolves the path, not the folder that holds the link.
+  parent=$(cd -P -- "$(dirname -- "$given")" 2>/dev/null && pwd -P) || die "$given is not a folder"
   # A CI directory is the one staging writes its lock in, so that a folder
   # named builds elsewhere, or the store, <ci-dir>/fonts, is never a stage's.
   [[ $(basename "$parent") == builds && -f $(dirname "$parent")/fonts.lock ]] ||

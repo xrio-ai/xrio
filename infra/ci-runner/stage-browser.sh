@@ -411,7 +411,11 @@ fi
 } >"$next/STAGED.txt"
 rm -f "$tests" "$next/.summary.json" "$next/.native-test.log"
 [[ $(fingerprint) == "$verified" ]] || die "the build or its inputs changed while it was staged: stage it again"
-chmod -R a+rX "$next"
+# Readable by the runner: the stage's folders and the files only it holds. A
+# file with more than one link is a shared font copy, the store's, whose mode
+# link_fonts sets; a mode set through a stage would be set on every stage's
+# copy. Links are left alone, as chmod -R leaves those it meets.
+find "$next" ! -type l \( -type d -o -links 1 \) -exec chmod a+rX {} +
 
 # Under its own name at once: a job that looks for these inputs finds all of
 # the build or none of it.

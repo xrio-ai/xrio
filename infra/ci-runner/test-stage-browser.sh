@@ -819,25 +819,33 @@ links=$(stat -c %h "$shared_font")
 # A folder named builds outside a CI directory, and a stage of another one.
 mkdir -p "$work/elsewhere/builds/stage"
 other_stage=$work/leftover-ci/builds/$release_inputs
+# remove_refused LABEL MESSAGE STAGE... runs the command from $from, or the
+# test's folder, and holds that it fails with MESSAGE, its own refusal, and
+# removes nothing.
 remove_refused() {
-  if bash "$here/remove-stage.sh" "${@:2}" >"$work/remove.log" 2>&1; then
+  local before
+  before=$(ls -A "$work/ci/builds")
+  if (cd "${from:-$PWD}" && bash "$here/remove-stage.sh" "${@:3}") >"$work/remove.log" 2>&1; then
     echo "remove-stage.sh removed $1" >&2
     exit 1
   fi
-  [[ -d $removed && -d $work/ci/fonts && -d $work/ci/builds && -d $work/elsewhere/builds/stage && -d $other_stage ]] ||
-    { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
+  grep -qF -- "$2" "$work/remove.log" || { echo "remove-stage.sh refused $1 for another reason:" >&2; cat "$work/remove.log" >&2; exit 1; }
+  [[ $(ls -A "$work/ci/builds") == "$before" && -d $removed && -d $work/ci/fonts && -d $work/elsewhere/builds/stage &&
+    -d $other_stage ]] || { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
 }
 ln -s "$removed" "$work/ci/builds/link-to-stage"
-remove_refused "a link to a stage" "$work/ci/builds/link-to-stage"
-remove_refused "a link to a stage, as link/." "$work/ci/builds/link-to-stage/."
-remove_refused "a link to a stage, as link//" "$work/ci/builds/link-to-stage//"
+remove_refused "a link to a stage" "link-to-stage is a link" "$work/ci/builds/link-to-stage"
+remove_refused "a link to a stage, as link/." "link-to-stage/.' is not a stage: give" "$work/ci/builds/link-to-stage/."
+remove_refused "a link to a stage, as link//" "link-to-stage is a link" "$work/ci/builds/link-to-stage//"
 rm "$work/ci/builds/link-to-stage"
-remove_refused "the shared fonts" "$work/ci/fonts"
-remove_refused "the builds folder, as builds/." "$work/ci/builds/."
-remove_refused "the CI directory, as builds/.." "$work/ci/builds/.."
-remove_refused "a folder of a builds folder outside a CI directory" "$work/elsewhere/builds/stage"
-remove_refused "a stage beside a folder that is not one" "$removed" "$work/ci/fonts"
-remove_refused "stages of two CI directories" "$removed" "$other_stage"
+remove_refused "the shared fonts" "fonts is not a stage, a folder of a CI directory's builds" "$work/ci/fonts"
+remove_refused "the builds folder, as builds/." "builds/.' is not a stage: give" "$work/ci/builds/."
+remove_refused "the CI directory, as builds/.." "builds/..' is not a stage: give" "$work/ci/builds/.."
+from=$work/ci/builds remove_refused "an empty name, given from the builds folder" "'' is not a stage: give" ""
+remove_refused "a folder of a builds folder outside a CI directory" \
+  "elsewhere/builds/stage is not a stage, a folder of a CI directory's builds" "$work/elsewhere/builds/stage"
+remove_refused "a stage beside a folder that is not one" "ci/fonts is not a stage" "$removed" "$work/ci/fonts"
+remove_refused "stages of two CI directories" "is of another CI directory than" "$removed" "$other_stage"
 # Removed under the font lock, which the stand-in find checks as it walks the
 # stage.
 rm -f "$work/font-barrier/removal-locked"
@@ -852,7 +860,15 @@ if [[ $(stat -c %h "$shared_font") != $((links - 1)) ]] || ! cmp -s "$shared_fon
   echo "Removing a stage did more to a shared font copy than drop the stage's link" >&2
   exit 1
 fi
-echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; under the font lock; a link to a stage, as given or as link/. or link//, the shared fonts, builds/., builds/.., a builds folder outside a CI directory, a list with one non-stage and stages of two CI directories refused, removing nothing"
+# A path through a link with .. after it names the stage the system finds
+# there, in the other CI directory, and not the one of the same name in the
+# folder that holds the link.
+ln -s ../leftover-ci/builds "$work/ci/current"
+bash "$here/remove-stage.sh" "$work/ci/current/../builds/$release_inputs"
+[[ ! -e $other_stage && -d $work/ci/builds/$release_inputs ]] ||
+  { echo "remove-stage.sh removed another stage than the one its path leads to" >&2; exit 1; }
+rm "$work/ci/current"
+echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; under the font lock; the stage a path through a link and .. leads to removed, not its namesake beside the link; a link to a stage, as given or as link/. or link//, the shared fonts, builds/., builds/.., an empty name from the builds folder, a builds folder outside a CI directory, a list with one non-stage and stages of two CI directories refused, each by its own refusal, removing nothing"
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
