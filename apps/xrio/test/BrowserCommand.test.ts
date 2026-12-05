@@ -95,7 +95,8 @@ const ownDatabase = { XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb" }
  */
 const setUp = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const scratch = yield* fileSystem.makeTempDirectoryScoped()
+  // As the system resolves it, as xrio gives a browser's path, wherever the system's temporary folder is a link.
+  const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
   const browser = `${scratch}/chrome-${older}`
   yield* fileSystem.writeFileString(browser, browserScript(older), { mode: 0o755 })
   const directory = `${scratch}/browsers`
@@ -1535,7 +1536,7 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
       // Folders whose names a URL parser reads as a scheme and a query, and as user info with a password.
-      const scratch = yield* fileSystem.makeTempDirectoryScoped()
+      const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const args = ["browser", "path", "--browser-directory", directory]
       for (const folder of ["chrome:stable?blue", "https:", "https://reader:PASSWORD4471@example.test"]) {
         yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
@@ -1565,8 +1566,8 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
-      const first = yield* fileSystem.makeTempDirectoryScoped()
-      const second = yield* fileSystem.makeTempDirectoryScoped()
+      const first = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const second = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       yield* fileSystem.symlink(browser, `${first}/xrio-path-browser`)
       yield* fileSystem.symlink(browser, `${second}/xrio-path-browser`)
       const args = ["browser", "path", "--browser-directory", directory]

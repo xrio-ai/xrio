@@ -502,15 +502,16 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
  * `path`, absolute, as the system resolves it where it reaches
  * (`Storage.systemPath`): each link followed and each `..` read as
  * `realpath(3)` reads them, and on Windows its letters in the case its
- * folders have, then the parts not made yet as written. A path the system
+ * entries have, then the parts not made yet as written. A path the system
  * cannot resolve, as one through a link to nothing, is as written, for what
- * uses it to refuse as before. Every path setting but the state directory,
- * which Storage resolves as it opens it, is resolved so, as read or as
- * launched, so that what the Engine uses is the file a command compares
- * (`comparable`), whichever way each wrote it, and stays that file however
- * a link is moved while the Engine runs.
+ * uses it to refuse as before. The one function by which every path setting
+ * the Engine uses is resolved, but the state directory, which Storage
+ * resolves as it opens it: the browser directory as the settings are read,
+ * and the browser and the location database as the Engine's options are
+ * made (`engineOptionsFor`), so that what the Engine uses is what it and a
+ * command compare (`comparable`), whichever way each wrote it.
  */
-const resolvedPath = Effect.fn("Settings.resolvedPath")(function*(path: string) {
+const systemPathOf = Effect.fn("Settings.systemPathOf")(function*(path: string) {
   return yield* Storage.systemPath(path).pipe(Effect.orElseSucceed(() => path))
 })
 
@@ -1733,7 +1734,7 @@ export const settingKinds = (): ReadonlyArray<readonly [string, Kind]> =>
 
 /**
  * The settings whose value is a path (`Described.path`), by their key in
- * `xrio.yaml`, each of which the system resolves (`resolvedPath`). A test
+ * `xrio.yaml`, each of which the system resolves (`systemPathOf`). A test
  * pins the list, so that where a new one is resolved is a choice someone
  * makes.
  */
@@ -1762,20 +1763,15 @@ export const readSettings = Effect.fn("Settings.read")(
       webhookSecret: webhookSecret.read,
       pinnedModes: pinnedModes.read
     }).pipe(
+      // The browser directory as the system resolves it (`systemPathOf`), so that what `autoUpdate` installs in is
+      // what the Engine and a command compare. The browser and the location database are resolved as the Engine's
+      // options are made (`engineOptionsFor`), the location database's setting kept as written for
+      // `xrio browser update`, which writes there; the state directory as Storage opens it.
       Effect.flatMap((read) =>
-        // The browser directory and the location database as the system resolves them (`resolvedPath`), so that
-        // what the Engine installs in and opens is what it and a command compare. The browser is resolved as it is
-        // launched (`browserFileOf`), and the state directory as Storage opens it.
-        Effect.all({
-          browserDirectory: Effect.map(
-            Effect.transposeOption(Option.map(read.browserDirectory.value, resolvedPath)),
-            (value) => ({ ...read.browserDirectory, value })
-          ),
-          locationDatabase: Effect.map(
-            resolvedPath(read.locationDatabase.value),
-            (value) => ({ ...read.locationDatabase, value })
-          )
-        }).pipe(Effect.map((resolved) => ({ ...read, ...resolved })))
+        Effect.map(
+          Effect.transposeOption(Option.map(read.browserDirectory.value, systemPathOf)),
+          (value) => ({ ...read, browserDirectory: { ...read.browserDirectory, value } })
+        )
       ),
       Effect.provideService(ConfigFile, files)
     )
@@ -1919,11 +1915,11 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * a secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
  * to its order is taken sorted (`unordered`), so that two orders of it are
- * one value. A path is as the settings hold it, resolved by the system as
- * they were read (`resolvedPath`): the browser directory and the location
- * database whole, and a browser a setting names by its folder
- * (`browserFileOf`), so that two ways of writing one file are one value, as
- * the default build's file is. The Engine answers with its own; a client
+ * one value. A path is as the system resolved it (`systemPathOf`): the
+ * browser directory as the settings hold it, and the browser and the
+ * location database as an Engine run with `engine` uses them, so that two
+ * ways of writing one file are one value, as the default build's file is.
+ * The Engine answers with its own; a client
  * computes its own the same way, with the key it holds, and compares the two
  * key by key, so that it tells whether the Engine runs with its settings
  * while the answer names no path, URL or secret. Not the client's settings
@@ -1945,7 +1941,11 @@ export const comparable = (
   const values: Record<string, SettingValue> = {}
   for (const read of engineReads(reads)) {
     const name = keyText(read.names.key)
-    const value = read === reads.browser ? browser : read.value
+    const value = read === reads.browser
+      ? browser
+      : read === reads.locationDatabase && Option.isSome(engine)
+      ? engine.value.locationDatabase
+      : read.value
     values[name] = settingValue(key, name, unordered.has(name) && isTextList(value) ? value.toSorted() : value)
   }
   return { form: engineSettingsForm, values }
@@ -2103,12 +2103,10 @@ const foldersLookedIn = (path: string): string => {
  * The file a browser named `named` is, as the Engine launches it and
  * `xrio browser update` reads its version: for one named alone, the file
  * `path`, the `PATH` of the browser's environment, holds of that name
- * (`browserFoundAt`), and otherwise the path it was given; in either case in
- * its folder as the system resolves it (`resolvedPath`), so that the Engine
- * launches the file a command compares however a link to the folder is moved
- * meanwhile, and by its own name as written: a program is launched by its
- * name, which one that a link names, as a snap's, reads to know what to run,
- * so two such names stay two browsers. A name alone that no folder holds is
+ * (`browserFoundAt`), and otherwise the path it was given; in either case
+ * as the Engine launches it (`launchedFile`), so that it launches the file
+ * a command compares however a link to its folder is moved meanwhile. A name
+ * alone that no folder holds is
  * refused, so that nothing looks it up again: a launch given the bare name
  * would search `PATH` once more, and could run a file put there since, under
  * a digest and a cache's key of the name.
@@ -2119,24 +2117,38 @@ export const browserFileOf = (
 ) =>
   Effect.flatMap(
     isNamedAlone(named) ? foundInPath(named, path) : Effect.succeed(named),
-    (file) => Effect.map(resolvedPath(dirname(file)), (folder) => joinedAsWritten(folder, basename(file)))
+    launchedFile
   )
 
+/**
+ * `file`, a browser's, as the Engine launches it: as the system resolves it
+ * (`systemPathOf`), but where its own name is a link, in its folder as
+ * resolved and by that name, since a program that a link names can read
+ * the name it was started by to know what to run, as a snap's does, so that
+ * two such names stay two browsers. A path the system cannot resolve, as a
+ * file written as a folder with a separator after it, is as written, for its
+ * launch to fail as before.
+ */
+const launchedFile = Effect.fn("Settings.launchedFile")(function*(file: string) {
+  const link = yield* (yield* FileSystem.FileSystem).readLink(file).pipe(Effect.option)
+  return Option.isSome(link)
+    ? joinedAsWritten(yield* systemPathOf(dirname(file)), basename(file))
+    : yield* systemPathOf(file)
+})
+
 /** The file `path` holds of the browser named alone `named` (`browserFoundAt`), or why none. */
-const foundInPath = (named: string, path: string | undefined) =>
-  Effect.flatMap(browserFoundAt(named, path), (found) =>
-    Option.isSome(found)
-      ? Effect.succeed(found.value)
-      : Effect.fail(
-        new SettingProblem({
-          // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
-          message: path === undefined
-            ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, `
-              + "which are looked in since PATH is unset. Name it by its path, or set PATH to folders that hold it"
-            : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}. Name it by `
-              + "its path, or put it in one of them"
-        })
-      ))
+const foundInPath = Effect.fn("Settings.foundInPath")(function*(named: string, path: string | undefined) {
+  const found = yield* browserFoundAt(named, path)
+  if (Option.isSome(found)) return found.value
+  return yield* new SettingProblem({
+    // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
+    message: path === undefined
+      ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, `
+        + "which are looked in since PATH is unset. Name it by its path, or set PATH to folders that hold it"
+      : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}. Name it by `
+        + "its path, or put it in one of them"
+  })
+})
 
 /**
  * The Engine's options for the browser `executablePath` names, as
@@ -2144,12 +2156,34 @@ const foundInPath = (named: string, path: string | undefined) =>
  * (`browserFileOf`) as the executable it launches: for one named alone, the
  * file its `PATH` holds of that name, which the cache also keys its results
  * by, so that two `PATH`s that find two programs share none, and a client's
- * comparison names the same file. Every command that runs the Engine builds
- * its options here, so that none leaves the look out.
+ * comparison names the same file; and the location database as the system
+ * resolves it (`systemPathOf`), which the Engine opens and a client compares
+ * (`comparable`), while its setting stays as written for
+ * `xrio browser update`, which writes there, replacing a link rather than
+ * the file it leads to. Every command that runs the Engine builds its
+ * options here, so that none leaves the look out.
  */
 export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*(
   settings: Settings,
   executablePath: string
 ) {
-  return engineOptions(settings, yield* browserFileOf(executablePath))
+  const options: Engine.EngineOptions = {
+    ...engineOptions(settings, yield* browserFileOf(executablePath)),
+    locationDatabase: yield* systemPathOf(settings.locationDatabase)
+  }
+  return options
 })
+
+/**
+ * The browser directory an Engine run with `reads` installs in
+ * (`autoUpdate`) and reads its last install from (`GET /v1/engine`): where
+ * no setting names the browser, the folder of the default file
+ * `readSettings` found the default build by, as the system resolved it,
+ * which is what the Engine and a command compare (`comparable`), so that a
+ * link to it moved while the Engine runs changes neither; otherwise the
+ * browser directory the settings name, or its default (`browserDirectoryOf`).
+ */
+export const engineBrowserDirectory = (reads: Pick<Reads, "browser" | "browserDirectory">) =>
+  reads.browser.defaultFile === undefined
+    ? browserDirectoryOf(reads.browserDirectory.value)
+    : Effect.succeed(dirname(reads.browser.defaultFile))

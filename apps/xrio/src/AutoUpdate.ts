@@ -18,7 +18,7 @@ import { createHash } from "node:crypto"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import { printableLine } from "./Output.ts"
-import { browserDirectoryOf, describeSource, type Reads } from "./Settings.ts"
+import { describeSource, engineBrowserDirectory, type Reads } from "./Settings.ts"
 
 /** The start of the name of each attempt file in the state directory (`begin`). */
 const attemptStart = ".auto-update-attempt-"
@@ -182,7 +182,7 @@ export const withAutoUpdate = Effect.fn("AutoUpdate.withAutoUpdate")(function*(
     )
     return options
   }
-  const directory = yield* browserDirectoryOf(reads.browserDirectory.value)
+  const directory = yield* engineBrowserDirectory(reads)
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >()

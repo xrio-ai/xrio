@@ -75,12 +75,13 @@ const throughFolder = (folder: string) => [
 describe("path settings", () => {
   it.effect("are the settings whose value is a path, each read as one", () =>
     Effect.gen(function*() {
-      // Where each is resolved: the browser directory and the location database as read (`readSettings`), the
-      // browser's folder as it is launched (`browserFileOf`), and the state directory as Storage opens it. A path
-      // setting added must be placed among these on purpose, and its case added to the tests below.
+      // Where each is resolved: the browser directory as read (`readSettings`), the browser and the location
+      // database as the Engine's options are made (`engineOptionsFor`), and the state directory as Storage opens it.
+      // A path setting added must be placed among these on purpose, and its case added to the tests below.
       assert.sameMembers([...pathSettings()], ["browser", "browserDirectory", "locationDatabase", "stateDirectory"])
-      // Each reads a relative path given in its variable from the working directory, and no other setting does.
-      const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Each reads a relative path given in its variable from the working directory, and no other setting does. The
+      // folder as the system resolves it, as the browser directory is read, wherever the temporary folder is a link.
+      const folder = realpathSync.native(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())
       const relative = join("relative", "setting")
       const readAsPaths: Array<string> = []
       for (const read of Object.values(Option.getOrThrow(yield* readsIn(folder, [])))) {
@@ -107,20 +108,20 @@ describe("path settings", () => {
       ]
       for (const [flag, name, entry] of cases) {
         const at = (folder: string) => entry === undefined ? folder : `${folder}${sep}${entry}`
-        const valueAt = (folder: string) =>
-          Effect.map(engineIn(root, [`--${flag}`, at(folder)]), ({ compared }) => compared.values[name])
-        const plain = yield* valueAt(first)
-        const spellings = [`${first}${sep}.`, `${first}${sep}below${sep}..`, link]
-        // Windows reads a path's letters whatever their case.
-        if (process.platform === "win32") spellings.push(first.toUpperCase())
+        const valueAt = (path: string) =>
+          Effect.map(engineIn(root, [`--${flag}`, path]), ({ compared }) => compared.values[name])
+        const plain = yield* valueAt(at(first))
+        const spellings = [`${first}${sep}.`, `${first}${sep}below${sep}..`, link].map(at)
+        // Windows reads a path's letters whatever their case, a file's own name's among them.
+        if (process.platform === "win32") spellings.push(at(first).toUpperCase())
         for (const spelled of spellings) {
-          assert.deepStrictEqual(yield* valueAt(spelled), plain, `${name} at ${at(spelled)}`)
+          assert.deepStrictEqual(yield* valueAt(spelled), plain, `${name} at ${spelled}`)
         }
-        const other = yield* valueAt(second)
+        const other = yield* valueAt(at(second))
         assert.notDeepEqual(other, plain, name)
         // The link moved to the other folder: that folder's value, though the path is written as before.
         move(second)
-        assert.deepStrictEqual(yield* valueAt(link), other, `${name} through the moved link`)
+        assert.deepStrictEqual(yield* valueAt(at(link)), other, `${name} through the moved link`)
         move(first)
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -133,6 +134,9 @@ describe("path settings", () => {
       assert.strictEqual(engine.options.browser.executablePath, join(first, "chrome"))
       assert.strictEqual(Option.getOrThrow(engine.settings.browserDirectory), first)
       assert.strictEqual(engine.options.locationDatabase, join(first, "location.mmdb"))
+      // The location database's setting stays as written, for xrio browser update, which writes there: so an
+      // update replaces a link at that path, and not the file it leads to.
+      assert.strictEqual(engine.settings.locationDatabase, join(link, "location.mmdb"))
       move(second)
       // A command that names the first folder's files directly still compares equal: they are what the Engine
       // read and uses, wherever the link now leads.
@@ -142,6 +146,17 @@ describe("path settings", () => {
       for (const name of ["browser", "browserDirectory", "locationDatabase"]) {
         assert.notDeepEqual(moved.compared.values[name], engine.compared.values[name], name)
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keep a browser named as a folder as written, so that it is refused as it was", () =>
+    Effect.gen(function*() {
+      const { first, root } = yield* folders
+      // The system refuses a file followed by a separator, as a folder that is not there.
+      const asFolder = `${join(first, "chrome")}${sep}`
+      const engine = yield* engineIn(root, ["--browser", asFolder])
+      assert.strictEqual(engine.options.browser.executablePath, asFolder)
+      const file = yield* engineIn(root, ["--browser", join(first, "chrome")])
+      assert.notDeepEqual(engine.compared.values["browser"], file.compared.values["browser"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.

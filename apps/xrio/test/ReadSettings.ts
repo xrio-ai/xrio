@@ -6,8 +6,9 @@ import { type Reads, readSettings, settingsFlags } from "../src/Settings.ts"
 
 /**
  * The settings `xrio` reads with the command line `args` and the variables
- * `env`, at `place`, with no config file, as every command reads them
- * (`readSettings`); none where it refuses them.
+ * `env`, at `place`, with no `--config`, as every command reads them
+ * (`readSettings`): the config files are those `place` holds, if any; none
+ * where it refuses them.
  */
 export const settingsRead = (
   place: Whereabouts,

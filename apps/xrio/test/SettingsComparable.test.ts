@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Playbook, SessionPool } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
-import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -13,6 +13,7 @@ import * as Finder from "../src/Finder.ts"
 import { differingSettings } from "../src/RunningEngine.ts"
 import {
   comparable,
+  engineBrowserDirectory,
   engineOptions,
   engineVariables,
   fileJsonSchema,
@@ -429,5 +430,26 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       const moved = yield* readsFor([], { XDG_CACHE_HOME: link })
       assert.notDeepEqual(browserOf(moved), browserOf(before))
       assert.deepStrictEqual(browserOf(moved), browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is the browser directory the Engine installs in and reads its last install from, however a link moves", () =>
+    Effect.gen(function*() {
+      const madeFor = releaseRuns.madeFor ?? ""
+      const first = yield* cacheWithDefault(madeFor)
+      const second = yield* cacheWithDefault(madeFor)
+      // A cache folder whose default browser directory is a link to the first's, as no setting names one.
+      const cache = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      mkdirSync(join(cache, "xrio"))
+      const link = join(cache, "xrio", "browsers")
+      symlinkSync(join(first, "xrio", "browsers"), link)
+      const reads = yield* readsFor([], { XDG_CACHE_HOME: cache })
+      const directory = yield* engineBrowserDirectory(reads)
+      assert.strictEqual(directory, realpathSync(join(first, "xrio", "browsers")))
+      // The link moved to the second's: the Engine started before still installs in the first, which is what it
+      // compares, and a command that reads the settings now compares the second's.
+      unlinkSync(link)
+      symlinkSync(join(second, "xrio", "browsers"), link)
+      assert.strictEqual(yield* engineBrowserDirectory(reads), directory)
+      assert.notDeepEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: cache })), browserOf(reads))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
