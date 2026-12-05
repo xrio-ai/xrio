@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -600,6 +601,14 @@ describe("AccessList.folderListProblem, for every list", () => {
   )
 })
 
+/** Runs `script` in Windows PowerShell, given as its own text, so that nothing between reads it. */
+const powershell = (script: string) =>
+  execFileSync(
+    win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    { windowsHide: true, stdio: "ignore" }
+  )
+
 /** Runs Windows' own `icacls` with `args`, as a user would, to give an entry a list the module did not set. */
 const icacls = (...args: Array<string>) =>
   execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
@@ -927,6 +936,56 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       ),
     180_000
   )
+
+  it.effect("reads each entry's list by its own name, so that one whose name another's could be read as is still read", () =>
+    withFolder((root) =>
+      Effect.gen(function*() {
+        const parent = yield* privateFolder(join(root, "state"))
+        // A name the console's code page writes as a byte that is no character in UTF-8, beside one named with the
+        // character that stands for such a byte: read from the console as UTF-8, the first took the second's name, and
+        // the second's own list, which lets Users read it, went unread.
+        writeFileSync(join(parent, "caf\u00e9"), "x")
+        const named = join(parent, "caf\uFFFD")
+        writeFileSync(named, "x")
+        icacls(named, "/grant", "*S-1-5-32-545:(R)")
+        assert.include(yield* AccessList.problemWithin(parent), `${named} within it: other users may read it`)
+      })
+    ))
+
+  it.effect("holds an entry to the very condition its folder passes on, however the console would write either", () =>
+    withFolder((root) =>
+      Effect.gen(function*() {
+        const identifier = yield* AccessList.user
+        // Two private folders, each passing on a grant to SYSTEM under a condition that differs in a letter outside ASCII
+        // alone, which the console's code page wrote alike.
+        const withCondition = (folder: string, letter: string) =>
+          Effect.gen(function*() {
+            yield* privateFolder(folder)
+            powershell(
+              [
+                "$ErrorActionPreference = 'Stop'",
+                `$path = '${folder}'`,
+                "$security = [System.IO.Directory]::GetAccessControl($path)",
+                `$security.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)`
+                + `(A;OICI;RC;;;OW)(XA;OICI;FR;;;SY;(@User.Project == "${letter}"))')`,
+                "[System.IO.Directory]::SetAccessControl($path, $security)"
+              ].join("\n")
+            )
+            return folder
+          })
+        const state = yield* withCondition(join(root, "state"), "\u00fc")
+        const elsewhere = yield* withCondition(join(root, "elsewhere"), "\u00f6")
+        writeFileSync(join(state, "made"), "x")
+        assert.isUndefined(yield* AccessList.problemWithin(state))
+        // Made where the other condition is passed on, then moved in on the same volume, keeping it.
+        writeFileSync(join(elsewhere, "moved"), "x")
+        renameSync(join(elsewhere, "moved"), join(state, "moved"))
+        assert.include(
+          yield* AccessList.problemWithin(state),
+          `${join(state, "moved")} within it: its access list holds entries the folder does not pass on to it`
+        )
+      })
+    ))
 
   it.effect("refuses, naming the entry, a folder that holds a file whose list this user may not read", () =>
     withFolder((root) =>
