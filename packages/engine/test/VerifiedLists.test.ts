@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Result, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Result,
+  Schema
+} from "effect"
 import { createHash } from "node:crypto"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
@@ -42,6 +55,34 @@ const lookedBy = (keys: ReadonlyArray<TestKey>) =>
 /** One opening of `storage`, for the test's scope, which each use given it shares. */
 const opened = <E, R>(storage: Layer.Layer<Storage.Storage, E, R>) =>
   Effect.map(Layer.build(storage), (context) => Layer.succeed(Storage.Storage, Context.get(context, Storage.Storage)))
+
+/**
+ * `live`, for a step that meets another Engine's lock, but for two things.
+ * A sleep of up to `longestLockRetrySleep` tells `met` and only yields: it is
+ * taken as one of Storage's sleeps between its tries of what met a lock by
+ * its length, which holds since on a step's path no other sleep is that
+ * short (VerifiedLists sleeps nowhere). And its monotonic time stands still,
+ * so that Storage's wait for the lock, which ends `Storage.lockWait` after it
+ * began on that time, lasts as long as that Engine holds the lock. So the
+ * step says it met the lock, and its write lands once the other's steps
+ * commit, whatever a system's timer makes of a sleep of 1 ms and however
+ * slowly the machine runs.
+ */
+const tellingLocks = (live: Clock.Clock, met: Deferred.Deferred<void>): Clock.Clock => {
+  const at = live.monotonicTimeNanosUnsafe()
+  return {
+    currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+    currentTimeMillis: live.currentTimeMillis,
+    currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+    currentTimeNanos: live.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => at,
+    monotonicTimeNanos: Effect.succeed(at),
+    sleep: (duration) =>
+      Duration.toMillis(duration) <= Duration.toMillis(Storage.longestLockRetrySleep)
+        ? Effect.andThen(Deferred.succeed(met, undefined), Effect.yieldNow)
+        : live.sleep(duration)
+  }
+}
 
 /** A pause on the live clock, as while a server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
@@ -619,7 +660,8 @@ const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
 
 describe("VerifiedLists properties", () => {
-  // On the live clock, by which Storage waits for the lock.
+  // On the live clock, by which Storage waits for the lock, but for a step that waits behind the other Engine's
+  // lock, which runs on `tellingLocks`.
   it.live.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
@@ -627,6 +669,7 @@ describe("VerifiedLists properties", () => {
       Effect.gen(function*() {
         // Two Engines on one state directory, each with its connection.
         const [ours, theirs] = yield* twoEngines
+        const live = yield* Clock.Clock
         // What each release has gone by, and the texts refused for it.
         const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
         const refusedFor: Array<Set<string>> = releases.map(() => new Set())
@@ -711,8 +754,16 @@ describe("VerifiedLists properties", () => {
                 )).pipe(Effect.provide(theirs))
             )
             yield* Deferred.await(held)
-            const waiting = yield* Effect.forkChild(run(step, index, ours, false))
-            yield* pause(30)
+            // The other's steps go once this step has met its lock, which Storage's first sleep between tries
+            // tells, or has ended without, as a step that writes nothing does.
+            const met = yield* Deferred.make<void>()
+            const waiting = yield* Effect.forkChild(
+              run(step, index, ours, false).pipe(
+                Effect.ensuring(Deferred.succeed(met, undefined)),
+                Effect.provideService(Clock.Clock, tellingLocks(live, met))
+              )
+            )
+            yield* Deferred.await(met)
             yield* Deferred.succeed(go, undefined)
             yield* Fiber.join(holder)
             yield* Fiber.join(waiting)
