@@ -74,12 +74,17 @@ const standIns = (
 const newCalls = (): Calls => ({ opened: [], closed: [], freed: [] })
 
 describe("FolderOwner.ownerWith", () => {
-  it.effect("reads an entry's own owner, opened for its security alone, and closes and frees all it was given", () =>
+  it.effect("reads an entry's own owner, opened for its security alone by its extended path, and closes and frees all it was given", () =>
     Effect.gen(function*() {
       const calls = newCalls()
       assert.strictEqual(yield* FolderOwner.ownerWith(standIns(calls), "C:\\Users\\a\\state"), "S-1-5-18")
       // READ_CONTROL alone; a folder opened as one, and a link or a junction not followed.
-      assert.deepStrictEqual(calls.opened, [{ path: "C:\\Users\\a\\state\0", access: 0x20000, flags: 0x02200000 }])
+      // In its extended form, which Windows does not normalize, so that a name's last period or space is kept.
+      assert.deepStrictEqual(calls.opened, [{
+        path: "\\\\?\\C:\\Users\\a\\state\0",
+        access: 0x20000,
+        flags: 0x02200000
+      }])
       assert.deepStrictEqual(calls.closed, [handle])
       assert.deepStrictEqual(calls.freed, [descriptor])
     }))

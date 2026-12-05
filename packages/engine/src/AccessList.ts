@@ -915,10 +915,18 @@ export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(funct
   })
 })
 
-/** What `lstat` gives of the entry at `path`, or `undefined` for one removed meanwhile. */
+/**
+ * What `lstat` gives of the entry at `path`, absolute, or `undefined` for one
+ * removed meanwhile. The path is given in its extended form, which Windows
+ * does not normalize, so that an entry whose name ends in a period or a
+ * space is read as named (`FolderOwner.ownerWith`).
+ */
 const present = (path: string) =>
   Effect.tryPromise({
-    try: () => lstat(path).catch((cause: unknown) => (isMissing(cause) ? undefined : Promise.reject(cause))),
+    try: () =>
+      lstat(win32.toNamespacedPath(path)).catch((cause: unknown) =>
+        isMissing(cause) ? undefined : Promise.reject(cause)
+      ),
     catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
   })
 
@@ -935,7 +943,7 @@ const present = (path: string) =>
  * `node:ffi` (`FolderOwner.ownerOf`). An entry removed meanwhile, as a
  * running Engine removes what it caches, is passed over.
  */
-const heldWithin = Effect.fn("AccessList.heldWithin")(function*(folder: string, identifier: string) {
+const unrepairableWithin = Effect.fn("AccessList.unrepairableWithin")(function*(folder: string, identifier: string) {
   const entries = yield* Effect.tryPromise({
     try: () => readdir(folder, { recursive: true, withFileTypes: true }),
     catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
@@ -990,7 +998,7 @@ const heldWithin = Effect.fn("AccessList.heldWithin")(function*(folder: string, 
  * Before the folder's list is changed, whether `within` is false or not, a
  * file within that has another name as well, a hard link, and an entry
  * within that another account owns, are refused, naming them, and nothing is
- * changed (`heldWithin`): setting the folder's list passes it on to each
+ * changed (`unrepairableWithin`): setting the folder's list passes it on to each
  * file within, and a file's names share one list, so the list of a file
  * outside the folder would change with it, as a hosted runner showed; and
  * an owner may have rewritten an entry's list and put it back. A folder
@@ -1019,8 +1027,8 @@ export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
           + "private"
       })
     }
-    const held = yield* heldWithin(folder, identifier)
-    if (held !== undefined) return yield* new AccessListUnavailable(held)
+    const unrepairable = yield* unrepairableWithin(folder, identifier)
+    if (unrepairable !== undefined) return yield* new AccessListUnavailable(unrepairable)
     yield* makePrivate(folder)
   }
   const after = judged ? yield* problemWithin(folder) : undefined

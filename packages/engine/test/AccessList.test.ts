@@ -844,6 +844,29 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
+  it.effect("refuses, changing nothing, a folder that holds an entry named with a last period or space that another account owns", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        for (const name of ["key.", "key "]) {
+          // Made under the user's temporary folder, its list names this user, the system and the administrators alone.
+          const folder = join(parent, name === "key." ? "period" : "space")
+          mkdirSync(folder)
+          // Named through the extended form, which keeps a last period or space that an ordinary path loses; no entry
+          // is named as it would read without it.
+          const entry = join(folder, name)
+          writeFileSync(win32.toNamespacedPath(entry), "x")
+          icacls(win32.toNamespacedPath(entry), "/setowner", "*S-1-5-19")
+          const folderList = yield* AccessList.read(folder)
+          const refused = yield* Effect.flip(AccessList.ensurePrivate(folder))
+          assert.strictEqual(refused.path, entry, JSON.stringify(name))
+          assert.include(refused.reason, "it is owned by S-1-5-19, another account", JSON.stringify(name))
+          assert.deepStrictEqual(yield* AccessList.read(folder), folderList, JSON.stringify(name))
+          assert.deepStrictEqual(readdirSync(folder), [name])
+          rmSync(win32.toNamespacedPath(entry))
+        }
+      })
+    ))
+
   it.effect("refuses, changing nothing, to make private a folder that holds an entry another account owns", () =>
     withFolder((parent) =>
       Effect.gen(function*() {

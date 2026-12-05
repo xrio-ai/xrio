@@ -1851,6 +1851,19 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
 })
 
 /**
+ * Where the link or junction at `link` leads, when it leads to nothing that
+ * exists, or none: none when `link` is no link, or once it resolves, as when
+ * its target was made between the read that found the part missing and this
+ * one. Such a link reads as a missing part, since `realpath(3)` finds no entry
+ * there, though the link is one.
+ */
+const danglingTarget = Effect.fn("Storage.danglingTarget")(function*(link: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const target = yield* fileSystem.readLink(link).pipe(Effect.option)
+  return Option.isSome(target) && (yield* realPathOf(link)) === undefined ? target : Option.none<string>()
+})
+
+/**
  * `path`, absolute, as the system reads it where it reaches (`existingPart`):
  * the part that exists with each link followed and each `..` read where the
  * path has reached, as `realpath(3)` reads it, then the parts not made yet,
@@ -1863,13 +1876,12 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
  */
 export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
   const paths = yield* Path.Path
-  const fileSystem = yield* FileSystem.FileSystem
   const { reached, resolved, missing } = yield* existingPart(path)
   const [first] = missing
   if (first !== undefined) {
     // As written, so that a `..` before it is read as the walk read it.
     const link = `${reached.endsWith(paths.sep) ? reached : `${reached}${paths.sep}`}${first}`
-    const target = yield* fileSystem.readLink(link).pipe(Effect.option)
+    const target = yield* danglingTarget(link)
     if (Option.isSome(target)) {
       return yield* new StorageUnavailable({
         path,
@@ -1920,10 +1932,12 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  *   list, an access list that gives this user and the system every right,
  *   an owner other than this user only the reading of the list, and no one
  *   else any, only where its list names no other account and denies
- *   nothing, and no entry within is another account's or a hard link; one
- *   that another account owns, whose list names one or denies anything, or
- *   that holds such an entry, is refused, with what to do, and left as it
- *   is.
+ *   nothing, and, where its list is not yet that form, no entry within is
+ *   another account's or a hard link; one that another account owns, whose
+ *   list names one or denies anything, or that, not yet private, holds such
+ *   an entry, is refused, with what to do, and left as it is. A folder
+ *   already private passes OWNER RIGHTS on to all it holds, and its open
+ *   reads no owner within and keeps a hard link, as a database's.
  *
  * The owners are read through `node:ffi`, so on Windows a Node without it
  * is refused, naming the release needed. Any account may open a file by its
@@ -1961,11 +1975,6 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
 })
-
-/** Why a part of a state directory's path that is a link to `target`, which does not exist, is refused. */
-const leadsNowhere = (target: string) =>
-  `it is a link or a junction to ${target}, which does not exist, so the path leads nowhere: remove it, or name `
-  + "another folder"
 
 /** An access list's failure as Storage's, with its path and its reason. */
 const fromAccessList = (error: AccessList.AccessListUnavailable) =>
@@ -2018,7 +2027,6 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
-  const fileSystem = yield* FileSystem.FileSystem
   let made = false
   for (;;) {
     // Refused for a `..` among the parts still missing.
@@ -2028,13 +2036,23 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     yield* refuseSharedParent(reached, directory)
     const part = paths.join(reached, next)
     // A link or a junction that leads to nothing that exists reads as a missing part, and each make would find it
-    // there, without end.
-    const link = yield* fileSystem.readLink(part).pipe(Effect.option)
-    if (Option.isSome(link)) return yield* new StorageUnavailable({ path: part, reason: leadsNowhere(link.value) })
+    // there, without end. One whose target appeared meanwhile goes round as a part that was there; no test makes
+    // the target on cue between `existingPart`'s read and this one, and the resolving is our own code, which a test
+    // does not stand in for.
+    const target = yield* danglingTarget(part)
+    if (Option.isSome(target)) {
+      return yield* new StorageUnavailable({
+        path: part,
+        reason: `it is a link to ${target.value}, which leads to nothing that exists: remove it, or name another folder`
+      })
+    }
     const placed = yield* AccessList.makePrivateFolder(part).pipe(Effect.mapError(fromAccessList))
     // An entry that appeared meanwhile is taken as one there before, once it resolves; one that does not is refused.
     if (!placed && (yield* realPathOf(part)) === undefined) {
-      return yield* new StorageUnavailable({ path: part, reason: leadsNowhere("an entry that does not exist") })
+      return yield* new StorageUnavailable({
+        path: part,
+        reason: "an entry appeared there that the system cannot resolve: remove it, or name another folder"
+      })
     }
     made = placed && missing.length === 1
   }
@@ -2086,9 +2104,11 @@ const refuseSharedParentOnWindows = Effect.fn("Storage.refuseSharedParentOnWindo
  * access list lets another account read or change it (`AccessList.problemOf`):
  * there no user id says whose it is, and its list is what keeps others from
  * reading it, changing it, or putting a file of theirs in place of one it
- * holds. No OWNER RIGHTS entry is asked for, since its owner, read already
- * (`checkOwnFolder`), is this user, the system or the administrators.
- * Elsewhere its owner, checked already, says whose it is.
+ * holds; or when it denies anything, whoever it names, as an Engine's open
+ * refuses it (`AccessList.repairRefusal`), so that a look takes no folder an
+ * Engine would not. No OWNER RIGHTS entry is asked for, since its owner, read
+ * already (`checkOwnFolder`), is this user, the system or the
+ * administrators. Elsewhere its owner, checked already, says whose it is.
  */
 const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
   if (!onWindows) return undefined
@@ -2096,13 +2116,17 @@ const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolve
     Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
   )
   const problem = AccessList.problemOf(list, user, { ownerMayChange: true })
-  if (problem === undefined) return undefined
-  // An Engine started on it makes it private only where no other account could reach it meanwhile.
+  // The rule an Engine's open reads before it changes a folder, which refuses a list that denies anything.
   const left = AccessList.repairRefusal(resolved, list, user)
+  if (problem === undefined) {
+    return left === undefined ? undefined : yield* new StorageUnavailable({ path: resolved, reason: left })
+  }
   return yield* new StorageUnavailable({
     path: resolved,
     reason: `${problem}, so what it holds may not be this user's alone: ${
-      left ?? "an Engine started on it makes it private"
+      left
+        ?? "an Engine started on it makes it private, unless an entry within is open to another account, another "
+          + "account's, or a hard link"
     }`
   })
 })

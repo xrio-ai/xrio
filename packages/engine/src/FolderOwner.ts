@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
+import { win32 } from "node:path"
 import * as NodeFfi from "./NodeFfi.ts"
 import { sidText } from "./SocketCalls.ts"
 
@@ -134,16 +135,19 @@ const SID_MAX_LENGTH = 68
  * The owner of the entry at `path`, as its security identifier written as
  * Windows writes it, `S-1-5-21-...`, read through `functions`. The entry is
  * opened only to read its security, by any sharing, so that no other
- * process's open is refused meanwhile; a folder is opened as one; and a link
- * or a junction at `path` is not followed, so that the owner read is the
- * entry's own, not that of where it leads.
+ * process's open is refused meanwhile; a folder is opened as one; a link or
+ * a junction at `path` is not followed, so that the owner read is the
+ * entry's own, not that of where it leads; and `path`, absolute, is given in
+ * its extended form, `\\?\` before it, which Windows does not normalize, so
+ * that an entry whose name ends in a period or a space is opened as named,
+ * not as the entry of that name without it.
  */
 export const ownerWith = Effect.fn("FolderOwner.ownerWith")(function*(functions: OwnerFunctions, path: string) {
   const read = yield* Effect.try({
     try: () => {
       const { kernel, security } = functions
       const handle = kernel.CreateFileW(
-        Buffer.from(`${path}\0`, "utf16le"),
+        Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le"),
         READ_CONTROL,
         FILE_SHARE_ALL,
         0n,

@@ -325,6 +325,31 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "refuses to both looks a private folder that passes on a deny of reading to this user, as an open refuses it",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+        const identifier = yield* AccessList.user
+        icacls(directory, "/deny", `*${identifier}:(OI)(IO)(R)`)
+        const list = yield* AccessList.read(directory)
+        const refusals: ReadonlyArray<
+          Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
+        > = [
+          Storage.findStateDirectory(directory),
+          Storage.findOwnFolder(directory),
+          Storage.openStateDirectory(directory)
+        ]
+        for (const refusal of refusals) {
+          const refused = yield* Effect.flip(refusal)
+          assert.strictEqual(refused.path, directory)
+          assert.include(refused.reason, "xrio changes no folder whose list denies anything")
+          assert.include(refused.reason, `/remove:d *${identifier}`)
+        }
+        assert.deepStrictEqual(yield* AccessList.read(directory), list)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
     "refuses a junction to nothing as a state directory and as a part above it, making nothing",
     () =>
       Effect.gen(function*() {
@@ -339,8 +364,7 @@ describe("the Engine's private files", () => {
         for (const given of [junction, join(junction, "inner")]) {
           const refused = yield* Effect.flip(Storage.openStateDirectory(given))
           assert.strictEqual(refused.path, junction, given)
-          assert.include(refused.reason, "it is a link or a junction to", given)
-          assert.include(refused.reason, "which does not exist, so the path leads nowhere", given)
+          assert.include(refused.reason, `it is a link to ${gone}, which leads to nothing that exists`, given)
         }
         assert.deepStrictEqual(readdirSync(parent), ["state"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
