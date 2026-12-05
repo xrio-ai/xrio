@@ -72,7 +72,7 @@ node -e "
   const [version] = readdirSync(personas).filter((name) => name.endsWith('.json'))
     .map((name) => JSON.parse(readFileSync(personas + '/' + name, 'utf8')).device.browserVersion)
   const download = { url: 'https://releases.example/a.tar.xz', sha256: 'a'.repeat(64), size: 10, executable: 'chrome',
-    build: '0123456789abcdef' }
+    build: '0123456789abcdef', personaSchema: 1 }
   const database = { url: 'https://releases.example/d.mmdb.gz', sha256: 'c'.repeat(64), size: 20, buildEpoch: 1764547200 }
   const first = { version, security: true, downloads: { 'linux-x64': download }, locationDatabase: database }
   const earlier = { ...first, version: '1.0.0.0', downloads: { 'linux-x64': { ...download, sha256: 'b'.repeat(64) } } }
