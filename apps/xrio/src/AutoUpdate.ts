@@ -11,7 +11,7 @@
  * `GET /v1/engine` and `xrio status` give.
  */
 import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
-import { DateTime, Effect, FileSystem, Option, type Path, Result, Schema } from "effect"
+import { DateTime, Duration, Effect, FileSystem, Option, type Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { randomUUID } from "node:crypto"
 import { AutoUpdateInstall } from "xrio-contract"
@@ -21,44 +21,134 @@ import { printableLine } from "./Output.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import { browserDirectoryOf, describeSource, type Reads } from "./Settings.ts"
 
-/** The file in the state directory that holds the last install `autoUpdate` made (`lastInstall`). */
+/**
+ * The file in the state directory where `autoUpdate` keeps what it did
+ * (`Kept`): read by `lastInstall`, and written only while the state
+ * directory's record lock is held (`whileRecording`).
+ */
 const recordName = "auto-update.json"
 
-const RecordText = Schema.fromJsonString(AutoUpdateInstall)
-const decodeRecord = Schema.decodeUnknownOption(RecordText)
+/** The record lock, a file of `OwnFiles.whileLocked`'s in the state directory. */
+const recordLock = ".auto-update.lock"
+
+/** The start of the name of each scratch file a write of the record makes beside it (`keep`). */
+const scratchStart = `.${recordName}.`
+
+/** How long another Engine's hold of the record lock is waited for. */
+const recordLockWait = Duration.seconds(30)
 
 /**
- * Records `made` as the last install `autoUpdate` made on `stateDirectory`,
- * the state directory as the Engine's Storage opened it: whole to a file of
- * its own, created `0600`, then renamed in place of the record before, so
- * that a reader finds one record whole. The file of its own is removed if
- * the rename does not take it.
+ * What `autoUpdate` keeps in the state directory, in one file: the last
+ * install it began, by the claim of the day's read it was handed under and
+ * the build's version, so that a build is tried once for each claim
+ * whichever Engine, and however many, are handed it under that claim; and
+ * the last install it made (`AutoUpdateInstall`), which `GET /v1/engine`
+ * gives.
  */
-const record = Effect.fn("AutoUpdate.record")(function*(stateDirectory: string, made: AutoUpdateInstall) {
-  const fileSystem = yield* FileSystem.FileSystem
-  const file = joinedAsWritten(stateDirectory, recordName)
-  const partial = joinedAsWritten(stateDirectory, `.${recordName}.${randomUUID()}`)
-  const text = yield* Schema.encodeEffect(RecordText)(made)
-  yield* fileSystem.writeFileString(partial, `${text}\n`, { flag: "wx", mode: Storage.privateFile }).pipe(
-    Effect.andThen(fileSystem.chmod(partial, Storage.privateFile)),
-    Effect.andThen(fileSystem.rename(partial, file)),
-    Effect.ensuring(Effect.ignore(fileSystem.remove(partial, { force: true })))
-  )
+const Kept = Schema.Struct({
+  attempt: Schema.optionalKey(Schema.Struct({ claim: Schema.Int, version: ReleaseList.BuildVersion })),
+  install: Schema.optionalKey(AutoUpdateInstall)
 })
+type Kept = typeof Kept.Type
+
+const KeptText = Schema.fromJsonString(Kept)
+const decodeKept = Schema.decodeUnknownOption(KeptText)
+
+/** The record in the state directory cannot be read, written or locked, and why. */
+class RecordProblem extends Schema.TaggedError<RecordProblem>()("RecordProblem", { message: Schema.String }) {}
+
+/** The state directory could not record an install, as `error` says. */
+const unrecorded = (error: { readonly message: string }) =>
+  new RecordProblem({ message: `the state directory cannot record it: ${error.message}` })
+
+/**
+ * What `stateDirectory`, the state directory as the Engine's Storage opened
+ * it, keeps of `autoUpdate` (`Kept`): nothing where there is no record, or
+ * where it cannot be read (`OwnFiles.readOwn`) or is not one, which the next
+ * write replaces.
+ */
+const readKept = Effect.fn("AutoUpdate.readKept")(
+  function*(stateDirectory: string) {
+    const text = yield* OwnFiles.readOwn(joinedAsWritten(stateDirectory, recordName))
+    return Option.getOrElse(Option.flatMap(text, decodeKept), (): Kept => ({}))
+  },
+  Effect.orElseSucceed((): Kept => ({}))
+)
+
+/**
+ * Writes `kept` whole to a scratch file of its own in `stateDirectory`,
+ * created `0600`, and gives that file's path and the step that renames it in
+ * place of the record, so that a reader finds one record whole. A scratch
+ * file whose write failed is removed.
+ */
+const ready = Effect.fn("AutoUpdate.ready")(function*(stateDirectory: string, kept: Kept) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const scratch = joinedAsWritten(stateDirectory, `${scratchStart}${randomUUID()}`)
+  const text = yield* Schema.encodeEffect(KeptText)(kept)
+  yield* fileSystem.writeFileString(scratch, `${text}\n`, { flag: "wx", mode: Storage.privateFile }).pipe(
+    Effect.andThen(fileSystem.chmod(scratch, Storage.privateFile)),
+    Effect.onError(() => Effect.ignore(fileSystem.remove(scratch, { force: true })))
+  )
+  return { scratch, put: fileSystem.rename(scratch, joinedAsWritten(stateDirectory, recordName)) }
+})
+
+/**
+ * Runs `effect` while this Engine alone holds the record lock of
+ * `stateDirectory` (`OwnFiles.whileLocked`), once every scratch file a write
+ * of the record left there is removed: every write is made under the lock,
+ * so one found while it is held was left by an Engine stopped in between.
+ */
+const whileRecording = <A, E, R>(stateDirectory: string, effect: Effect.Effect<A, E, R>) =>
+  OwnFiles.whileLocked(
+    stateDirectory,
+    recordLock,
+    recordLockWait,
+    "another Engine's autoUpdate is writing its record",
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const names = yield* fileSystem.readDirectory(stateDirectory).pipe(
+        Effect.orElseSucceed((): ReadonlyArray<string> => [])
+      )
+      yield* Effect.forEach(
+        names.filter((name) => name.startsWith(scratchStart)),
+        (name) => Effect.ignore(fileSystem.remove(joinedAsWritten(stateDirectory, name), { force: true })),
+        { discard: true }
+      )
+      return yield* effect
+    })
+  )
 
 /**
  * The last install `autoUpdate` made on `stateDirectory`, the state
  * directory as the Engine's Storage opened it, as it recorded it
- * (`recordName`), or none where it has made none, or where its record
- * cannot be read (`OwnFiles.readOwn`) or is not one.
+ * (`Kept.install`), or none where it has made none, or where its record
+ * cannot be read or is not one.
  */
-export const lastInstall = Effect.fn("AutoUpdate.lastInstall")(
-  function*(stateDirectory: string) {
-    const text = yield* OwnFiles.readOwn(joinedAsWritten(stateDirectory, recordName))
-    return Option.flatMap(text, decodeRecord)
-  },
-  Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
-)
+export const lastInstall = Effect.fn("AutoUpdate.lastInstall")(function*(stateDirectory: string) {
+  return Option.fromNullishOr((yield* readKept(stateDirectory)).install)
+})
+
+/**
+ * Records in `stateDirectory` that an install of `update` begins under its
+ * claim (`Kept.attempt`), keeping the last install recorded, unless the
+ * record names this build under this claim already, as after an install of
+ * it that failed in this Engine or another: gives whether it begins.
+ */
+const begin = Effect.fn("AutoUpdate.begin")(function*(stateDirectory: string, update: ReleaseCheck.Update) {
+  return yield* whileRecording(
+    stateDirectory,
+    Effect.gen(function*() {
+      const kept = yield* readKept(stateDirectory)
+      if (kept.attempt?.claim === update.claim && kept.attempt.version === update.version) return false
+      const { put } = yield* ready(stateDirectory, {
+        ...kept,
+        attempt: { claim: update.claim, version: update.version }
+      })
+      yield* put
+      return true
+    })
+  )
+})
 
 /** The list's download of a build handed to install cannot be used, and why. */
 class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallable", {
@@ -67,20 +157,27 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
 
 /**
  * Installs `update` in `directory` and makes it the build this release runs
- * by default, recording that it did in `stateDirectory` in the same step
- * (`record`, `BrowserBuilds.InstallOptions.madeDefault`), a record that
- * cannot be written warned of: nothing where that build stands for it already
+ * by default: nothing where that build stands for it already
  * (`ReleaseList.standsFor`), as one an earlier day's install, another
- * Engine's or `xrio browser update` installed; otherwise its download, as
- * the list gives it, through `BrowserBuilds.install`, which checks its
- * length and SHA-256 before anything of it is unpacked, and that it starts
- * as the Engine starts a browser, and removes no build. It says what it
+ * Engine's or `xrio browser update` installed; nothing either where the
+ * record in `stateDirectory` names this build under this claim, as begun
+ * already (`begin`), so that a build that fails is downloaded once for each
+ * claim, however many Engines start under it; otherwise its download, as the
+ * list gives it, through `BrowserBuilds.install`, which checks its length
+ * and SHA-256 before anything of it is unpacked, and that it starts as the
+ * Engine starts a browser, and removes no build. The attempt is recorded
+ * before anything is downloaded, and a record that cannot be written ends
+ * the install there. While the browser directory's lock is held, the record
+ * of the install is written whole to a scratch file before the switch, a
+ * write that fails ending the install with the default as it was, and put
+ * in place after it (`BrowserBuilds.InstallOptions.recordDefault`), which
+ * can then fail only by its rename, which is warned of. It says what it
  * installed in a warning, the level `xrio` writes, and so why it installed
  * nothing where the install failed; where a build that stands for it was
  * the default already, or another install made one so meanwhile, it says
- * nothing. Gives the version of the build the next Engine that starts runs,
- * where it stands for `update`'s, whoever installed it, or none where the
- * install failed.
+ * nothing. Gives the version of the build it made, or found, the default,
+ * where it stands for `update`'s, whoever installed it, or none where it
+ * installed nothing.
  */
 const install = Effect.fn("AutoUpdate.install")(
   function*(directory: string, stateDirectory: string, update: ReleaseCheck.Update) {
@@ -94,17 +191,43 @@ const install = Effect.fn("AutoUpdate.install")(
     if (Result.isFailure(usable)) {
       return yield* new NotInstallable({ message: `Xrio Browser ${version} cannot be installed: ${usable.failure}` })
     }
-    const services = yield* Effect.context<FileSystem.FileSystem>()
-    const madeDefault = (made: { readonly version: string; readonly build: string }) =>
-      Effect.flatMap(DateTime.now, (installedAt) => record(stateDirectory, { ...made, installedAt })).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning(`autoUpdate installed Xrio Browser ${version}, and could not record it`).pipe(
-            Effect.annotateLogs({ reason: error.message })
-          )
-        ),
-        Effect.provideContext(services)
+    const fileSystem = yield* FileSystem.FileSystem
+    const begun = yield* begin(stateDirectory, update).pipe(Effect.mapError(unrecorded))
+    if (!begun) {
+      return yield* Effect.as(
+        Effect.logDebug(`autoUpdate tried Xrio Browser ${version} under this day's claim already`),
+        undefined
       )
-    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, { madeDefault })
+    }
+    // Readied before the switch, whose failure ends the install, and put in place after it.
+    const recordDefault = <A, E, R>(
+      made: { readonly version: string; readonly build: string },
+      publish: Effect.Effect<A, E, R>
+    ) =>
+      whileRecording(
+        stateDirectory,
+        Effect.gen(function*() {
+          const kept = yield* readKept(stateDirectory)
+          const installedAt = yield* DateTime.now
+          const { put, scratch } = yield* ready(stateDirectory, { ...kept, install: { ...made, installedAt } }).pipe(
+            Effect.mapError(unrecorded)
+          )
+          const published = yield* publish.pipe(
+            Effect.onError(() => Effect.ignore(fileSystem.remove(scratch, { force: true })))
+          )
+          yield* put.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(`autoUpdate installed Xrio Browser ${version}, and could not record it`).pipe(
+                Effect.annotateLogs({ reason: error.message })
+              )
+            )
+          )
+          return published
+        }).pipe(Effect.uninterruptible)
+      ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem))
+    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
+      recordDefault
+    })
     if (done.madeCurrentByAnother) return done.current
     yield* Effect.logWarning(
       `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `

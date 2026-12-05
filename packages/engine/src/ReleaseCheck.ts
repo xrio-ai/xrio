@@ -43,6 +43,12 @@ export interface Update {
   readonly listUrl: URL
   /** The platform its download is for, as the check compared the list for it. */
   readonly platform: string
+  /**
+   * The claim of the day's read it is handed under, whichever Engine made
+   * it: a build is handed once for each claim at most, which an installer
+   * that keeps its attempts can hold across Engines.
+   */
+  readonly claim: number
 }
 
 /**
@@ -59,13 +65,15 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * `ReleaseList.nextBuild` chooses for the Engine's browser from the list
    * this release goes by, where that build replaces the browser, is newer
    * than it, and its download can be installed (`Update`): once for each
-   * claim of the day's read at most, so that an install that failed is
-   * tried again at the first day's claim after it has ended, and never for
-   * a list no key this release trusts verifies, since none is kept; and
-   * never while an install it was handed still runs. It gives the version of
-   * the build the next Engine that starts runs, where that build stands for
-   * the one handed, as new and one this release runs, whoever installed it,
-   * or none, which the check's warning says from then on. It runs beside the
+   * claim of the day's read at most, which this Engine holds, and which the
+   * claim `Update` carries lets an installer hold across Engines, so that an
+   * install that failed is tried again at the first day's claim after it has
+   * ended, and never for a list no key this release trusts verifies, since
+   * none is kept; and never while an install it was handed still runs. It
+   * gives the version of the build it made the default, or found the
+   * default, where that build stands for the one handed, as new and one this
+   * release runs, whoever installed it, or none, which the check's warning
+   * says, as done, from then on. It runs beside the
    * check's turns, so that the next claim comes when it is due however long
    * it takes. An Engine that closes interrupts it, and so does the check's
    * end once Storage finds a newer Engine's version of the database (`run`),
@@ -200,9 +208,10 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * direction. Each is `newer`, of a build newer than the browser, but the
  * last, of a build this release is made for that is not newer than the
  * browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
- * Where `autoUpdate` said, for the build chosen, which build the next
- * Engine that starts runs (`installed`), that build is named, in place of
- * the update.
+ * Where `autoUpdate` said, for the build chosen, which build it made the
+ * default (`installed`), that is said, as done, in place of the update: what
+ * the default is now, which a later install may have changed, is
+ * `xrio browser path`'s to say.
  */
 const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed: Installed | undefined) => {
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
@@ -214,7 +223,8 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
     return { state: "newer", version, text } as const
   }
   const installs = installed?.handed === version
-    ? `, and Xrio Browser ${installed.current} is now the default, which the next Engine that starts runs`
+    ? `, and Xrio Browser ${installed.current} was made the default for the Engines that start after it: xrio `
+      + "browser path names the default now"
     : next.installable
     ? ", and xrio browser update installs it"
     : ""
@@ -274,11 +284,11 @@ const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept
     ? Option.none()
     : Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() })
 
-/** What `autoUpdate` said of a build it was handed: the build the next Engine that starts runs in its place. */
+/** What `autoUpdate` said of a build it was handed: the build it found or made the default in its place. */
 interface Installed {
   /** The build handed. */
   readonly handed: string
-  /** The version of the build the next Engine that starts runs, which stands for it. */
+  /** The version of the build made the default, which stands for it. */
   readonly current: string
 }
 
@@ -301,7 +311,7 @@ interface Carried {
   handed: { readonly claim: number; readonly versions: Set<string> } | undefined
   /** Whether an install `autoUpdate` was handed still runs, while which it is handed nothing more. */
   installing: boolean
-  /** What `autoUpdate` last said of the build the next Engine that starts runs, which the warning says. */
+  /** What `autoUpdate` last said of the build it made or found the default, which the warning says. */
   installed: Installed | undefined
   /** Tells what the check has found as it warns of it (`ReleaseCheckStatus`). */
   readonly report: (state: ReleaseCheckState) => Effect.Effect<void>
@@ -669,7 +679,8 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
     replaces: browser.version,
     list: kept.value.list,
     listUrl,
-    platform
+    platform,
+    claim
   })
   if (current === undefined) return
   carried.installed = { handed: next.version, current }

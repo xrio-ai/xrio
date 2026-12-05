@@ -477,14 +477,20 @@ export interface InstallOptions {
    */
   readonly keeps?: ((installed: Default) => boolean) | undefined
   /**
-   * Run in the step that makes this build the default, once the default file
-   * names it, while the lock is held, and never where another install's
-   * build is kept or anything before it failed: as `autoUpdate` records
-   * what it installed. It fails in nothing, since the build is the default
+   * Runs the step that makes this build the default, `publish`, which it
+   * must run once and whose result it gives, while the lock is held, and
+   * never where another install's build is kept or anything before it
+   * failed: as `autoUpdate` records what it installed, readying its record
+   * before the switch and putting it in place after. A failure of its own
+   * before `publish` ends the install with the default as it was; once
+   * `publish` has run, it fails in nothing, since the build is the default
    * by then, and says itself what went wrong.
    */
-  readonly madeDefault?:
-    | ((installed: Pick<Installed, "version"> & { readonly build: string }) => Effect.Effect<void>)
+  readonly recordDefault?:
+    | (<A, E, R>(
+      installed: { readonly version: string; readonly build: string },
+      publish: Effect.Effect<A, E, R>
+    ) => Effect.Effect<A, E | { readonly message: string }, R>)
     | undefined
 }
 
@@ -641,8 +647,8 @@ const startTimeout = Duration.seconds(30)
  *   version as its name, or, where a folder of that version is there
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
- *   SHA-256 (`pointTo`), each by a rename, then `options.madeDefault` runs,
- *   all as one step a stop does not cut. The default of a release that runs
+ *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
+ *   cut, which `options.recordDefault`, where given, runs. The default of a release that runs
  *   other builds, or of one on another platform, is left as it is. So an
  *   install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
@@ -736,12 +742,11 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         let published = false
         // The folder's rename and the switch, as one step a stop does not cut, with the record of how far it
         // went, so that what is undone is exactly what was made.
-        return yield* Effect.uninterruptible(Effect.gen(function*() {
+        const publish = Effect.uninterruptible(Effect.gen(function*() {
           yield* fileSystem.rename(unpacked, folder)
           placed = true
           yield* pointTo(resolved, defaultFile, name, record)
           published = true
-          if (options.madeDefault !== undefined) yield* options.madeDefault({ version, build: record.build })
           return {
             executablePath: joinedAsWritten(folder, listed.executable),
             current: version,
@@ -751,6 +756,12 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           // Undone, while the lock is still held, only where this install placed its folder and the switch was not
           // made: the folder is this install's own, which nothing names.
           Effect.onExit(() => placed && !published ? removed(folder) : Effect.void)
+        )
+        const { recordDefault } = options
+        if (recordDefault === undefined) return yield* publish
+        // Every failure, the record's own or the switch's, as a problem of the install's.
+        return yield* recordDefault({ version, build: record.build }, publish).pipe(
+          Effect.mapError((error) => problem(error.message))
         )
       })
     )

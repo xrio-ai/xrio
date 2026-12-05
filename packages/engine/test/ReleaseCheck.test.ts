@@ -2032,6 +2032,12 @@ describe("ReleaseCheck's autoUpdate", () => {
       assert.strictEqual(update?.replaces, "156.0.8078.80")
       assert.strictEqual(update?.platform, "linux-x64")
       assert.strictEqual(update?.listUrl.href, url)
+      // The claim it is handed under, this Engine's own read's.
+      const [row] = yield* withStorage(
+        storage,
+        (sql) => sql<{ readonly checked_at: number }>`SELECT checked_at FROM release_checks`
+      )
+      assert.strictEqual(update?.claim, row?.checked_at)
       // The list as the check verified and kept it, which its download is read from.
       assert.deepStrictEqual(update?.list.builds.map(({ version }) => version), [
         "156.0.8078.80",
@@ -2164,7 +2170,7 @@ describe("ReleaseCheck's autoUpdate", () => {
       yield* eventually(() => handed.length === 2, "the build handed under the next claim")
     }).pipe(Effect.scoped))
 
-  it.effect("warns, once a build that stands for it is the default, which build the next Engine that starts runs", () => {
+  it.effect("warns, once a build that stands for it is the default, that it was made the default, as done", () => {
     return Effect.gen(function*() {
       // As autoUpdate installed it, and as another install made a newer one the default already.
       for (const current of ["156.0.8078.95", "156.0.8078.99"]) {
@@ -2182,9 +2188,8 @@ describe("ReleaseCheck's autoUpdate", () => {
             ).pipe(trusting(), Effect.provide(storage))
           )
           yield* Effect.addFinalizer(() => stop(fiber))
-          const installed =
-            `${newer}, and Xrio Browser ${current} is now the default, which the next Engine that starts `
-            + "runs"
+          const installed = `${newer}, and Xrio Browser ${current} was made the default for the Engines that start `
+            + "after it: xrio browser path names the default now"
           yield* eventually(() => logged.length === 2, "the warning of the build installed")
           assert.deepStrictEqual(logged, [`${newer}, and xrio browser update installs it`, installed])
           assert.deepStrictEqual(reported.at(-1), { state: "newer", version: "156.0.8078.95", warning: installed })
