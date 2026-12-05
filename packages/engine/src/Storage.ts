@@ -25,7 +25,7 @@ import { LockTimeoutError, SqlError, UnknownError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
@@ -1905,9 +1905,10 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * (`restrictFolder`).
  *
  * On Windows, which keeps no mode, that is by access lists, and three rules
- * stand where Linux's owner check does, since no program Windows ships gives
- * an owner as an identifier fit to compare in less than about a second
- * (`openOnWindows`):
+ * stand where Linux's owner check does, since the owner is not read: every
+ * program Windows ships that gives it as an identifier takes longer than a
+ * command's open may, Windows PowerShell about a fifth of a second once
+ * warm and two seconds cold (`openOnWindows`):
  *
  * - the folder the state directory is in, or the first part of its path
  *   that is missing, must let no account but this user, the system and the
@@ -1926,8 +1927,12 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * grant of its own, is refused, naming it, and left as it is, since it may
  * already have been read, as Linux refuses a key file others may read. What
  * these rules leave open where Linux's owner check would close it is a
- * folder above the state directory's own that another account may change,
- * which could put the whole path in another place.
+ * folder on the path that another account owns, the folder the state
+ * directory is in among them: an owner may rewrite a list that does not
+ * name it, so that account could give itself the rights the rules refuse,
+ * then put a folder of its own in the state directory's place; and a folder
+ * above the state directory's own that another account may change, which
+ * could put the whole path in another place.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
@@ -2038,6 +2043,17 @@ const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: strin
 })
 
 /**
+ * On Windows, refuses `resolved`, a folder found and not opened, when the
+ * folder it is in lets another account add, rename or delete what it holds
+ * (`refuseSharedParent`), as `openStateDirectory` refuses it: that account
+ * could have put the folder there, or one of its own in its place.
+ * Elsewhere its owner, checked already, says whose it is.
+ */
+const refuseSharedParentOnWindows = Effect.fn("Storage.refuseSharedParentOnWindows")(function*(resolved: string) {
+  return onWindows ? yield* refuseSharedParent(win32.dirname(resolved), resolved) : undefined
+})
+
+/**
  * On Windows, refuses `resolved`, a folder found and not opened, when its
  * access list lets another account read or change it (`AccessList.problemOf`):
  * there no user id says whose it is, and its list is what keeps others from
@@ -2099,9 +2115,10 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
  * it, when it exists, without creating it or changing its permissions:
  * refused unless it is a folder this user owns that no other user may write
  * in, so that what it holds was put there by this user, and on Windows
- * unless its access list makes it private (`refuseNotPrivate`). None when
- * it is missing. For a folder whose files `xrio` runs, as the browser
- * directory's.
+ * unless the folder it is in lets no other account change what it holds
+ * (`refuseSharedParentOnWindows`) and its access list makes it private
+ * (`refuseNotPrivate`). None when it is missing. For a folder whose files
+ * `xrio` runs, as the browser directory's.
  */
 export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   directory: string,
@@ -2111,6 +2128,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   if (resolved === undefined) return Option.none<string>()
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return Option.none<string>()
+  yield* refuseSharedParentOnWindows(resolved)
   yield* refuseShared(resolved, info.mode)
   yield* refuseNotPrivate(resolved)
   return Option.some(resolved)
@@ -2121,10 +2139,11 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
  * only looks in a state directory, such as `xrio status`: read as the system
  * reads it and checked as `openStateDirectory` checks it, an entry that is
  * not a folder and a folder another user owns refused, and on Windows one
- * its access list does not make private (`refuseNotPrivate`), but neither
- * created nor its permissions changed. Gives `undefined` when there is no folder
- * there, which no Engine can hold, one gone between its resolving and its
- * check among them.
+ * in a folder that lets another account change what it holds
+ * (`refuseSharedParentOnWindows`) or one its access list does not make
+ * private (`refuseNotPrivate`), but neither created nor its permissions
+ * changed. Gives `undefined` when there is no folder there, which no Engine
+ * can hold, one gone between its resolving and its check among them.
  */
 export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(function*(
   directory: string,
@@ -2134,6 +2153,7 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
   if (resolved === undefined) return undefined
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return undefined
+  yield* refuseSharedParentOnWindows(resolved)
   if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
   yield* refuseNotPrivate(resolved)
   return resolved

@@ -16,10 +16,11 @@ import { createInterface } from "node:readline"
  * the Security Descriptor Definition Language writes them, and judges them
  * as Linux's checks judge mode bits.
  *
- * It does not read an entry's owner: no program Windows ships gives it as
- * an identifier fit to compare in less than about a second. The lists
- * `makePrivate` sets give any owner other than this user nothing but
- * reading the list instead (OWNER RIGHTS), so that one `xrio` does not
+ * It does not read an entry's owner: every program Windows ships that gives
+ * it as an identifier takes longer than a command's open may, Windows
+ * PowerShell about a fifth of a second once warm and two seconds cold.
+ * The lists `makePrivate` sets give any owner other than this user nothing
+ * but reading the list instead (OWNER RIGHTS), so that one `xrio` does not
  * know can neither read the folder, or what it holds, nor give itself the
  * right to; this user keeps its own grant. A folder's list does not keep
  * other accounts from what it holds as a `0700` folder does on Linux:
@@ -444,7 +445,9 @@ const deniedIn = (list: AccessList, user: string): ReadonlySet<string> =>
  * this user, the system, the administrators and OWNER RIGHTS, what it takes
  * from above included: such an account could reach the folder, and put an
  * entry in it, while its list was being changed, and one of its entries
- * might then pass as this user's. Nor does it change one that has no list
+ * might then pass as this user's. For the same reason it changes no folder
+ * whose OWNER RIGHTS entry gives the owner more than reading the list, since
+ * the owner may be another account. Nor does it change one that has no list
  * at all, or that denies an account it cannot name to `icacls`, as `LA`
  * where this user is not that account. The reason gives the `icacls`
  * commands that make the folder private, for the user to run once they have
@@ -470,6 +473,15 @@ export const repairRefusal = (folder: string, list: AccessList, user: string): s
   if (others.length > 0) {
     return `its access list names ${others.map(named).join(", ")}, and ${unchanged}: check what it holds, then run `
       + steps(others.filter((trustee) => trustee.startsWith("S-")))
+  }
+  if (
+    list.entries.some((entry) =>
+      entry.type.endsWith("A") && identifierOf(entry.trustee) === ownerRights && (entry.rights & ~readControl) !== 0
+    )
+  ) {
+    // The first command gives OWNER RIGHTS the reading of the list alone, in place of what it gave.
+    return `its access list gives its owner, which xrio does not read and may be another account, more than reading `
+      + `the list, by an OWNER RIGHTS entry, and ${unchanged}: check what it holds, then run ${steps([])}`
   }
   const unnamed = [...deniedIn(list, user)].filter((trustee) => !trustee.startsWith("S-"))
   if (unnamed.length > 0) {

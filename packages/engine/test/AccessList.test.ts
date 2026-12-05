@@ -538,6 +538,17 @@ describe("AccessList.repairRefusal", () => {
     assert.include(AccessList.repairRefusal(folder, { entries: undefined, protected: false }, user), "no access list")
   })
 
+  it("leaves a folder whose OWNER RIGHTS entry gives more than reading the list, as one that grants another account", () => {
+    for (const entry of ["(A;;WD;;;OW)", "(A;OICIIO;FA;;;OW)", "(A;ID;0x2;;;OW)"]) {
+      const list = parsed(`D:P(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)${entry}`)
+      const reason = AccessList.repairRefusal(folder, list, user)
+      assert.include(reason, "more than reading the list, by an OWNER RIGHTS entry", entry)
+      assert.include(reason, `icacls "${folder}" /grant:r *${user}:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-3-4:(OI)(CI)(RC)`)
+    }
+    const reading = parsed(`D:P(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`)
+    assert.isUndefined(AccessList.repairRefusal(folder, reading, user))
+  })
+
   it("leaves a folder that denies an account it cannot name to icacls, as the administrator's alias for another user", () => {
     const list = parsed(`D:(D;;FR;;;LA)(A;OICI;FA;;;${user})`)
     assert.include(AccessList.repairRefusal(folder, list, user), "denies LA, an account xrio cannot name to icacls")
@@ -624,6 +635,22 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           }
           assert.deepStrictEqual(yield* AccessList.read(folder), before)
         }
+      })
+    ))
+
+  it.effect("refuses, changing nothing, a folder whose OWNER RIGHTS entry lets the owner change its list", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        const folder = join(parent, "owner")
+        mkdirSync(folder)
+        icacls(folder, "/grant", "*S-1-3-4:(WDAC)")
+        const before = yield* AccessList.read(folder)
+        for (const change of [AccessList.ensurePrivate(folder), AccessList.makePrivate(folder)]) {
+          const refused = yield* Effect.flip(change)
+          assert.strictEqual(refused.path, folder)
+          assert.include(refused.reason, "more than reading the list, by an OWNER RIGHTS entry")
+        }
+        assert.deepStrictEqual(yield* AccessList.read(folder), before)
       })
     ))
 

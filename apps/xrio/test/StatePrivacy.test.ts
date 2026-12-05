@@ -206,6 +206,37 @@ describe("the Engine's private files", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect.runIf(onWindows)(
+    "refuses to a look a private state directory in a folder others may change, as an Engine's start refuses it",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        openToChanging(parent)
+        // Its own list, which takes nothing from above, is still private.
+        assert.isUndefined(yield* AccessList.folderProblem(directory))
+        const refused = yield* Effect.flip(Storage.findStateDirectory(directory))
+        assert.strictEqual(refused.path, directory)
+        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses to the lookup of builds a private folder of builds in a folder others may change",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const browsers = yield* Storage.openStateDirectory(join(parent, "browsers"), { refuseShared: true })
+        openToChanging(parent)
+        assert.isUndefined(yield* AccessList.folderProblem(browsers))
+        const refused = yield* Effect.flip(Storage.findOwnFolder(browsers))
+        assert.strictEqual(refused.path, browsers)
+        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
     "makes each missing part of a state directory's path private in the call that makes it",
     () =>
       Effect.gen(function*() {
