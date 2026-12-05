@@ -4,9 +4,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CommandError } from "./Command.ts"
 
 /**
- * A name lookup mDNSResponder starts for a process. macOS's log hides the
- * name as `<private>` but writes a hash of it, the same for every process
- * that asks for that name, by which a lookup is told from another.
+ * A name lookup mDNSResponder starts for a process, or a browse for a
+ * service type, as the system makes one for a browser's discovery of cast
+ * devices. macOS's log hides the name or the type as `<private>` but writes
+ * a hash of it, the same for every process that asks for it, by which a
+ * lookup is told from another.
  */
 export interface Lookup {
   readonly _tag: "Lookup"
@@ -28,9 +30,10 @@ const services = ["mDNSResponder", "nsurlsessiond"]
 const Entry = Schema.Struct({ processImagePath: Schema.String, eventMessage: Schema.String })
 
 /**
- * What a log entry's message says, from `service`: a lookup's start, by the
- * hash of its name and the process that asked, or a background download
- * session's, by the application it is for; nothing for any other message.
+ * What a log entry's message says, from `service`: a lookup's start, or a
+ * browse's, by the hash of its name or service type and the process that
+ * asked, or a background download session's, by the application it is for;
+ * nothing for any other message.
  */
 export const entryOf = (service: string, message: string): Lookup | DownloadSession | undefined => {
   if (service === "mDNSResponder") {
@@ -57,10 +60,47 @@ export const entryIn = (line: string): Lookup | DownloadSession | undefined => {
 }
 
 /**
+ * Reads `lines`, as `log stream --style ndjson` prints them, until the scope
+ * closes, once its first line has come within 10 s. `entries` gives the
+ * entries it has read so far, and fails once the lines have ended, as when
+ * `log stream` exits: a reader that has stopped would read a quiet machine
+ * where it reads nothing.
+ */
+export const readSystemLog = Effect.fn("SystemLog.readSystemLog")(function*<E>(lines: Stream.Stream<string, E>) {
+  const entries: Array<Lookup | DownloadSession> = []
+  let ended = false
+  const streaming = yield* Deferred.make<void>()
+  yield* lines.pipe(
+    // Its first line, before any entry, says what it filters by.
+    Stream.runForEach((line) =>
+      Deferred.succeed(streaming, undefined).pipe(
+        Effect.andThen(Effect.sync(() => {
+          const entry = entryIn(line)
+          if (entry !== undefined) entries.push(entry)
+        }))
+      )
+    ),
+    Effect.ensuring(Effect.sync(() => {
+      ended = true
+    })),
+    Effect.forkScoped
+  )
+  const started = yield* Deferred.await(streaming).pipe(Effect.timeoutOption(Duration.seconds(10)))
+  if (started._tag === "None") return yield* new CommandError({ message: "log stream printed nothing" })
+  return {
+    entries: Effect.suspend(() =>
+      ended
+        ? Effect.fail(new CommandError({ message: "log stream ended while the machine was watched" }))
+        : Effect.succeed<ReadonlyArray<Lookup | DownloadSession>>([...entries])
+    )
+  }
+})
+
+/**
  * Reads the system log of mDNSResponder and nsurlsessiond as it is written,
  * from now until the scope closes, through `log stream` as root, which
- * reads it without changing what the system logs. `entries` gives what it
- * has read so far.
+ * reads it without changing what the system logs, as `readSystemLog` reads
+ * it.
  */
 export const streamSystemLog = Effect.fn("SystemLog.streamSystemLog")(function*() {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -71,23 +111,5 @@ export const streamSystemLog = Effect.fn("SystemLog.streamSystemLog")(function*(
       stderr: "ignore"
     })
   )
-  const entries: Array<Lookup | DownloadSession> = []
-  const streaming = yield* Deferred.make<void>()
-  yield* handle.stdout.pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    // Its first line, before any entry, says what it filters by.
-    Stream.runForEach((line) =>
-      Deferred.succeed(streaming, undefined).pipe(
-        Effect.andThen(Effect.sync(() => {
-          const entry = entryIn(line)
-          if (entry !== undefined) entries.push(entry)
-        }))
-      )
-    ),
-    Effect.forkScoped
-  )
-  const started = yield* Deferred.await(streaming).pipe(Effect.timeoutOption(Duration.seconds(10)))
-  if (started._tag === "None") return yield* new CommandError({ message: "log stream printed nothing" })
-  return { entries: Effect.sync((): ReadonlyArray<Lookup | DownloadSession> => [...entries]) }
+  return yield* readSystemLog(handle.stdout.pipe(Stream.decodeText(), Stream.splitLines))
 })

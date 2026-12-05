@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { BlockList, isIPv6 } from "node:net"
+import { isIPv6 } from "node:net"
+import { shownAddress } from "./Addresses.ts"
 import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 import type { Endpoint } from "./Sockets.ts"
@@ -113,30 +114,6 @@ export const reachesListener = (packet: CapturedPacket, listeners: ReadonlySet<s
 }
 
 /**
- * Addresses of the machine's own network, which a failure's message names
- * as such and not by address: private, shared, link-local and unique local
- * ones.
- */
-const ownNetwork = new BlockList()
-ownNetwork.addSubnet("10.0.0.0", 8, "ipv4")
-ownNetwork.addSubnet("100.64.0.0", 10, "ipv4")
-ownNetwork.addSubnet("169.254.0.0", 16, "ipv4")
-ownNetwork.addSubnet("172.16.0.0", 12, "ipv4")
-ownNetwork.addSubnet("192.168.0.0", 16, "ipv4")
-ownNetwork.addSubnet("fc00::", 7, "ipv6")
-ownNetwork.addSubnet("fe80::", 10, "ipv6")
-
-/** `address` for a failure's message: the machine's own network's as `<local network>`. */
-export const shownAddress = (address: string) => {
-  const bare = address.replace(/%.*$/, "")
-  try {
-    return ownNetwork.check(bare, isIPv6(bare) ? "ipv6" : "ipv4") ? "<local network>" : address
-  } catch {
-    return address
-  }
-}
-
-/**
  * A packet that left for the browser, for a failure's message: the process
  * that sent it, or the one it was sent for, its protocol and where it went.
  * Never the machine's own address.
@@ -175,14 +152,105 @@ export const droppedIn = (messages: ReadonlyArray<string>) =>
     return count === undefined ? dropped : dropped + Number(count)
   }, 0)
 
+/** tcpdump's counts so far, as it reports them while it runs. */
+export interface Counts {
+  /** The packets it has read and written. */
+  readonly captured: number
+  /** The packets its filter has taken, read or not. */
+  readonly received: number
+  readonly dropped: number
+}
+
+/**
+ * The counts in `message`, as tcpdump writes them on one line when asked
+ * for them while it runs, by SIGINFO, or nothing for any other line, the
+ * lines it writes as it ends among them.
+ */
+export const reportedCounts = (message: string): Counts | undefined => {
+  const counts =
+    /^tcpdump: (\d+) packets? captured, (\d+) packets? received by filter, (\d+) packets? dropped by kernel$/
+      .exec(message.trim())
+  return counts === null
+    ? undefined
+    : { captured: Number(counts[1]), received: Number(counts[2]), dropped: Number(counts[3]) }
+}
+
+/** How long `stop` waits for tcpdump's counts, and for it to read every packet its filter took before the stop. */
+const countsBound = Duration.seconds(5)
+
+/**
+ * Asks for tcpdump's counts by `ask`, which signals it, and gives the
+ * newest of `reports`, which grows as tcpdump writes them, once one more
+ * has come: all within `within`, the signal's command among it, so that
+ * no count that came after the time given is taken.
+ */
+export const askedCounts = Effect.fn("Capture.askedCounts")(function*<E, R>(
+  ask: Effect.Effect<unknown, E, R>,
+  reports: ReadonlyArray<Counts>,
+  within: Duration.Duration
+) {
+  const reported = reports.length
+  const answered = yield* ask.pipe(
+    Effect.andThen(Effect.sleep("50 millis").pipe(Effect.repeat({ until: () => reports.length > reported }))),
+    Effect.timeoutOption(within)
+  )
+  const counts = reports.at(-1)
+  if (answered._tag === "None" || counts === undefined || reports.length <= reported) {
+    return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(within)}` })
+  }
+  return counts
+})
+
+/** How long `catchUp` waits between two asks while tcpdump has not caught up. */
+const askInterval = Duration.millis(100)
+
+/**
+ * Waits until tcpdump has read every packet its filter had taken when it
+ * was first asked, and gives both counts: `ask` asks it for its counts and
+ * gives them, or fails, within the time it is given, which is what is left
+ * of `bound` from the first ask on. Fails once `bound` has passed with
+ * tcpdump behind, so that no count given after it is taken as caught up.
+ */
+export const catchUp = Effect.fn("Capture.catchUp")(function*<E, R>(
+  ask: (within: Duration.Duration) => Effect.Effect<Counts, E, R>,
+  bound: Duration.Duration
+) {
+  const started = yield* Clock.currentTimeMillis
+  const left = Effect.map(
+    Clock.currentTimeMillis,
+    (now) => Duration.millis(Math.max(0, Duration.toMillis(bound) - (now - started)))
+  )
+  const first = yield* ask(bound)
+  let latest = first
+  while (latest.captured < first.received) {
+    yield* Effect.sleep(askInterval)
+    const within = yield* left
+    if (Duration.isZero(within)) break
+    latest = yield* ask(within)
+  }
+  if (latest.captured < first.received) {
+    return yield* new CommandError({
+      message: `The capture read ${latest.captured} of the ${first.received} packets its filter had taken ` +
+        `when it was stopped, within ${Duration.format(bound)}`
+    })
+  }
+  return { taken: first.received, read: latest.captured }
+})
+
 /**
  * Captures, until the scope closes or `stop`, every packet on every
  * interface of this Mac, the loopback's among them, through `pktap`, with
  * the process each is marked with, into `capture.pcapng` in `directory`, a
  * file the test makes and only its user may read. `packets` reads what it
- * has captured so far, and `stop` ends the capture and reads it whole,
- * failing if the kernel dropped any packet, which the capture then lacks.
- * The file is deleted as the scope closes.
+ * has captured so far, and `stop` ends the capture and reads it whole.
+ * The kernel holds each packet the capture's filter takes until tcpdump
+ * reads it, and one still held as tcpdump ends is never written, so `stop`
+ * first asks tcpdump for its counts and waits until it has read every
+ * packet its filter had taken by then, within `countsBound`; then it ends
+ * it. It fails if tcpdump does not catch up, or if the kernel dropped any
+ * packet, which the capture then lacks. Packets taken after that first
+ * count are the machine's after the watch, and no check needs them. The
+ * file is deleted as the scope closes.
  *
  * tcpdump adds a `pktap` interface as it starts and removes it as it ends,
  * and names it nowhere, so a capture cannot tell its own from another's
@@ -221,6 +289,11 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
       "-k",
       "-n",
       "-U",
+      // Each packet read as it comes, not once the kernel's buffer fills or
+      // its wait runs out: a packet still held there as tcpdump ends is
+      // never written, and a capture that ends before its first read writes
+      // no file header either.
+      "--immediate-mode",
       "-s",
       String(snapLength),
       "-w",
@@ -230,11 +303,16 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   const writing = yield* handle.stdout.pipe(Stream.run(fileSystem.sink(file, { flag: "a" })), Effect.forkScoped)
   const listening = yield* Deferred.make<void>()
   const messages: Array<string> = []
+  const reports: Array<Counts> = []
   const reporting = yield* handle.stderr.pipe(
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((message) =>
-      Effect.sync(() => messages.push(message)).pipe(
+      Effect.sync(() => {
+        messages.push(message)
+        const counts = reportedCounts(message)
+        if (counts !== undefined) reports.push(counts)
+      }).pipe(
         Effect.andThen(message.includes("listening on") ? Deferred.succeed(listening, undefined) : Effect.void)
       )
     ),
@@ -244,6 +322,12 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   if (started._tag === "None") {
     return yield* new CommandError({ message: `tcpdump did not start: ${messages.join("; ")}` })
   }
+  // tcpdump itself, the child of the `sudo` the capture started, which its
+  // counts are asked of: the same process for the capture's life.
+  const tcpdump = (yield* output("pgrep", ["-P", String(handle.pid), "-x", "tcpdump"])).trim()
+  /** Asks tcpdump for its counts, and gives them once it has written them, within `within`. */
+  const askCounts = (within: Duration.Duration) =>
+    askedCounts(output("sudo", ["-n", "kill", "-INFO", tcpdump]), reports, within)
   const read = Effect.fn("Capture.read")(function*(accepted: ReadonlyArray<number>) {
     return (yield* output("tcpdump", ["-r", file, "-n", "-k", "NPD"], accepted)).split("\n")
       .flatMap((text) => capturedPacket(text) ?? [])
@@ -253,6 +337,11 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
     // tcpdump reads up to, saying so and exiting with 1.
     packets: read([0, 1]),
     stop: Effect.gen(function*() {
+      const counted = yield* catchUp(askCounts, countsBound)
+      yield* Effect.logInfo(
+        `The capture read ${counted.read} packets, every one of the ${counted.taken} its filter had taken ` +
+          "when it was stopped"
+      )
       yield* handle.kill({ killSignal: "SIGTERM" })
       const exitCode = yield* handle.exitCode
       // What it says as it ends, the packets the kernel dropped among it,

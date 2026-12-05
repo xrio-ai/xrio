@@ -9,10 +9,11 @@ import { promises as dns } from "node:dns"
 import { readFileSync } from "node:fs"
 import { createServer, type Server } from "node:https"
 import type { Server as NetServer, Socket } from "node:net"
-import { networkInterfaces } from "node:os"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
+import { endsOf, key as connectionKey } from "../reference/Connection.ts"
+import { canonicalAddress, interfaceAddressList } from "./Addresses.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -48,15 +49,15 @@ const notTheMachine = new Set(["exit0", "far0"])
 /**
  * Every address the machine has in the namespace, but the exit's and the
  * targets': loopback, `leak0`'s and the resolvers', which no page may learn.
+ * Each as `canonicalAddress` writes it, as `addressesIn` gives what a page
+ * read.
  */
-export const machineAddresses = (): ReadonlySet<string> => {
-  const found = new Set<string>()
-  for (const [name, entries] of Object.entries(networkInterfaces())) {
-    if (notTheMachine.has(name)) continue
-    for (const entry of entries ?? []) found.add(entry.address.toLowerCase())
-  }
-  return found
-}
+export const machineAddresses = (): ReadonlySet<string> =>
+  new Set(
+    interfaceAddressList().filter(({ name }) => !notTheMachine.has(name)).map(({ address }) =>
+      canonicalAddress(address)
+    )
+  )
 
 /**
  * The lines of an SDP that can carry the machine's addresses: its candidates
@@ -66,14 +67,12 @@ export const machineAddresses = (): ReadonlySet<string> => {
 export const addressLines = (sdp: string) =>
   sdp.split(/\r?\n/).filter((line) => line.startsWith("a=candidate:") || line.startsWith("c="))
 
-/** Every IPv4 and IPv6 address written in `text`, such as a candidate or an SDP line. */
-export const addressesIn = (text: string): ReadonlyArray<string> => [
-  ...Array.from(text.matchAll(/(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g), (match) => match[0]),
-  ...Array.from(
-    text.matchAll(/(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi),
-    (match) => match[0].toLowerCase()
-  ).filter((candidate) => candidate.includes("::") || candidate.split(":").length === 8)
-]
+/**
+ * The name a leak test looks up itself, so that the machine's witnesses are
+ * seen to read a lookup: on Linux the namespace's resolvers must record it,
+ * and on macOS the system log must name the test's own lookup of it.
+ */
+export const controlName = "control.leak.test"
 
 /**
  * What the tests type into a page's spell-checked field. The space at the
@@ -110,9 +109,13 @@ export interface Started {
  * driver's switches and request settings, the files it writes into a new
  * user data directory, and the Engine's WebRTC policy, in a temporary
  * profile that goes with the scope. Returns what `start` does, with that
- * directory.
+ * directory. `spawned` runs with the browser's process ID as `start` runs
+ * it, as soon as the process exists.
  */
-export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*(launch: Launch) {
+export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*<E = never, R = never>(
+  launch: Launch,
+  spawned?: (pid: number) => Effect.Effect<void, E, R>
+) {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
   assert.isDefined(executablePath, "XRIO_BROWSER_PATH names the build of Xrio Browser to test")
   const options: Browser.LaunchOptions = {
@@ -133,7 +136,8 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
         ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
         ...Browser.switches(options, userDataDir)
       ],
-      options.environment
+      options.environment,
+      spawned
     )),
     userDataDir
   }
@@ -304,6 +308,18 @@ export interface EchoRequest {
   /** The request's `Sec-Purpose`, such as `prefetch`. */
   readonly purpose: string | null
   readonly peer: string
+  /**
+   * Whether its connection was one of the exit's own onward connections,
+   * among those `serveEcho`'s `exit` lists while they are open; false
+   * without an exit. Where every local client connects from the exit's
+   * address, as on macOS, its address cannot tell.
+   */
+  readonly throughExit: boolean
+}
+
+/** An exit whose onward connections the echo server tells apart: those open now, each as `Connection.key` writes its ends. */
+export interface ExitConnections {
+  readonly outbound: ReadonlySet<string>
 }
 
 /**
@@ -375,18 +391,20 @@ export type LeakPage = (port: number, session: string, names: boolean) => string
 
 /**
  * Serves the echo server on port `port` of `address`, or a free one: it
- * records each request's peer address and its `session` and `via` query
- * parameters, and answers `/page` with the leak page, `/silence.wav` with
- * sixteen seconds of silence, `/setup.exe` with an executable as a file to
- * save, `/image.pdf` with a PDF whose page holds only an image, and anything
- * else with the peer.
+ * records each request's peer address, whether its connection is one of
+ * `exit`'s, and its `session` and `via` query parameters, and answers
+ * `/page` with the leak page, `/silence.wav` with sixteen seconds of
+ * silence, `/setup.exe` with an executable as a file to save, `/image.pdf`
+ * with a PDF whose page holds only an image, and anything else with the
+ * peer.
  */
 const serveOn = (
   address: string,
   port: number,
   requests: Array<EchoRequest>,
   page: LeakPage,
-  certificate: { readonly key: Buffer; readonly cert: Buffer }
+  certificate: { readonly key: Buffer; readonly cert: Buffer },
+  exit: ExitConnections | undefined
 ) =>
   Effect.acquireRelease(
     Effect.callback<Server, LeakSetupError>((resume) => {
@@ -395,7 +413,9 @@ const serveOn = (
         const session = url.searchParams.get("session")
         const peer = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "")
         const purpose = request.headers["sec-purpose"]?.toString() ?? null
-        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer })
+        // Read while the connection is open, when its ends name it alone.
+        const throughExit = exit?.outbound.has(connectionKey(endsOf(request.socket, "server"))) ?? false
+        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer, throughExit })
         if (url.pathname === "/page" && session !== null) {
           response.setHeader("content-type", "text/html")
           response.end(page(request.socket.localPort ?? 0, session, url.searchParams.get("names") !== "0"))
@@ -432,17 +452,18 @@ const serveOn = (
 
 /**
  * The echo server over HTTPS on both of its addresses, on one port number,
- * while the scope is open, with the pin its certificate is trusted by.
+ * while the scope is open, with the pin its certificate is trusted by. With
+ * `exit`, each request records whether it came through that exit.
  */
-export const serveEcho = Effect.fn("Fixtures.serveEcho")(function*(page: LeakPage) {
+export const serveEcho = Effect.fn("Fixtures.serveEcho")(function*(page: LeakPage, exit?: ExitConnections) {
   const requests: Array<EchoRequest> = []
   const certificate = yield* makeCertificate()
-  const v4 = yield* serveOn(addresses.echo.v4, 0, requests, page, certificate)
+  const v4 = yield* serveOn(addresses.echo.v4, 0, requests, page, certificate, exit)
   const address = v4.address()
   if (address === null || typeof address === "string") {
     return yield* new LeakSetupError({ message: "The echo server has no port" })
   }
-  yield* serveOn(addresses.echo.v6, address.port, requests, page, certificate)
+  yield* serveOn(addresses.echo.v6, address.port, requests, page, certificate, exit)
   return { port: address.port, requests, pin: certificate.pin }
 })
 

@@ -136,9 +136,11 @@ const integrationTest = {
 // (tests/reference/isolated.sh). The leak tests and the check that the
 // browser contacts no host but its pages' run on Linux, each in a network
 // namespace of its own from tests/leaks/network.sh, against the build of
-// Xrio Browser in XRIO_BROWSER_PATH. The check also runs on macOS, on the
-// Mac's own network, where it reads the whole Mac, and is skipped where
-// tcpdump cannot run through sudo without a password. With XRIO_NETLOG_DIR,
+// Xrio Browser in XRIO_BROWSER_PATH. Both also run on macOS, on the Mac's
+// own network, where they read the whole Mac, and are skipped where tcpdump
+// cannot run through sudo without a password; there the controls that open
+// WebRTC's sockets on every interface, and the case of a proxy that carries
+// UDP, are skipped, each saying why. With XRIO_NETLOG_DIR,
 // the check keeps each browser's NetLog there, which CI does not set, since a
 // NetLog holds the machine's DNS settings. CI runs every project, against the build of
 // Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
@@ -244,8 +246,9 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
             setupFiles,
             include: ["tests/leaks/**/*.test.ts"],
             exclude: ["tests/leaks/**/*.unit.test.ts", "tests/leaks/PhoneHome.test.ts", "**/node_modules/**"],
-            // One file at a time: each counts the queries and multicast groups
-            // of the whole namespace, which another file's browser would add to.
+            // One file at a time, and on macOS alone on its Mac: each counts the
+            // queries, packets and multicast groups of the whole namespace or
+            // Mac, which another file's browser would add to.
             fileParallelism: false,
             testTimeout: 300_000,
             hookTimeout: 120_000
