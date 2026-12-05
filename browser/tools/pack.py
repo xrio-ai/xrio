@@ -575,18 +575,31 @@ def below(folder):
             yield Path(parent, name)
 
 
+def holds_anything(folder):
+    """Whether FOLDER holds a file or a link at any depth, links not
+    followed: what the archive needs to hold the folder at all, since it
+    holds a folder only as the one an entry is in."""
+    return any(names or any(os.path.islink(os.path.join(parent, name)) for name in folders)
+               for parent, folders, names in os.walk(folder))
+
+
 def mac_files(src, out, record):
     """The files and symbolic links of the app bundle the macOS build in OUT,
     whose record is RECORD, made: everything in it build.sh's checksum
     covers, by its path in OUT, which is its path in the archive; a Mach-O
-    file to be stripped, any other file with its mode as built, executable
-    or not. The bundle is its own list, so SRC is not read. Refused: a name
-    the checksum would write escaped, anything but a file, a folder or a
-    link, a link that is absolute, leaves the bundle or names nothing in it,
-    a pseudo-locale's folder, and a bundle without its executable."""
+    file to be stripped, and each file EXECUTABLE where the build gave it
+    any execute bit and REGULAR otherwise. The bundle is its own list, so
+    SRC is not read. Refused: a name the checksum would write escaped,
+    anything but a file, a folder or a link, a link that is absolute, leaves
+    the bundle by its text or by where the system resolves it, names
+    nothing in it or a folder that holds nothing, a pseudo-locale's folder,
+    and a bundle without its executable."""
     bundle = out / MAC_BUNDLE
     if not bundle.is_dir():
         raise PackError(f"{out} has no {MAC_BUNDLE}: build chrome with build.sh")
+    # A link's target as the system resolves it, through any other link,
+    # against the bundle's own resolved path.
+    resolved_bundle = Path(os.path.realpath(bundle))
     files = {}
     for path in below(bundle):
         name = path.relative_to(out).as_posix()
@@ -603,10 +616,17 @@ def mac_files(src, out, record):
         if path.is_symlink():
             target = os.readlink(path)
             inside = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
-            if posixpath.isabs(target) or not inside.startswith(f"{MAC_BUNDLE}/"):
+            resolved = Path(os.path.realpath(path))
+            if (posixpath.isabs(target) or not inside.startswith(f"{MAC_BUNDLE}/")
+                    or not resolved.is_relative_to(resolved_bundle)):
                 raise PackError(f"{name} links to {target}, outside {MAC_BUNDLE}")
             if not path.exists():
                 raise PackError(f"{name} links to {target}, which is nothing in {MAC_BUNDLE}")
+            if resolved.is_dir() and not holds_anything(resolved):
+                raise PackError(
+                    f"{name} links to {target}, a folder that holds nothing, which the archive cannot hold, "
+                    "so the link would lead nowhere once unpacked"
+                )
             files[name] = Link(target)
         elif path.is_file():
             built = os.stat(path).st_mode
@@ -1106,11 +1126,12 @@ def llvm_strip(src):
     return [str(src / LLVM_STRIP), "-x", "-S"]
 
 
-def strip_in_place(path, name, stripping, src):
+def strip_in_place(path, name, stripping, src, scratch):
     """Strips PATH, the copy of NAME, as STRIPPING says, with the checkout
-    whose src is SRC: refused if it is not a stripped binary once it has
-    run."""
-    stripped = path.with_name(path.name + ".stripped")
+    whose src is SRC, writing the stripped file in SCRATCH, outside the
+    copies, where it can take the place of no other copy: refused if it is
+    not a stripped binary once it has run."""
+    stripped = scratch / "stripped"
     result = subprocess.run([*stripping.command(src), "-o", str(stripped), str(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PackError(f"strip failed for {name}: {result.stderr.strip()}")
@@ -1188,7 +1209,7 @@ def copy_and_check(files, tree, src, repo, out, record, version):
     schema = library_schema(tree, files, version)
     for name, entry in sorted(files.items()):
         if isinstance(entry, File) and entry.strip:
-            strip_in_place(tree / name, name, record.system.stripping, src)
+            strip_in_place(tree / name, name, record.system.stripping, src, tree.parent)
     return copied[record.system.executable].length, schema
 
 

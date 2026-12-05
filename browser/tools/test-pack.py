@@ -17,6 +17,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -1430,7 +1431,7 @@ class MacPackTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual((unpacked / name).read_bytes(), data)
 
-    def test_gives_each_file_its_mode_as_built_and_no_owner_or_date(self):
+    def test_gives_each_file_0755_where_it_was_built_executable_and_0644_otherwise_and_no_owner_or_date(self):
         archive = self.fixture.pack()
         for name, member in files_of(archive).items():
             with self.subTest(name=name):
@@ -1493,6 +1494,38 @@ class MacPackTest(unittest.TestCase):
                 paths, status, error = self.list_paths()
                 self.assertEqual((paths, status), ([], 1))
                 self.assertIn(refusal, error)
+
+    def test_refuses_a_link_that_leaves_the_bundle_through_another_link(self):
+        # Shallow leads two folders up, inside the bundle. Escape's text,
+        # read without following Shallow, stays inside the bundle, but the
+        # system follows Shallow first and resolves it beyond the bundle.
+        framework = self.fixture.out / FRAMEWORK
+        (framework / "Shallow").symlink_to("../..")
+        (framework / "Escape").symlink_to("Shallow/../../..")
+        self.fixture.record()
+        self.assertTrue((framework / "Escape").exists())
+        with self.assertRaisesRegex(
+            pack.PackError, re.escape(f"{FRAMEWORK}/Escape links to Shallow/../../.., outside Chromium.app")
+        ):
+            self.fixture.pack()
+
+    def test_refuses_a_link_to_a_folder_that_holds_nothing(self):
+        # A folder that holds only an empty one: the archive holds a folder
+        # only as the one an entry is in, so the link would lead nowhere.
+        (self.fixture.out / "Chromium.app/Contents/Empty/Nested").mkdir(parents=True)
+        (self.fixture.out / "Chromium.app/Contents/ToEmpty").symlink_to("Empty")
+        self.fixture.record()
+        with self.assertRaisesRegex(
+            pack.PackError, "Chromium.app/Contents/ToEmpty links to Empty, a folder that holds nothing"
+        ):
+            self.fixture.pack()
+
+    def test_keeps_a_file_named_as_a_binarys_stripped_copy_as_it_was_built(self):
+        name = "Chromium.app/Contents/MacOS/Chromium.stripped"
+        self.fixture.rebuilt(name, b"left beside the browser by a strip by hand")
+        unpacked = self.unpacked(self.fixture.pack())
+        self.assertEqual((unpacked / name).read_bytes(), b"left beside the browser by a strip by hand")
+        self.assertIs(pack.has_local_symbols_in(unpacked / "Chromium.app/Contents/MacOS/Chromium"), False)
 
     def test_refuses_a_pseudo_locales_folder(self):
         for folder in ("en_XA.lproj", "ar_XB_FEMININE.lproj"):
