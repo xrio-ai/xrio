@@ -120,8 +120,9 @@ const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
  * build time before the list is read (`LocationDatabaseFetch.asNewAt`), so
  * that a database as new needs no list, a pin that names no database skips
  * the step, and the list's must be the pin's
- * (`PinnedBuild.isPinnedDatabase`) before anything of it is downloaded. `release` is read only where the step needs the list, at most
- * once; its failure is the step's.
+ * (`PinnedBuild.isPinnedDatabase`) before anything of it is downloaded.
+ * `release` is read only where the step needs the list, at most once; its
+ * failure is the step's.
  *
  * It never fails: what went wrong is its `Failed` result, and the file
  * there before is as it was.
