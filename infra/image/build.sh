@@ -3,22 +3,31 @@
 # Builds the xrio image from the Dockerfile beside this script, in three
 # steps, which may run on different machines: package needs this checkout's
 # workspace installed (pnpm install), context only the files it is given, and
-# image Docker.
+# image Docker; and saves a built image for the image workflow, with Docker.
 #
-#   build.sh package <file>
-#   build.sh context <dir> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
+#   build.sh package <file> [--release-list <list>]
+#   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
 #   build.sh image <dir> <tag> [<docker build option>...]
+#   build.sh save <image> <packed xrio package> <dir>
 #
 # package builds the xrio package from this checkout and packs it, as
-# infra/packages/pack.sh does, to <file>, which must not exist.
+# infra/packages/pack.sh does, to <file>, which must not exist. With
+# --release-list, the build is given the release's list, from which it pins
+# the release's build of Xrio Browser, as a release's package does and the
+# image workflow asks of a tag's image.
 #
 # context makes <dir>, which must not exist, and writes the image's build
 # context there: the Dockerfile and start.sh, the image's entry point; the
-# packed xrio package; the browser's
-# archive, as xrio browser update installs it, and the location database,
-# each refused unless its copy has the SHA-256 given; and build-args, which
-# names each file's SHA-256 as the Dockerfile's argument for it, so that the
-# Dockerfile checks each file again before it uses it.
+# packed xrio package; the browser's archive, as xrio browser update
+# installs it; and the location database, unpacked from its download, the
+# gzip file a release list names, as xrio browser update unpacks it. The
+# archive and the download are each refused unless the copy has the SHA-256
+# given, the one the package's pin names where it has one. build-args names
+# the SHA-256 of the package, the archive and the unpacked database as the
+# Dockerfile's arguments for them, so that the Dockerfile checks each file
+# again before it uses it; and, for the image's labels alone, the download's
+# SHA-256, which the pin is checked against, and <commit>, the commit the
+# package was built from.
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
@@ -26,6 +35,13 @@
 # running it under nice does not make a build yield to other work. Docker's
 # legacy builder, the one the image has been built with, gives --cpu-shares,
 # as --cpu-shares 2, to the containers its steps run in.
+#
+# save runs check-image.sh, beside this script, on <image> and the packed
+# package it was built from, and only if that passes makes <dir>, which must
+# not exist, and saves the image there with docker save as xrio-image.tar,
+# readable by every user, as .github/workflows/image.yml takes it from the
+# build server's ~/xrio/ci/images/<name>/. It checks and saves the image by
+# its ID, and leaves no folder when either fails.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -40,9 +56,10 @@ die() {
 }
 
 usage() {
-  die "usage: build.sh package <file>
-       build.sh context <dir> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
-       build.sh image <dir> <tag> [<docker build option>...]"
+  die "usage: build.sh package <file> [--release-list <list>]
+       build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
+       build.sh image <dir> <tag> [<docker build option>...]
+       build.sh save <image> <packed xrio package> <dir>"
 }
 
 # The SHA-256 of the file $1, by sha256sum or, where there is none, as on
@@ -69,34 +86,55 @@ copy_checked() {
 }
 
 package() {
-  (($# == 1)) || usage
-  [[ ! -e $1 && ! -L $1 ]] || die "$1 exists"
+  (($# == 1 || $# == 3)) || usage
+  local file=$1
+  [[ ! -e $file && ! -L $file ]] || die "$file exists"
+  # The build's arguments, left as the positional parameters, as pack.sh
+  # passes them on: bash 3.2, macOS's own, refuses an empty array's
+  # "${a[@]}" under set -u, and takes an empty "$@".
+  if (($# == 3)); then
+    [[ $2 == --release-list ]] || usage
+    [[ -f $3 ]] || die "$3 is not a file"
+    # Whole, since the package's build runs in its own folder, where a
+    # relative path would name another file.
+    set -- --release-list "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")"
+  else
+    set --
+  fi
   # shellcheck source=../packages/pack.sh
   source "$root/infra/packages/pack.sh"
   local work packed
   work="$(mktemp -d)"
   # shellcheck disable=SC2064 # the path is fixed now
   trap "rm -rf -- '$work'" EXIT
-  packed="$(pack_package "$root/apps/xrio" "$work")" || die "the xrio package did not build or pack"
-  cp -- "$packed" "$1"
+  packed="$(pack_package "$root/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
+  cp -- "$packed" "$file"
 }
 
 context() {
-  (($# == 6)) || usage
-  local dir=$1
-  [[ -f $2 ]] || die "$2 is not a file"
+  (($# == 7)) || usage
+  local dir=$1 commit=$2
+  shift 2
+  # A commit's full name, as Git gives it for SHA-1 or SHA-256 objects.
+  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
+  [[ -f $1 ]] || die "$1 is not a file"
   mkdir -- "$dir" || die "$dir cannot be made, or exists"
-  cp -- "$2" "$dir/xrio.tgz"
-  copy_checked "$3" "$dir/browser.tar.xz" "$4"
-  copy_checked "$5" "$dir/location-database.mmdb" "$6"
+  cp -- "$1" "$dir/xrio.tgz"
+  copy_checked "$2" "$dir/browser.tar.xz" "$3"
+  copy_checked "$4" "$dir/location-database.mmdb.gz" "$5"
+  gzip -dc -- "$dir/location-database.mmdb.gz" > "$dir/location-database.mmdb" ||
+    die "$4 does not unpack as gzip"
+  rm -- "$dir/location-database.mmdb.gz"
   cp -- "$here/Dockerfile" "$dir/"
   # Its mode set here, whatever the umask: COPY keeps it, and the image's
   # user must be able to run it.
   install -m 0755 -- "$here/start.sh" "$dir/start.sh"
   printf '%s\n' \
+    "XRIO_REVISION=$commit" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
-    "BROWSER_ARCHIVE_SHA256=$4" \
-    "LOCATION_DATABASE_SHA256=$6" > "$dir/build-args"
+    "BROWSER_ARCHIVE_SHA256=$3" \
+    "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
+    "LOCATION_DATABASE_DOWNLOAD_SHA256=$5" > "$dir/build-args"
 }
 
 image() {
@@ -106,10 +144,37 @@ image() {
   [[ -f $dir/build-args && -f $dir/Dockerfile ]] || die "$dir holds no context that build.sh context wrote"
   local arguments=()
   while IFS= read -r line; do
-    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ ]] || die "$dir/build-args holds a line other than NAME=<SHA-256>"
+    [[ $line =~ ^[A-Z][A-Z0-9_]*=[0-9a-f]{64}$ || $line =~ ^XRIO_REVISION=([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+      die "$dir/build-args holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
   docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
+}
+
+save() {
+  (($# == 3)) || usage
+  local image=$1 package=$2 dir=$3 id
+  [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
+  [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
+  # The image by its ID, checked and saved, so that a tag moved between the
+  # two cannot save another image than the one the check passed.
+  id="$(docker image inspect --format '{{.Id}}' "$image")" || die "Docker has no image $image"
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Docker gave $image the ID '$id', not sha256:<64 hexadecimal digits>"
+  bash "$here/check-image.sh" "$id" "$package" || die "check-image.sh did not pass $image ($id), so nothing was saved"
+  mkdir -- "$dir" || die "$dir cannot be made, or exists"
+  local partial="$dir/xrio-image.tar.partial"
+  if ! docker save --output "$partial" "$id"; then
+    rm -f -- "$partial"
+    rmdir -- "$dir"
+    die "docker save did not save $image ($id), so nothing was saved"
+  fi
+  # The runner's own user in its container reads them, whatever the umask
+  # here.
+  chmod 0644 -- "$partial"
+  chmod 0755 -- "$dir"
+  # Under its name only once whole, so that a run never takes a part.
+  mv -- "$partial" "$dir/xrio-image.tar"
+  echo "build.sh: $image ($id) passed check-image.sh and is saved as $dir/xrio-image.tar"
 }
 
 (($# >= 1)) || usage
@@ -117,5 +182,6 @@ case $1 in
   package) shift && package "$@" ;;
   context) shift && context "$@" ;;
   image) shift && image "$@" ;;
+  save) shift && save "$@" ;;
   *) usage ;;
 esac
