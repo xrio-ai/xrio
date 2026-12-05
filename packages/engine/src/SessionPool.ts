@@ -651,19 +651,18 @@ export const runnableBuilds = Effect.fn("SessionPool.runnableBuilds")(function*(
 })
 
 /**
- * Where `name`, a file or folder at the top of a build's archive
- * (`Files.besideBuild`), is for the build of Xrio Browser at
- * `executablePath`, and whether it is there, at the top of the archive as
- * `Files.besideBuild` finds it, beside the executable or, for a macOS
- * build, beside its app bundle: the one for the path as named, where it is
- * there, so that a folder of links to a build's files can give it another
- * library, as CI gives a stage the library of the commit it tests; else the
- * one for the file the path resolves to, so that a link to a build, as one
- * a user puts on `PATH`, finds that build's own. The first is given as the
- * system resolves it, and the second for the executable as the system
- * resolves it, so that no later join of a folder's entries' names reads a
- * `..` after a link as text. Where neither is there, the second, which a
- * refusal then names.
+ * Where `name`, a file or folder at the top of a build's archive, is for the
+ * build of Xrio Browser at `executablePath`, and whether it is there, at the
+ * top of the archive as `Files.besideBuild` finds it, beside the executable
+ * or, for a macOS build, beside its app bundle: the one for the path as
+ * named, where it is there, so that a folder of links to a build's files can
+ * give it another library, as CI gives a stage the library of the commit it
+ * tests; else the one for the file the path resolves to, so that a link to a
+ * build, as one a user puts on `PATH`, finds that build's own. The first is
+ * given as the system resolves it, and the second for the executable as the
+ * system resolves it, so that no later join of a folder's entries' names
+ * reads a `..` after a link as text. Where neither is there, the second,
+ * which a refusal then names.
  */
 const foundBesideBuild = Effect.fn("SessionPool.foundBesideBuild")(function*(executablePath: string, name: string) {
   const named = yield* resolvedBySystem(besideBuild(executablePath, name))
