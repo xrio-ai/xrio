@@ -186,7 +186,9 @@ mkdir "$work/draft"
 tar -cJf "$work/draft/$name" -C "$work/out" Chromium.app
 (cd "$work/draft" && shasum --algorithm 256 --binary "$name" >"$work/SHA256SUMS")
 pair=("$work/unsigned.tar.xz" "$work/draft/$name" "$work/SHA256SUMS")
-executable=$(bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}" "$work/archive" 2>"$work/archive.log") || {
+# <out> given relative to the folder it runs in, so that the executable's
+# path, printed absolute, holds from any folder.
+executable=$(cd "$work" && bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}" archive 2>"$work/archive.log") || {
   cat "$work/archive.log" >&2
   fail "check-mac-archive.sh ad-hoc refuses the archive of the app sign-mac.sh signed ad hoc"
 }

@@ -30,8 +30,8 @@
 #    validate` refuses, or that Gatekeeper (`spctl --assess --type execute`)
 #    refuses. An ad-hoc app, a rehearsal's, has no ticket and Gatekeeper
 #    refuses it by design, so ad-hoc says it skipped both.
-# Then it prints the path of the app's executable, which XRIO_BROWSER_PATH
-# takes for the browser's checks.
+# Then it prints the absolute path of the app's executable, which
+# XRIO_BROWSER_PATH takes for the browser's checks from any folder.
 #
 # The unsigned archive is unpacked into a folder of its own, removed on
 # every exit. It runs under the bash macOS ships, 3.2, as under a newer one,
@@ -90,6 +90,7 @@ app_of() { # <folder> <archive>
 tar -xJf "$unsigned" -C "$unpacked" || die "$unsigned cannot be unpacked"
 app_of "$unpacked" "$unsigned" >/dev/null
 mkdir "$out"
+out=$(cd "$out" && pwd) || die "$out cannot be read"
 tar -xJf "$signed" -C "$out" || die "$signed cannot be unpacked"
 app=$(app_of "$out" "$signed") || exit 1
 
