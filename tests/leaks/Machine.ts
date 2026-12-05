@@ -139,24 +139,15 @@ const settledBound = Duration.seconds(15)
  * Whether the leak tests and the phone-home check run here: on Linux, in
  * the namespace `network.sh` gives them; on macOS, where `tcpdump` runs
  * through `sudo` without a password, as on a build machine whose user has
- * it; nowhere else.
+ * it; nowhere else. The controls that start a browser without the Engine's
+ * WebRTC policy open WebRTC's sockets on every interface of the machine but
+ * the loopback, and let its mDNS responder announce a name on them: on
+ * Linux, in the namespace, whose devices lead nowhere; on macOS, on the
+ * Mac's own network, any VPN's or tailnet's interface among them, which a
+ * Mac that runs these tests allows.
  */
 export const machineRunsHere = process.platform === "linux" ||
   (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0)
-
-/**
- * Whether the controls that start a browser without the Engine's WebRTC
- * policy run here. Each opens WebRTC's sockets on every interface of the
- * machine but the loopback, and lets its mDNS responder announce a name on
- * them: on Linux, in the test's network namespace, whose devices lead
- * nowhere. On macOS they would open on the Mac's own network, any VPN's or
- * tailnet's interface among them, which reaches past the local network, so
- * they are skipped there until runs on a Mac may open such sockets. Until
- * then, the witnesses those controls show can fail stand on macOS without
- * them: the sockets witness, the groups witness's reading of the browser's
- * mDNS socket, and the leak tests' STUN server and lookups of a peer's names.
- */
-export const webRtcControlsRunHere = process.platform === "linux"
 
 /** Each line of `lines` once, with how many times it was there. */
 const tallied = (lines: ReadonlyArray<string>) => {
