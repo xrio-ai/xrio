@@ -49,13 +49,19 @@ class SessionFonts;
 
 // The BrowserContext owns these settings so other Sessions cannot read them.
 // Hardware validation excludes null APIs before construction.
+//
+// A Session without a Persona presents the machine itself: every value a
+// Persona sets is Chrome's own, as for a context without Session settings,
+// while the Session's own settings, its timezone, languages and whether its
+// proxy carries UDP, apply as they do with a Persona.
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
-  // Takes the decoded Persona, the window admission laid out from it, the
-  // Session's optional locale settings, and whether its proxy carries UDP.
-  SessionSettings(Persona persona,
-                  SessionWindowGeometry window,
+  // Takes the decoded Persona and the window admission laid out from it, both
+  // or neither, the Session's optional locale settings, and whether its proxy
+  // carries UDP.
+  SessionSettings(std::optional<Persona> persona,
+                  std::optional<SessionWindowGeometry> window,
                   std::optional<std::string> timezone,
                   std::optional<std::vector<std::string>> languages,
                   base::File locale_pack = base::File(),
@@ -64,6 +70,10 @@ class CONTENT_EXPORT SessionSettings final
 
   // Returns null for contexts created without Session settings.
   static const SessionSettings* Get(const content::BrowserContext& context);
+
+  // Whether the context is a Session's that presents a Persona; false for a
+  // Session without one and for a context without Session settings.
+  static bool PresentsPersona(const content::BrowserContext& context);
 
   // Attaches settings once, before returning the context to its caller.
   static void Attach(content::BrowserContext& context,
@@ -101,7 +111,7 @@ class CONTENT_EXPORT SessionSettings final
 
   // The Persona's GPU, encoded for the GPU service, which presents it to the
   // WebGL and WebGPU contexts of the context's renderers. Empty for contexts
-  // without Session settings.
+  // that present no Persona.
   static std::string GetGraphics(const content::BrowserContext& context);
 
   // Supplies what the Persona's GPU and operating system decode and encode,
@@ -129,7 +139,8 @@ class CONTENT_EXPORT SessionSettings final
 
   // Replaces the host's system font and text layout with the Persona's, and,
   // for a Linux Persona, the selection colors with its desktop theme's. Tells
-  // the renderer whether the Session's proxy carries UDP.
+  // the renderer whether the Session's proxy carries UDP, with a Persona or
+  // without.
   static void ApplyRendererPreferences(const content::BrowserContext& context,
                                        blink::RendererPreferences& preferences);
 
@@ -141,7 +152,7 @@ class CONTENT_EXPORT SessionSettings final
 
   // A Local Font Access reply that gives a Session's pages the table of its
   // faces in place of the host's, once they may list fonts; the reply
-  // itself for contexts without Session settings.
+  // itself for contexts that present no Persona.
   using LocalFontsReply =
       base::OnceCallback<void(blink::mojom::FontEnumerationStatus,
                               base::ReadOnlySharedMemoryRegion)>;
@@ -192,13 +203,14 @@ class CONTENT_EXPORT SessionSettings final
                                content::ChildProcessLauncherFileData& files);
 
   // The fonts the Session's pages find, which its renderers' font services
-  // read.
+  // read; null for a Session without a Persona, whose pages find the
+  // machine's.
   const scoped_refptr<const SessionFonts>& fonts() const { return fonts_; }
 
-  const Persona persona;
+  const std::optional<Persona> persona;
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
-  const SessionWindowGeometry window;
+  const std::optional<SessionWindowGeometry> window;
   // Whether the context's proxy carries UDP, answering bound UDP proxying on
   // its own address: under a WebRTC IP handling policy without non-proxied
   // UDP, the Session's pages then send WebRTC's UDP through it.

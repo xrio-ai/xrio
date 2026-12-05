@@ -513,6 +513,19 @@ TEST_F(SessionWindowTest, SessionTabsLayOutAtTheSessionsPageSize) {
   EXPECT_EQ(Bounds(), window_.windowed.bounds);
 }
 
+// A Session without a Persona presents the machine's window, so its tabs keep
+// the size the browser window gives them.
+TEST_F(SessionWindowTest, ASessionWithoutAPersonaKeepsTheNativeSize) {
+  xrio::SessionSettings::Attach(
+      *browser_context(),
+      std::make_unique<xrio::SessionSettings>(std::nullopt, std::nullopt,
+                                              std::nullopt, std::nullopt));
+  LayOut(gfx::Size(801, 601));
+  EXPECT_EQ(PageSize(), gfx::Size(801, 601));
+  EXPECT_EQ(Bounds(), gfx::Rect(1, 2, 3, 4));
+  EXPECT_EQ(PageBounds(), gfx::Rect(5, 6, 7, 8));
+}
+
 TEST_F(SessionWindowTest, ExplicitSizesKeepPrecedence) {
   AttachSession();
   LayOut(gfx::Size(800, 600));

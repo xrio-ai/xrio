@@ -3,6 +3,7 @@
 // the real Session language admission check needs its installed locale packs.
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,31 +14,58 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
+#include "base/memory/read_only_shared_memory_region.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
+#include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_devtools_protocol_client.h"
+#include "media/capabilities/in_memory_video_decode_stats_db_impl.h"
+#include "media/mojo/mojom/media_types.mojom.h"
+#include "media/mojo/services/video_decode_perf_history.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_features_internal.h"
+#include "services/network/test/test_network_context.h"
+#include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/page/color_provider_color_maps.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "third_party/blink/public/mojom/font_access/font_access.mojom-shared.h"
 #include "ui/base/ui_base_paths.h"
+#include "ui/base/ui_base_switches.h"
+#include "ui/display/screen_info.h"
+#include "ui/display/screen_infos.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/switches.h"
 #include "ui/gl/gl_switches.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "xrio/browser/session_settings.h"
 #include "xrio/common/session_field_trials.h"
+#include "xrio/common/session_locale.h"
+#include "xrio/common/session_timezone.h"
 
 // Native Session locale delivery is currently available on these platforms.
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 namespace content {
 namespace {
+
+// The refusal of proxyCarriesUdp for a proxy a Session's UDP cannot use.
+constexpr char kNoUdpProxy[] =
+    "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one HTTP "
+    "proxy given by its IP address";
 
 // A headless launch, on the WebGL headless Chrome chooses for itself, which it
 // names on its command line, as the driver's launch is.
@@ -45,6 +73,76 @@ void AppendHeadlessLaunch(base::test::ScopedCommandLine& command_line) {
   command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
   command_line.GetProcessCommandLine()->AppendSwitchASCII(
       switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
+}
+
+// What decode history is asked about: a 1080p VP9 video at 30 frames a
+// second.
+media::mojom::PredictionFeatures DecodedVideo() {
+  media::mojom::PredictionFeatures features;
+  features.profile = media::VP9PROFILE_PROFILE0;
+  features.video_size = gfx::Size(1920, 1080);
+  features.frames_per_sec = 30;
+  return features;
+}
+
+// Stands for Chrome's off-the-record profile, whose decode history starts
+// from the regular profile's: there, the video dropped half its frames, none
+// decoded in a power-efficient way.
+class SeededBrowserContext final : public TestBrowserContext {
+ public:
+  std::unique_ptr<media::VideoDecodePerfHistory> CreateVideoDecodePerfHistory()
+      override;
+};
+
+std::unique_ptr<media::VideoDecodePerfHistory>
+SeededBrowserContext::CreateVideoDecodePerfHistory() {
+  auto history = std::make_unique<media::VideoDecodePerfHistory>(
+      std::make_unique<media::InMemoryVideoDecodeStatsDBImpl>(
+          /*seed_db_provider=*/nullptr));
+  media::mojom::PredictionTargets targets;
+  targets.frames_decoded = 1000;
+  targets.frames_dropped = 500;
+  targets.frames_power_efficient = 0;
+  base::RunLoop saved;
+  history->GetSaveCallback().Run(ukm::kInvalidSourceId,
+                                 /*is_top_frame=*/true, DecodedVideo(), targets,
+                                 /*player_id=*/1, saved.QuitClosure());
+  saved.Run();
+  return history;
+}
+
+// Whether the context's decode history finds the video smooth, and power
+// efficient.
+std::pair<bool, bool> DecodePerfInfo(BrowserContext& context) {
+  base::test::TestFuture<bool, bool> info;
+  context.GetVideoDecodePerfHistory()->GetPerfInfo(DecodedVideo().Clone(),
+                                                   info.GetCallback());
+  return info.Get();
+}
+
+// Records the defaults a network context is given.
+class RecordingNetworkContext final : public network::TestNetworkContext {
+ public:
+  RecordingNetworkContext();
+  ~RecordingNetworkContext() override;
+
+  void SetUserAgent(const std::string& user_agent) override;
+  void SetAcceptLanguage(const std::string& accept_language) override;
+
+  std::vector<std::string> user_agents;
+  std::vector<std::string> accept_languages;
+};
+
+RecordingNetworkContext::RecordingNetworkContext() = default;
+RecordingNetworkContext::~RecordingNetworkContext() = default;
+
+void RecordingNetworkContext::SetUserAgent(const std::string& user_agent) {
+  user_agents.push_back(user_agent);
+}
+
+void RecordingNetworkContext::SetAcceptLanguage(
+    const std::string& accept_language) {
+  accept_languages.push_back(accept_language);
 }
 
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
@@ -72,7 +170,7 @@ SessionContextDelegate::SessionContextDelegate() = default;
 SessionContextDelegate::~SessionContextDelegate() = default;
 
 BrowserContext* SessionContextDelegate::CreateBrowserContext() {
-  contexts_.push_back(std::make_unique<TestBrowserContext>());
+  contexts_.push_back(std::make_unique<SeededBrowserContext>());
   return contexts_.back().get();
 }
 
@@ -329,7 +427,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   ASSERT_TRUE(context);
   const auto* settings = xrio::SessionSettings::Get(*context);
   ASSERT_TRUE(settings);
-  EXPECT_EQ(xrio::EncodePersona(settings->persona),
+  ASSERT_TRUE(settings->persona);
+  EXPECT_EQ(xrio::EncodePersona(*settings->persona),
             base::Value(persona->Clone()));
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
   ASSERT_TRUE(settings->languages);
@@ -355,7 +454,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   ASSERT_TRUE(other_context);
   const auto* other_settings = xrio::SessionSettings::Get(*other_context);
   ASSERT_TRUE(other_settings);
-  EXPECT_EQ(xrio::EncodePersona(other_settings->persona),
+  ASSERT_TRUE(other_settings->persona);
+  EXPECT_EQ(xrio::EncodePersona(*other_settings->persona),
             base::Value(persona->Clone()));
   EXPECT_FALSE(other_settings->timezone);
   EXPECT_FALSE(other_settings->languages);
@@ -379,7 +479,7 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   EXPECT_FALSE(disposed);
   EXPECT_EQ(xrio::SessionSettings::Get(*context), settings);
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
-  EXPECT_EQ(settings->persona.id, "acceptance-windows");
+  EXPECT_EQ(settings->persona->id, "acceptance-windows");
   for (const auto& owned_id : {first_id, ordinary_id}) {
     EXPECT_TRUE(client.SendCommandSync(
         "Target.disposeBrowserContext",
@@ -479,35 +579,276 @@ TEST_F(SessionContextTest, TellsTheRendererWhetherTheProxyCarriesUdp) {
   const auto* message =
       client.error() ? client.error()->FindString("message") : nullptr;
   ASSERT_TRUE(message);
-  EXPECT_EQ(*message, "proxyCarriesUdp: requires proxyServer");
+  EXPECT_EQ(*message, kNoUdpProxy);
   EXPECT_TRUE(delegate->GetBrowserContexts().empty());
 }
 
-// The protocol takes a Session without a Persona, which is refused by name
-// until its settings hold without one, before any other check of the call,
-// and no context is made for it.
-TEST_F(SessionContextTest, RefusesASessionWithoutAPersonaByName) {
+// A Session without a Persona presents the machine itself. It is made with
+// its own settings, its timezone, languages and whether its proxy carries
+// UDP, which reach its renderers and requests as they do with a Persona,
+// while every value a Persona sets is Chrome's own, as for a context without
+// Session settings.
+TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
+  base::test::ScopedCommandLine command_line;
+  AppendHeadlessLaunch(command_line);
+  const auto locale_directory =
+      base::PathService::CheckedGet(base::DIR_ASSETS).AppendASCII("locales");
+  ASSERT_TRUE(base::PathExists(locale_directory.AppendASCII("de.pak")))
+      << "Build chrome in the same output directory for its locale packs";
+  const base::ScopedPathOverride locales(ui::DIR_LOCALES, locale_directory);
   SessionContextProtocolClient client;
   client.AttachToBrowserTarget();
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
                      base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
 
-  // The second call would otherwise be refused for its proxyCarriesUdp.
-  base::DictValue calls[] = {base::DictValue().Set("timezone", "Europe/Berlin"),
-                             base::DictValue().Set("proxyCarriesUdp", true)};
-  for (auto& params : calls) {
+  const auto* result = client.SendCommandSync(
+      "Xrio.createSessionContext",
+      base::DictValue()
+          .Set("proxyServer", "http://127.0.0.1:9")
+          .Set("proxyCarriesUdp", true)
+          .Set("timezone", "Europe/Berlin")
+          .Set("languages", base::ListValue().Append("de-DE").Append("en-US")));
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                         : "Missing protocol response");
+  const std::string id = *result->FindString("browserContextId");
+  auto* context = delegate->GetBrowserContext(id);
+  ASSERT_TRUE(context);
+  const auto* settings = xrio::SessionSettings::Get(*context);
+  ASSERT_TRUE(settings);
+  EXPECT_FALSE(settings->persona);
+  EXPECT_FALSE(settings->window);
+  EXPECT_FALSE(settings->fonts());
+  EXPECT_FALSE(xrio::SessionSettings::PresentsPersona(*context));
+  EXPECT_EQ(settings->timezone, "Europe/Berlin");
+  EXPECT_EQ(settings->languages, (std::vector<std::string>{"de-DE", "en-US"}));
+  EXPECT_TRUE(settings->proxy_carries_udp);
+
+  // Its decode history starts empty, while the history of a context made
+  // without Session settings starts from the one its embedder seeds.
+  EXPECT_EQ(DecodePerfInfo(*context), std::make_pair(true, true));
+  const auto* ordinary = client.SendCommandSync("Target.createBrowserContext");
+  ASSERT_TRUE(ordinary);
+  const std::string ordinary_id = *ordinary->FindString("browserContextId");
+  EXPECT_EQ(DecodePerfInfo(*delegate->GetBrowserContext(ordinary_id)),
+            std::make_pair(false, false));
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", ordinary_id)));
+
+  // Its renderers get the Session's switches, and none of a Persona's.
+  base::CommandLine renderer(base::CommandLine::NO_PROGRAM);
+  xrio::SessionSettings::AppendPlatformSwitch(*context, renderer);
+  xrio::SessionSettings::AppendHardwareSwitches(*context, renderer);
+  xrio::SessionSettings::AppendFieldTrialSwitches(*context, renderer);
+  xrio::SessionSettings::AppendMediaDevicesSwitch(*context, renderer);
+  xrio::SessionSettings::AppendMediaSwitches(*context, renderer);
+  xrio::SessionSettings::AppendAudioSwitches(*context, renderer);
+  xrio::SessionSettings::AppendFontSwitches(*context, renderer);
+  xrio::SessionSettings::AppendTimezoneSwitch(*context, renderer);
+  xrio::SessionSettings::AppendLanguageSwitch(*context, renderer);
+  std::vector<std::string> switches;
+  for (const auto& [name, value] : renderer.GetSwitches()) {
+    switches.push_back(name);
+  }
+  EXPECT_THAT(switches, testing::UnorderedElementsAre(
+                            xrio::kSessionTimezoneSwitch,
+                            xrio::kSessionLocaleSwitch, ::switches::kLang));
+  EXPECT_EQ(renderer.GetSwitchValueASCII(xrio::kSessionLocaleSwitch), "de-DE");
+
+  // Whether its proxy carries UDP reaches its renderers' preferences, and
+  // none of the text or selection preferences a Persona sets does.
+  blink::RendererPreferences preferences;
+  const blink::RendererPreferences chrome;
+  xrio::SessionSettings::ApplyRendererPreferences(*context, preferences);
+  EXPECT_TRUE(preferences.webrtc_proxy_carries_udp);
+  EXPECT_EQ(preferences.system_font_family_name,
+            chrome.system_font_family_name);
+  EXPECT_EQ(preferences.should_antialias_text, chrome.should_antialias_text);
+  EXPECT_EQ(preferences.hinting, chrome.hinting);
+  EXPECT_EQ(preferences.subpixel_rendering, chrome.subpixel_rendering);
+  EXPECT_EQ(preferences.active_selection_bg_color,
+            chrome.active_selection_bg_color);
+  EXPECT_EQ(preferences.active_selection_fg_color,
+            chrome.active_selection_fg_color);
+
+  // Its languages reach its requests, while everything a Persona sets is the
+  // value Chrome gives.
+  EXPECT_TRUE(xrio::SessionSettings::GetAcceptLanguage(*context));
+  EXPECT_EQ(xrio::SessionSettings::GetUserAgent(*context, "Chrome's"),
+            "Chrome's");
+  EXPECT_EQ(xrio::SessionSettings::GetGraphics(*context), "");
+  EXPECT_EQ(xrio::SessionSettings::GetDeviceMemory(*context, 4.0f), 4.0f);
+  EXPECT_FALSE(xrio::SessionSettings::GetCpuPerformance(*context));
+  EXPECT_EQ(xrio::SessionSettings::GetDeviceScaleFactor(*context, 1.25), 1.25);
+  EXPECT_EQ(xrio::SessionSettings::GetColorScheme(
+                *context, blink::mojom::PreferredColorScheme::kDark),
+            blink::mojom::PreferredColorScheme::kDark);
+  EXPECT_FALSE(xrio::SessionSettings::GetKeyboardLayoutMap(*context));
+  blink::UserAgentMetadata metadata;
+  metadata.platform = "Chrome's";
+  EXPECT_EQ(
+      xrio::SessionSettings::GetUserAgentMetadata(*context, metadata).platform,
+      "Chrome's");
+  blink::web_pref::WebPreferences web_preferences;
+  const blink::web_pref::WebPreferences chrome_web;
+  xrio::SessionSettings::ApplyWebPreferences(*context, web_preferences);
+  EXPECT_EQ(web_preferences.primary_pointer_type,
+            chrome_web.primary_pointer_type);
+  EXPECT_EQ(web_preferences.available_pointer_types,
+            chrome_web.available_pointer_types);
+  EXPECT_EQ(web_preferences.pointer_events_max_touch_points,
+            chrome_web.pointer_events_max_touch_points);
+  EXPECT_EQ(web_preferences.prefers_reduced_motion,
+            chrome_web.prefers_reduced_motion);
+  EXPECT_EQ(web_preferences.standard_font_family_map,
+            chrome_web.standard_font_family_map);
+  auto colors = blink::ColorProviderColorMaps::CreateDefault();
+  const auto chrome_colors = colors.light_colors_map;
+  xrio::SessionSettings::ApplyColorProviderColorMaps(*context, colors);
+  EXPECT_EQ(colors.light_colors_map, chrome_colors);
+  // Local Font Access passes the machine's faces through as Chrome lists them.
+  auto machine_faces = base::ReadOnlySharedMemoryRegion::Create(8);
+  ASSERT_TRUE(machine_faces.IsValid());
+  const auto faces_id = machine_faces.region.GetGUID();
+  base::test::TestFuture<blink::mojom::FontEnumerationStatus,
+                         base::ReadOnlySharedMemoryRegion>
+      listed;
+  xrio::SessionSettings::ListSessionFonts(*context, listed.GetCallback())
+      .Run(blink::mojom::FontEnumerationStatus::kOk,
+           std::move(machine_faces.region));
+  EXPECT_EQ(listed.Get<0>(), blink::mojom::FontEnumerationStatus::kOk);
+  EXPECT_EQ(listed.Get<1>().GetGUID(), faces_id);
+  display::ScreenInfo screen;
+  screen.rect = gfx::Rect(0, 0, 2560, 1440);
+  const display::ScreenInfos screens(screen);
+  EXPECT_EQ(xrio::SessionSettings::GetScreenInfos(*context, screens), screens);
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", id)));
+
+  // The Session's own settings are checked as with a Persona.
+  const std::pair<base::DictValue, std::string> refusals[] = {
+      {base::DictValue().Set("proxyCarriesUdp", true), kNoUdpProxy},
+      {base::DictValue().Set("timezone", "Nowhere/Here"),
+       "timezone: must be an IANA time zone"},
+      {base::DictValue().Set("languages", base::ListValue()),
+       "languages: must contain a first language"},
+  };
+  for (const auto& [params, expected] : refusals) {
     SCOPED_TRACE(params.DebugString());
     EXPECT_FALSE(
-        client.SendCommandSync("Xrio.createSessionContext", std::move(params)));
+        client.SendCommandSync("Xrio.createSessionContext", params.Clone()));
     const auto* message =
         client.error() ? client.error()->FindString("message") : nullptr;
     ASSERT_TRUE(message);
-    EXPECT_EQ(*message,
-              "persona: a Session without a Persona is not supported yet");
+    EXPECT_EQ(*message, expected);
   }
-  EXPECT_TRUE(
-      DevToolsManager::GetInstance()->delegate()->GetBrowserContexts().empty());
+  EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+}
+
+// Settings attached to a context whose network context already exists give
+// it the Session's defaults: its languages, and the Persona's User-Agent only
+// when it has a Persona; without one, the network context keeps Chrome's.
+TEST_F(SessionContextTest, AttachSetsLoadedNetworkContextsDefaults) {
+  for (const bool with_persona : {true, false}) {
+    SCOPED_TRACE(with_persona ? "with a Persona" : "without a Persona");
+    TestBrowserContext context;
+    RecordingNetworkContext network;
+    mojo::Receiver<network::mojom::NetworkContext> receiver(&network);
+    static_cast<StoragePartitionImpl*>(context.GetDefaultStoragePartition())
+        ->SetNetworkContextForTesting(receiver.BindNewPipeAndPassRemote());
+    xrio::SessionSettings::Attach(
+        context,
+        std::make_unique<xrio::SessionSettings>(
+            with_persona ? std::make_optional(xrio::Persona()) : std::nullopt,
+            with_persona ? std::make_optional(xrio::SessionWindowGeometry())
+                         : std::nullopt,
+            std::nullopt, std::vector<std::string>{"de-DE", "en-US"}));
+    receiver.FlushForTesting();
+    if (with_persona) {
+      ASSERT_EQ(network.user_agents.size(), 1u);
+      EXPECT_FALSE(network.user_agents.front().empty());
+    } else {
+      EXPECT_TRUE(network.user_agents.empty());
+    }
+    // de-DE,en-US with their base languages, each after its region's.
+    EXPECT_THAT(network.accept_languages,
+                testing::ElementsAre("de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"));
+  }
+}
+
+// A Session's pages send UDP only through one HTTP proxy given by its IP
+// address, so a Session may say its proxy carries UDP only when that is the
+// proxy its proxyServer and proxyBypassList choose for UDP. Every other
+// configuration is refused, with a Persona or without, as it would leave its
+// pages' WebRTC failing every UDP socket.
+TEST_F(SessionContextTest, ProxyCarriesUdpOnlyThroughAProxyUdpCanUse) {
+  base::test::ScopedCommandLine command_line;
+  AppendHeadlessLaunch(command_line);
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+
+  const char* const refused[][2] = {
+      // A direct connection, empty or named.
+      {"", nullptr},
+      {"direct://", nullptr},
+      // A proxy given by name, which would be looked up to reach it.
+      {"http://relay.example:8080", nullptr},
+      // Proxies that do not speak HTTP/1.1 to the browser.
+      {"socks5://127.0.0.1:1080", nullptr},
+      {"https://127.0.0.1:9", nullptr},
+      // A proxy that only other schemes' requests go through.
+      {"http=127.0.0.1:9", nullptr},
+      // A proxy that the bypass list leaves UDP out of.
+      {"http://127.0.0.1:9", "*.invalid"},
+      // A usable proxy with a fallback, which the association would take
+      // once the first is marked bad: another proxy, or the machine itself.
+      {"http://127.0.0.1:9,socks5://127.0.0.1:1080", nullptr},
+      {"http://127.0.0.1:9,direct://", nullptr},
+      // A proxy with no host, which the parser drops, leaving a list of no
+      // proxy at all.
+      {"http://", nullptr},
+  };
+  for (const auto& [server, bypass] : refused) {
+    auto params = base::DictValue()
+                      .Set("proxyServer", server)
+                      .Set("proxyCarriesUdp", true);
+    if (bypass) {
+      params.Set("proxyBypassList", bypass);
+    }
+    SCOPED_TRACE(params.DebugString());
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.createSessionContext", std::move(params)));
+    // Not an assertion, so that a configuration admitted by mistake still
+    // leaves the ones after it checked.
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    EXPECT_EQ(message ? *message : std::string(), kNoUdpProxy);
+  }
+  EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+
+  // An HTTP proxy given by its IP address, with loopback sent through it:
+  // the Engine's own form, its Relay on 127.0.0.1, and the same by an IPv6
+  // address, which the browser accepts too.
+  for (const char* server : {"http://127.0.0.1:9", "http://[::1]:9"}) {
+    const auto* result = client.SendCommandSync(
+        "Xrio.createSessionContext", base::DictValue()
+                                         .Set("proxyServer", server)
+                                         .Set("proxyBypassList", "<-loopback>")
+                                         .Set("proxyCarriesUdp", true));
+    ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                           : "Missing protocol response");
+    EXPECT_TRUE(client.SendCommandSync(
+        "Target.disposeBrowserContext",
+        base::DictValue().Set("browserContextId",
+                              *result->FindString("browserContextId"))));
+  }
 }
 
 TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
@@ -561,8 +902,9 @@ TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
 }
 
 // A Session's pages find only the fonts the browser bundles, so a browser
-// without them refuses to create a Session, rather than leave its pages
-// without fonts.
+// without them refuses to create a Session with a Persona, rather than leave
+// its pages without fonts. A Session without a Persona finds the machine's
+// fonts, so it is made.
 TEST_F(SessionContextTest, RefusesWithoutTheBundledFonts) {
   base::test::ScopedCommandLine command_line;
   AppendHeadlessLaunch(command_line);
@@ -590,8 +932,17 @@ TEST_F(SessionContextTest, RefusesWithoutTheBundledFonts) {
       client.error() ? client.error()->FindString("message") : nullptr;
   ASSERT_TRUE(message);
   EXPECT_TRUE(message->starts_with("fonts: ")) << *message;
-  EXPECT_TRUE(
-      DevToolsManager::GetInstance()->delegate()->GetBrowserContexts().empty());
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+  EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+
+  const auto* result =
+      client.SendCommandSync("Xrio.createSessionContext", base::DictValue());
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                         : "Missing protocol response");
+  const std::string id = *result->FindString("browserContextId");
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", id)));
 }
 
 // A Session's renderer decides the hosts outside Chrome's list by its

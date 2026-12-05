@@ -31,6 +31,7 @@
 #include "content/public/common/content_switches.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_switches.h"
+#include "net/proxy_resolution/proxy_config.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
@@ -54,6 +55,7 @@
 #include "xrio/common/session_hardware_validation.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
+#include "xrio/network/udp_proxy.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "xrio/browser/linux_font_service.h"
@@ -460,10 +462,103 @@ std::optional<std::string_view> ValidateFieldTrials() {
   return std::nullopt;
 }
 
+// Whether the context's proxy, read as CreateBrowserContext reads it, is one
+// its pages' UDP sockets can send through. Without one, or with an empty one,
+// the context connects directly.
+bool UdpSocketsCanUseProxy(
+    const std::optional<std::string>& proxy_server,
+    const std::optional<std::string>& proxy_bypass_list) {
+  if (!proxy_server) {
+    return false;
+  }
+  net::ProxyConfig::ProxyRules rules;
+  rules.ParseFromString(*proxy_server);
+  if (proxy_bypass_list) {
+    rules.bypass_rules.ParseFromString(*proxy_bypass_list);
+  }
+  return ProxyRulesCarryUdp(rules);
+}
+
+// A decoded Persona the browser can present, with the window laid out from
+// it.
+struct AdmittedPersona {
+  Persona persona;
+  SessionWindowGeometry window;
+};
+
+// Decodes a Persona and checks that this browser, as launched, presents all
+// of it, or names the first field it cannot.
+base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
+  auto decoded = DecodePersona(std::move(value));
+  if (!decoded.has_value()) {
+    return base::unexpected(
+        base::StrCat({decoded.error().path, ": ", decoded.error().reason}));
+  }
+  if (decoded->browser_version != version_info::GetVersionNumber()) {
+    return base::unexpected(base::StrCat(
+        {"browserVersion: must match ", version_info::GetVersionNumber()}));
+  }
+
+  if (const auto error = ValidateOperatingSystem(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+  if (const auto error = ValidateLinuxSpeechMediaAndAudio(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+  if (const auto error = ValidateLinuxGraphics(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+  if (const auto error = ValidateLinuxFonts(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+  if (const auto error = ValidateLaunchApis()) {
+    return base::unexpected(std::string(*error));
+  }
+#if BUILDFLAG(IS_LINUX)
+  if (const auto error = ValidateLaunchFonts(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+#endif
+  if (const auto error = ValidateLaunchGraphics(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+
+  // The supported desktop identity is Chrome's reduced default. Custom launch
+  // identity is left available to ordinary contexts, not silently ignored.
+  if (embedder_support::GetUserAgentFromCommandLine().has_value() ||
+      !base::FeatureList::IsEnabled(
+          blink::features::kReduceUserAgentMinorVersion)) {
+    return base::unexpected(
+        "operatingSystem: assigned identity requires the reduced native "
+        "User-Agent without a custom launch override");
+  }
+
+  if (const auto error = ValidateHardware(decoded->hardware)) {
+    return base::unexpected(std::string(*error));
+  }
+
+  if (const auto error = ValidateDisplay(decoded->display)) {
+    return base::unexpected(std::string(*error));
+  }
+  if (const auto error = ValidateLinuxDisplay(*decoded)) {
+    return base::unexpected(std::string(*error));
+  }
+
+  if (const auto error = ValidateFieldTrials()) {
+    return base::unexpected(std::string(*error));
+  }
+
+  auto window = ComputeSessionWindow(*decoded);
+  if (!window.has_value()) {
+    return base::unexpected(std::string(window.error()));
+  }
+  return AdmittedPersona{std::move(*decoded), std::move(*window)};
+}
+
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 std::unique_ptr<SessionSettings> LoadLanguageSettings(
-    Persona persona,
-    SessionWindowGeometry window,
+    std::optional<Persona> persona,
+    std::optional<SessionWindowGeometry> window,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
@@ -488,10 +583,11 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
 
 // Loads a Session's settings, which reads its locale pack, and checks that
 // the browser has the fonts the Session presents: its pages find no other,
-// so without them they would find none.
+// so without them they would find none. A Session without a Persona presents
+// the machine's fonts.
 base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
-    Persona persona,
-    SessionWindowGeometry window,
+    std::optional<Persona> persona,
+    std::optional<SessionWindowGeometry> window,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
@@ -511,6 +607,9 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
     settings = std::make_unique<SessionSettings>(
         std::move(persona), std::move(window), std::move(timezone),
         std::nullopt, base::File(), proxy_carries_udp);
+  }
+  if (!settings->fonts()) {
+    return settings;
   }
   // A Linux Session's font set is checked as it loads, in CreateContext.
   const base::FilePath directory = SessionFonts::Directory();
@@ -577,97 +676,27 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
-  // The protocol lets a Session leave its Persona out so that it can present
-  // the machine itself; until its settings hold without one, it is refused,
-  // before any other check, rather than made with a Persona's values missing.
-  if (!persona) {
+  // Only a proxy can carry the context's UDP, the machine never does, and
+  // only one its pages' UDP sockets can use.
+  if (proxy_carries_udp.value_or(false) &&
+      !UdpSocketsCanUseProxy(proxy_server, proxy_bypass_list)) {
     callback->sendFailure(Response::InvalidParams(
-        "persona: a Session without a Persona is not supported yet"));
+        "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one "
+        "HTTP proxy given by its IP address"));
     return;
   }
-  // Only a proxy can carry the context's UDP: the machine never does.
-  if (proxy_carries_udp.value_or(false) && !proxy_server) {
-    callback->sendFailure(
-        Response::InvalidParams("proxyCarriesUdp: requires proxyServer"));
-    return;
-  }
-  auto decoded = DecodePersona(base::Value(std::move(*persona)));
-  if (!decoded.has_value()) {
-    callback->sendFailure(Response::InvalidParams(
-        base::StrCat({decoded.error().path, ": ", decoded.error().reason})));
-    return;
-  }
-  if (decoded->browser_version != version_info::GetVersionNumber()) {
-    callback->sendFailure(Response::InvalidParams(base::StrCat(
-        {"browserVersion: must match ", version_info::GetVersionNumber()})));
-    return;
-  }
-
-  if (const auto error = ValidateOperatingSystem(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-  if (const auto error = ValidateLinuxSpeechMediaAndAudio(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-  if (const auto error = ValidateLinuxGraphics(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-  if (const auto error = ValidateLinuxFonts(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-  if (const auto error = ValidateLaunchApis()) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-#if BUILDFLAG(IS_LINUX)
-  if (const auto error = ValidateLaunchFonts(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-#endif
-  if (const auto error = ValidateLaunchGraphics(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-
-  // The supported desktop identity is Chrome's reduced default. Custom launch
-  // identity is left available to ordinary contexts, not silently ignored.
-  if (embedder_support::GetUserAgentFromCommandLine().has_value() ||
-      !base::FeatureList::IsEnabled(
-          blink::features::kReduceUserAgentMinorVersion)) {
-    callback->sendFailure(Response::InvalidParams(
-        "operatingSystem: assigned identity requires the reduced native "
-        "User-Agent without a custom launch override"));
-    return;
-  }
-
-  if (const auto error = ValidateHardware(decoded->hardware)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-
-  if (const auto error = ValidateDisplay(decoded->display)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-  if (const auto error = ValidateLinuxDisplay(*decoded)) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-
-  if (const auto error = ValidateFieldTrials()) {
-    callback->sendFailure(Response::InvalidParams(std::string(*error)));
-    return;
-  }
-
-  auto window = ComputeSessionWindow(*decoded);
-  if (!window.has_value()) {
-    callback->sendFailure(Response::InvalidParams(std::string(window.error())));
-    return;
+  // Without a Persona, the Session presents the machine itself, and only its
+  // own settings are checked.
+  std::optional<Persona> presented;
+  std::optional<SessionWindowGeometry> window;
+  if (persona) {
+    auto admitted = AdmitPersona(base::Value(std::move(*persona)));
+    if (!admitted.has_value()) {
+      callback->sendFailure(Response::InvalidParams(admitted.error()));
+      return;
+    }
+    presented = std::move(admitted->persona);
+    window = std::move(admitted->window);
   }
 
   if (timezone && !IsValidSessionTimezone(*timezone)) {
@@ -721,7 +750,7 @@ void SessionContextHandler::CreateSessionContext(
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-      base::BindOnce(&LoadSettings, std::move(*decoded), std::move(*window),
+      base::BindOnce(&LoadSettings, std::move(presented), std::move(window),
                      std::move(timezone), std::move(language_list),
                      proxy_carries_udp.value_or(false)),
       base::BindOnce(&SessionContextHandler::CreateContext,
@@ -739,9 +768,10 @@ void SessionContextHandler::CreateContext(
     return;
   }
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  if (const std::string font_set = (*settings)->fonts()->linux_font_set();
-      !font_set.empty()) {
-    const std::string family = (*settings)->fonts()->system_ui_family();
+  if (const auto& fonts = (*settings)->fonts();
+      fonts && !fonts->linux_font_set().empty()) {
+    const std::string font_set = fonts->linux_font_set();
+    const std::string family = fonts->system_ui_family();
     MatchLinuxSystemUiFamily(
         font_set, family,
         base::BindOnce(&SessionContextHandler::CreateLinuxContext,

@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 21 insertions(+)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index eb2cf639b2e571a659f89fa8995de938e0a6dd32..a8b42e841ef060eff3142a40cd6e4b8bb45f2e6d 100644
+index 2ff5eba30e20549e4a13974ce2959c946c9248e0..469615713124e87f0d78f688a459056d09f7a68e 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -2420,6 +2420,8 @@ source_set("browser") {
+@@ -2421,6 +2421,8 @@ source_set("browser") {
      "//xrio/browser/session_speech.h",
      "//xrio/browser/session_voices.cc",
      "//xrio/browser/session_voices.h",

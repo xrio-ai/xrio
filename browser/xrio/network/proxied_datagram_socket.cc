@@ -28,14 +28,11 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/url_request_context.h"
 #include "url/gurl.h"
+#include "xrio/network/udp_proxy.h"
 
 namespace xrio {
 
 namespace {
-
-// The URL whose proxy the association goes to: any that the context's proxy
-// rules send through the proxy. Nothing is sent to it.
-constexpr char kAssociationUrl[] = "https://udp-association.invalid/";
 
 // Where the ephemeral ports of Linux, Windows and macOS overlap.
 constexpr int kFirstPort = 49152;
@@ -242,7 +239,7 @@ void ProxiedDatagramSocket::Start() {
     return;
   }
   const int result = context_->proxy_resolution_service()->ResolveProxy(
-      GURL(kAssociationUrl), "GET", network_anonymization_key_,
+      UdpAssociationUrl(), "GET", network_anonymization_key_,
       net::handles::kInvalidNetworkHandle, &proxy_info_,
       base::BindOnce(&ProxiedDatagramSocket::OnProxyResolved,
                      base::Unretained(this)),
@@ -270,17 +267,10 @@ void ProxiedDatagramSocket::Connect(int result) {
     return Fail(result);
   }
   // A context without a proxy is the machine's way out, which this socket
-  // never takes; only an HTTP proxy, alone, speaks HTTP/1.1 to the browser.
-  const net::ProxyChain& chain = proxy_info_.proxy_chain();
-  if (proxy_info_.is_direct() || !chain.is_single_proxy() ||
-      !chain.First().is_http()) {
-    return Fail(net::ERR_NO_SUPPORTED_PROXIES);
-  }
-  // Given by its address, as the Engine's Relay always is, so that nothing
-  // is looked up to reach it.
-  const net::HostPortPair& proxy = chain.First().host_port_pair();
-  net::IPAddress address;
-  if (!address.AssignFromIPLiteral(proxy.host())) {
+  // never takes. The Engine's Relay is always one UdpProxyOf() accepts: a
+  // single HTTP proxy given by its address.
+  const std::optional<net::IPEndPoint> proxy = UdpProxyOf(proxy_info_);
+  if (!proxy) {
     return Fail(net::ERR_NO_SUPPORTED_PROXIES);
   }
   net::ClientSocketFactory* factory =
@@ -291,9 +281,8 @@ void ProxiedDatagramSocket::Connect(int result) {
     factory = net::ClientSocketFactory::GetDefaultFactory();
   }
   connection_ = factory->CreateTransportClientSocket(
-      net::AddressList(net::IPEndPoint(address, proxy.port())),
-      net::handles::kInvalidNetworkHandle, nullptr, nullptr,
-      net_log_.net_log(), net_log_.source());
+      net::AddressList(*proxy), net::handles::kInvalidNetworkHandle, nullptr,
+      nullptr, net_log_.net_log(), net_log_.source());
   const int connected = connection_->Connect(base::BindOnce(
       &ProxiedDatagramSocket::OnConnected, base::Unretained(this)));
   if (connected != net::ERR_IO_PENDING) {

@@ -21,8 +21,9 @@ constexpr char kFullscreenKey[] = "xrio::SessionFullscreen";
 
 class Fullscreen final : public base::SupportsUserData::Data {};
 
-// A Session's window, or null for other contexts and for contents inside
-// another, which their embedder sizes.
+// A Session's window, or null for other contexts, for a Session without a
+// Persona, whose window is the machine's, and for contents inside another,
+// which their embedder sizes.
 const SessionWindowGeometry* GetSessionWindow(
     content::WebContentsImpl& web_contents) {
   if (web_contents.GetOuterWebContents()) {
@@ -30,7 +31,7 @@ const SessionWindowGeometry* GetSessionWindow(
   }
   const auto* settings =
       SessionSettings::Get(*web_contents.GetBrowserContext());
-  return settings ? &settings->window : nullptr;
+  return settings && settings->window ? &*settings->window : nullptr;
 }
 
 // The window a Session's tab presents now.

@@ -14,8 +14,8 @@ namespace xrio {
 // Lists a Session's voices in place of the host's: its Persona's own, local,
 // in the order the device lists them, then Google Chrome's network voices,
 // which Chrome lists only while the host is online and `allow_remote_voices`
-// holds. Returns false, and lists nothing, for a context without Session
-// settings.
+// holds. Returns false, and lists nothing, for a context that presents no
+// Persona.
 bool ListSessionVoices(const content::BrowserContext* context,
                        bool allow_remote_voices,
                        std::vector<content::VoiceData>& voices);

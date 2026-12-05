@@ -736,6 +736,17 @@ TEST_F(SessionFontServiceTest, RegistersOnlyForSessions) {
   EXPECT_FALSE(
       registry.CanBindInterface(font_service::mojom::FontService::Name_));
 
+  // A Session without a Persona finds the machine's fonts, as Chrome does.
+  TestBrowserContext machine;
+  xrio::SessionSettings::Attach(
+      machine, std::make_unique<xrio::SessionSettings>(
+                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  xrio::AddSessionFontServices(machine, registry);
+  EXPECT_FALSE(registry.CanBindInterface(
+      font_data_service::mojom::FontDataService::Name_));
+  EXPECT_FALSE(
+      registry.CanBindInterface(font_service::mojom::FontService::Name_));
+
   TestBrowserContext session;
   xrio::SessionSettings::Attach(
       session, std::make_unique<xrio::SessionSettings>(

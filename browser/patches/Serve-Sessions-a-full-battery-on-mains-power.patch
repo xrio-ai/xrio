@@ -3,8 +3,10 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sun, 11 Oct 2026 11:11:05 +0000
 Subject: Serve Sessions a full battery on mains power
 
-Bind a Session frame's battery monitor to Xrio's own, which reports a
-full battery on mains power that never changes, instead of the host's.
+Bind the battery monitor of a frame whose Session presents a Persona to
+Xrio's own, which reports a full battery on mains power that never
+changes, instead of the host's. A Session without a Persona presents the
+machine, and reads the host's battery as Chrome there does.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
@@ -28,7 +30,7 @@ index 24233ce31ea31f2c46a3c9b67a559444d681a773..6d54d52d2dd2c6b8e0f7d0e1898e2af5
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
-index 68a1a2fc2b49a483735350a5e63e877395cf22c3..cee116685cb8d54a79639b61b2195d32322f12de 100644
+index 68a1a2fc2b49a483735350a5e63e877395cf22c3..f7f5dae25fd2999c9e02e5b3cc1de6c3ae398a04 100644
 --- a/content/browser/browser_interface_binders.cc
 +++ b/content/browser/browser_interface_binders.cc
 @@ -210,6 +210,8 @@
@@ -44,7 +46,7 @@ index 68a1a2fc2b49a483735350a5e63e877395cf22c3..cee116685cb8d54a79639b61b2195d32
                                  BIBI_BIND_BATTERY_MONITOR_FOR_FENCED_FRAME);
      return;
    }
-+  if (xrio::SessionSettings::Get(*host->GetBrowserContext())) {
++  if (xrio::SessionSettings::PresentsPersona(*host->GetBrowserContext())) {
 +    xrio::BindSessionBatteryMonitor(std::move(receiver));
 +    return;
 +  }

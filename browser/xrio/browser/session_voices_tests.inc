@@ -111,12 +111,22 @@ TEST_F(TtsControllerTest, XrioSessionListsItsVoicesInsteadOfTheHosts) {
                                       {kJon, "nb-NO", false}}));
   ExpectNetworkVoicesAfter(voices, 3);
 
-  // A context without a Persona keeps the host's voices.
-  std::vector<VoiceData> host_voices;
-  controller()->GetVoices(browser_context(), GURL(), &host_voices);
-  EXPECT_EQ(Listed(host_voices),
-            (std::vector<ListedVoice>{{"eSpeak English", "en", false},
-                                      {"Extension Voice", "en-US", true}}));
+  // A context without Session settings, and a Session without a Persona, list
+  // what the controller they are given lists: here the host's. A Session's
+  // own controller has no speech service, so it lists none.
+  TestBrowserContext machine;
+  xrio::SessionSettings::Attach(
+      machine, std::make_unique<xrio::SessionSettings>(
+                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  for (BrowserContext* context :
+       {static_cast<BrowserContext*>(browser_context()),
+        static_cast<BrowserContext*>(&machine)}) {
+    std::vector<VoiceData> host_voices;
+    controller()->GetVoices(context, GURL(), &host_voices);
+    EXPECT_EQ(Listed(host_voices),
+              (std::vector<ListedVoice>{{"eSpeak English", "en", false},
+                                        {"Extension Voice", "en-US", true}}));
+  }
 }
 
 TEST_F(TtsControllerTest, XrioSessionWithoutVoicesListsTheNetworkVoices) {

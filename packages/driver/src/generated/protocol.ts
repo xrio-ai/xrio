@@ -25363,20 +25363,20 @@ export declare namespace WebMCP {
  */
 export declare namespace Xrio {
     /**
-     * Creates a BrowserContext for one Session, with its Persona, proxy, timezone
-     * and languages in place before any target exists in it. The browser decodes
-     * the Persona with the codec generated from the Engine's own Persona schema.
+     * Creates a BrowserContext for one Session, with its Persona, if it has one,
+     * and its proxy, timezone and languages in place before any target exists in
+     * it. The browser decodes the Persona with the codec generated from the
+     * Engine's own Persona schema.
      * A Persona it cannot decode or apply in full is refused with an error that
      * names the failing field, and no context is created. Dispose of the context
      * with Target.disposeBrowserContext.
      */
     export interface CreateSessionContextParams {
       /**
-       * The Persona, as JSON. The browser refuses a call without one for now,
-       * before any other check, with an error that names this parameter, and
-       * creates no context. Leaving it out is to let a Session present the
-       * machine itself: Chrome's own values for everything a Persona sets,
-       * with this command's other settings applied.
+       * The Persona, as JSON. Without one, the Session presents the machine
+       * itself: Chrome's own values for everything a Persona sets, with this
+       * command's other settings applied, except that its pages list no
+       * speech voices for now.
        */
       readonly persona?: Readonly<Record<string, unknown>>
       /**
@@ -25422,7 +25422,10 @@ export declare namespace Xrio {
        * and server-reflexive candidates from STUN through the proxy. Without
        * it, or false, their WebRTC sends no UDP, as the policy has it. Under
        * that policy the browser sends no UDP from the machine for any context.
-       * Requires proxyServer.
+       * Requires a proxyServer whose proxies for the context's UDP, with
+       * proxyBypassList applied, are one HTTP proxy given by its IP address
+       * and nothing after it to fall back to, neither another proxy nor
+       * direct://: that is the only proxy its pages' UDP sockets use.
        */
       readonly proxyCarriesUdp?: boolean
     }

@@ -14,11 +14,11 @@
       "commands": [
         {
           "name": "createSessionContext",
-          "description": "Creates a BrowserContext for one Session, with its Persona, proxy, timezone\nand languages in place before any target exists in it. The browser decodes\nthe Persona with the codec generated from the Engine's own Persona schema.\nA Persona it cannot decode or apply in full is refused with an error that\nnames the failing field, and no context is created. Dispose of the context\nwith Target.disposeBrowserContext.",
+          "description": "Creates a BrowserContext for one Session, with its Persona, if it has one,\nand its proxy, timezone and languages in place before any target exists in\nit. The browser decodes the Persona with the codec generated from the\nEngine's own Persona schema.\nA Persona it cannot decode or apply in full is refused with an error that\nnames the failing field, and no context is created. Dispose of the context\nwith Target.disposeBrowserContext.",
           "parameters": [
             {
               "name": "persona",
-              "description": "The Persona, as JSON. The browser refuses a call without one for now,\nbefore any other check, with an error that names this parameter, and\ncreates no context. Leaving it out is to let a Session present the\nmachine itself: Chrome's own values for everything a Persona sets,\nwith this command's other settings applied.",
+              "description": "The Persona, as JSON. Without one, the Session presents the machine\nitself: Chrome's own values for everything a Persona sets, with this\ncommand's other settings applied, except that its pages list no\nspeech voices for now.",
               "optional": true,
               "type": "object"
             },
@@ -51,7 +51,7 @@
             },
             {
               "name": "proxyCarriesUdp",
-              "description": "Whether the context's proxy carries UDP: whether it answers bound UDP\nproxying on its own address, RFC 9298's connect-udp over HTTP/1.1 with\nConnect-UDP-Bind, the proxy given by its address. Under a WebRTC IP\nhandling policy without non-proxied UDP, the context's pages then send\nWebRTC's UDP through it, as Chrome without the policy sends it for a\npage without camera or microphone permission: they gather a host\ncandidate on IPv4 alone, behind a .local name that nothing resolves,\nand server-reflexive candidates from STUN through the proxy. Without\nit, or false, their WebRTC sends no UDP, as the policy has it. Under\nthat policy the browser sends no UDP from the machine for any context.\nRequires proxyServer.",
+              "description": "Whether the context's proxy carries UDP: whether it answers bound UDP\nproxying on its own address, RFC 9298's connect-udp over HTTP/1.1 with\nConnect-UDP-Bind, the proxy given by its address. Under a WebRTC IP\nhandling policy without non-proxied UDP, the context's pages then send\nWebRTC's UDP through it, as Chrome without the policy sends it for a\npage without camera or microphone permission: they gather a host\ncandidate on IPv4 alone, behind a .local name that nothing resolves,\nand server-reflexive candidates from STUN through the proxy. Without\nit, or false, their WebRTC sends no UDP, as the policy has it. Under\nthat policy the browser sends no UDP from the machine for any context.\nRequires a proxyServer whose proxies for the context's UDP, with\nproxyBypassList applied, are one HTTP proxy given by its IP address\nand nothing after it to fall back to, neither another proxy nor\ndirect://: that is the only proxy its pages' UDP sockets use.",
               "optional": true,
               "type": "boolean"
             }
