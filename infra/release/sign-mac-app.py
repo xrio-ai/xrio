@@ -23,11 +23,14 @@ and entitlements the record does not cover. Then:
   options and no entitlements. It signs it in INPUT, before Chromium's
   pipeline copies the app, so that the framework's seal covers it;
 - it runs Chromium's pipeline as sign_chrome.py does with
-  --disable-packaging and --notarize none, with two changes. Every
-  signature made with a certificate asks Apple's timestamp server for a
-  secure timestamp, which Apple's notary service requires: Chromium asks
-  for one only when its own pipeline notarizes, and sign-mac.sh notarizes
-  instead. An ad-hoc signature leaves library validation out of each
+  --disable-packaging and --notarize none, with three changes. Whether a
+  signature asks Apple's timestamp server for a secure timestamp is set
+  here: every signature made with a certificate asks for one, which
+  Apple's notary service requires, and no ad-hoc one does, so that a
+  rehearsal sends nothing anywhere. Chromium's codesign call asks for one
+  whenever the config it is given notarizes, which the config its
+  pipeline makes for each distribution always says, whatever --notarize
+  gives. An ad-hoc signature leaves library validation out of each
   part's options, since it lets a process load only code signed with its
   own Team ID, which an ad-hoc signature has none of, so that the app
   would not load its own framework. And Gatekeeper's assessment is left to
@@ -36,9 +39,9 @@ and entitlements the record does not cover. Then:
 - it reads each part's signature back, and refuses one whose options are
   not the ones Chromium's list gives it, less library validation in an
   ad-hoc signature; whose entitlements are not exactly those the record
-  gives its file, or any for a part with none; and, with a certificate, one
-  not made by a Developer ID Application certificate or without a secure
-  timestamp.
+  gives its file, or any for a part with none; an ad-hoc one with a secure
+  timestamp; and, with a certificate, one not made by a Developer ID
+  Application certificate or without a secure timestamp.
 
 staple staples the notarization ticket to the app in SIGNED, as signed
 above, and to each app inside it, innermost first, as Chromium's pipeline
@@ -94,11 +97,11 @@ def config_of(chromium, identity):
     base = chromium.config_factory.get_class()
     ad_hoc = identity == "-"
 
-    class Timestamped:
-        """A view of a config under which Chromium's codesign call asks for a
-        secure timestamp, which it does only when the config notarizes."""
+    class Timestamping:
+        """A view of a config that says whether Chromium's codesign call asks
+        for a secure timestamp, which it does when the config notarizes."""
 
-        notarize = model.NotarizeAndStapleLevel.WAIT_NOSTAPLE
+        notarize = model.NotarizeAndStapleLevel.NONE if ad_hoc else model.NotarizeAndStapleLevel.WAIT_NOSTAPLE
 
         def __init__(self, config):
             self._config = config
@@ -114,9 +117,7 @@ def config_of(chromium, identity):
             if ad_hoc:
                 product = copy.copy(product)
                 product.options = ad_hoc_options(chromium, product.options)
-                super().codesign(config, product, path)
-            else:
-                super().codesign(Timestamped(config), product, path)
+            super().codesign(Timestamping(config), product, path)
 
     class Invoker(chromium.invoker.Interface):
         def __init__(self, config):
@@ -208,8 +209,9 @@ def check_signatures(chromium, config, root, ad_hoc):
             problems.append(f"{name} holds the entitlements {entitlements}, not {granted}")
         if not ad_hoc and not re.search(r"^Authority=Developer ID Application: ", details, re.MULTILINE):
             problems.append(f"{name} is not signed by a Developer ID Application certificate")
-        if not ad_hoc and not re.search(r"^Timestamp=", details, re.MULTILINE):
-            problems.append(f"{name}'s signature has no secure timestamp")
+        timestamped = re.search(r"^Timestamp=", details, re.MULTILINE) is not None
+        if timestamped == ad_hoc:
+            problems.append(f"{name}'s signature has {'a' if ad_hoc else 'no'} secure timestamp")
     if problems:
         raise Refused("; ".join(problems))
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")
