@@ -18,15 +18,16 @@ pack.py alone decides what a stage holds and how its binaries are stripped.
 
 With --list, it prints the files of OUT the archive takes from the build
 itself, the installer's and libffmpeg.so, or a Windows or macOS build's as
-below, a macOS build's links among them, one path in OUT per line, for a build of any variant, and writes
-nothing. It chooses them as below, and of the checks below runs those of
-the choice alone: build.sh's record names inputs and the browser, its
-settings are no newer than it, the files the installer requires are among
-what the build made, every other file the list names is one too or one the
-packer names as left out, and the build made no pseudo-locale pack. The
-rest, the inputs, the browser's checksum and each file's time, are the
-packing's. Staging lists the files to hold them to its own checks while it
-runs the build's native tests, before it packs the build.
+below, a macOS build's links among them, one path in OUT per line, for a
+build of any variant, and writes nothing. It chooses them as below, and of
+the checks below runs those of the choice alone: build.sh's record names
+inputs and the browser, its settings are no newer than it, the files the
+installer requires are among what the build made, every other file the
+list names is one too or one the packer names as left out, and the build
+made no pseudo-locale pack. The rest, the inputs, the browser's checksum
+and each file's time, are the packing's. Staging lists the files to hold
+them to its own checks while it runs the build's native tests, before it
+packs the build.
 
 With --library, it writes into FOLDER, which must not exist, what an
 archive of REPO's browser version carries of its Persona library: its
@@ -56,13 +57,13 @@ variant, by which the release list's writer refuses a DCHECK build's
 archive, those inputs, the Persona schema its library is in, the
 schemaVersion every device of it gives, which the list says of the archive
 so that a release that reads another schema is told so before it downloads
-the archive, and the archive's identifier: a hash of those inputs
-and of everything else the archive ships, each file's path, mode and bytes
-and each link's path and target, the Persona library among them, but not
-of xrio-build.json itself. So any
-change to the files it ships or to what they were built from, a rebuild of
-one Chromium version or a library corrected for it, gives another
-identifier, and two packings of one build give the same.
+the archive, and the archive's identifier: a hash of those inputs and of
+everything else the archive ships, each file's path, mode and bytes and
+each link's path and target, the Persona library among them, but not of
+xrio-build.json itself. So any change to the files it ships or to what
+they were built from, a rebuild of one Chromium version or a library
+corrected for it, gives another identifier, and two packings of one build
+give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
 folder, its binaries and resources, as its InstallerConfig, in Chromium's
@@ -144,18 +145,18 @@ framework's other versions itself, keeping only its own and Current
 chrome/tools/build/mac/clean_up_old_versions.py), and the checksum ties
 what is packed to the build, so a file an earlier build of other settings
 left in the bundle is in the checksum, and packed, as Chromium's packaging
-would copy it. It leaves nothing out. A link whose target is absolute,
-leaves the bundle by its text or where the system resolves it, or names
-nothing there or a folder that holds nothing, and a pseudo-locale's
-folder, named as build/config/locales.gni's locales_as_apple_outputs
-names a locale's, are refused. Each file goes in with mode 0755 where the
-build gave it any execute bit, and 0644 otherwise. Its Mach-O files are
-stripped of their local and debugging symbols with SRC's own llvm-strip,
--x -S, as Chromium's official build strips every binary it links
-(build/config/apple/BUILD.gn's strip_all); so it packs on the Mac, with
-the checkout it was built in. To them it adds the Persona library and the
-build file, and no fonts, since a macOS build applies no Persona and a
-Session on a Mac presents the Mac's own.
+would copy it. It leaves nothing out. A link whose target is absolute, is
+not written in its shortest form, leaves the bundle by its text or where
+the system resolves it, or names nothing there or a folder that holds
+nothing, and a pseudo-locale's folder, named as build/config/locales.gni's
+locales_as_apple_outputs names a locale's, are refused. Each file goes in
+with mode 0755 where the build gave it any execute bit, and 0644
+otherwise. Its Mach-O files are stripped of their local and debugging
+symbols with SRC's own llvm-strip, -x -S, as Chromium's official build
+strips every binary it links (build/config/apple/BUILD.gn's strip_all); so
+it packs on the Mac, with the checkout it was built in. To them it adds
+the Persona library and the build file, and no fonts, since a macOS build
+applies no Persona and a Session on a Mac presents the Mac's own.
 
 No archive holds a file MICROSOFT_FILES names, which Chromium's build copies
 into a Windows output from Microsoft's toolchain: Xrio ships none of that
@@ -586,10 +587,10 @@ def below(folder):
 
 def holds_anything(folder):
     """Whether FOLDER holds a file or a link at any depth, links not
-    followed: what the archive needs to hold the folder at all, since it
-    holds a folder only as the one an entry is in."""
-    return any(names or any(os.path.islink(os.path.join(parent, name)) for name in folders)
-               for parent, folders, names in os.walk(folder))
+    followed, as below() finds them: what the archive needs to hold the
+    folder at all, since it holds a folder only as the one an entry is in.
+    An error if a folder cannot be read, as below() refuses one."""
+    return next(below(folder), None) is not None
 
 
 def mac_files(src, out, record):
@@ -599,10 +600,10 @@ def mac_files(src, out, record):
     file to be stripped, and each file EXECUTABLE where the build gave it
     any execute bit and REGULAR otherwise. The bundle is its own list, so
     SRC is not read. Refused: a name the checksum would write escaped,
-    anything but a file, a folder or a link, a link that is absolute, leaves
-    the bundle by its text or by where the system resolves it, names
-    nothing in it or a folder that holds nothing, a pseudo-locale's folder,
-    and a bundle without its executable."""
+    anything but a file, a folder or a link, a link that is absolute, is not
+    written in its shortest form, leaves the bundle by its text or by where
+    the system resolves it, names nothing in it or a folder that holds
+    nothing, a pseudo-locale's folder, and a bundle without its executable."""
     bundle = out / MAC_BUNDLE
     if not bundle.is_dir():
         raise PackError(f"{out} has no {MAC_BUNDLE}: build chrome with build.sh")
@@ -629,6 +630,15 @@ def mac_files(src, out, record):
             if (posixpath.isabs(target) or not inside.startswith(f"{MAC_BUNDLE}/")
                     or not resolved.is_relative_to(resolved_bundle)):
                 raise PackError(f"{name} links to {target}, outside {MAC_BUNDLE}")
+            # A target in its shortest form passes only through the folders
+            # above its link and down through what it names, all of which the
+            # archive holds; one that enters a folder only to leave it again
+            # passes through a folder the archive need not hold.
+            if target != posixpath.normpath(target):
+                raise PackError(
+                    f"{name} links to {target}, which is not written in its shortest form, "
+                    f"{posixpath.normpath(target)}, so a folder it passes through may not be in the archive"
+                )
             if not path.exists():
                 raise PackError(f"{name} links to {target}, which is nothing in {MAC_BUNDLE}")
             if resolved.is_dir() and not holds_anything(resolved):
@@ -1179,9 +1189,10 @@ WINDOWS = System(
 )
 
 # A macOS build leaves nothing of its bundle out, as Chromium's packaging
-# copies it whole (chrome/installer/mac/signing/pipeline.py). Its build records no target system, and its inputs are
-# hashed as a Linux build's, browser-inputs.sh knowing no other. A macOS
-# build applies no Persona, so a Session on a Mac presents the Mac's fonts.
+# copies it whole (chrome/installer/mac/signing/pipeline.py). Its build
+# records no target system, and its inputs are hashed as a Linux build's,
+# browser-inputs.sh knowing no other. A macOS build applies no Persona, so a
+# Session on a Mac presents the Mac's fonts.
 MACOS = System(
     executable=MAC_EXECUTABLE,
     identity=(("chrome_app", MAC_BUNDLE),),

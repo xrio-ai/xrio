@@ -1520,6 +1520,21 @@ class MacPackTest(unittest.TestCase):
         ):
             self.fixture.pack()
 
+    def test_refuses_a_link_whose_target_enters_a_folder_only_to_leave_it(self):
+        # Scratch, empty, is no folder the archive holds, so once unpacked
+        # the target would not resolve, though it does in the build.
+        resources = f"{FRAMEWORK}/Resources"
+        (self.fixture.out / FRAMEWORK / "Scratch").mkdir()
+        target = "Scratch/../Versions/Current/Resources"
+        self.fixture.relink(resources, target)
+        self.assertTrue((self.fixture.out / resources).exists())
+        with self.assertRaisesRegex(
+            pack.PackError,
+            re.escape(f"{resources} links to {target}, which is not written in its shortest form, "
+                      "Versions/Current/Resources"),
+        ):
+            self.fixture.pack()
+
     def test_strips_each_mach_o_file_into_a_file_of_its_own_name(self):
         # llvm-strip signs a Mach-O file the linker signed again by the name
         # of the file it writes, so that name must be the file's own.
