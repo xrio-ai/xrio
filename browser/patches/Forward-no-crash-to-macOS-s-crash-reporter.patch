@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 07:42:34 +0000
+Subject: Forward no crash to macOS's crash reporter
+
+Crashpad forwarded a crash of the browser process to macOS's own crash
+reporter in release builds, which Chromium keeps on so that the system
+shows its crash dialog and keeps a report as a fallback. The reporter
+wrote <app>-<time>.ips in the user's ~/Library/Logs/DiagnosticReports,
+with the threads' stacks and registers of a process that holds what
+every Session passes through it, and kept it after the browser had
+gone: measured on macOS 27.2.1, a crash of the browser process by
+DevTools' Browser.crash left Chromium-<time>.ips there in each of four
+runs, written 1 to 28 s after the crash.
+
+Every process now tells its handler to forward nothing, as Chromium
+already did for every process but the browser's and in debug builds. A
+crash of the browser process leaves its evidence where it does on
+Linux, the browser's stderr alone.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "leaves the system's crash reporter no report of a crashed browser"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ components/crash/core/app/crashpad.cc | 24 +++++++-----------------
+ 1 file changed, 7 insertions(+), 17 deletions(-)
+
+diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
+index 45fea3ad345694b9ae0da2541aa1520f9fb4143d..5d73215bf33f681c30edfefe2f319c5f30f5f80b 100644
+--- a/components/crash/core/app/crashpad.cc
++++ b/components/crash/core/app/crashpad.cc
+@@ -126,23 +126,13 @@ bool InitializeCrashpadImpl(bool initial_client,
+       crashpad::TriState::kDisabled);
+ 
+ #if BUILDFLAG(IS_APPLE)
+-#if defined(NDEBUG)
+-  const bool is_debug_build = false;
+-#else
+-  const bool is_debug_build = true;
+-#endif
+-
+-  // Disable forwarding to the system's crash reporter in processes other than
+-  // the browser process. For the browser, the system's crash reporter presents
+-  // the crash UI to the user, so it's desirable there. Additionally, having
+-  // crash reports appear in ~/Library/Logs/DiagnosticReports provides a
+-  // fallback. Forwarding is turned off for debug-mode builds even for the
+-  // browser process, because the system's crash reporter can take a very long
+-  // time to chew on symbols.
+-  if (!browser_process || is_debug_build) {
+-    crashpad::CrashpadInfo::GetCrashpadInfo()
+-        ->set_system_crash_reporter_forwarding(crashpad::TriState::kDisabled);
+-  }
++  // Xrio Browser forwards no crash to the system's crash reporter, which
++  // would keep a report of the crashed process, its threads' stacks and
++  // registers, in the user's ~/Library/Logs/DiagnosticReports after the
++  // browser has gone. The browser process holds what every Session passes
++  // through it.
++  crashpad::CrashpadInfo::GetCrashpadInfo()
++      ->set_system_crash_reporter_forwarding(crashpad::TriState::kDisabled);
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+   InitializeCrashKeys();
