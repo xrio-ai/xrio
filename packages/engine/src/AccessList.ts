@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, PlatformError, Result, Schema } from "effect"
+import { Effect, PlatformError, Schema } from "effect"
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import type { Dirent } from "node:fs"
-import { lstat, readdir, rmdir } from "node:fs/promises"
+import { readdir, rmdir } from "node:fs/promises"
 import { win32 } from "node:path"
 import { createInterface } from "node:readline"
+import * as EntrySecurity from "./EntrySecurity.ts"
 import * as FolderOwner from "./FolderOwner.ts"
 
 /**
@@ -13,9 +14,9 @@ import * as FolderOwner from "./FolderOwner.ts"
  * its access list, which `0700` and `0600` do not touch, and Node reports a
  * mode there that its list does not decide: on a hosted Windows runner,
  * `0666` for each regular file and folder, whatever its list. This
- * module reads access lists through `cacls`, which every Windows has, as the
- * Security Descriptor Definition Language writes them, and judges them as
- * Linux's checks judge mode bits.
+ * module reads access lists through `node:ffi`, from a handle on each entry
+ * (`EntrySecurity`), as the Security Descriptor Definition Language writes
+ * them, and judges them as Linux's checks judge mode bits.
  *
  * `xrio` never changes the list of a folder that was already there, since
  * another account may already have reached it or what it holds, and its
@@ -212,8 +213,9 @@ const mayBeNamed = (trustee: string, user: string) =>
   namesUser(trustee, user) || trustee === system || trustee === ownerRights || administrators.has(trustee)
 
 /**
- * The list `text` holds, as `cacls /S` prints it, or `undefined` when
- * it is not a list this module reads: one with an entry of a type, a flag or
+ * The list `text` holds, as the Security Descriptor Definition Language
+ * writes a descriptor's list, `D:` and what follows, or `undefined` when it
+ * is not a list this module reads: one with an entry of a type, a flag or
  * a right it does not know, so that nothing in it is taken for less than it
  * gives.
  */
@@ -624,8 +626,7 @@ const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
  * prints to `line`, which ends the run early by giving `false`; then, where
  * it exits with another status than 0 and was not ended early, what it
  * printed as its failure: all it wrote to its errors and the last lines of
- * its output, since a walk of a large folder prints a line for each entry,
- * and the failure is in the last. It is run from Windows' system folder, since by
+ * its output. It is run from Windows' system folder, since by
  * name `PATH` could find another first, as Git for Windows puts its own
  * `whoami` before Windows'; and with Windows' folder alone as its
  * environment, with `environment` beside it, which holds none of the
@@ -680,38 +681,24 @@ const runProgram = (
     })
   })
 
+/** `error`, an entry's security not read, as this module's failure, with the entry's path. */
+const unreadable = (error: EntrySecurity.EntryUnreadable) =>
+  new AccessListUnavailable({ path: error.path, reason: error.reason })
+
 /**
- * One line `cacls /S` printed: an entry's path, a space and its list in
- * quotes, which a condition in the list may hold quotes of its own within.
- * A path holds no quote on Windows, so the list is what lies between the
- * line's first quote and its last. A name outside ASCII prints as the
- * console's code page writes it, which only the words of a refusal show.
- * `undefined` for a line of no such form.
+ * The access list of the file or folder at `path`, read through `node:ffi`
+ * from a handle on the entry itself (`EntrySecurity.entryOf`), so that a
+ * name or a condition in it is read as Windows holds it, and a link or a
+ * junction at `path` is read as itself, not followed. A list with an entry of
+ * a type, a flag or a right this module does not read is a failure.
  */
-export const printedList = (line: string): { readonly path: string; readonly text: string } | undefined => {
-  const first = line.indexOf(" \"")
-  const last = line.trimEnd().lastIndexOf("\"")
-  return first < 0 || last <= first + 2 ? undefined : { path: line.slice(0, first), text: line.slice(first + 2, last) }
-}
-
-/** `text`, a list `cacls` printed for `path`, parsed, or the failure that it is not one this module reads. */
-const parsedAt = (path: string, text: string) => {
-  const list = parse(text)
-  return list === undefined
-    ? Effect.fail(new AccessListUnavailable({ path, reason: "its access list holds an entry xrio does not read" }))
-    : Effect.succeed(list)
-}
-
-/** The access list of the file or folder at `path`, as `cacls /S` prints it. A link at `path` is followed. */
 export const read = Effect.fn("AccessList.read")(function*(path: string) {
-  const lines: Array<string> = []
-  yield* runProgram(path, "cacls.exe", [path, "/S"], (text) => {
-    if (text.trim() !== "") lines.push(text)
-    return true
-  })
-  const [first] = lines
-  const printed = first === undefined ? undefined : printedList(first)
-  return yield* parsedAt(path, printed?.text ?? "")
+  const found = yield* EntrySecurity.entryOf(path).pipe(Effect.mapError(unreadable))
+  if (found === undefined) return yield* new AccessListUnavailable({ path, reason: "there is no file or folder there" })
+  const list = parse(found.list)
+  return list === undefined
+    ? yield* new AccessListUnavailable({ path, reason: "its access list holds an entry xrio does not read" })
+    : list
 })
 
 /** The security identifier of the account this process runs as, read once. */
@@ -735,74 +722,26 @@ export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend
   )
 }).pipe(Effect.withSpan("AccessList.user"))
 
-/** How many times `problemWithin` walks a folder whose walks stop at an entry within it. */
-const walkTries = 10
-
-/**
- * The entry within the folder at `folder` at which a walk of `cacls` stopped,
- * as `line`, the first line it printed that was no entry's list, names it:
- * `cacls` prints an entry's path with no list after it, writes why to its
- * errors and ends the walk when it cannot read the entry's list, as when
- * another process removed or renamed the entry after `cacls` listed it, as a
- * running Engine does with what it caches. `undefined` when the line is no
- * path within the folder.
- */
-export const stoppedAt = (folder: string, line: string): string | undefined => {
-  const path = line.trim()
-  const relative = win32.relative(folder, path)
-  const [top] = relative.split("\\")
-  return win32.isAbsolute(path) && relative !== "" && top !== ".." && !win32.isAbsolute(relative) ? path : undefined
-}
-
-/** What one walk of `cacls` over a folder gave: the first entry not private, or the entry it stopped at. */
-type Walk =
-  | { readonly _tag: "Judged"; readonly problem: string | undefined }
-  | { readonly _tag: "Stopped"; readonly entry: string; readonly why: string }
-
-/**
- * What `lstat` gives of the entry at `path`, absolute, or `undefined` for one
- * removed meanwhile. The path is given in its extended form, which Windows
- * does not normalize, so that an entry whose name ends in a period or a
- * space is read as named (`FolderOwner.ownerWith`): Node 26's `lstat` hands its
- * binding the path as it is given.
- */
-const present = (path: string) =>
-  Effect.tryPromise({
-    try: () =>
-      lstat(win32.toNamespacedPath(path)).catch((cause: unknown) =>
-        isMissing(cause) ? undefined : Promise.reject(cause)
-      ),
-    catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
-  })
-
 /**
  * Why `entry`, a `readdir` entry within a folder at `path`, is not one a
- * private folder may hold, before any list is read, or `undefined` when it
- * may be: a name that ends in a period or a space, which Windows reads by an
- * ordinary path as the name without it, so that `cacls` would read another
- * entry's list in its place; a link or a junction, which may lead outside
- * the folder; or a file that has another name as well, a hard link, whose
- * names share one list, so that an account that can change the list of a
- * name outside the folder changes this one's too. An entry removed
- * meanwhile, as a running Engine removes what it caches, is passed over.
+ * private folder may hold, by its name and kind alone, before anything of it
+ * is read, or `undefined` when it may be: a name that ends in a period or a
+ * space, which Windows reads by an ordinary path as the name without it, so
+ * that a read by that path would find another entry; or a link or a
+ * junction, which may lead outside the folder.
  */
-const nameOrKindProblem = Effect.fn("AccessList.nameOrKindProblem")(function*(entry: Dirent, path: string) {
-  if (readAsAnotherName(entry.name)) {
-    return `${path} within it has a name that ends in a period or a space, which Windows reads by an ordinary path `
-      + `as another name: remove it by its extended path, ${win32.toNamespacedPath(path)}`
-  }
-  if (entry.isSymbolicLink()) return `${path} within it is a link or a junction, which may lead outside it: remove it`
-  if (!entry.isFile()) return undefined
-  const info = yield* present(path)
-  return info === undefined || info.nlink <= 1 ? undefined : `${path} within it is also a file of another name, a hard `
-    + "link, whose access list the other name shares: remove one of its names"
-})
+const nameOrLinkProblem = (entry: Dirent, path: string) =>
+  readAsAnotherName(entry.name)
+    ? `${path} within it has a name that ends in a period or a space, which Windows reads by an ordinary path as `
+      + `another name: remove it by its extended path, ${win32.toNamespacedPath(path)}`
+    : entry.isSymbolicLink()
+    ? `${path} within it is a link or a junction, which may lead outside it: remove it`
+    : undefined
 
 /**
  * Whether `name`, one part of a path, ends in a period or a space, which
  * Windows drops from a name it reads by an ordinary path, so that the path
- * names another entry, or none: `cacls`, which reads such a path, would read
- * another entry's list in its place.
+ * names another entry, or none.
  */
 export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
 
@@ -817,133 +756,82 @@ const passedAtDepth = (entries: ReadonlyArray<Entry>) => (depth: number, kind: E
   return passedOn(above, kind)
 }
 
-/** One walk of the entries within `folder`, as `problemWithin` makes it. */
-const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) {
-  // Read through the extended form, which keeps a name's last period or space, so that a folder of such a name is
-  // read as named.
-  const extended = win32.toNamespacedPath(folder)
-  const entries = yield* Effect.tryPromise({
-    try: () => readdir(extended, { recursive: true, withFileTypes: true }),
-    catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
-  })
-  for (const entry of entries) {
-    const problem = yield* nameOrKindProblem(
-      entry,
-      win32.join(folder, entry.parentPath.slice(extended.length), entry.name)
-    )
-    if (problem !== undefined) return { _tag: "Judged", problem } satisfies Walk
-  }
-  if (entries.length === 0) return { _tag: "Judged", problem: undefined } satisfies Walk
-  const identifier = yield* user
-  const passing = passedAtDepth((yield* read(folder)).entries ?? [])
-  // Each entry's kind and depth, by its path as `readdir` gave it, which cacls names it by unless the console's
-  // code page cannot write it.
-  const listed = new Map(
-    entries.map((entry) => {
-      const within = entry.parentPath.slice(extended.length)
-      return [
-        win32.join(folder, within, entry.name),
-        {
-          kind: entry.isDirectory() ? "Folder" : "File",
-          depth: within.split(win32.sep).filter((part) => part !== "").length + 1
-        } as const
-      ] as const
-    })
+/**
+ * Why the entry at `path`, `depth` folders down within a private folder
+ * whose entries pass on `passing`, is not one that folder may hold, or
+ * `undefined` when it is, or when it is gone meanwhile, as a running Engine
+ * removes what it caches: its kind, its names and its list read from one
+ * handle on it (`EntrySecurity.entryOf`); a link or a junction, which may
+ * lead outside the folder; a file with another name, a hard link, whose
+ * names share one list, so that an account that may change the list of a
+ * name outside the folder changes this one's; a list with an entry this
+ * module does not read; or a list that is not exactly what the folder passes
+ * on to an entry of its kind (`entryProblem`). Each names the entry. An entry
+ * whose security cannot be read, still there, refuses the folder too.
+ */
+const heldProblem = Effect.fn("AccessList.heldProblem")(function*(
+  path: string,
+  depth: number,
+  passing: (depth: number, kind: EntryKind) => ReadonlyArray<Entry>,
+  identifier: string
+) {
+  const within = `${path} within it`
+  const found = yield* EntrySecurity.entryOf(path).pipe(
+    Effect.map((entry) => ({ entry })),
+    Effect.catch((error) => Effect.succeed({ failure: `${within}: ${error.reason}` }))
   )
-  const judged = new Set<string>()
-  const problemAt = (path: string, list: AccessList) => {
-    const { kind, depth } = listed.get(path) ?? { kind: "File", depth: 1 }
-    const problem = entryProblem(list, passing(depth, kind), identifier)
-    return problem === undefined ? undefined : `${path} within it: ${problem}: check what it holds, then remove it, or `
-      + "let it take its access list from the folder alone, and run again"
+  if ("failure" in found) return found.failure
+  const { entry } = found
+  if (entry === undefined) return undefined
+  if (entry.reparsePoint) return `${within} is a link or a junction, which may lead outside it: remove it`
+  if (entry.kind === "File" && entry.links > 1) {
+    return `${within} is also a file of another name, a hard link, whose access list the other name shares: remove `
+      + "one of its names"
   }
-  let found: string | undefined
-  let unparsed: string | undefined
-  const unread: Array<string> = []
-  const ran = yield* Effect.result(runProgram(folder, "cacls.exe", [win32.join(folder, "*"), "/T", "/S"], (text) => {
-    if (text.trim() === "") return true
-    // After a line that is no entry's list, what cacls prints is why it stopped.
-    const printed = unread.length === 0 ? printedList(text) : undefined
-    if (printed === undefined) {
-      if (unread.length < keptLines) unread.push(text.trim())
-      return true
-    }
-    const list = parse(printed.text)
-    if (list === undefined) {
-      unparsed = printed.path
-      return false
-    }
-    // A path no entry `readdir` gave has, as one the code page wrote otherwise, is judged below by its own.
-    if (!listed.has(printed.path)) return true
-    judged.add(printed.path)
-    found = problemAt(printed.path, list)
-    return found === undefined
-  }))
-  if (unparsed !== undefined) {
-    return yield* new AccessListUnavailable({
-      path: unparsed,
-      reason: "its access list holds an entry xrio does not read"
-    })
-  }
-  if (found !== undefined) return { _tag: "Judged", problem: found } satisfies Walk
-  const failure = Result.isFailure(ran) ? ran.failure.reason : undefined
-  const [first] = unread
-  const entry = first === undefined ? undefined : stoppedAt(folder, first)
-  if (entry !== undefined) {
-    return { _tag: "Stopped", entry, why: [...unread.slice(1), failure ?? ""].join(" ").trim() } satisfies Walk
-  }
-  if (first !== undefined) {
-    return yield* new AccessListUnavailable({
-      path: folder,
-      reason: `reading the access lists within it, cacls printed what is no entry's list: ${
-        JSON.stringify(unread.join(" "))
-      }`
-    })
-  }
-  if (Result.isFailure(ran)) return yield* ran.failure
-  // Each entry whose path cacls named otherwise, as one the console's code page cannot write, read by its own path
-  // and held to its own kind; one removed meanwhile, as a running Engine removes what it caches, is passed over.
-  for (const path of listed.keys()) {
-    if (judged.has(path)) continue
-    const own = yield* Effect.result(read(path))
-    if (Result.isFailure(own)) {
-      if ((yield* present(path)) === undefined) continue
-      return yield* own.failure
-    }
-    const problem = problemAt(path, own.success)
-    if (problem !== undefined) return { _tag: "Judged", problem } satisfies Walk
-  }
-  return { _tag: "Judged", problem: undefined } satisfies Walk
+  const list = parse(entry.list)
+  if (list === undefined) return `${within}: its access list holds an entry xrio does not read`
+  const problem = entryProblem(list, passing(depth, entry.kind), identifier)
+  return problem === undefined ? undefined : `${within}: ${problem}: check what it holds, then remove it, or let it `
+    + "take its access list from the folder alone, and run again"
 })
 
 /**
  * Why an entry within the folder at `folder`, at any depth, is not one a
  * private folder may hold, or `undefined` when none is: the first one found,
- * named by its path, with what to do. Each entry is first judged by its name
- * and kind, with no list read (`nameOrKindProblem`); then each entry's list
- * is read in one run of `cacls <folder>\* /T /S`, which ends at the first
- * entry not private or not holding exactly what the folder passes on to it
- * at its depth (`entryProblem`, `passedOn`), however many the folder holds,
- * and a line of its output that is not an entry's list is a failure, so that
- * no entry goes unjudged; an entry whose path cacls names otherwise, as one
- * the console's code page cannot write, is read on its own, by its path as
- * `readdir` gave it, and held to its own kind. A walk that stops at an entry
- * within the folder (`stoppedAt`) is made again, up to ten times in all,
- * since a running Engine may remove or rename what it holds while a client
- * walks it; then it fails, naming the entry.
+ * named by its path, with what to do. The folder is listed once, through its
+ * extended path, which keeps a name's last period or space; each entry is
+ * first judged by its name and kind, with nothing of it read
+ * (`nameOrLinkProblem`); then each is read through one handle on it, and held
+ * to exactly the list the folder's own passes on to it at its depth
+ * (`heldProblem`, `passedOn`). An entry made after the listing is not read;
+ * one gone meanwhile is passed over.
  */
 export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(folder: string) {
-  for (let walk = 1;; walk++) {
-    const walked = yield* walkWithin(folder)
-    if (walked._tag === "Judged") return walked.problem
-    if (walk === walkTries) {
-      return yield* new AccessListUnavailable({
-        path: folder,
-        reason: `cacls stopped at ${walked.entry} within it in each of ${walkTries} walks, not reading its access `
-          + `list${walked.why === "" ? "" : `: ${walked.why}`}`
-      })
+  const extended = win32.toNamespacedPath(folder)
+  const entries = yield* Effect.tryPromise({
+    try: () => readdir(extended, { recursive: true, withFileTypes: true }),
+    catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
+  })
+  const paths = entries.map((entry) => {
+    const within = entry.parentPath.slice(extended.length)
+    return {
+      entry,
+      path: win32.join(folder, within, entry.name),
+      depth: within.split(win32.sep).filter((part) => part !== "").length + 1
     }
+  })
+  for (const { entry, path } of paths) {
+    const problem = nameOrLinkProblem(entry, path)
+    if (problem !== undefined) return problem
   }
+  if (paths.length === 0) return undefined
+  const identifier = yield* user
+  const passing = passedAtDepth((yield* read(folder)).entries ?? [])
+  for (const { path, depth } of paths) {
+    const problem = yield* heldProblem(path, depth, passing, identifier)
+    if (problem !== undefined) return problem
+  }
+  return undefined
 })
 
 const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -971,14 +859,14 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(f
 /**
  * Why the folder at `folder`, held in a private folder, as a build's folder
  * in the browser directory, is not private as all such a folder holds must
- * be, or `undefined` when it is: its own list exactly what the folder it is
- * in passes on to a folder (`entryProblem`, `passedOn`), and what it holds
- * (`problemWithin`).
+ * be, or `undefined` when it is: read as an entry within the folder it is
+ * in, one folder down, its own list exactly what that folder passes on to a
+ * folder (`heldProblem`), and then what it holds (`problemWithin`).
  */
 export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  const above = yield* read(win32.dirname(folder))
-  const passed = passedOn(above.entries ?? [], "Folder")
-  return entryProblem(yield* read(folder), passed, yield* user) ?? (yield* problemWithin(folder))
+  const passing = passedAtDepth((yield* read(win32.dirname(folder))).entries ?? [])
+  const problem = yield* heldProblem(folder, 1, passing, yield* user)
+  return problem ?? (yield* problemWithin(folder))
 })
 
 /**

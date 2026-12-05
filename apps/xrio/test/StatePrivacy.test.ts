@@ -564,12 +564,12 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "reads on its own an entry whose name the console's code page cannot write, and holds it to its own kind",
+    "holds an entry named outside the console's code page to the list its own kind is passed on",
     () =>
       Effect.gen(function*() {
         const parent = yield* folder
         const directory = yield* Storage.openStateDirectory(join(parent, "state"))
-        // A name in a script the hosted runner's code page lacks, so that cacls names it otherwise than readdir.
+        // A name in a script the hosted runner's console code page lacks, which is read as Windows holds it.
         const file = join(directory, "\u0437\u0430\u043c\u0435\u0442\u043a\u0438")
         writeFileSync(file, "x")
         yield* Storage.openStateDirectory(directory)
@@ -588,7 +588,7 @@ describe("the Engine's private files", () => {
         )
         const made = join(elsewhere, "\u043a\u044d\u0448")
         mkdirSync(made)
-        // The very list a file made in the state directory takes, which the walk took for either kind before.
+        // The very list a file made in the state directory takes, so that only its kind tells it from one.
         assert.deepStrictEqual(
           (yield* AccessList.read(made)).entries,
           AccessList.passedOn((yield* AccessList.read(directory)).entries ?? [], "File")

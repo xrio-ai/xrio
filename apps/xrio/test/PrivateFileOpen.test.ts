@@ -261,7 +261,7 @@ describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, of a 
         yield* Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.writeFileString(file, "{}"))
         const identifier = yield* AccessList.user
         // Once the read has its handle, reading the file's list is denied to this user and to its owner, which may
-        // otherwise always read it, so that cacls fails while the file stays as it was.
+        // otherwise always read it, so that the read of its list fails while the file stays as it was.
         opens.afterOpen = (path) => {
           if (path !== file) return
           execFileSync(

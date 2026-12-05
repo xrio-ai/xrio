@@ -345,114 +345,6 @@ describe("AccessList.problemOf", () => {
   })
 })
 
-describe("AccessList.printedList", () => {
-  it("takes an entry's list from a line cacls printed, quotes of a condition within it included", () => {
-    assert.deepStrictEqual(
-      AccessList.printedList(`D:\\x\\cond "D:AI(XA;;FR;;;WD;(@USER.Department == "x"))(A;;FA;;;LA)"`),
-      { path: "D:\\x\\cond", text: `D:AI(XA;;FR;;;WD;(@USER.Department == "x"))(A;;FA;;;LA)` }
-    )
-    assert.deepStrictEqual(AccessList.printedList(`C:\\a b\\c "D:PAI(A;;FA;;;SY)"  `), {
-      path: "C:\\a b\\c",
-      text: "D:PAI(A;;FA;;;SY)"
-    })
-    assert.isUndefined(AccessList.printedList("Successfully processed 1 files"))
-    assert.isUndefined(AccessList.printedList(`C:\\a ""`))
-  })
-})
-
-/** Text of `parts`, joined, at least `minimum` of them. */
-const textOf = (parts: ReadonlyArray<string>, minimum: number) =>
-  Arbitrary.schema(Schema.Array(Schema.Literals(parts)).check(Schema.isMinLength(minimum), Schema.isMaxLength(12)))
-    .pipe(
-      Arbitrary.map((chosen) => chosen.join(""))
-    )
-
-/** A path as `cacls` prints one: any name Windows allows, which holds no quote, spaces and drive letters among them. */
-const PrintedPath = textOf(["C:", "D:", "\\", "a", "é", " ", "x y", "(", ")", ";", "'", "."], 1)
-
-/** A list's text: its quotes within, a condition's, and a space before a quote among them. */
-const PrintedText = textOf(["D:", "AI", "(", ")", ";", "A", "FA", "SY", "\"", " \"", "x", " ", "=="], 1)
-
-describe("AccessList.printedList, for every line", () => {
-  it.prop(
-    "gives back the path and the list of any line a path and a non-empty list make, with any blanks after it",
-    [PrintedPath, PrintedText, Arbitrary.schema(Schema.Literals(["", " ", "  ", "\t"]))],
-    ([path, text, blanks]) => {
-      const line = `${path} "${text}"${blanks}`
-      assert.deepStrictEqual(AccessList.printedList(line), { path, text }, line)
-    },
-    { arbitrary: { runs: 1_000 } }
-  )
-
-  it.prop(
-    "gives nothing for a line with no space before a quote",
-    [Schema.String.check(
-      Schema.makeFilter((line: string) => line.includes(" \"") ? "a space before a quote" : undefined)
-    )],
-    ([line]) => assert.isUndefined(AccessList.printedList(line), line),
-    { arbitrary: { runs: 1_000 } }
-  )
-
-  it.prop(
-    "never throws, and gives a path that starts the line and a list found within it",
-    [Schema.String],
-    ([line]) => {
-      const printed = AccessList.printedList(line)
-      assert.isTrue(
-        printed === undefined || (line.startsWith(`${printed.path} "`) && line.includes(printed.text)),
-        line
-      )
-    },
-    { arbitrary: { runs: 1_000 } }
-  )
-})
-
-describe("AccessList.stoppedAt", () => {
-  const folder = "D:\\x\\state"
-
-  it("names the entry within the folder a walk stopped at, as cacls printed it with no list", () => {
-    // As a hosted runner's cacls printed them, for a result removed and a partial one renamed during a walk.
-    assert.strictEqual(
-      AccessList.stoppedAt(folder, "D:\\x\\state\\cache\\k2155.result "),
-      `${folder}\\cache\\k2155.result`
-    )
-    const partial = `${folder}\\cache\\k4656.result.f102d587-f42c-475f-b8ae-bad127a583d1.partial`
-    assert.strictEqual(AccessList.stoppedAt(folder, `${partial} `), partial)
-    assert.strictEqual(AccessList.stoppedAt(folder, "d:\\X\\STATE\\key"), "d:\\X\\STATE\\key")
-  })
-
-  it("names nothing for a line that is no path within the folder", () => {
-    for (
-      const line of [
-        "The system cannot find the file specified.",
-        "",
-        folder,
-        "D:\\x\\statefile",
-        "D:\\x\\state\\..\\other",
-        "D:\\x\\other\\key",
-        "E:\\x\\state\\key",
-        "cache\\key"
-      ]
-    ) {
-      assert.isUndefined(AccessList.stoppedAt(folder, line), line)
-    }
-  })
-
-  it.prop(
-    "names any entry within the folder, and never throws for any line",
-    [textOf(["a", "b c", "é", "k1.result", "(", ";"], 1), Schema.String],
-    ([name, line]) => {
-      assert.strictEqual(AccessList.stoppedAt(folder, `${folder}\\${name}\\${name} `), `${folder}\\${name}\\${name}`)
-      const named = AccessList.stoppedAt(folder, line)
-      assert.isTrue(
-        named === undefined || win32.normalize(named).toLowerCase().startsWith(`${folder.toLowerCase()}\\`),
-        line
-      )
-    },
-    { arbitrary: { runs: 1_000 } }
-  )
-})
-
 describe("AccessList.passOnProblem", () => {
   it("takes a folder for one that makes what it holds private only where OWNER RIGHTS reaches all of it", () => {
     assert.isUndefined(AccessList.passOnProblem(parsed(AccessList.privateList(user)), user))
@@ -887,7 +779,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     ))
 
   it.effect(
-    "reads a listing of more than a megabyte, ending at the first entry not private",
+    "reads a folder of 8,000 entries with long names, ending at the first entry not private",
     () =>
       withFolder((root) =>
         Effect.gen(function*() {
@@ -1006,7 +898,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     ))
 
   it.effect(
-    "walks again a folder whose walks stop at an entry another process removes or renames meanwhile",
+    "passes over the entries another process removes or renames while a folder is read",
     () =>
       withFolder((root) =>
         Effect.gen(function*() {
@@ -1015,9 +907,8 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           mkdirSync(cache)
           for (let index = 0; index < 5_000; index++) writeFileSync(join(cache, `k${index}.result`), "x")
           // Another process changes what the folder holds as a running Engine changes what it caches, faster: a result
-          // written under a partial name and renamed over its file, and another removed, about every 10 ms. At about
-          // 45 such changes a second, cacls stopped at a changed entry in 5 of 30 walks of 5,000 files on a hosted
-          // runner, so that one walk of 20 stops all but certainly, and ten in a row all but never.
+          // written under a partial name and renamed over its file, and another removed, about every 10 ms, so that
+          // entries listed are gone, or another file, by the time each is read.
           const churn = join(root, "churn.cjs")
           writeFileSync(churn, churnScript)
           const child = yield* Effect.acquireRelease(
@@ -1037,7 +928,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
     180_000
   )
 
-  it.effect("fails, naming the entry, when every walk stops at an entry within whose list cacls cannot read", () =>
+  it.effect("refuses, naming the entry, a folder that holds a file whose list this user may not read", () =>
     withFolder((root) =>
       Effect.gen(function*() {
         const parent = yield* privateFolder(join(root, "state"))
@@ -1046,9 +937,12 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         writeFileSync(hidden, "x")
         // Reading its list is denied to this user and to its owner, which may otherwise always read it.
         icacls(hidden, "/deny", `*${yield* AccessList.user}:(RC)`, "*S-1-3-4:(RC)")
-        const refused = yield* Effect.flip(AccessList.problemWithin(parent))
-        assert.strictEqual(refused.path, parent)
-        assert.include(refused.reason, `cacls stopped at ${hidden} within it in each of 10 walks`)
+        // Opened with backup semantics where this account's backup privilege is enabled, as a hosted runner's is, and
+        // not opened at all where it is not.
+        assert.oneOf((yield* AccessList.problemWithin(parent)) ?? "", [
+          `${hidden} within it: this user may not read its access list`,
+          `${hidden} within it: it could not be opened to read its access list`
+        ])
       })
     ))
 

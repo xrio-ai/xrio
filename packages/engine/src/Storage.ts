@@ -2053,10 +2053,11 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
  * name of its first part that ends in a period or a space
  * (`AccessList.readAsAnotherName`), before any list or owner is read: a
  * junction may lead to such a folder, and the system's resolution keeps the
- * name as it is, but `cacls` reads it by an ordinary path, which reaches the
- * folder of the name without it, while an owner is read by the extended
- * path, which reaches the folder as named, so that the two would judge two
- * folders. Elsewhere a name is read as it is written.
+ * name as it is; its list and its owner are read by the extended path, which
+ * reaches the folder as named, but what the Engine then writes there, its
+ * database among it, is opened by an ordinary path, which reaches the folder
+ * of the name without it, so that the folder judged would not be the folder
+ * used. Elsewhere a name is read as it is written.
  */
 const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resolved: string) {
   if (!onWindows) return undefined
