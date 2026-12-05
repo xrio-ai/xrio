@@ -9,6 +9,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipUnless, withoutHostSpeech } from "./Skips.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
 // Each Session speaks through a controller of its own, which has no speech
@@ -244,8 +245,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
 
   it.effect(
     "a Session never speaks through the host's service, which the regular profile still does",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        skipUnless(test, onLinux, withoutHostSpeech)
         const url = yield* serveFixture()
         const connection = yield* launchWithSpeech()
         const regular = yield* openRegularPage(connection, url)
@@ -261,8 +263,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
       }).pipe(Effect.scoped)
   )
 
-  it.effect("the regular profile's paused native speech holds no Session's speech", () =>
+  it.effect("the regular profile's paused native speech holds no Session's speech", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, onLinux, withoutHostSpeech)
       const url = yield* serveFixture()
       const connection = yield* launchWithSpeech()
       const regular = yield* openRegularPage(connection, url)
@@ -283,8 +286,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech s
       yield* close(connection)
     }).pipe(Effect.scoped))
 
-  it.effect("a Session's first speech fires no voiceschanged in another Session's pages", () =>
+  it.effect("a Session's first speech fires no voiceschanged in another Session's pages", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, onLinux, withoutHostSpeech)
       // A Session with a Persona lists its voices without the host's service,
       // so the first speech in the browser is what would start loading it.
       const url = yield* serveFixture()

@@ -11,6 +11,7 @@ import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutTrustStore } from "./Skips.ts"
 import { trustDirectory } from "./Trust.ts"
 
 const editorDocument = `<!doctype html><div id="editor" contenteditable spellcheck="true" autofocus></div>
@@ -131,6 +132,7 @@ const spelling = Effect.fn("Spellcheck.spelling")(function*(page: Page.Page, ava
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Native spelling", (it) => {
+  skipAllUnless(onLinux, withoutTrustStore)
   // The browser never downloads a dictionary: the download would be a request
   // of its own, which the regular profile's network sends even for a
   // Session's page, outside the Session's proxy. The dictionary host is mapped

@@ -10,6 +10,7 @@ import { awaitParsedAccountList, parsedAccountLists } from "./AccountLists.ts"
 import { browserEventBound, browserExitBound, eligibilitySettings, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutTrustStore } from "./Skips.ts"
 import { trustDirectory } from "./Trust.ts"
 
 // Explicit validity and sign-in fields let the native diagnostic distinguish
@@ -249,6 +250,7 @@ const start = Effect.fn("Eligibility.start")(function*(
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Eligibility", (it) => {
+  skipAllUnless(onLinux, withoutTrustStore)
   for (const setting of ["default", "refresh-off"] as const) {
     const candidate = setting !== "default"
     for (const regular of [true, false]) {

@@ -11,6 +11,7 @@ import { browserEventBound, closeBrowser, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutTrustStore } from "./Skips.ts"
 import { trustDirectory } from "./Trust.ts"
 
 // The regular profile asks the account origin which accounts its cookies are
@@ -182,6 +183,7 @@ const chooseAccounts = Effect.fn("AccountList.chooseAccounts")(function*(page: P
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Account list", (it) => {
+  skipAllUnless(onLinux, withoutTrustStore)
   it.effect(
     "the regular profile sends no account list without a cookie, and FedCM sees the empty list",
     () =>

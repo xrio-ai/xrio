@@ -9,6 +9,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
 
 const Reading = Schema.Struct({
   width: Schema.Finite,
@@ -225,8 +226,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     ] as const
   ) {
     for (const backend of ["default", "software ANGLE"] as const) {
-      it.effect(`a ${gamut} SDR Session preserves the native ${backend} composed canvas sample`, () =>
+      it.effect(`a ${gamut} SDR Session preserves the native ${backend} composed canvas sample`, (test) =>
         Effect.gen(function*() {
+          skipUnless(test, personasHere, withoutPersonas)
           const switches = backend === "default" ? [] : ["--use-gl=angle", "--use-angle=swiftshader"]
           const site = yield* serve()
           const control = yield* launch([...switches, `--force-raster-color-profile=${profile}`])
@@ -260,8 +262,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     }
   }
 
-  it.effect("default text size preserves display values with and without text-scale metadata", () =>
+  it.effect("default text size preserves display values with and without text-scale metadata", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, site.url)
@@ -285,8 +288,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.deepStrictEqual(yield* read(regular), baseline)
     }).pipe(Effect.scoped))
 
-  it.effect("permissioned screen details give each Session its Persona's screen, not the host's labeled, built-in screens", () =>
+  it.effect("permissioned screen details give each Session its Persona's screen, not the host's labeled, built-in screens", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch([
         "--screen-info={1920x1080 isInternal=true label='Host display'}{1920,0 1280x720 label='Host auxiliary'}"
       ])
@@ -314,8 +318,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.deepInclude(baseline.current, { label: "Host display", internal: true, primary: true })
     }).pipe(Effect.scoped))
 
-  it.effect("each Session's native display reaches pages, cross-site frames and popups without changing the regular profile", () =>
+  it.effect("each Session's native display reaches pages, cross-site frames and popups without changing the regular profile", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, site.url)
@@ -362,8 +367,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       assert.deepStrictEqual(yield* read(regular), baseline)
     }).pipe(Effect.scoped))
 
-  it.effect("renderer fetches and browser navigations carry the assigned DPR", () =>
+  it.effect("renderer fetches and browser navigations carry the assigned DPR", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -388,8 +394,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }
     }).pipe(Effect.scoped))
 
-  it.effect("fractional DPR hints keep the precision of Chromium's native display snapshot", () =>
+  it.effect("fractional DPR hints keep the precision of Chromium's native display snapshot", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const site = yield* serve()
       const native = yield* openRegularPage(
         yield* launch(["--screen-info={1800x1200 devicePixelRatio=1.1}"]),
@@ -422,8 +429,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     }).pipe(Effect.scoped))
 
   for (const [width, height] of [[1080, 1920], [1920, 1920]] as const) {
-    it.effect(`an unrotated ${width}x${height} snapshot matches Chromium's native virtual display`, () =>
+    it.effect(`an unrotated ${width}x${height} snapshot matches Chromium's native virtual display`, (test) =>
       Effect.gen(function*() {
+        skipUnless(test, personasHere, withoutPersonas)
         const site = yield* serve()
         const native = yield* openRegularPage(
           yield* launch([`--screen-info={${width}x${height} workAreaBottom=40 rotation=0}`]),
@@ -458,8 +466,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }).pipe(Effect.scoped))
   }
 
-  it.effect("a Linux Session under Wayland reports its whole screen, available, at every tested display scale", () =>
+  it.effect("a Linux Session under Wayland reports its whole screen, available, at every tested display scale", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -488,8 +497,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }
     }).pipe(Effect.scoped))
 
-  it.effect("native screenshot backing dimensions follow the Session scale", () =>
+  it.effect("native screenshot backing dimensions follow the Session scale", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -521,8 +531,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }
     }).pipe(Effect.scoped))
 
-  it.effect("a headed launch creates each Session with its Persona's screen and keeps the regular display", () =>
+  it.effect("a headed launch creates each Session with its Persona's screen and keeps the regular display", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       // Ozone supplies a virtual screen while Chrome's headed mode stays active.
       const connection = yield* launch(["--ozone-platform=headless"], undefined, {}, undefined, undefined, false)
       const site = yield* serve()
@@ -534,8 +545,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       )
     }).pipe(Effect.scoped))
 
-  it.effect("clearing explicit metrics and media overrides restores the assigned native snapshot", () =>
+  it.effect("clearing explicit metrics and media overrides restores the assigned native snapshot", (test) =>
     Effect.gen(function*() {
+      skipUnless(test, personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -615,8 +627,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     ]
   ) {
     const { name, display, switches, reason } = fixture
-    it.effect(`${name} refuses before allocation and preserves the regular display`, () =>
+    it.effect(`${name} refuses before allocation and preserves the regular display`, (test) =>
       Effect.gen(function*() {
+        skipUnless(test, personasHere, withoutPersonas)
         const connection = yield* launch(switches)
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, site.url)

@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import type { Persona } from "xrio-contract"
 import { windowsSession } from "../persona/Sessions.ts"
 import { launch } from "./Launch.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const acceptedPersonas: ReadonlyArray<{
   readonly name: string
@@ -38,6 +39,7 @@ const acceptedPersonas: ReadonlyArray<{
 ]
 
 layer(NodeServices.layer, { excludeTestServices: true })("Accepted Personas", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   for (const { name, switches, input } of acceptedPersonas) {
     it.effect(`accepts a Persona with ${name}`, () =>
       Effect.gen(function*() {

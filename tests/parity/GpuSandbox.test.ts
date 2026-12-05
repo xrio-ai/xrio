@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { launch } from "./Launch.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
+import { onLinux, skipAllUnless, withoutSeccomp } from "./Skips.ts"
 
 /** What the GPU process reports of itself, in `SystemInfo.getInfo`. */
 const GpuAttributes = Schema.Struct({ sandboxed: Schema.Boolean, glRenderer: Schema.String })
@@ -15,6 +16,7 @@ const GpuAttributes = Schema.Struct({ sandboxed: Schema.Boolean, glRenderer: Sch
 const startedByGl = (name: string | undefined) => name === "ANGLE-GC" || /^Thread<\d+>$/u.test(name ?? "")
 
 layer(NodeServices.layer, { excludeTestServices: true })("GpuSandbox", (it) => {
+  skipAllUnless(onLinux, withoutSeccomp)
   // Patch "Start the GPU sandbox over SwiftShader's threads". GL here is ANGLE
   // on SwiftShader, whose threads start before the sandbox; without the patch,
   // the driver's --gpu-sandbox-failures-fatal stops the GPU process, and the

@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const fixture = Effect.fn("SessionContext.fixture")(function*() {
   const directRequests: Array<string> = []
@@ -40,6 +41,7 @@ const readPage = Effect.fn("SessionContext.readPage")(function*(
 }, Effect.scoped)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session context creation", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   it.effect("keeps the first navigation and surviving contexts on their own proxy routes", () =>
     Effect.gen(function*() {
       const connection = yield* launch()

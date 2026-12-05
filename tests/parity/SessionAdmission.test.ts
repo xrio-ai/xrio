@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serve } from "../persona/Site.ts"
 import { launch } from "./Launch.ts"
+import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
 
 const availabilitySchema = Schema.Tuple([Schema.Boolean, Schema.Boolean, Schema.Boolean])
 
@@ -116,8 +117,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session admission", (i
       }
     ]
   ) {
-    it.effect(`accepts a Persona when ${name}`, () =>
+    it.effect(`accepts a Persona when ${name}`, (test) =>
       Effect.gen(function*() {
+        skipUnless(test, personasHere, withoutPersonas)
         const connection = yield* launch(switches)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const ordinary = yield* BrowserContext.make(connection)

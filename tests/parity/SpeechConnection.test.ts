@@ -7,9 +7,11 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { found, notYet, pollElement } from "./Report.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutHostSpeech } from "./Skips.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("Native speech connection", (it) => {
+  skipAllUnless(onLinux, withoutHostSpeech)
   // Enumerating voices without speaking is the smallest shutdown that opens the
   // native speech connection. The old close order passes a release browser but
   // fails its checked pointer on the DCHECK build that CI runs here. Only the

@@ -10,6 +10,7 @@ import { browserEventBound, launch } from "./Launch.ts"
 import { killNetworkService } from "./NetworkService.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
 import { listen, serveBlankPage } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutSeccomp } from "./Skips.ts"
 
 const networkService = "network.mojom.NetworkService"
 
@@ -142,6 +143,7 @@ const serveNegotiateChallenge = Effect.fn("NetworkSandbox.serveNegotiateChalleng
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("NetworkSandbox", (it) => {
+  skipAllUnless(onLinux, withoutSeccomp)
   // The driver's NetworkServiceSandbox, which Chromium leaves off on Linux,
   // and its Local State without Negotiate authentication, whose first
   // challenge would make Chromium restart the network service without the
