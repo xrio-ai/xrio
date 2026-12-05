@@ -4582,14 +4582,19 @@ describe("JobQueue", () => {
         yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
         const logFile = join(directory, `${Storage.databaseFile}-wal`)
         // A request of 380 bytes, with its Site, submitted again and again,
-        // each after the log is emptied, so that the log holds what one wrote.
+        // each measured by what it adds to the log. Nothing empties the log
+        // meanwhile: SQLite's own checkpoint is off, and Storage's comes each
+        // minute of the test's clock, which does not move. The log's header of
+        // 32 bytes, written with its first frame, is no submit's. Emptying the
+        // log before each submit, as this case once did, took two thirds of
+        // its time on a Windows runner, each emptying a flush to the disk.
         const word = "x".repeat(378)
         const allowed = Storage.writtenBytesOfRows(Buffer.byteLength(JSON.stringify(word)) + maxSiteBytes, 1)
         let most = 0
         for (let job = 0; job < 1_500; job++) {
-          yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+          const before = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
           yield* queue.submit(Sited, [word])
-          most = Math.max(most, statSync(logFile).size)
+          most = Math.max(most, statSync(logFile).size - Math.max(before, 32))
         }
         assert.isAtMost(most, allowed)
         // Past what a fresh database's first job writes: some submits split.

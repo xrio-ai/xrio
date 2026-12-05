@@ -670,7 +670,9 @@ export const CurrentLockCutoff = Context.Reference<Monotonic.Moment | undefined>
  * The longest a statement that met a lock sleeps between its tries: it tries
  * again after 1 ms, doubling to this, so that one that meets a short
  * transaction goes on soon after it ends, and one that waits long costs a
- * try this often.
+ * try this often. A limit of the system's timers: where they are not that
+ * fine, a sleep lasts at least their tick, about 16 ms on Windows, and the
+ * first tries come that much later.
  */
 export const longestLockRetrySleep = Duration.millis(25)
 
