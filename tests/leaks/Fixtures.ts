@@ -13,7 +13,7 @@ import { networkInterfaces } from "node:os"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
-import { endsOf, key } from "../reference/Connection.ts"
+import { endsOf, key as connectionKey } from "../reference/Connection.ts"
 import { shownAddress } from "./Capture.ts"
 
 /** A fixture the leak tests stand up could not start. */
@@ -333,7 +333,7 @@ export interface EchoRequest {
   readonly throughExit: boolean
 }
 
-/** An exit whose onward connections the echo server tells apart: those open now, each as `key` writes its ends. */
+/** An exit whose onward connections the echo server tells apart: those open now, each as `Connection.key` writes its ends. */
 export interface ExitConnections {
   readonly outbound: ReadonlySet<string>
 }
@@ -430,7 +430,7 @@ const serveOn = (
         const peer = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "")
         const purpose = request.headers["sec-purpose"]?.toString() ?? null
         // Read while the connection is open, when its ends name it alone.
-        const throughExit = exit?.outbound.has(key(endsOf(request.socket, "server"))) ?? false
+        const throughExit = exit?.outbound.has(connectionKey(endsOf(request.socket, "server"))) ?? false
         requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer, throughExit })
         if (url.pathname === "/page" && session !== null) {
           response.setHeader("content-type", "text/html")
