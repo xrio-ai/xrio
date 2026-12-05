@@ -22,8 +22,8 @@ import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
-  browserDirectoryOf,
   comparable,
+  engineBrowserDirectory,
   engineOptionsFor,
   nameTheBrowser,
   Port,
@@ -278,7 +278,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       const key = yield* KeyFile.ensure(opened.path)
       // Read for each `GET /v1/engine`, from this release's default file; none where the browser directory cannot be
       // made, as from a relative HOME, or the Persona library cannot be read, since no build is then one it runs.
-      const browsers = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option)
+      const browsers = yield* engineBrowserDirectory(reads).pipe(Effect.option)
       const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
       const fileSystem = yield* FileSystem.FileSystem
       const lastAutoUpdate = Option.isSome(browsers) && Option.isSome(runnable)

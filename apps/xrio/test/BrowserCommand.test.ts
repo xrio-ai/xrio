@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -94,7 +95,8 @@ const ownDatabase = { XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb" }
  */
 const setUp = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const scratch = yield* fileSystem.makeTempDirectoryScoped()
+  // As the system resolves it, as xrio gives a browser's path, wherever the system's temporary folder is a link.
+  const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
   const browser = `${scratch}/chrome-${older}`
   yield* fileSystem.writeFileString(browser, browserScript(older), { mode: 0o755 })
   const directory = `${scratch}/browsers`
@@ -1050,6 +1052,33 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("replaces a link at the database's default place, and keeps the file it led to as it was", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { file, home, update } = yield* databaseSetUp
+      // An older database kept elsewhere, which the default place is a link to.
+      const olderDatabase = databaseOf(buildEpoch - day).bytes
+      const kept = `${home}/kept.mmdb`
+      yield* fileSystem.writeFile(kept, olderDatabase)
+      yield* fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 })
+      yield* fileSystem.symlink(kept, file)
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+      assert.strictEqual(databaseAsks(asked).length, 1)
+      // The default place holds the release's database as a file of its own, and the file the link led to is as
+      // it was: the update writes the place the setting names, not what a link there leads to.
+      assert.isTrue(Option.isNone(yield* fileSystem.readLink(file).pipe(Effect.option)))
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(yield* fileSystem.readFile(kept), olderDatabase)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("keeps the database there when a download fails its checks, or holds another than the list says", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -1534,18 +1563,20 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
       // Folders whose names a URL parser reads as a scheme and a query, and as user info with a password.
-      const scratch = yield* fileSystem.makeTempDirectoryScoped()
+      const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const args = ["browser", "path", "--browser-directory", directory]
       for (const folder of ["chrome:stable?blue", "https:", "https://reader:PASSWORD4471@example.test"]) {
         yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
         const named = `${scratch}/${folder}/chrome`
         yield* fileSystem.symlink(browser, named)
+        // In its folder as the system resolves it, as the Engine launches it: `//` is one separator.
+        const launched = `${yield* systemPath(`${scratch}/${folder}`)}/chrome`
         const ran = yield* xrio([...args, "--browser", named], { connection })
         assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.strictEqual(ran.stdout, `${named}\n`)
+        assert.strictEqual(ran.stdout, `${launched}\n`)
         const json = yield* xrio([...args, "--browser", named, "--json"], { connection })
         assert.strictEqual(json.code, 0, json.stderr)
-        assert.strictEqual(readPath(json.stdout.trim()).data.path, named)
+        assert.strictEqual(readPath(json.stdout.trim()).data.path, launched)
       }
       // A tab, which a line would otherwise carry raw, written as its escape, and the path itself in JSON's text.
       const tabbed = `${scratch}/https\t:reader:PASSWORD4471@example.test`
@@ -1562,8 +1593,8 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
-      const first = yield* fileSystem.makeTempDirectoryScoped()
-      const second = yield* fileSystem.makeTempDirectoryScoped()
+      const first = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const second = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       yield* fileSystem.symlink(browser, `${first}/xrio-path-browser`)
       yield* fileSystem.symlink(browser, `${second}/xrio-path-browser`)
       const args = ["browser", "path", "--browser-directory", directory]

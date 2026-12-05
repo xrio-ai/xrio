@@ -3,9 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Playbook, SessionPool } from "@xrio-dev/engine"
 import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
-import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
-import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -15,16 +14,16 @@ import * as Finder from "../src/Finder.ts"
 import { differingSettings } from "../src/RunningEngine.ts"
 import {
   comparable,
+  engineBrowserDirectory,
   engineOptions,
   engineVariables,
   fileJsonSchema,
   type Reads,
-  readSettings,
   settingKinds,
-  settingsFlags,
   unordered,
   valuesOf
 } from "../src/Settings.ts"
+import { settingsRead } from "./ReadSettings.ts"
 
 const key = Redacted.make("A".repeat(43))
 
@@ -33,25 +32,17 @@ const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 
 const workingDirectory = "/nonexistent-work"
 
+/** Where the settings are read: a working directory and a home folder that do not exist, on Linux. */
+const place = { workingDirectory, platform: "linux", home: "/nonexistent-home" } as const
+
 /**
  * The settings `xrio` reads with the command line `args` and the variables
  * `env`, in `workingDirectory`, with no config file, as every command reads
  * them (`readSettings`).
  */
 const readsFor = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.gen(function*() {
-    const found: Array<Reads> = []
-    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
-      Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
-        found.push(reads)
-      }))
-    yield* Command.runWith(probe, { version: "test" })(args)
-    const reads = found[0]
-    assert.isDefined(reads)
-    return reads
-  }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+  settingsRead(place, args, env).pipe(
+    Effect.map(Option.getOrElse(() => assert.fail(`xrio refused the settings ${JSON.stringify(args)}`))),
     Effect.provide(NodeServices.layer)
   )
 
@@ -252,15 +243,7 @@ const ranges = (count: number) => Array.from({ length: count }, (_, index) => `1
 
 /** Whether `xrio` refuses the command line `args`, with the variables `env`, as it reads its settings. */
 const refuses = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.gen(function*() {
-    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
-      Effect.asVoid(readSettings(Option.none(), flags)))
-    return (yield* Effect.exit(Command.runWith(probe, { version: "test" })(args)))._tag === "Failure"
-  }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
-    Effect.provide(NodeServices.layer)
-  )
+  settingsRead(place, args, env).pipe(Effect.map(Option.isNone), Effect.provide(NodeServices.layer))
 
 describe("the webhooks' secret, compared", () => {
   it.effect("is a digest only of a secret the contract takes, and null when none is set", () =>
@@ -448,5 +431,35 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       const moved = yield* readsFor([], { XDG_CACHE_HOME: link })
       assert.notDeepEqual(browserOf(moved), browserOf(before))
       assert.deepStrictEqual(browserOf(moved), browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is the browser directory the Engine installs in and reads its last install from, however a link moves", () =>
+    Effect.gen(function*() {
+      const madeFor = releaseRuns.madeFor ?? ""
+      const first = yield* cacheWithDefault(madeFor)
+      const second = yield* cacheWithDefault(madeFor)
+      // A cache folder whose default browser directory is a link to the first's, as no setting names one.
+      const cache = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      mkdirSync(join(cache, "xrio"))
+      const link = join(cache, "xrio", "browsers")
+      symlinkSync(join(first, "xrio", "browsers"), link)
+      const reads = yield* readsFor([], { XDG_CACHE_HOME: cache })
+      // At the place the settings were read, which the browser directory's default is made from.
+      const directoryOf = (read: Reads) =>
+        engineBrowserDirectory(read).pipe(
+          Effect.provideService(Place, place),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XDG_CACHE_HOME: cache } })
+          )
+        )
+      const directory = yield* directoryOf(reads)
+      assert.strictEqual(directory, realpathSync(join(first, "xrio", "browsers")))
+      // The link moved to the second's: the Engine started before still installs in the first, which is what it
+      // compares, and a command that reads the settings now compares the second's.
+      unlinkSync(link)
+      symlinkSync(join(second, "xrio", "browsers"), link)
+      assert.strictEqual(yield* directoryOf(reads), directory)
+      assert.notDeepEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: cache })), browserOf(reads))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
