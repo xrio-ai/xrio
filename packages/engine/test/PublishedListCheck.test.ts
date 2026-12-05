@@ -85,20 +85,26 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
   it.effect("refuses a list an Engine refuses: unsigned, signed by another key, or not a list", () =>
     Effect.gen(function*() {
       const unsigned = Buffer.from(ReleaseList.servedText(JSON.stringify(releaseList()), []))
-      yield* refuses("The release's list is refused, as an Engine refuses it: its signature is refused: it is not signed", {
-        served: unsigned
-      })
+      yield* refuses(
+        "The release's list is refused, as an Engine refuses it: its signature is refused: it is not signed",
+        {
+          served: unsigned
+        }
+      )
       yield* refuses("it is signed by no key this release of xrio trusts", {
         served: signed(releaseList(), [makeTestKey()])
       })
       const notSigned = Buffer.from(JSON.stringify(releaseList()))
       yield* refuses("it is no signed release list", { served: notSigned })
-      yield* refuses(`is ${ReleaseList.maxListBytes + 1} bytes long, past the ${ReleaseList.maxListBytes} an Engine reads`, {
-        served: Buffer.concat([
-          signed(releaseList()),
-          Buffer.from(" ".repeat(ReleaseList.maxListBytes + 1 - signed(releaseList()).length))
-        ])
-      })
+      yield* refuses(
+        `is ${ReleaseList.maxListBytes + 1} bytes long, past the ${ReleaseList.maxListBytes} an Engine reads`,
+        {
+          served: Buffer.concat([
+            signed(releaseList()),
+            Buffer.from(" ".repeat(ReleaseList.maxListBytes + 1 - signed(releaseList()).length))
+          ])
+        }
+      )
     }))
 
   it.effect("refuses every list while this release trusts no key", () =>

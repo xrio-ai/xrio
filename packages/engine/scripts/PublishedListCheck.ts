@@ -106,7 +106,9 @@ const run = Effect.fn("checkPublishedList")(function*(input: {
 
 const command = Command.make("check-published-list", {
   unsigned: Flag.String("unsigned").pipe(
-    Flag.withDescription("The list's text as the list's writer wrote it in the run: the release's release-list.unsigned.json")
+    Flag.withDescription(
+      "The list's text as the list's writer wrote it in the run: the release's release-list.unsigned.json"
+    )
   ),
   version: Flag.String("version").pipe(
     Flag.withDescription("The version of the build the release is of, as its tag names it")
