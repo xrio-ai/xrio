@@ -399,7 +399,10 @@ const inAProcess = (
       if (startedAt === undefined && printed.startsWith(started)) {
         startedAt = performance.now()
         clearTimeout(timer)
-        timer = stopAfter(limits.control, `the process did not read its control within ${limits.control} ms of starting`)
+        timer = stopAfter(
+          limits.control,
+          `the process did not read its control within ${limits.control} ms of starting`
+        )
       }
       if (startedAt !== undefined && !controlled && printed.startsWith(control)) {
         controlled = true
