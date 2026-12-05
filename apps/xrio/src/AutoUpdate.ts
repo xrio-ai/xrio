@@ -31,7 +31,7 @@ const recordName = "auto-update.json"
 /** The record lock, a file of `OwnFiles.whileLocked`'s in the state directory. */
 const recordLock = ".auto-update.lock"
 
-/** The start of the name of each scratch file a write of the record makes beside it (`keep`). */
+/** The start of the name of each scratch file a write of the record makes beside it (`ready`). */
 const scratchStart = `.${recordName}.`
 
 /** How long another Engine's hold of the record lock is waited for. */

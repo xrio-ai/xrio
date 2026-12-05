@@ -648,12 +648,12 @@ const startTimeout = Duration.seconds(30)
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
- *   cut, which `options.recordDefault`, where given, runs. The default of a release that runs
- *   other builds, or of one on another platform, is left as it is. So an
- *   install that fails or is
- *   stopped leaves `xrio` running the old build or the new one whole, never
- *   part of one. A loss of power soon after can still leave the build's own
- *   files unwritten, as `tar` does not sync them.
+ *   cut, which `options.recordDefault`, where given, runs. The default of a
+ *   release that runs other builds, or of one on another platform, is left
+ *   as it is. So an install that fails or is stopped leaves `xrio` running
+ *   the old build or the new one whole, never part of one. A loss of power
+ *   soon after can still leave the build's own files unwritten, as `tar`
+ *   does not sync them.
  *
  * Whatever fails, or stops it, the archive and the unpacked folder are
  * deleted, and so is the folder this install placed if it never became

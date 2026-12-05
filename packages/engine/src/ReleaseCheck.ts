@@ -73,9 +73,8 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * gives the version of the build it made the default, or found the
    * default, where that build stands for the one handed, as new and one this
    * release runs, whoever installed it, or none, which the check's warning
-   * says, as done, from then on. It runs beside the
-   * check's turns, so that the next claim comes when it is due however long
-   * it takes. An Engine that closes interrupts it, and so does the check's
+   * says, as done, from then on. It runs beside the check's turns, so that
+   * the next claim comes when it is due however long it takes. An Engine that closes interrupts it, and so does the check's
    * end once Storage finds a newer Engine's version of the database (`run`),
    * with no warning: a newer release's Engine on the state directory checks
    * for itself. What it did, or why it did nothing, is its own to say; a
@@ -644,11 +643,11 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
  * list gives, whichever Engine made it. So a turn while another Engine's
  * read is under way, and the turns after it under the same claim, hand each
  * build once between them, whichever list names it, and the next day's
- * claim hands it again. Where `autoUpdate` says which build the next Engine
- * that starts runs in its place, the warning names it from then on
- * (`warningOf`), told from a new look at the list this release goes by once
- * the install has ended, since a turn beside it may have told of a later
- * list, and nothing new where that look fails. A look that fails hands
+ * claim hands it again. Where `autoUpdate` says which build it made, or
+ * found, the default in its place, the warning says so, as done, from then
+ * on (`warningOf`), told from a new look at the list this release goes by
+ * once the install has ended, since a turn beside it may have told of a
+ * later list, and nothing new where that look fails. A look that fails hands
  * nothing, and the next turn looks again.
  */
 const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
