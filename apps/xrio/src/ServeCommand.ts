@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Engine, Storage } from "@xrio-dev/engine"
-import { Config, Deferred, Duration, Effect, Layer, Option, Redacted } from "effect"
+import { Engine, SessionPool, Storage } from "@xrio-dev/engine"
+import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import { engineKeyForm } from "xrio-contract"
+import { withAutoUpdate } from "./AutoUpdate.ts"
+import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import * as Lines from "./EngineLines.ts"
@@ -20,6 +22,7 @@ import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
+  browserDirectoryOf,
   comparable,
   engineOptionsFor,
   nameTheBrowser,
@@ -237,7 +240,9 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
     if (Option.isSome(kept) && isKeyFilesKey(given.value, kept.value)) return yield* refuseSetting(serverKeyIsKeyFiles)
   }
   if (Option.isNone(settings.browser)) return yield* refuseSetting(nameTheBrowser)
+  // An Engine that serves keeps running, so it is the one that installs what its release check finds (`autoUpdate`).
   const base = yield* engineOptionsFor(settings, settings.browser.value).pipe(
+    Effect.flatMap((options) => withAutoUpdate(options, reads)),
     Effect.catch((unusable) => refuseSetting(unusable.message))
   )
   // The command's Engine runs jobs, at the Engine's default concurrency: `xrio fetch` leaves them to it.
@@ -271,6 +276,16 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         )
       }
       const key = yield* KeyFile.ensure(opened.path)
+      // Read for each `GET /v1/engine`, from this release's default file; none where the browser directory cannot be
+      // made, as from a relative HOME, or the Persona library cannot be read, since no build is then one it runs.
+      const browsers = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option)
+      const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+      const fileSystem = yield* FileSystem.FileSystem
+      const lastAutoUpdate = Option.isSome(browsers) && Option.isSome(runnable)
+        ? BrowserBuilds.lastAutoUpdate(browsers.value, runnable.value).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem)
+        )
+        : Effect.succeedNone
       // A server's key is the one a client on another machine is given; were it the key file's, that client would
       // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
       // Engine's settings (`Server.fromThisMachine`).
@@ -281,6 +296,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         key,
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
+        // The build `autoUpdate` made the default in the browser directory these settings name, while it is.
+        lastAutoUpdate,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),

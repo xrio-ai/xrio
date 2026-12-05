@@ -532,12 +532,16 @@ const install = Command.make("install", { config: configFlag, settings: settings
  * (`browserFileOf`), or else the build `xrio browser install` or `update`
  * made the default for this release (`readSettings`). It reads the settings
  * alone: it starts, looks for and asks no Engine. A command uses a running
- * Engine only where it runs with the same settings, the browser's file
- * among them, so the file is the browser of every Engine these settings use
- * or start; what a running Engine was started with is `xrio status`'s to
- * say. The path is written as it resolved, with nothing cut from it: it is
- * the command's whole answer, the caller's own setting asked for, and a
- * file's name may hold what reads as a URL's query or user info, as
+ * Engine only where it runs with the same settings, the browser among them,
+ * where a browser no setting names is the default build, whichever build
+ * that is (`Settings.comparable`): so the file is the browser of the next
+ * Engine these settings start, and of a running Engine they use only until
+ * another build is made the default, as `xrio browser update` or
+ * `autoUpdate` makes one, while it runs, which still runs the build before;
+ * what a running Engine runs is `xrio status`'s to say. The path is written
+ * as it resolved, with nothing cut from it: it is the command's whole
+ * answer, the caller's own setting asked for, and a file's name may hold
+ * what reads as a URL's query or user info, as
  * `/opt/chrome:stable?beta/chrome`, which a cut would turn into another
  * file's. With `--json` it is JSON's text of it (`jsonLine`), and otherwise
  * one line with its backslashes doubled and its control and format

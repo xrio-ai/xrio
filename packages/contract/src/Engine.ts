@@ -65,6 +65,16 @@ export const BuildVersion = Schema.String.check(
 )
 
 /**
+ * A build's identifier, as its archive gives it: 16 lowercase hexadecimal
+ * digits, a hash of what the build was made from and of every other file its
+ * archive holds, so that two builds of one version, or one build's archives
+ * for two platforms, have identifiers of their own.
+ */
+export const BuildIdentifier = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{16}$/u, { message: "Expected a build identifier of 16 lowercase hexadecimal digits" })
+)
+
+/**
  * A browser's product of the usual form, a name of letters and digits, a
  * slash and its version (`BuildVersion`), such as
  * `HeadlessChrome/156.0.8078.80`: so that it holds no path.
@@ -138,6 +148,23 @@ export const ReleaseCheckState = Schema.Union([
 ])
 export type ReleaseCheckState = typeof ReleaseCheckState.Type
 
+/**
+ * The build of Xrio Browser that `autoUpdate` made the default in the
+ * browser directory the Engine's settings name, as the default file says
+ * while it is the default: its version, its build's identifier and when it
+ * was made the default, whatever the release check says since and whichever
+ * Engine runs, so that a browser replaced with nobody asking can be found
+ * afterwards. Once another build is made the default, as by hand, it is not
+ * given: the default is then the user's own doing. Nothing of the machine,
+ * as the build's path, is given.
+ */
+export const AutoUpdateInstall = Schema.Struct({
+  version: described(BuildVersion, "The build's version, such as 156.0.8078.95"),
+  build: described(BuildIdentifier, "The build's identifier, 16 lowercase hexadecimal digits"),
+  installedAt: described(Schema.DateTimeUtcFromString, "When autoUpdate made it the default")
+})
+export type AutoUpdateInstall = typeof AutoUpdateInstall.Type
+
 /** What the Engine says of itself, `GET /v1/engine`'s answer. */
 export const EngineDescription = Schema.Struct({
   browser: described(
@@ -145,6 +172,13 @@ export const EngineDescription = Schema.Struct({
     "The browser the Engine started first, its headless one, which the release check compares with"
   ),
   releaseCheck: described(ReleaseCheckState, "What the Engine's release check has found"),
+  lastAutoUpdate: Schema.optionalKey(
+    described(
+      AutoUpdateInstall,
+      "The build autoUpdate made the default in the browser directory the Engine's settings name, given while it is "
+        + "the default: once another build is made the default, as by hand, it is not given"
+    )
+  ),
   settings: Schema.optionalKey(
     described(
       EngineSettings,

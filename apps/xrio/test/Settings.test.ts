@@ -44,6 +44,7 @@ const settings: Settings = {
   otlpHeaders: Option.none(),
   metricSites: Telemetry.defaultMetricSites,
   releaseCheck: false,
+  autoUpdate: false,
   releaseList: Option.none(),
   minFreeBytes: Engine.defaultMinFreeBytes,
   browserCheckIntervalMs: 10_000,
@@ -456,6 +457,9 @@ jobs:
     // The release check is on or off, and its list a URL, whose scheme and host the read checks further.
     assert.isTrue(validate({ releaseCheck: true, releaseList: "https://releases.test/browsers.json" }))
     assert.isFalse(validate({ releaseCheck: "yes" }))
+    // autoUpdate is on or off.
+    assert.isTrue(validate({ autoUpdate: true }))
+    assert.isFalse(validate({ autoUpdate: "yes" }))
     assert.isFalse(validate({ releaseList: "https://user:secret@releases.test/browsers.json" }))
     // A Search Backend by its name, and no other name.
     for (const backend of ["bing", "duckduckgo"]) assert.isTrue(validate({ search: { backend } }), backend)
@@ -504,6 +508,7 @@ describe("settingKinds", () => {
       nameResolver: "destination",
       proxy: "destination",
       releaseCheck: "destination",
+      autoUpdate: "program",
       releaseList: "destination",
       stateDirectory: "state",
       locationDatabase: "state",

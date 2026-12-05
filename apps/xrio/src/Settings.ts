@@ -900,6 +900,21 @@ const flaggedSettings = {
       + "connection, and warns while it names a security build of Xrio Browser newer than the one it runs: true or "
       + "false, false by default until the first release"
   }, Effect.succeed(false)),
+  autoUpdate: withDefault({
+    key: ["autoUpdate"],
+    flag: "auto-update",
+    kind: "program",
+    variable: "XRIO_AUTO_UPDATE",
+    metavar: "boolean",
+    schema: Schema.Boolean,
+    description: "Whether an Engine that xrio serve runs, or that a command starts, installs in --browser-directory "
+      + "the newer security build of Xrio Browser its release check finds, from a release list signed by a key this "
+      + "release trusts, where it runs the build xrio browser install or update made the default: true or false, "
+      + "false by default; it needs the release check on. The Engine and its Sessions keep the build they run, and "
+      + "xrio runs the new one from the next Engine that starts. An Engine xrio fetch runs in its own process installs "
+      + "nothing; nor does any Engine where Sessions present Personas, as on Linux, since a release runs only the "
+      + "build its Persona library is for there"
+  }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
     flag: "release-list",
@@ -1721,31 +1736,47 @@ export const readSettings = Effect.fn("Settings.read")(
       Effect.provideService(ConfigFile, files)
     )
     // A browser no setting names is the build `xrio browser install` or `update` made the default for this
-    // release, if any; none where the browser directory's default cannot be made, as from a relative HOME, since
+    // release, if any, with the path of the file that names it in the browser directory as the system resolves it
+    // (`comparable`); none where the browser directory's default cannot be made, as from a relative HOME, since
     // nothing can be installed there, or where the Persona library cannot be read, since no build is then one this
     // release runs.
-    const browser = Option.isSome(reads.browser.value) || options.resolveDefault === false
-      ? reads.browser
-      : yield* Effect.all([
-        browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
-        SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
-      ]).pipe(
-        Effect.flatMap(([directory, runnable]) =>
-          Option.isSome(directory) && Option.isSome(runnable)
-            ? BrowserBuilds.current(directory.value, runnable.value)
-            : Effect.succeedNone
-        ),
-        Effect.map((installed): Read<Option.Option<string>> => ({
-          ...reads.browser,
-          value: Option.map(installed, ({ executablePath }) => executablePath)
-        })),
-        Effect.mapError((error) => new SettingProblem({ message: error.message }))
-      )
-    const { releaseCheck, releaseList } = reads
+    const browser: Read<Option.Option<string>> & { readonly defaultFile?: string } =
+      Option.isSome(reads.browser.value) || options.resolveDefault === false
+        ? reads.browser
+        : yield* Effect.all([
+          browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
+          SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+        ]).pipe(
+          Effect.flatMap(([directory, runnable]) =>
+            Option.isSome(directory) && Option.isSome(runnable)
+              ? BrowserBuilds.current(directory.value, runnable.value)
+              : Effect.succeedNone
+          ),
+          Effect.map((installed) =>
+            Option.match(installed, {
+              onNone: () => ({ ...reads.browser, value: Option.none<string>() }),
+              onSome: ({ defaultFile, executablePath }) => ({
+                ...reads.browser,
+                value: Option.some(executablePath),
+                defaultFile
+              })
+            })
+          ),
+          Effect.mapError((error) => new SettingProblem({ message: error.message }))
+        )
+    const { autoUpdate, releaseCheck, releaseList } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
       return yield* new SettingProblem({
         message: `${describeSource(releaseCheck.names, releaseCheck.source)} turns the release check on, and no `
           + "release list is named for it to read: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
+      })
+    }
+    // Refused, rather than left to install nothing, so that a user who turns it on learns that it would not.
+    if (autoUpdate.value && !releaseCheck.value) {
+      return yield* new SettingProblem({
+        message: `${describeSource(autoUpdate.names, autoUpdate.source)} turns autoUpdate on, and the release check, `
+          + "whose finding it installs, is off: turn it on with --release-check true, XRIO_RELEASE_CHECK or "
+          + "releaseCheck in xrio.yaml"
       })
     }
     return {
@@ -1824,27 +1855,44 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
 
 /**
  * Every setting `reads` holds but the state directory, by its key in
- * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser is
- * the executable an Engine run with `engine` launches (`browserFileOf`),
+ * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser
+ * is the executable an Engine run with `engine` launches (`browserFileOf`),
  * rather than the name it was given, which another `PATH` finds elsewhere,
- * and `null` with no `engine`. Each value is a number, a boolean, `null` when
- * unset, or, for a value that is or holds text, as a path, a URL, a list or a
- * secret, its digest keyed with `key`, the key file's
+ * and `null` with no `engine`; but where no setting names it, the build
+ * this release runs by default, by the path of the file that names it
+ * (`BrowserBuilds.currentName`) in the browser directory as the system
+ * resolves it (`BrowserBuilds.Default.defaultFile`), whichever build that
+ * is: so that once `xrio browser update` or `autoUpdate` has made another
+ * build the default, which the next Engine that starts runs, a command
+ * still uses the Engine that runs the build before it, as the settings it
+ * was started with are the command's, while two browser directories'
+ * defaults stay two however each is written. So a command whose browser no
+ * setting names and an Engine started with a setting naming the default
+ * build's executable, or the other way about, run with other settings,
+ * though they run one file: one names the default, whichever build it is,
+ * and the other a file. Each value is a number, a boolean, `null` when
+ * unset, or, for a value that is or holds text, as a path, a URL, a list or
+ * a secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
  * to its order is taken sorted (`unordered`), so that two orders of it are
  * one value. The Engine answers with its own; a client computes its own the
  * same way, with the key it holds, and compares the two key by key, so that
  * it tells whether the Engine runs with its settings while the answer names
  * no path, URL or secret. Not the client's settings sent for the Engine to
- * compare: a client has no need to send them, credentials among them, as the
- * proxy's, even to an Engine that has proven it holds the key.
+ * compare: a client has no need to send them, credentials among them, as
+ * the proxy's, even to an Engine that has proven it holds the key.
  */
 export const comparable = (
   reads: Reads,
   key: Redacted.Redacted,
   engine: Option.Option<Engine.EngineOptions>
 ): EngineSettings => {
-  const browser = Option.map(engine, (options) => options.browser.executablePath)
+  const { defaultFile } = reads.browser
+  // An object, which no path's text is, so that no browser a setting names can stand for the default.
+  const browser = Option.map(
+    engine,
+    (options) => defaultFile === undefined ? options.browser.executablePath : { defaultBuild: defaultFile }
+  )
   const values: Record<string, SettingValue> = {}
   for (const read of engineReads(reads)) {
     const name = keyText(read.names.key)

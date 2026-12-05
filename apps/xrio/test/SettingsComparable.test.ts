@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Playbook } from "@xrio-dev/engine"
-import { ConfigProvider, Effect, Option, Predicate, Redacted, Schema } from "effect"
+import { Playbook, SessionPool } from "@xrio-dev/engine"
+import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { Command } from "effect/cli"
 import { createHmac } from "node:crypto"
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
+import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { Place } from "../src/ConfigFile.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"
@@ -376,4 +379,74 @@ describe("engineVariables", () => {
       )
       assert.strictEqual(valuesOf(engine).locationDatabase, `${workingDirectory}/relative/location.mmdb`)
     }))
+})
+
+/** The builds this release runs here, as the default build's file is named for them. */
+const releaseRuns = await Effect.runPromise(
+  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+)
+
+/**
+ * A cache folder whose browser directory holds a build of `version` as this
+ * release's default, as `xrio browser update` leaves one: a folder of its
+ * own with an executable, named by the default file.
+ */
+const cacheWithDefault = (version: string, cache?: string) =>
+  Effect.gen(function*() {
+    const folder = cache ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())
+    const browsers = join(folder, "xrio", "browsers")
+    mkdirSync(join(browsers, version), { recursive: true, mode: 0o700 })
+    writeFileSync(join(browsers, version, "chrome"), "#!/bin/sh\n", { mode: 0o755 })
+    const name = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+    writeFileSync(join(browsers, name), `${JSON.stringify({ version, executable: "chrome" })}\n`)
+    return folder
+  })
+
+/** The browser as `comparable` gives it of `reads`, for an Engine run with them. */
+const browserOf = (reads: Reads) =>
+  comparable(reads, key, Option.some(engineOptions(valuesOf(reads), "/stand-in"))).values["browser"]
+
+describe.skipIf(process.platform === "win32")("comparable's default build", () => {
+  it.effect("is one value whichever build is the default, and two for two browser directories", () =>
+    Effect.gen(function*() {
+      const madeFor = releaseRuns.madeFor ?? ""
+      const first = yield* cacheWithDefault(madeFor)
+      const before = yield* readsFor([], { XDG_CACHE_HOME: first })
+      // Another build made the default in the same browser directory, as an update while an Engine runs.
+      yield* cacheWithDefault(`${madeFor}-rebuilt`, first)
+      writeFileSync(
+        join(first, "xrio", "browsers", BrowserBuilds.currentName(releaseRuns) ?? ""),
+        `${JSON.stringify({ version: madeFor, folder: `${madeFor}-rebuilt`, executable: "chrome" })}\n`
+      )
+      const after = yield* readsFor([], { XDG_CACHE_HOME: first })
+      assert.notStrictEqual(Option.getOrUndefined(before.browser.value), Option.getOrUndefined(after.browser.value))
+      assert.deepStrictEqual(browserOf(after), browserOf(before))
+      // Another cache folder's browser directory, with a default of its own: another value.
+      const other = yield* readsFor([], { XDG_CACHE_HOME: yield* cacheWithDefault(madeFor) })
+      assert.notDeepEqual(browserOf(other), browserOf(before))
+      // A browser a setting names is its path, whichever file that is.
+      const named = yield* readsFor(["--browser", "/stand-in"], { XDG_CACHE_HOME: first })
+      assert.notDeepEqual(browserOf(named), browserOf(before))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("is one browser directory's however its path is written, and follows a link moved to another", () =>
+    Effect.gen(function*() {
+      const madeFor = releaseRuns.madeFor ?? ""
+      const first = yield* cacheWithDefault(madeFor)
+      const second = yield* cacheWithDefault(madeFor)
+      const before = yield* readsFor([], { XDG_CACHE_HOME: first })
+      // One folder, written with a `.` in its path, and through a link to it.
+      const dotted = yield* readsFor([], { XDG_CACHE_HOME: `${first}/.` })
+      assert.deepStrictEqual(browserOf(dotted), browserOf(before))
+      const links = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const link = join(links, "cache")
+      symlinkSync(first, link)
+      assert.deepStrictEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: link })), browserOf(before))
+      // The link moved to another cache folder, whose browser directory has a default of its own: that one's.
+      unlinkSync(link)
+      symlinkSync(second, link)
+      const moved = yield* readsFor([], { XDG_CACHE_HOME: link })
+      assert.notDeepEqual(browserOf(moved), browserOf(before))
+      assert.deepStrictEqual(browserOf(moved), browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

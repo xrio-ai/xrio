@@ -14,11 +14,12 @@
  */
 import { Browser } from "@xrio-dev/driver"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
-import { Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { sep } from "node:path"
+import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
@@ -42,7 +43,10 @@ const isFolderName = (name: string) => !name.includes("/") && ReleaseList.execut
  * its archive's SHA-256, which a default file written before they were
  * recorded lacks; the folder it is in, a name in the browser directory
  * (`isFolderName`), which is its version unless a build of that version was
- * there already; and its executable, within that folder.
+ * there already; its executable, within that folder; and, where `autoUpdate`
+ * made it the default, that it did and when (`InstallOptions.madeDefaultBy`),
+ * which the next switch, whoever makes it, leaves out. A reader of an earlier
+ * release ignores the last two.
  */
 const Current = Schema.Struct({
   version: ReleaseList.BuildVersion,
@@ -55,8 +59,13 @@ const Current = Schema.Struct({
       )
     )
   ),
-  executable: ReleaseList.Executable
+  executable: ReleaseList.Executable,
+  madeDefaultBy: Schema.optionalKey(Schema.Literal("autoUpdate")),
+  madeDefaultAt: Schema.optionalKey(Schema.DateTimeUtcFromString)
 })
+
+/** Who made a build the default, where the default file says so: `autoUpdate`, the one that does. */
+type MadeDefaultBy = NonNullable<typeof Current.Type["madeDefaultBy"]>
 
 const decodeCurrent = Schema.decodeUnknownEffect(Schema.fromJsonString(Current))
 
@@ -171,12 +180,14 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
- * executable's path, as the system resolves it, and whether its folder is
- * this user's alone (`isOwnPrivateFolder`). Its build's identifier and its
- * archive's SHA-256 are known only where its folder's record says the same
- * build as the default file, so that a default file naming one build and
- * the folder of another is never taken for either. None when the folder is
- * missing or names no build for this release. Refused when the folder is
+ * executable's path, as the system resolves it, the path of the default
+ * file that names it, in the directory as the system resolves it, whether
+ * its folder is this user's alone (`isOwnPrivateFolder`), and when
+ * `autoUpdate` made it the default, where it did. Its build's identifier and
+ * its archive's SHA-256 are known only where its folder's record says the
+ * same build as the default file, so that a default file naming one build
+ * and the folder of another is never taken for either. None when the folder
+ * is missing or names no build for this release. Refused when the folder is
  * not this user's own, or when what it names cannot be used, with what to
  * do.
  */
@@ -212,16 +223,52 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     build: recorded ? found.build : undefined,
     sha256: recorded ? found.sha256 : undefined,
     executablePath,
-    alone
+    defaultFile: file,
+    alone,
+    madeDefaultByAutoUpdate: found.madeDefaultBy === "autoUpdate" ? found.madeDefaultAt : undefined
   })
 })
 
 /** The build a release runs by default, as `current` reads it. */
 export interface Default extends Installed {
   readonly executablePath: string
+  /**
+   * The default file that names it (`currentName`), in the browser directory
+   * as the system resolves it, so that two ways of writing one directory, or
+   * a link to it, give one path, and a link moved to another directory gives
+   * that one's.
+   */
+  readonly defaultFile: string
   /** Whether its folder is this user's alone (`isOwnPrivateFolder`), so that it may be trusted as installed. */
   readonly alone: boolean
+  /** When `autoUpdate` made it the default, where the default file says it did. */
+  readonly madeDefaultByAutoUpdate: DateTime.Utc | undefined
 }
+
+/**
+ * The build `autoUpdate` made the default in `directory`, for the release
+ * that runs the builds `runnable` says, while it is the default, as the
+ * default file says (`Current.madeDefaultBy`): its version, its build's
+ * identifier and when it was made the default. The default file is the
+ * switch itself, so nothing is given of a switch that did not happen, and
+ * the last switch is the one given. None once another build has been made
+ * the default, as by hand, which is then the user's own doing; none either
+ * where the default's identifier is not known (`current`), or it cannot be
+ * read.
+ */
+export const lastAutoUpdate = Effect.fn("BrowserBuilds.lastAutoUpdate")(
+  function*(directory: string, runnable: ReleaseList.Runnable) {
+    const installed = yield* current(directory, runnable)
+    return Option.flatMap(
+      installed,
+      ({ build, madeDefaultByAutoUpdate, version }) =>
+        build === undefined || madeDefaultByAutoUpdate === undefined
+          ? Option.none<AutoUpdateInstall>()
+          : Option.some({ version, build, installedAt: madeDefaultByAutoUpdate })
+    )
+  },
+  Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
+)
 
 /** A build found in a folder of the browser directory (`findInstalled`): the folder's name, record and executable. */
 export interface Found {
@@ -448,6 +495,13 @@ export interface InstallOptions {
    * one this release runs (`ReleaseList.standsFor`).
    */
   readonly keeps?: ((installed: Default) => boolean) | undefined
+  /**
+   * Who makes it the default, where not a command: `autoUpdate`, which the
+   * default file then says, with when, read while the lock is held right
+   * before the file is written (`Current.madeDefaultBy`), so that what says
+   * it is the switch itself.
+   */
+  readonly madeDefaultBy?: MadeDefaultBy | undefined
 }
 
 /**
@@ -488,14 +542,16 @@ const keptDefault = Effect.fn("BrowserBuilds.keptDefault")(function*(
  * Makes the build in the folder `name` of `resolved`, which `record` says,
  * the one this release runs by default, by writing `defaultFile` beside it,
  * synced to the disk, and renaming it into place, so that the default names
- * the old build or the new one whole. The scratch file is removed whatever
- * ends it.
+ * the old build or the new one whole, and, where `madeDefaultBy` names
+ * `autoUpdate`, that it made it the default and when, the time read right
+ * before the file is written. The scratch file is removed whatever ends it.
  */
 const pointTo = Effect.fn("BrowserBuilds.pointTo")(function*(
   resolved: string,
   defaultFile: string,
   name: string,
-  record: FolderRecord
+  record: FolderRecord,
+  madeDefaultBy?: MadeDefaultBy
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const pointer = joinedAsWritten(resolved, OwnFiles.scratchName("current"))
@@ -505,7 +561,10 @@ const pointTo = Effect.fn("BrowserBuilds.pointTo")(function*(
     build: record.build,
     sha256: record.sha256,
     ...(name === version ? {} : { folder: name }),
-    executable
+    executable,
+    ...(madeDefaultBy === undefined
+      ? {}
+      : { madeDefaultBy, madeDefaultAt: DateTime.formatIso(yield* DateTime.now) })
   })
   yield* Effect.andThen(
     OwnFiles.writeSynced(pointer, new TextEncoder().encode(`${text}\n`)),
@@ -703,7 +762,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         return yield* Effect.uninterruptible(Effect.gen(function*() {
           yield* fileSystem.rename(unpacked, folder)
           placed = true
-          yield* pointTo(resolved, defaultFile, name, record)
+          yield* pointTo(resolved, defaultFile, name, record, options.madeDefaultBy)
           published = true
           return {
             executablePath: joinedAsWritten(folder, listed.executable),
