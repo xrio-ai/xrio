@@ -94,7 +94,8 @@ describe("browser-credits.mjs", () => {
       [otherFormat, "is not a resource pack of format 5"],
       [pack.subarray(0, 20), "ends inside its table of resources"],
       [withOffset(others.length + 1, pack.length + 1), "lies outside it"],
-      [withOffset(others.length, pack.length + 1), "lies outside it"]
+      // A resource that starts past where the next one does, every end inside the pack.
+      [withOffset(1, pack.readUInt32LE(12 + 2 * 6 + 2) + 1), "lies outside it"]
     ]
     for (const [broken, why] of cases) {
       const { status, stderr } = run(broken)
