@@ -168,10 +168,15 @@ const collect = () => {
 
 /**
  * The heap that a reading of `file` keeps, as the mean of `count` readings
- * kept at once, each read anew. The heap moves by a few KiB between two reads
- * whatever the readings keep, so the count is what makes the mean a reading's.
+ * kept at once, each read anew. The file is first read `count` times and
+ * let go, so that what a first reading of its kind leaves behind, compiled
+ * code and the like, is not counted: unwarmed, the first of 30 measurements
+ * of 631 readings came to 382 bytes a reading where the rest came to 351 to
+ * 366. `kept`, read after the second collection, keeps the readings alive
+ * through it.
  */
 const heapKept = (file: Uint8Array, count: number) => {
+  for (let warm = 0; warm < count; warm++) RobotsTxts.readingOf({ status: 200, body: file.slice(), whole: true })
   collect()
   const before = process.memoryUsage().heapUsed
   const kept = Array.from(
@@ -185,12 +190,14 @@ const heapKept = (file: Uint8Array, count: number) => {
 
 /**
  * How many readings `heapKept` keeps for an estimate of `estimated` bytes: at
- * least five, and enough that together they are estimated at 256 KiB, so that
- * the heap's own movement of a few KiB comes to a few bytes a reading. With
- * five, a reading estimated at 416 bytes measured up to 738 on Linux and
- * 2,619 on Windows; with 631, at most 382 in 30 measurements on Linux.
+ * least five, and enough that together they are estimated at 128 KiB. The
+ * heap moves between two reads whatever the readings keep: by up to 10 KiB
+ * with five readings kept, and once 147 KiB with one. The count divides that
+ * among the readings. A reading estimated at 416 bytes keeps about 352 on
+ * Linux: with five, it measured up to 738 there and 2,619 on Windows; warmed,
+ * with 158 or 316, it measured 352 or 353 in each of 40 measurements.
  */
-const readingsFor = (estimated: number) => Math.max(5, Math.ceil((256 * 1024) / estimated))
+const readingsFor = (estimated: number) => Math.max(5, Math.ceil((128 * 1024) / estimated))
 
 /** A file of one `Disallow` rule of `unit` repeated to just under 500 KiB, with its line break. */
 const oneLongRule = (unit: string) => {
@@ -248,8 +255,9 @@ describe("RobotsTxts.keptBytesOf", () => {
       const estimated = RobotsTxts.keptBytesOf("https://a.example", reading)
       assert.isAtMost(heapKept(file, readingsFor(estimated)), estimated, name)
     }
-    // Its work is fixed, some 700 readings of 500 KiB, about 4 s on agent-hub
-    // beside other agents' work; the limit only stops a case that never ends.
+    // Its work is fixed, some 700 readings of 500 KiB, about 4 to 5.5 s on a
+    // busy Linux machine. The limit marks as failed a case that runs past it;
+    // Vitest's default of 5 s would mark the case so on such a machine.
   }, 60_000)
 })
 
