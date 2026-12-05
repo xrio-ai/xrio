@@ -18,7 +18,7 @@
           "parameters": [
             {
               "name": "persona",
-              "description": "The Persona, as JSON. The browser refuses a call without one for now,\nwith an error that names this parameter, and creates no context. It\nis to let a Session present the machine itself, keeping Chrome's own\nvalues for everything a Persona sets, with the rest of these settings.",
+              "description": "The Persona, as JSON. The browser refuses a call without one for now,\nbefore any other check, with an error that names this parameter, and\ncreates no context. Leaving it out is to let a Session present the\nmachine itself: Chrome's own values for everything a Persona sets,\nwith this command's other settings applied.",
               "optional": true,
               "type": "object"
             },
