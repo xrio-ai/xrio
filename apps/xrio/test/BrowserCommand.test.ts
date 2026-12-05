@@ -2777,7 +2777,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       mkdirSync(directory, { recursive: true, mode: 0o700 })
       writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
       const folder = `${realpathSync(directory)}/${library}`
-      // Not there at the look; made just after it, open to its group, with its executable, as by a restore at once.
+      // Not there at the look; made just after it, open to its group, with its executable and its library, as by a
+      // restore at once.
       let made = false
       const appearing = FileSystem.make({
         ...fileSystem,
@@ -2790,6 +2791,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
                 mkdirSync(folder, { mode: 0o770 })
                 chmodSync(folder, 0o770)
                 writeFileSync(`${folder}/chrome`, browserScript(library), { mode: 0o755 })
+                libraryIn(folder, library)
               })
             )
             : fileSystem.stat(path)
