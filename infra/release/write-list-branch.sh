@@ -6,10 +6,10 @@
 #
 #   GITHUB_TOKEN=... bash infra/release/write-list-branch.sh <owner/name> <release> <tag> <commit> <sha256> <assets> <branch>
 #
-# Its arguments are the six lines check-published-list.sh printed once it had
-# checked the list: <release> is the release's id, <tag> its tag and
-# <commit> the commit of the run that made its files; <sha256> is the
-# SHA-256 of its release-list.json, <assets> that of its files' records, and
+# Its arguments are the six lines after the first that check-published-list.sh
+# printed once it had checked the list: <release> is the release's id, <tag>
+# its tag and <commit> the commit of the run that made its files; <sha256> is
+# the SHA-256 of its release-list.json, <assets> that of its files' records, and
 # <branch> the commit the branch was read at, or "none" with no branch. It
 # refuses, writing nothing:
 # - a <release> that is a draft, is not published, or is no longer of <tag>,
@@ -27,7 +27,7 @@
 # writes the branch, writes nothing, and exits 0. Right before each move of
 # the branch it reads the tag, then one listing of the releases, then the
 # release by its id, last, so that a release withdrawn or superseded, or
-# whose files changed, during the write is not written. Two limits are left:
+# whose files changed, before that read is not written. Two limits are left:
 # - Each release's runs are in a concurrency group of their own, so that no
 #   run of one release cancels another's waiting run, and two releases' runs
 #   may write at once. Where an older release's run read the listing before
@@ -35,8 +35,10 @@
 #   release's check read it, the newer release's write is refused, since the
 #   branch moved, and asks for its run again; it does not try again by
 #   itself.
-# - A release withdrawn after the branch has moved keeps its list there
-#   until a person puts the branch right.
+# - A release withdrawn, superseded or changed after that last read, during
+#   the one request that moves the branch, or after the move, keeps its list
+#   on the branch until a person puts the branch right, or a newer release's
+#   run writes its own.
 #
 # The first list makes the branch, at a commit whose tree holds
 # release-list.json alone, by a request GitHub refuses where the branch
@@ -69,7 +71,7 @@ branch=$7
 source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
 [[ $release =~ ^[0-9]+$ ]] || die "$release is not a release's id"
-[[ $tag =~ ^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$ ]] || die "$tag is not a browser release's tag"
+browser_release_version "$tag" >/dev/null || die "$tag is not a browser release's tag"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$sha256 is not a SHA-256 in hexadecimal"
 [[ $assets =~ ^[0-9a-f]{64}$ ]] || die "$assets is not a SHA-256 in hexadecimal"
@@ -86,7 +88,7 @@ as_checked() { # <when>
   tag_names "$repository" "$tag" "$commit" 2>"$work/error" || die "$1: $(<"$work/error")"
   standing=$(release_standing "$repository" "$release" "$tag" 2>"$work/error") || die "$1: $(<"$work/error")"
   if [[ $standing != newest ]]; then
-    echo "$1, ${standing#newer } is the newest published browser release, not $tag: its own run writes the" \
+    echo "${1^}, ${standing#newer } is the newest published browser release, not $tag: its own run writes the" \
       "release-list branch, and nothing was written"
     exit 0
   fi

@@ -24,8 +24,8 @@
 //    at a time, and none in progress cancelled;
 // 8. write runs on a runner GitHub hosts, uses no action but checkout, of
 //    infra/release alone, and runs nothing but write-list-branch.sh, given
-//    check's six outputs, each where the script takes it; and no job or step
-//    goes on past its own failure (continue-on-error).
+//    six of check's outputs, all but outcome, each where the script takes
+//    it; and no job or step goes on past its own failure (continue-on-error).
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"

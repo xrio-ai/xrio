@@ -68,7 +68,7 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 const expectedEntries = new Map([
   ["ci.yml", "100644 18e0d57610f1823d7c47699e778be0efef72e11d"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
-  ["release-list.yml", "100644 292cefc8d5612b8a7f686dd629015001eb8b4394"],
+  ["release-list.yml", "100644 2f5f2f6bf5eeefceeb6f80f553204c57a40d24bd"],
   ["release.yml", "100644 b863378383975f58937cd841511a509efe79204a"],
   ["windows.yml", "100644 1c9fce70b16cf94232217cfb4d24f17d0aea001f"]
 ])

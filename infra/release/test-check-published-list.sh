@@ -233,11 +233,14 @@ same_time=$(TAG=browser-150.0.7800.11 release "" "" id=6)
 RELEASE_ID=6 TAG=browser-150.0.7800.11 FAKE_RELEASES="[$same_time, $newest]" FAKE_RELEASE=$same_time passes \
   "the run of the lesser id of two published at the same moment"
 [[ $(<"$work/stdout") == newer ]] || fail "Of two published at the same moment, the lesser id's run was checked"
-# A newer release of another tag than the release workflow's: the older release's run still writes nothing.
-FAKE_RELEASES="[$(release), $(TAG=browser-150.0.7800.12-x release "" "" id=8 'published_at="2026-12-05T10:00:00Z"')]" \
-  FAKE_RELEASE=$(release) passes "a newer release of another browser tag"
-grep -qF "browser-150.0.7800.12-x is the newest published browser release, not $tag" "$work/stderr" ||
-  fail "A newer release of another browser tag was not named"
+# A newer release of another tag than the release workflow's two forms, whose
+# own run refuses its tag, is no browser release: the release's run goes on.
+for other_tag in browser-150.0.7800.12-x browser-150.0.7800 browser-150.0.7800.12.1; do
+  later=$(TAG=$other_tag release "" "" id=8 'published_at="2026-12-05T10:00:00Z"')
+  FAKE_RELEASES="[$(release), $later]" FAKE_RELEASE=$(release) passes "a newer release of the tag $other_tag"
+  [[ $(sed -n 1p "$work/stdout") == write && $(sed -n 4,5p "$work/stdout") == "7"$'\n'"$tag" ]] ||
+    fail "A newer release of the tag $other_tag stopped the release's own check: $(<"$work/stdout")"
+done
 # The release not among the published ones.
 for listed in "[$draft]" "[$older]" "[$(release "" "" draft=true)]" "[$(release "" "" id=8)]" \
   "[$(release "" "" 'tag_name="browser-150.0.7800.12-2"')]"; do

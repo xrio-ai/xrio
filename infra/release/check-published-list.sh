@@ -73,9 +73,7 @@ checkout=$4
 folder=$5
 github_needs "$repository"
 [[ $release =~ ^[0-9]+$ ]] || die "$release is not a release's id"
-[[ $tag =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] ||
-  die "$tag is not of a tag the release workflow starts on"
-version=${BASH_REMATCH[1]}
+version=$(browser_release_version "$tag") || die "$tag is not of a tag the release workflow starts on"
 [[ $checkout =~ ^[0-9a-f]{40}$ ]] || die "$checkout is not a commit's full SHA-1"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
 root=$(cd "$here/../.." && pwd)

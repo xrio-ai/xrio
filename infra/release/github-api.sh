@@ -175,12 +175,19 @@ browser_releases() { # <owner/name> [<tag>]
   [[ -z $newest ]] || echo "$newest"
 }
 
+# The version of four numbers that <tag> names where it is of one of the two
+# forms the release workflow starts on, browser-<version>, or
+# browser-<version>-<n> for a later build of the same version; any other tag
+# fails it. It is the one place that says which tag is a browser release's.
+browser_release_version() { # <tag>
+  [[ $1 =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
 # Whether the release on standard input, as GitHub gives one, is <id>,
-# published and no draft, of the tag <tag>: one of the two forms the release
-# workflow starts on, browser-<version>, or browser-<version>-<n> for a later
-# build of the same version.
+# published and no draft, of the tag <tag>, a browser release's.
 published_browser_release() { # <id> <tag>
-  [[ $2 =~ ^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$ ]] || return 1
+  browser_release_version "$2" >/dev/null || return 1
   json '
     const [id, tag] = args
     const published = String(value.id) === id && value.draft === false && typeof value.published_at === "string"
@@ -220,42 +227,40 @@ tag_names() { # <owner/name> <tag> <commit>
 # How the release <id> of <tag> stands among the published browser releases
 # of <owner/name>, from one listing of them: "newest" where it is the newest,
 # by when it was published and then by id, or "newer <the newest's tag>"
-# where another is. It fails, saying why on standard error, where the
-# releases cannot be read, or where <id> is not a published release of <tag>
-# among them.
+# where another is. Only a tag browser_release_version takes counts: a
+# release of another, whose own run refuses its tag, would otherwise stop
+# every other release's run from writing. It fails, saying why on standard
+# error, where the releases cannot be read, or where <id> is not a published
+# release of <tag> among them.
 release_standing() { # <owner/name> <id> <tag>
-  local folder standing
+  local folder listed at id name newest
   folder=$(mktemp -d) || return 1
-  if ! all_releases "$1" "$folder/releases.json"; then
+  # Each published release as "<when it was published> <id> <tag>", a tag
+  # with no space or control character among them, as Git's refs have.
+  if ! all_releases "$1" "$folder/releases.json" || ! listed=$(json '
+    return value.filter((release) =>
+      release.draft === false && typeof release.published_at === "string" && /^[!-~]+$/u.test(release.published_at)
+      && Number.isSafeInteger(release.id) && typeof release.tag_name === "string" && /^[!-~]+$/u.test(release.tag_name)
+    ).map((release) => [release.published_at, release.id, release.tag_name].join(" ")).join("\n")
+  ' <"$folder/releases.json"); then
     rm -rf "$folder"
     echo "the releases of $1 cannot be read" >&2
     return 1
   fi
-  if ! standing=$(json '
-    const [pattern, id, tag] = args
-    const browser = new RegExp(pattern, "u")
-    const published = value.filter((release) =>
-      browser.test(release.tag_name ?? "") && release.draft === false && typeof release.published_at === "string"
-      && Number.isSafeInteger(release.id)
-    )
-    if (!published.some((release) => String(release.id) === id && release.tag_name === tag)) return "unpublished"
-    // published_at is in the ISO 8601 form GitHub gives, in UTC, which sorts as text.
-    const newest = published.reduce((newest, release) =>
-      release.published_at > newest.published_at
-        || (release.published_at === newest.published_at && release.id > newest.id) ? release : newest
-    )
-    return String(newest.id) === id ? "newest" : "newer " + newest.tag_name
-  ' "$browser_tag" "$2" "$3" <"$folder/releases.json"); then
+  while read -r at id name; do
+    if [[ -n $name ]] && browser_release_version "$name" >/dev/null; then echo "$at $id $name"; fi
+  done <<<"$listed" >"$folder/browser"
+  # published_at is in the ISO 8601 form GitHub gives, in UTC, which sorts as
+  # text; between two of one moment, the greater id is the newer.
+  newest=$(LC_ALL=C sort -k1,1 -k2,2n "$folder/browser" | tail -n 1)
+  if ! awk -v id="$2" -v tag="$3" '$2 == id && $3 == tag { found = 1 } END { exit !found }' "$folder/browser"; then
     rm -rf "$folder"
-    echo "the releases of $1 cannot be read" >&2
-    return 1
-  fi
-  rm -rf "$folder"
-  if [[ $standing == unpublished ]]; then
     echo "the release $2 is not a published release of $3 among the releases of $1" >&2
     return 1
   fi
-  echo "$standing"
+  rm -rf "$folder"
+  read -r at id name <<<"$newest"
+  if [[ $id == "$2" ]]; then echo newest; else echo "newer $name"; fi
 }
 
 # The SHA-256 of the files of the release on standard input as GitHub gives

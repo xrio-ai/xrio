@@ -210,18 +210,29 @@ newer=$(node -e '
 newer_says="browser-150.0.7800.13 is the newest published browser release, not $tag: its own run writes the release-list branch, and nothing was written"
 FAKE_RELEASES="[$(release), $newer]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes \
   "a newer release published between the two jobs" "$at"
-grep -qF "at the start, $newer_says" "$work/stdout" || fail "It did not say a newer release was published between the jobs"
+grep -qF "At the start, $newer_says" "$work/stdout" || fail "It did not say a newer release was published between the jobs"
 nothing_written "a newer release published between the two jobs"
 [[ ! -e $work/log/downloaded ]] || fail "A list was downloaded though a newer release was published"
 FAKE_RELEASES_LATER="[$(release), $newer]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes \
   "a newer release published during the write of a later list" "$at"
-grep -qF "right before the branch is moved, $newer_says" "$work/stdout" ||
+grep -qF "Right before the branch is moved, $newer_says" "$work/stdout" ||
   fail "It did not say a newer release was published during the write"
 nothing_written "a newer release published during the write of a later list"
 FAKE_RELEASES_LATER="[$(release), $newer]" FAKE_RELEASE=$(release) passes "a newer release published during the first write"
-grep -qF "right before the branch is made, $newer_says" "$work/stdout" ||
+grep -qF "Right before the branch is made, $newer_says" "$work/stdout" ||
   fail "It did not say a newer release was published during the first write"
 [[ $(writes) == "blobs trees commits" ]] || fail "A newer release published during the first write let it go on to $(writes)"
+# A newer release of another tag than the release workflow's two forms, whose own run refuses its tag, is no
+# browser release: the release's run writes its list.
+for other_tag in browser-150.0.7800.13-x browser-150.0.7800 browser-150.0.7800.13.1; do
+  later=$(node -e '
+    const release = JSON.parse(process.argv[1])
+    console.log(JSON.stringify({ ...release, id: 8, tag_name: process.argv[2], published_at: "2026-12-05T10:00:00Z" }))
+  ' "$(release)" "$other_tag")
+  FAKE_RELEASES="[$(release), $later]" FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes \
+    "a newer release of the tag $other_tag" "$at"
+  [[ $(writes) == "graphql" ]] || fail "A newer release of the tag $other_tag stopped the write: $(writes)"
+done
 # The release no longer among the published ones, or the listing failed.
 for listed in "[]" "[$(release "sha256:$sha256" "" draft=true)]" "[$(release "sha256:$sha256" "" id=8)]"; do
   FAKE_RELEASES=$listed FAKE_RELEASE=$(release) refused \

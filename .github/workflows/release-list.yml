@@ -99,11 +99,10 @@ jobs:
             >>"$GITHUB_OUTPUT"
 
   # The list checked, where check found its release the newest, written to
-  # the branch by write-list-branch.sh, which
-  # writes only the release's release-list.json of the SHA-256 check gave,
-  # with the files check read, on the commit check read the branch at. Its
-  # token goes to that script alone, in its env, and to actions/checkout
-  # through its input.
+  # the branch by write-list-branch.sh, which writes only the release's
+  # release-list.json of the SHA-256 check gave, with the files check read,
+  # on the commit check read the branch at. Its token goes to that script
+  # alone, in its env, and to actions/checkout through its input.
   write:
     name: the release-list branch, written
     needs: check
