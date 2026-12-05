@@ -15,11 +15,12 @@
 # commit the release's tag names. It refuses a tag that is not v<version>,
 # a tag with no such run, and a run whose artifact, kept 3 days, is gone,
 # saying that the tag's run must be made again before its image is pushed.
-# latest is true only when no published release that is neither a draft nor
-# a prerelease, among the newest 100, has a tag v<version> of a higher
-# version, so that a push made again for an older release, after a newer
-# one, leaves the registries' latest alone. It is read when the job runs,
-# not when the release was published, since a job made again runs later.
+# latest is true only when the tag's own release is among the newest 100,
+# published and not a prerelease, and no other such release has a tag
+# v<version> of a higher version, so that neither a prerelease nor a push
+# made again for an older release, after a newer one, moves the registries'
+# latest. It is read when the job runs, not when the release was published,
+# since a job made again runs later.
 # It calls GitHub's API with gh, which reads the job's token from GH_TOKEN,
 # and reads the answers with Python on standard input.
 set -euo pipefail
@@ -55,17 +56,18 @@ print(sum(1 for artifact in artifacts if artifact["name"] == os.environ["NAME"] 
 ((kept > 0)) || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
 releases=$(gh api "repos/$repository/releases?per_page=100")
-latest=$(VERSION=$version python3 -c '
+latest=$(TAG=$tag VERSION=$version python3 -c '
 import json, os, re, sys
 version = tuple(int(part) for part in os.environ["VERSION"].split("."))
+stable = [release for release in json.load(sys.stdin) if not release["draft"] and not release["prerelease"]]
 published = [
     tuple(int(part) for part in match.groups())
-    for release in json.load(sys.stdin)
-    if not release["draft"] and not release["prerelease"]
+    for release in stable
     for match in [re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", release["tag_name"])]
     if match
 ]
-print("false" if any(other > version for other in published) else "true")
+own = any(release["tag_name"] == os.environ["TAG"] for release in stable)
+print("true" if own and not any(other > version for other in published) else "false")
 ' <<<"$releases")
 
 echo "run=$run"

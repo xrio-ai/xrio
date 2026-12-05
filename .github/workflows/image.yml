@@ -25,9 +25,12 @@ name: Image
 # reaches a runner that stays and runs every pull request's code. Each
 # fetches the tag's run's artifact, checks it again, and copies it with
 # skopeo, from the runner's image, as <version>, and as latest only while
-# the version is the newest published release's, so that a push made again
-# for an older release never moves latest back. docker-hub pushes only the
-# archive ghcr pushed. A release published after the artifact is gone
+# its release is the newest stable one, read in the job's own turn among
+# every version's pushes to that registry, so that neither a prerelease nor
+# a push made again for an older release moves latest. GitHub keeps one job
+# waiting for a turn and cancels an older one that waits, so a third release
+# published while two pushes are under way cancels the waiting one, which is
+# then run again. docker-hub pushes only the archive ghcr pushed. A release published after the artifact is gone
 # pushes nothing until the tag's run is made again.
 # test-image-workflow.mjs holds the workflow to these rules.
 on:
@@ -139,6 +142,13 @@ jobs:
     needs: tag
     # No release pushes while the repository is private.
     if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''
+    # One push to this registry at a time, whatever the version, so that
+    # whether to move latest is read in the job's own turn: a push made again
+    # for an older release cannot read latest before a newer release's push
+    # and move it after.
+    concurrency:
+      group: image-push-ghcr
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -203,6 +213,10 @@ jobs:
     needs: [tag, ghcr]
     # No release pushes while the repository is private.
     if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''
+    # One push to this registry at a time, as ghcr's.
+    concurrency:
+      group: image-push-docker-hub
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

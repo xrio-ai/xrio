@@ -5,8 +5,8 @@
 # of the tag's push is found, another tag's run and a run of another event
 # are not taken, and a tag that is not v<version>, a tag with no run and a
 # run whose artifact is gone are refused, each saying why; and latest is
-# true only when no published release, draft and prerelease aside, has a
-# higher version.
+# true only when the tag's own release is published and no prerelease, and
+# no other such release has a higher version.
 set -euo pipefail
 unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -78,9 +78,10 @@ grep -qxF "repos/o/r/actions/workflows/image.yml/runs?event=push&status=success&
   fail "the runs asked for are not the tag's push's successes at its commit: $(cat "$work/answers/asked")"
 grep -qxF "repos/o/r/releases?per_page=100" "$work/answers/asked" || fail "the releases were not asked for: $(cat "$work/answers/asked")"
 
-# latest is false only beside a published release of a higher version, by
-# number, not by text; a draft, a prerelease, a browser release and a tag
-# that is not v<version> do not count.
+# latest is false beside a published release of a higher version, by
+# number, not by text, where a draft, a prerelease, a browser release and a
+# tag that is not v<version> do not count; and when the tag's own release is
+# a prerelease, a draft, or not listed.
 for case in \
   "false v0.1.0:false:false v0.1.1:false:false" \
   "false v0.1.0:false:false v0.10.0:false:false" \
@@ -89,7 +90,11 @@ for case in \
   "true v0.1.0:false:false v0.2.0:true:false" \
   "true v0.1.0:false:false v0.2.0:false:true" \
   "true v0.1.0:false:false browser-146.0.7680.153:false:false v0.2.0-rc.1:false:false" \
-  "true"; do
+  "false v0.1.0:false:true" \
+  "false v0.1.0:false:true v0.0.9:false:false" \
+  "false v0.1.0:true:false" \
+  "false v0.0.9:false:false" \
+  "false"; do
   read -r expected given <<<"$case"
   # shellcheck disable=SC2086 # each release is one word
   releases $given

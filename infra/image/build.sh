@@ -87,14 +87,19 @@ copy_checked() {
 
 package() {
   (($# == 1 || $# == 3)) || usage
-  local file=$1 build_arguments=()
+  local file=$1
   [[ ! -e $file && ! -L $file ]] || die "$file exists"
+  # The build's arguments, left as the positional parameters, as pack.sh
+  # passes them on: bash 3.2, macOS's own, refuses an empty array's
+  # "${a[@]}" under set -u, and takes an empty "$@".
   if (($# == 3)); then
     [[ $2 == --release-list ]] || usage
     [[ -f $3 ]] || die "$3 is not a file"
     # Whole, since the package's build runs in its own folder, where a
     # relative path would name another file.
-    build_arguments=(--release-list "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")")
+    set -- --release-list "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")"
+  else
+    set --
   fi
   # shellcheck source=../packages/pack.sh
   source "$root/infra/packages/pack.sh"
@@ -102,7 +107,7 @@ package() {
   work="$(mktemp -d)"
   # shellcheck disable=SC2064 # the path is fixed now
   trap "rm -rf -- '$work'" EXIT
-  packed="$(pack_package "$root/apps/xrio" "$work" "${build_arguments[@]}")" || die "the xrio package did not build or pack"
+  packed="$(pack_package "$root/apps/xrio" "$work" "$@")" || die "the xrio package did not build or pack"
   cp -- "$packed" "$file"
 }
 

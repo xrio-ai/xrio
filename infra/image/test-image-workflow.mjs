@@ -23,9 +23,10 @@
 // 7. one run at a time for an image, none in progress cancelled;
 // 8. every step runs under bash with pipefail, and none chooses another
 //    shell, so that a check that fails inside a pipeline fails its step;
-// 9. each push job pushes latest only when tag-run.sh found its version the
-//    newest published release's, and docker-hub runs after ghcr and pushes
-//    only the archive ghcr pushed.
+// 9. each push job pushes latest only when tag-run.sh found its release the
+//    newest stable one, in a concurrency group of its registry's that every
+//    version shares, none in progress cancelled; and docker-hub runs after
+//    ghcr and pushes only the archive ghcr pushed.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
@@ -263,6 +264,9 @@ const rules = {
     const problems = []
     const { ghcr, "docker-hub": dockerHub } = workflow.jobs ?? {}
     for (const [name, job] of [["ghcr", ghcr], ["docker-hub", dockerHub]]) {
+      if (!same(job?.concurrency, { group: `image-push-${name}`, "cancel-in-progress": false })) {
+        problems.push(`registries: ${name}'s pushes of different versions may overlap`)
+      }
       const push = stepNamed(job, "Push the image")
       const run = push?.run ?? ""
       if (
@@ -518,7 +522,11 @@ const edits = [
     "no logout after a failure",
     replace("        if: ${{ always() }}\n        run: skopeo logout ghcr.io", "        run: skopeo logout ghcr.io")
   ],
-  ["concurrency", "a run cancelled", replace("cancel-in-progress: false", "cancel-in-progress: true")],
+  [
+    "concurrency",
+    "a run cancelled",
+    replace("  cancel-in-progress: false\n\njobs:", "  cancel-in-progress: true\n\njobs:")
+  ],
   ["shell", "no shell by default", replace("defaults:\n  run:\n    shell: bash\n", "")],
   [
     "shell",
@@ -539,6 +547,24 @@ const edits = [
     replace("          tags=(\"$VERSION\")\n", "          tags=(\"$VERSION\" latest)\n", 2)
   ],
   ["registries", "docker-hub beside ghcr", replace("    needs: [tag, ghcr]\n", "    needs: tag\n")],
+  [
+    "registries",
+    "ghcr's pushes of different versions at once",
+    replace("      group: image-push-ghcr\n", "      group: image-push-ghcr-${{ github.event.release.tag_name }}\n")
+  ],
+  [
+    "registries",
+    "docker-hub's push cancelled by the next",
+    replace(
+      "      group: image-push-docker-hub\n      cancel-in-progress: false\n",
+      "      group: image-push-docker-hub\n      cancel-in-progress: true\n"
+    )
+  ],
+  [
+    "registries",
+    "ghcr in no group",
+    replace("    concurrency:\n      group: image-push-ghcr\n      cancel-in-progress: false\n", "")
+  ],
   [
     "registries",
     "ghcr says nothing of its archive",
