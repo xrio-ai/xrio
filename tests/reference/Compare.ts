@@ -142,7 +142,7 @@ const json = (value: Value) => (value === undefined ? "undefined" : JSON.stringi
  * hosts' regular profiles, where an off-the-record one differs by tens of
  * kilobytes. How deeply a script can nest before the stack runs out, in
  * levels, moves by a level or two with what is on the stack already. A build
- * of Chrome's source with Chrome's settings and profiles has read up to 5
+ * of Chrome's source with Chrome's settings and optimization profiles has read up to 5
  * levels from Chrome, in a page, and the same as Chrome in a worker, where a
  * build optimized otherwise reads at least 150 apart in all but one shape; 8
  * leaves room above the most measured. A difference within it is no

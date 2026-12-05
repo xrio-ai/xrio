@@ -88,6 +88,24 @@ class BrowserInputsTest(unittest.TestCase):
         self.assertEqual(self.hash().stdout, self.expected_hash())
         self.assertEqual(self.hash("dcheck").stdout, dcheck)
 
+    def test_a_profile_set_in_the_common_settings_adds_the_list_to_every_variant_that_keeps_it(self):
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.97\n")
+        release = self.hash().stdout
+        (self.browser / "args/common.gn").write_text("is_debug = false\nchrome_pgo_phase = 2\n")
+        (self.browser / "args/dcheck.gn").write_text("dcheck_always_on = true\nchrome_pgo_phase = 0\n")
+        self.assertNotEqual(self.hash().stdout, release)
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, self.expected_hash("dcheck"))
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.98\n")
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, self.expected_hash("dcheck"))
+
+    def test_refuses_a_profile_setting_it_cannot_read_on_one_line(self):
+        (self.browser / "args/release.gn").write_text("dcheck_always_on = false\nchrome_pgo_phase =\n  2\n")
+        result = self.hash()
+        self.assert_refused(result)
+        self.assertIn("release.gn:2: write chrome_pgo_phase", result.stderr)
+
     def test_refuses_a_target_system_other_than_windows(self):
         result = self.hash("release", "mac")
         self.assertEqual(result.returncode, 2)
@@ -180,7 +198,8 @@ class BrowserInputsTest(unittest.TestCase):
         """The identity, computed apart from the shell: every input's checksum
         and path, in the order the inputs apply."""
         files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt"]
-        if "chrome_pgo_phase = 2\n" in (self.browser / f"args/{variant}.gn").read_text():
+        settings = "".join((self.browser / "args" / name).read_text() for name in ("common.gn", f"{variant}.gn"))
+        if "chrome_pgo_phase = 2\n" in settings.split("chrome_pgo_phase = 0\n")[-1]:
             files.append("optimization_profiles.txt")
         def series(directory):
             lines = (self.browser / directory / "series").read_text().splitlines()

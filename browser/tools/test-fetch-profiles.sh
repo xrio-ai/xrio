@@ -75,8 +75,10 @@ fresh
 fetched linux chromium v8
 printf 'linux\nv8\n' | diff -u - "$XRIO_TEST_PROFILE_FETCHES" || die "the fetch did not run Chromium's and V8's scripts"
 [[ -f $(listed_path linux) && -f $(listed_path v8) ]] || die "the profiles were not fetched"
-# A profile already fetched is checked again, not fetched again.
+# A profile already fetched is checked again, and passes.
 fetched linux chromium v8
+printf 'chrome/build/pgo_profiles/%s\nv8/tools/builtins-pgo/profiles/x64.profile\n' "$(<"$src/chrome/build/linux.pgo.txt")" |
+  diff -u - <(grep -v ' is the listed one$' "$work/fetch.log") || die "the fetch did not print the paths it checked, and those alone"
 
 fresh
 fetched linux v8
@@ -117,6 +119,11 @@ echo changed >>"$(listed_path linux)"
 refused "is not the profile optimization_profiles.txt lists for linux" linux chromium
 echo changed >>"$(listed_path v8)"
 refused "is not the profile optimization_profiles.txt lists for v8" linux v8
+# A change that keeps the size, which only the SHA-256 catches.
+fresh
+fetched linux v8
+printf 'PROFILE FOR V8\n' >"$(listed_path v8)"
+refused "is not the profile optimization_profiles.txt lists for v8" linux v8
 
 # One whose size and SHA-256 the list gives, but not the SHA-1 its name gives.
 fresh
@@ -132,6 +139,16 @@ XRIO_TEST_FETCH_NOTHING=1 refused "no profile" linux v8
 fresh
 echo "chrome-linux-other.profdata" >"$src/chrome/build/linux.pgo.txt"
 refused "chrome/build/linux.pgo.txt names chrome-linux-other.profdata" linux chromium
+
+fresh
+echo "chrome-linux-other.profdata" >"$src/chrome/build/linux.pgo.txt"
+awk '$1 == "linux" { $2 = "chrome-linux-other.profdata" } { print }' "$list" >"$list.new" && mv "$list.new" "$list"
+refused "chrome-linux-other.profdata does not give its profile's SHA-1" linux chromium
+
+fresh
+line=$(grep '^linux ' "$list")
+echo "$line" >>"$list"
+refused "lists more than one profile for linux" linux chromium
 
 fresh
 sed -i.old 's/^version .*/version 1.2.3.4/' "$list"

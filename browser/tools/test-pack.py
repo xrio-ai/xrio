@@ -2275,6 +2275,13 @@ class CheckTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, r"holds files of Microsoft's toolchain: \['Extensions/DbgHelp.dll'\]"):
             pack.check(archive, ["a.pak", "Extensions/DbgHelp.dll"])
 
+    def test_refuses_an_archive_holding_a_file_named_as_a_profile_whatever_it_begins_with(self):
+        for name in ("pgo/chrome-linux.profdata", "X64.Profile"):
+            with self.subTest(name=name):
+                archive = archive_of(self.root / f"{len(name)}.tar.xz", {"a.pak": b"a", name: b"not a profile's head"})
+                with self.assertRaisesRegex(pack.PackError, re.escape(f"holds profiles for profile-guided optimization: {[name]}")):
+                    pack.check(archive, ["a.pak", name])
+
     def test_refuses_a_link_the_list_does_not_name_or_one_to_another_target(self):
         for links in ({}, {"chrome": "chrome.real"}):
             archive = self.root / f"a{len(links)}.tar.xz"

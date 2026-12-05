@@ -24,6 +24,11 @@
 # list's, or, for Chromium's, whose SHA-1 is not the one its name gives. A
 # profile that does not match is left where it is, for whoever reads why: the
 # refusal says which file to remove so that the next build fetches it again.
+#
+# It prints the path of each profile it checked, relative to CHROMIUM_SRC, one
+# per line, and nothing else on its standard output, so that build.sh can hold
+# what the generated build reads to them; what it and the two scripts say goes
+# to standard error.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -105,19 +110,21 @@ if $chromium; then
   [[ $name =~ -([0-9a-f]{40})-[0-9a-f]{40}\.profdata$ ]] || die "$name does not give its profile's SHA-1"
   sha1=${BASH_REMATCH[1]}
   python3 "$src/tools/update_pgo_profiles.py" --target="$target" update \
-    --gs-url-base=chromium-optimization-profiles/pgo_profiles
+    --gs-url-base=chromium-optimization-profiles/pgo_profiles >&2
   profile=$src/chrome/build/pgo_profiles/$name
   check_profile "$target" "$profile"
   [[ $(digest 1 "$profile") == "$sha1" ]] ||
     die "$profile's SHA-1 is not the one its name gives: remove it and build again to fetch it again"
-  echo "Chromium's profile for $target is the listed one"
+  echo "Chromium's profile for $target is the listed one" >&2
+  echo "chrome/build/pgo_profiles/$name"
 fi
 
 if $v8; then
   python3 "$src/v8/tools/builtins-pgo/download_profiles.py" download \
-    --depot-tools "$src/third_party/depot_tools" --check-v8-revision --quiet
+    --depot-tools "$src/third_party/depot_tools" --check-v8-revision --quiet >&2
   entry=$(listed v8)
   read -r v8_name _ <<<"$entry"
   check_profile v8 "$src/v8/tools/builtins-pgo/profiles/$v8_name"
-  echo "V8's builtins profile is the listed one"
+  echo "V8's builtins profile is the listed one" >&2
+  echo "v8/tools/builtins-pgo/profiles/$v8_name"
 fi

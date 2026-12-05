@@ -160,3 +160,4 @@ third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb
 . tools/update_pgo_profiles.py 0439949fcbdea77f2dd09cf2b2a5b057943d0af8 browser/tools/fetch-profiles.sh
 . build/config/compiler/pgo/BUILD.gn d874f9b960a89fb431293048da0a5957c13e12c8 browser/tools/fetch-profiles.sh
 v8 tools/builtins-pgo/download_profiles.py 6b860e552099ef931a5e1435e8b5f5ce40f09e8f browser/tools/fetch-profiles.sh
+v8 gni/v8.gni 3fb7d2964ab15085f60978b283f898c1f7f97d4c browser/tools/common.sh

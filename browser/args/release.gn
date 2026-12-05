@@ -13,9 +13,11 @@ is_official_build = true
 # profile decides which functions are inlined, and so how much stack each
 # call takes: without it, how deep a page's JavaScript can recurse, or how
 # deeply nested a script V8 can parse, differs from Chrome's, which any page
-# can read. tools/build.sh fetches both by Chromium's own scripts, and
-# refuses a build whose profile is missing or is not the one
-# optimization_profiles.txt lists; tools/pack.py refuses an archive that holds
-# one. This is Chromium's default for an official build, set here so that it
-# is read where the build is described.
+# can read; the reference harness's limits check (tests/reference/Compare.ts)
+# holds the release build to Chrome for Testing's depths. tools/build.sh
+# fetches both profiles by Chromium's own scripts, refuses a build whose
+# profile is missing or is not the one optimization_profiles.txt lists, and
+# refuses one that reads any other; tools/pack.py refuses an archive that
+# holds one. This is Chromium's default for an official build, set here so
+# that it is read where the build is described.
 chrome_pgo_phase = 2

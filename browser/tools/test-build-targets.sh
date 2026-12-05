@@ -42,14 +42,33 @@ git -C "$src" switch -q -c xrio
 python3 "$browser_dir/tools/fixtures/profiles.py" "$src" "$work/browser"
 export XRIO_TEST_PROFILE_FETCHES=$work/profile-fetches.txt
 
-# gn's own value of chrome_pgo_phase, which Chromium sets to 2 for an
-# official build, is XRIO_TEST_PGO_PHASE when it is set.
+# gn gen writes a ninja file that reads the profiles the settings take, as
+# Chromium's build files would: Chromium's profile for the target system,
+# unless pgo_data_path names another, and V8's x64.profile, unless its
+# builtins optimization is off; then any line XRIO_TEST_NINJA gives.
 cat >"$work/bin/gn" <<'EOF'
 #!/usr/bin/env bash
-if [[ $1 == args && $* == *--list=chrome_pgo_phase* && -n ${XRIO_TEST_PGO_PHASE:-} ]]; then
-  echo "chrome_pgo_phase = $XRIO_TEST_PGO_PHASE"
-fi
-exit 0
+[[ $1 == gen ]] || exit 0
+out=${!#}
+mkdir -p "$out/obj"
+{
+  if grep -qxF 'chrome_pgo_phase = 2' "$out/args.gn"; then
+    if grep -qxF 'target_os = "win"' "$out/args.gn"; then
+      target=win64
+    elif [[ $(uname -s) == Darwin ]]; then
+      target=mac-arm
+    else
+      target=linux
+    fi
+    if ! grep -q '^pgo_data_path = ' "$out/args.gn"; then
+      echo "cflags = -O2 -fprofile-use=../../chrome/build/pgo_profiles/$(<"chrome/build/$target.pgo.txt") -Wno-backend-plugin"
+    fi
+    if ! grep -qxF 'v8_enable_builtins_optimization = false' "$out/args.gn"; then
+      echo "args = --turbo-profiling-input ../../v8/tools/builtins-pgo/profiles/x64.profile --embedded_src gen/embedded.S"
+    fi
+  fi
+  if [[ -n ${XRIO_TEST_NINJA:-} ]]; then echo "$XRIO_TEST_NINJA"; fi
+} >"$out/obj/fixture.ninja"
 EOF
 # The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
 cat >"$work/bin/xcrun" <<'EOF'
@@ -221,24 +240,39 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
-# A build optimized with a profile its settings do not name, as Chromium
-# optimizes an official build by default, would take it unchecked.
-rm -f "$XRIO_TEST_PROFILE_FETCHES"
-if XRIO_TEST_PGO_PHASE=2 "$work/browser/tools/build.sh" "$src" dcheck >"$work/build.log" 2>&1; then
-  die "a build optimized with a profile its settings do not name passed"
-fi
-grep -qF "optimized with a profile its settings do not name" "$work/build.log" || {
-  cat "$work/build.log" >&2
-  die "a build optimized with a profile its settings do not name failed for another reason"
+# The build must read exactly the profiles the settings took and the list
+# checked. Refused: a build that reads a profile its settings do not take, as
+# Chromium's default would give any official variant, or V8's would; and a
+# release build whose list checked another V8 file than the one it reads.
+refused_build() {
+  local why=$1
+  shift
+  if "$@" >"$work/build.log" 2>&1; then die "$why passed"; fi
+  grep -qF "the build reads the profiles" "$work/build.log" || {
+    cat "$work/build.log" >&2
+    die "$why failed for another reason"
+  }
 }
-XRIO_TEST_PGO_PHASE=2 "$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || {
+linux_profile=$(<"$src/chrome/build/linux.pgo.txt")
+XRIO_TEST_NINJA="cflags = -fprofile-use=../../chrome/build/pgo_profiles/$linux_profile" refused_build \
+  "a DCHECK build that reads Chromium's profile" "$work/browser/tools/build.sh" --gen-only "$src" dcheck
+XRIO_TEST_NINJA="args = --turbo-profiling-input ../../v8/tools/builtins-pgo/profiles/x64.profile" refused_build \
+  "a DCHECK build that reads V8's profile" "$work/browser/tools/build.sh" --gen-only "$src" dcheck
+cp "$work/browser/optimization_profiles.txt" "$work/profiles.saved"
+cp "$src/v8/tools/builtins-pgo/profiles/x64.profile" "$src/v8/tools/builtins-pgo/profiles/x86.profile"
+sed -i.old 's/^v8 x64\.profile /v8 x86.profile /' "$work/browser/optimization_profiles.txt"
+refused_build "a release build whose list checked another V8 file than it reads" \
+  "$work/browser/tools/build.sh" --gen-only "$src" release
+mv "$work/profiles.saved" "$work/browser/optimization_profiles.txt"
+rm "$src/v8/tools/builtins-pgo/profiles/x86.profile" "$work/browser/optimization_profiles.txt.old"
+"$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || {
   cat "$work/build.log" >&2
-  die "a release build, which names its profile, was refused"
+  die "a release build that reads the profiles it checked was refused"
 }
 
 # What a build does on macOS, on every system: a stand-in uname says the build
-# runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot read a file or
-# link of the bundle or the packaging folder whose path ends as
+# runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot
+# read a file or link of the bundle or the packaging folder whose path ends as
 # XRIO_TEST_UNREADABLE says.
 mkdir "$work/macos"
 cat >"$work/macos/uname" <<EOF

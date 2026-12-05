@@ -159,12 +159,10 @@ if [[ -n $native_binaries ]]; then
   done <<<"$native_binaries"
 fi
 
-args=(common.gn "$variant.gn")
+args=()
+while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
 out="out/xrio-$variant"
-if [[ $target_os == win ]]; then
-  args+=(win.gn)
-  out="out/xrio-win-$variant"
-fi
+if [[ $target_os == win ]]; then out="out/xrio-win-$variant"; fi
 mkdir -p "$src/$out"
 {
   echo "# Written by browser/tools/build.sh from ${args[*]/#/browser/args/}:"
@@ -175,33 +173,31 @@ mkdir -p "$src/$out"
   done
 } >"$src/$out/args.gn"
 
-# Whether the settings give NAME the value VALUE, a regular expression.
-setting() {
-  grep -Eq "^[[:space:]]*$1[[:space:]]*=[[:space:]]*$2[[:space:]]*(#.*)?$" "$src/$out/args.gn"
-}
-# A build optimized with a profile takes Chromium's, unless pgo_data_path
-# names one the builder made, and V8's for its builtins, which follows
-# chrome_pgo_phase unless it is turned off: each fetched and checked against
-# the list before gn reads it (fetch-profiles.sh).
-profiles=()
-if setting chrome_pgo_phase 2; then
-  setting pgo_data_path '"[^"]+"' || profiles+=(chromium)
-  setting v8_enable_builtins_optimization false || profiles+=(v8)
-fi
-if ((${#profiles[@]} > 0)); then
-  "$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" "${profiles[@]}"
+# The profiles the settings take, each fetched and checked against the list
+# before gn reads it (fetch-profiles.sh), which prints the paths it checked.
+taken=$(profiles_taken "${args[@]}") || die "the settings in browser/args cannot be read for the profiles they take"
+checked=
+if [[ -n $taken ]]; then
+  # shellcheck disable=SC2086 # one profile per word
+  checked=$("$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" $taken)
 fi
 
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
-# Chromium optimizes an official build with its profile by default, so a
-# variant that took one without saying so would take it unchecked.
-phase=$(cd "$src" && gn args "$out" --list=chrome_pgo_phase --short)
-if [[ $phase == "chrome_pgo_phase = 2" ]] && ! setting chrome_pgo_phase 2; then
-  die "the build is optimized with a profile its settings do not name: set chrome_pgo_phase in browser/args"
-fi
+# The profiles of Chromium's and V8's the generated build reads, by the
+# compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be
+# exactly those checked above. So a profile taken by a default the reader above
+# does not know, as Chromium's for any official build, is refused, and so is a
+# list that checked another file than the one V8 reads. A profile of the
+# builder's own, outside those two folders, is left to them.
+read_profiles=$(cd "$src/$out" && grep -rhoE --include='*.ninja' -e '-fprofile-use=[^ ]+' -e '--turbo-profiling-input [^ ]+' . |
+  sed -E 's/^-fprofile-use=//; s/^--turbo-profiling-input //; s#^(\.\./\.\./)##' |
+  grep -E '^(chrome/build/pgo_profiles|v8/tools/builtins-pgo/profiles)/' | LC_ALL=C sort -u) || true
+expected=$(if [[ -n $checked ]]; then LC_ALL=C sort -u <<<"$checked"; fi)
+[[ $read_profiles == "$expected" ]] ||
+  die "the build reads the profiles [${read_profiles//$'\n'/, }], and the settings took and checked [${expected//$'\n'/, }]: name each profile a build takes in browser/args, and list it"
 echo "Settings that differ from Chromium's defaults:"
 (cd "$src" && gn args "$out" --list --short --overrides-only)
 if $gen_only; then
