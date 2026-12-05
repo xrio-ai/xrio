@@ -193,9 +193,10 @@ executable=$(bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}" "$work/archiv
 [[ $executable == "$work/archive/Chromium.app/Contents/MacOS/Chromium" ]] ||
   fail "check-mac-archive.sh ad-hoc printed '$executable', not the unpacked app's executable"
 "$executable" || fail "the app check-mac-archive.sh unpacked does not load its framework"
-archive_refuses() { # <mode> <what the refusal says> <the case>
+archive_refuses() { # <mode, and its Team ID> <what the refusal says> <the case>
   rm -rf "$work/archive"
-  if bash "$here/check-mac-archive.sh" "$1" "${pair[@]}" "$work/archive" >"$work/archive.out" 2>"$work/archive.log"; then
+  # shellcheck disable=SC2086 # <mode> is the mode, and with developer-id its Team ID.
+  if bash "$here/check-mac-archive.sh" $1 "${pair[@]}" "$work/archive" >"$work/archive.out" 2>"$work/archive.log"; then
     fail "check-mac-archive.sh $1 passes $3"
   fi
   grep -qF -- "$2" "$work/archive.log" || {
@@ -203,8 +204,10 @@ archive_refuses() { # <mode> <what the refusal says> <the case>
     fail "check-mac-archive.sh $1 refuses $3 without saying \"$2\""
   }
 }
-archive_refuses developer-id "helper-app carries $dlv, which a signature with the Developer ID never does" \
+archive_refuses "developer-id ABCDE12345" "helper-app carries $dlv, which a signature with the Developer ID never does" \
   "the rehearsal's signature"
+archive_refuses "developer-id ABCDE12345" "Chromium.app/Contents/MacOS/Chromium names the team not set, not ABCDE12345" \
+  "an ad-hoc app's executable, which names no team"
 cp -R "$work/out/Chromium.app" "$work/changed.app"
 echo changed >"$work/changed.app/Contents/Resources-added"
 mkdir "$work/changed"
@@ -214,7 +217,7 @@ tar -cJf "$work/draft/$name" -C "$work/changed" Chromium.app
 archive_refuses ad-hoc "codesign refuses the signed app" "an app with a file added after signing"
 
 developer_id_refuses() { # <what the refusal says> <the case>
-  if python3 -I "$here/sign-mac-app.py" check developer-id "$work/input" "$work/out" >"$work/check.log" 2>&1; then
+  if python3 -I "$here/sign-mac-app.py" check developer-id --team ABCDE12345 "$work/input" "$work/out" >"$work/check.log" 2>&1; then
     fail "check developer-id passes $2"
   fi
   grep -qF -- "$1" "$work/check.log" || {

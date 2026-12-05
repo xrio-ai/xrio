@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks check-mac-archive.sh's own refusals, on Linux as CI runs it: its
-# arguments, the signed archive against SHA256SUMS, and each archive's app.
+# arguments, the Team ID among them, the signed archive against SHA256SUMS,
+# and each archive's app.
 # Its checks of the signatures need codesign, and test-sign-mac-app.sh holds
 # them on a Mac; here a pair of archives that passes every check before them
 # is refused only because codesign is macOS's.
@@ -55,6 +56,9 @@ pair=("$work/unsigned.tar.xz" "$work/draft/$name" "$work/SHA256SUMS" "$work/out"
 
 refused "usage: check-mac-archive.sh" "four arguments" ad-hoc "${pair[@]:0:3}"
 refused "other is neither ad-hoc nor developer-id" "a mode it does not know" other "${pair[@]}"
+refused "unsigned.tar.xz is not a Team ID" "developer-id without a team" developer-id "${pair[@]}"
+refused "abcde12345 is not a Team ID" "a team that is not ten capitals and digits" developer-id abcde12345 "${pair[@]}"
+refused "usage: check-mac-archive.sh" "a team given to ad-hoc" ad-hoc ABCDE12345 "${pair[@]}"
 refused "$work/none is not a file" "an unsigned archive that does not exist" ad-hoc "$work/none" "${pair[@]:1}"
 mkdir "$work/out"
 if bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}" 2>"$work/stderr"; then fail "Not refused: an out folder that exists"; fi
@@ -86,8 +90,8 @@ refused "$work/unsigned.tar.xz cannot be unpacked" "an unsigned file that is not
 
 # A pair that passes each check above reaches codesign.
 archive "$work/unsigned.tar.xz" Chromium.app/Contents/MacOS "Chromium Packaging"
-for mode in ad-hoc developer-id; do
-  refused "codesign, which only macOS has" "a pair that passes every check before codesign, in $mode" "$mode" "${pair[@]}"
-done
+refused "codesign, which only macOS has" "a pair that passes every check before codesign, in ad-hoc" ad-hoc "${pair[@]}"
+refused "codesign, which only macOS has" "a pair that passes every check before codesign, in developer-id" \
+  developer-id ABCDE12345 "${pair[@]}"
 
 echo "check-mac-archive.sh: $((run + 1)) refusals before codesign, each saying why"

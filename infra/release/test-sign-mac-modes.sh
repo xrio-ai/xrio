@@ -18,7 +18,9 @@
 # ad-hoc signature then cannot; and that check developer-id refuses, by
 # name, a part that carries disable-library-validation or get-task-allow,
 # or lacks an option of Chromium's list, or whose signature grants an
-# entitlement as the integer 1.
+# entitlement as the integer 1; that it takes the Team ID, which ad-hoc
+# refuses, and refuses a part that names another team, and a Mach-O file
+# outside Chromium's list that is not signed or names another team.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -34,6 +36,8 @@ fail() {
 }
 
 identity=0123456789ABCDEF0123456789ABCDEF01234567
+# The Team ID the stand-in's signatures with an identity name.
+team=ABCDE12345
 dlv=com.apple.security.cs.disable-library-validation
 mkdir -p "$work/script" "$work/bin" "$work/stand-ins/signing"
 cp "$here/sign-mac-app.py" "$here/mac-entitlements.txt" "$here/mac-rehearsal-entitlements.plist" "$work/script/"
@@ -58,7 +62,8 @@ if "--sign" in arguments:
     if "--entitlements" in arguments:
         with open(arguments[arguments.index("--entitlements") + 1], "rb") as file:
             entitlements = plistlib.load(file)
-    signatures[part] = {"flags": flags, "entitlements": entitlements, "timestamp": "--timestamp" in arguments}
+    team = "not set" if "adhoc" in flags else os.environ.get("FAKE_TEAM", "ABCDE12345")
+    signatures[part] = {"flags": flags, "entitlements": entitlements, "timestamp": "--timestamp" in arguments, "team": team}
     json.dump(signatures, open(store, "w"))
 elif "--display" in arguments:
     signature = signatures.get(part)
@@ -70,7 +75,8 @@ elif "--display" in arguments:
     else:
         sys.stderr.write("CodeDirectory v=20500 size=1 flags=0x0(%s) hashes=1\n" % (",".join(signature["flags"]) or "none"))
         if "adhoc" not in signature["flags"]:
-            sys.stderr.write("Authority=Developer ID Application: Stand In (TEAMID)\n")
+            sys.stderr.write("Authority=Developer ID Application: Stand In (%s)\n" % signature["team"])
+        sys.stderr.write("TeamIdentifier=%s\n" % signature["team"])
         if signature["timestamp"]:
             sys.stderr.write("Timestamp=Dec 5, 2026 at 12:00:00\n")
 EOF
@@ -312,16 +318,16 @@ signed_as "with an identity" "$helper" kill,library-validation,restrict,runtime 
 signed_as "with an identity" "$gpu" kill,restrict,runtime "$jit" true
 signed_as "with an identity" "$vulkan" "" "" true
 signed_as "with an identity" "$ffmpeg" "" "" true
-passes "check developer-id of an app signed with an identity" check developer-id "$input" "$work/identity"
+passes "check developer-id of an app signed with an identity" check developer-id --team "$team" "$input" "$work/identity"
 chmod 644 "$work/script/mac-rehearsal-entitlements.plist"
 
 # What check developer-id refuses, by name.
 cp "$work/signatures.json" "$work/identity.json"
 passes "ad hoc, again" sign - "$input" "$work/ad-hoc-2"
 refused "helper-app carries $dlv, which a signature with the Developer ID never does" \
-  "a rehearsal's app, checked as one signed with the Developer ID" check developer-id "$input" "$work/ad-hoc-2"
+  "a rehearsal's app, checked as one signed with the Developer ID" check developer-id --team "$team" "$input" "$work/ad-hoc-2"
 refused "helper-app lacks the options ['library-validation', 'restrict'] Chromium's list gives it" \
-  "a rehearsal's app's options" check developer-id "$input" "$work/ad-hoc-2"
+  "a rehearsal's app's options" check developer-id --team "$team" "$input" "$work/ad-hoc-2"
 python3 -I -c '
 import plistlib, sys
 plistlib.dump({"com.apple.security.get-task-allow": True}, open(sys.argv[1], "wb"))
@@ -330,12 +336,12 @@ cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,library,restrict,runtime --entitlements "$work/get-task-allow.plist" "$work/identity/$helper"
 refused "helper-app carries com.apple.security.get-task-allow, which a signature with the Developer ID never does" \
-  "a part re-signed with get-task-allow" check developer-id "$input" "$work/identity"
+  "a part re-signed with get-task-allow" check developer-id --team "$team" "$input" "$work/identity"
 cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,runtime --entitlements "$input/Chromium Packaging/helper-gpu-entitlements.plist" "$work/identity/$gpu"
 refused "helper-gpu-app lacks the options ['restrict'] Chromium's list gives it" "a part re-signed without restrict" \
-  check developer-id "$input" "$work/identity"
+  check developer-id --team "$team" "$input" "$work/identity"
 # An entitlement read back as the integer 1, which Python takes as equal to
 # true, on a signature otherwise as signed.
 python3 -I -c '
@@ -346,6 +352,33 @@ cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,restrict,runtime --entitlements "$work/jit-as-one.plist" "$work/identity/$gpu"
 refused "helper-gpu-app grants an entitlement as something other than true" \
-  "a part read back with allow-jit as the integer 1" check developer-id "$input" "$work/identity"
+  "a part read back with allow-jit as the integer 1" check developer-id --team "$team" "$input" "$work/identity"
 
-echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow and a missing option by name"
+# The Team ID: needed with the Developer ID, refused ad hoc, and every part
+# and every Mach-O file in the app must name it.
+cp "$work/identity.json" "$work/signatures.json"
+refused "check developer-id needs --team" "check developer-id without a team" check developer-id "$input" "$work/identity"
+refused "check developer-id needs --team" "a team that is not ten capitals and digits" \
+  check developer-id --team abcde12345 "$input" "$work/identity"
+refused "check ad-hoc takes no --team" "a team given to check ad-hoc" check ad-hoc --team "$team" "$input" "$work/ad-hoc-2"
+refused "helper-app names the team ABCDE12345, not ZZZZZ99999" "an app checked against another team" \
+  check developer-id --team ZZZZZ99999 "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_TEAM=ZZZZZ99999 codesign --sign "$identity" --timestamp \
+  "$work/identity/$vulkan"
+refused "libvulkan.dylib names the team ZZZZZ99999, not $team" "a part re-signed by another team" \
+  check developer-id --team "$team" "$input" "$work/identity"
+# A Mach-O file that no part of Chromium's list names: refused unsigned, or
+# signed by another team, and passed once signed by the team.
+cp "$work/identity.json" "$work/signatures.json"
+extra="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/extra_tool"
+printf '\xcf\xfa\xed\xfe' >"$work/identity/$extra"
+refused "$extra is not signed" "a Mach-O file outside the list, unsigned" check developer-id --team "$team" "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_TEAM=ZZZZZ99999 codesign --sign "$identity" "$work/identity/$extra"
+refused "$extra names the team ZZZZZ99999, not $team" "a Mach-O file outside the list, signed by another team" \
+  check developer-id --team "$team" "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" "$work/identity/$extra"
+passes "a Mach-O file outside the list, signed by the team" check developer-id --team "$team" "$input" "$work/identity"
+echo text >"$work/identity/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/not-code"
+passes "a file that is not Mach-O, unsigned" check developer-id --team "$team" "$input" "$work/identity"
+
+echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow, a missing option and another team by name"

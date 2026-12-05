@@ -3,9 +3,11 @@
 # Checks a release's macOS archive on a Mac, as a user downloads it, before
 # the release is published:
 #
-#   check-mac-archive.sh ad-hoc|developer-id <unsigned> <signed> <sums> <out>
+#   check-mac-archive.sh ad-hoc <unsigned> <signed> <sums> <out>
+#   check-mac-archive.sh developer-id <team> <unsigned> <signed> <sums> <out>
 #
-# <unsigned> is the archive browser/tools/pack.py packed from the build, the
+# <team> is the Team ID of the Developer ID certificate the release signs
+# with, ten capitals and digits, which every signed part must name. <unsigned> is the archive browser/tools/pack.py packed from the build, the
 # one the release's folder held; <signed> is the archive downloaded from the
 # draft release, its app as the release workflow signed it; <sums> is the
 # draft's SHA256SUMS, downloaded beside it. <out> is a folder that must not
@@ -21,7 +23,9 @@
 #    entitlements, signer and timestamp against the records, by Chromium's
 #    list of parts in the unsigned archive's packaging folder. In
 #    developer-id it names a part that carries disable-library-validation
-#    or get-task-allow, or lacks an option Chromium's list gives it;
+#    or get-task-allow, or lacks an option Chromium's list gives it, and a
+#    part, or any Mach-O file in the app, that is not signed or names a team
+#    other than <team>;
 # 5. in developer-id alone, an app whose stapled ticket `xcrun stapler
 #    validate` refuses, or that Gatekeeper (`spctl --assess --type execute`)
 #    refuses. An ad-hoc app, a rehearsal's, has no ticket and Gatekeeper
@@ -39,17 +43,28 @@ die() {
   exit 1
 }
 
-if (($# != 5)); then die "usage: check-mac-archive.sh ad-hoc|developer-id <unsigned> <signed> <sums> <out>"; fi
+usage="usage: check-mac-archive.sh ad-hoc <unsigned> <signed> <sums> <out>, or developer-id <team> <unsigned> <signed> <sums> <out>"
+if (($# < 1)); then die "$usage"; fi
 mode=$1
-unsigned=$2
-signed=$3
-sums=$4
-out=$5
+shift
+team=()
+if [[ $mode == developer-id ]]; then
+  if (($# < 1)); then die "$usage"; fi
+  if [[ ! $1 =~ ^[A-Z0-9]{10}$ ]]; then die "$1 is not a Team ID of ten capitals and digits"; fi
+  team=(--team "$1")
+  shift
+elif [[ $mode != ad-hoc ]]; then
+  die "$mode is neither ad-hoc nor developer-id"
+fi
+if (($# != 4)); then die "$usage"; fi
+unsigned=$1
+signed=$2
+sums=$3
+out=$4
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
-if [[ $mode != ad-hoc && $mode != developer-id ]]; then die "$mode is neither ad-hoc nor developer-id"; fi
 for file in "$unsigned" "$signed" "$sums"; do
   if [[ ! -f $file || -L $file ]]; then die "$file is not a file"; fi
 done
@@ -80,7 +95,7 @@ app=$(app_of "$out" "$signed") || exit 1
 
 if [[ $(uname -s) != Darwin ]]; then die "the signatures are read with codesign, which only macOS has"; fi
 codesign --verify --deep --strict --verbose=2 "$app" >&2 || die "codesign refuses the signed app"
-python3 -I "$here/sign-mac-app.py" check "$mode" "$unpacked" "$out" >&2 ||
+python3 -I "$here/sign-mac-app.py" check "$mode" ${team[@]+"${team[@]}"} "$unpacked" "$out" >&2 ||
   die "the signed app's parts are not signed as $mode signs them"
 if [[ $mode == developer-id ]]; then
   xcrun stapler validate "$app" >&2 || die "the signed app's stapled ticket does not validate"

@@ -3,7 +3,8 @@
 and check every part's signature. sign-mac.sh runs it.
 
     sign-mac-app.py sign IDENTITY INPUT OUTPUT
-    sign-mac-app.py check ad-hoc|developer-id INPUT SIGNED
+    sign-mac-app.py check ad-hoc INPUT SIGNED
+    sign-mac-app.py check developer-id --team TEAM INPUT SIGNED
     sign-mac-app.py staple INPUT SIGNED
 
 INPUT is the folder the build's archive unpacks to: the app, and beside it
@@ -70,7 +71,11 @@ a secure timestamp; and, with the Developer ID, one not made by a Developer
 ID Application certificate or without a secure timestamp. With the
 Developer ID it says by name a part that carries disable-library-validation
 or get-task-allow, which lets another process attach to it, and a part that
-lacks an option Chromium's list gives it.
+lacks an option Chromium's list gives it. With the Developer ID it also
+takes TEAM, the Team ID of the certificate the release signs with, and
+refuses a part that names another team, or none; and since a list of parts
+can miss a file, it reads every Mach-O file in the app, by the first four
+bytes of each, and refuses one that is not signed or names another team.
 
 staple staples the notarization ticket to the app in SIGNED, as signed
 above, and to each app inside it, innermost first, as Chromium's pipeline
@@ -100,6 +105,11 @@ NEVER = [DISABLE_LIBRARY_VALIDATION, "com.apple.security.get-task-allow"]
 # codesign's name for each of Chromium's option names, as `codesign
 # --display` lists a signature's flags.
 FLAG_NAMES = {"kill": "kill", "library": "library-validation", "restrict": "restrict", "runtime": "runtime"}
+# The first four bytes of a Mach-O file, thin of either word size in either
+# byte order, or universal.
+MACH_O = {
+    bytes.fromhex(magic) for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca")
+}
 
 
 class Refused(Exception):
@@ -327,9 +337,40 @@ def signature_of(path):
     return details, plistlib.loads(shown) if shown.strip() else {}
 
 
-def check_signatures(chromium, config, root, ad_hoc):
+def team_of(details):
+    """The Team ID `codesign --display` names in DETAILS, `not set` for an
+    ad-hoc signature, or None when it names none."""
+    found = re.search(r"^TeamIdentifier=(.*)$", details, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def mach_o_files(app):
+    """Every Mach-O file in APP, links not followed, in a stable order."""
+    for path in sorted(app.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            with open(path, "rb") as file:
+                if file.read(4) in MACH_O:
+                    yield path
+
+
+def check_team(root, app_dir, team):
+    """Problems of every Mach-O file in ROOT's app: unsigned, or naming a
+    team other than TEAM."""
+    problems = []
+    for path in mach_o_files(root / app_dir):
+        name = path.relative_to(root)
+        shown = subprocess.run(["codesign", "--display", "--verbose=2", str(path)], capture_output=True, text=True)
+        if shown.returncode != 0:
+            problems.append(f"{name} is not signed")
+        elif (named := team_of(shown.stderr)) != team:
+            problems.append(f"{name} names the team {named}, not {team}")
+    return problems
+
+
+def check_signatures(chromium, config, root, ad_hoc, team=None):
     """Each part's signature in ROOT, the folder that holds the signed app,
-    refused where it is not what sign signs it with."""
+    refused where it is not what sign signs it with; with TEAM, also each
+    part, and each Mach-O file in the app, that does not name that team."""
     record = read_record()
     added = rehearsal_entitlements() if ad_hoc else set()
     products = {**chromium.parts.get_parts(config), "libffmpeg.dylib": media_library(chromium, config)}
@@ -367,6 +408,10 @@ def check_signatures(chromium, config, root, ad_hoc):
         timestamped = re.search(r"^Timestamp=", details, re.MULTILINE) is not None
         if timestamped == ad_hoc:
             problems.append(f"{name}'s signature has {'a' if ad_hoc else 'no'} secure timestamp")
+        if team is not None and (named := team_of(details)) != team:
+            problems.append(f"{name} names the team {named}, not {team}")
+    if team is not None:
+        problems += check_team(root, config.app_dir, team)
     if problems:
         raise Refused("; ".join(problems))
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")
@@ -403,11 +448,15 @@ def sign(identity, input_folder, output, scripts):
 NO_IDENTITY = "none"
 
 
-def check(mode, input_folder, signed, scripts):
-    chromium = chromium_of(input_folder, scripts)
+def check(mode, team, input_folder, signed, scripts):
     ad_hoc = mode == "ad-hoc"
+    if ad_hoc and team is not None:
+        raise Refused("check ad-hoc takes no --team: an ad-hoc signature names no team")
+    if not ad_hoc and not re.fullmatch(r"[A-Z0-9]{10}", team or ""):
+        raise Refused("check developer-id needs --team, the certificate's Team ID of ten capitals and digits")
+    chromium = chromium_of(input_folder, scripts)
     config = config_of(chromium, "-" if ad_hoc else NO_IDENTITY, scripts)
-    check_signatures(chromium, config, signed, ad_hoc)
+    check_signatures(chromium, config, signed, ad_hoc, team)
 
 
 def staple(input_folder, signed, scripts):
@@ -426,6 +475,7 @@ def main():
     signing.add_argument("output", type=Path)
     checking = commands.add_parser("check")
     checking.add_argument("mode", choices=["ad-hoc", "developer-id"])
+    checking.add_argument("--team")
     checking.add_argument("input", type=Path)
     checking.add_argument("signed", type=Path)
     stapling = commands.add_parser("staple")
@@ -442,7 +492,7 @@ def main():
                     raise Refused(f"{arguments.identity} is neither - nor a certificate's SHA-1 in capitals")
                 sign(arguments.identity, arguments.input.resolve(), arguments.output.absolute(), Path(scripts))
             elif arguments.command == "check":
-                check(arguments.mode, arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
+                check(arguments.mode, arguments.team, arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
             else:
                 staple(arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
     except Refused as refusal:
