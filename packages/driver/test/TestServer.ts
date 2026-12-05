@@ -358,6 +358,32 @@ document.body.append(other)
 </script>`
 
 /**
+ * A log of a page's own frames and of the wheel's notches on its box with
+ * the id `box`, kept apart from the page's other log, which cases read whole:
+ * the time each frame of the page's frame loop ran, and the time the browser
+ * made each trusted wheel event the box or a box in it takes, its
+ * `timeStamp`, since the page may run its listener only with its next frame;
+ * both on the page's clock. By it a case tells a scroll that stopped because
+ * the page drew no frame in time from one that stopped early with its frame
+ * in time.
+ */
+const framesAndNotches = (box: string) =>
+  `<pre id="timing" hidden></pre>
+<script>
+{
+  const timing = document.getElementById("timing")
+  const note = (what, time) => timing.append(what + " " + time + "\\n")
+  requestAnimationFrame(function drawn() {
+    note("frame", performance.now())
+    requestAnimationFrame(drawn)
+  })
+  document.getElementById(${JSON.stringify(box)}).addEventListener("wheel", (event) => {
+    if (event.isTrusted) note("notch", event.timeStamp)
+  }, { passive: true })
+}
+</script>`
+
+/**
  * A page of boxes to scroll: a box in a box, each with 200 pixels to scroll;
  * a box with 50 whose scroll goes no further at its end
  * (`overscroll-behavior: contain`); a frame of the page's own site and one
@@ -365,7 +391,8 @@ document.body.append(other)
  * bottom (`column-reverse`), with 300 pixels to scroll up; and a box that
  * scrolls sideways, whose second half is a box that scrolls 100 pixels down.
  * The page itself scrolls below them all. It logs where each box, its own
- * frame and the page have scrolled to.
+ * frame and the page have scrolled to, and times its frames and the notches
+ * on the outer box, as `framesAndNotches` says.
  */
 const inputScrolling = `<style>body { margin: 0 } div { overflow: auto }</style>
 <pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
@@ -389,7 +416,8 @@ for (const id of ["outer", "inner", "contained", "reversed", "sideways", "uprigh
   box.addEventListener("scroll", () => log("scrolled " + id + " " + box.scrollTop + " " + box.scrollLeft))
 }
 addEventListener("scroll", () => log("scrolled page " + scrollY))
-</script>`
+</script>
+${framesAndNotches("outer")}`
 
 /**
  * A second page of boxes to scroll, beside one another so that each is in
@@ -427,7 +455,8 @@ addEventListener("scroll", () => log("scrolled page " + scrollY))
  * root is zoomed to half; and an element of SVG's namespace named `iframe`. The page itself
  * scrolls below them. It logs where each box, the frames and the page have
  * scrolled to, and each turn of the wheel on the pairs, with the box it came
- * to.
+ * to; and times its frames and the notches on the box that swaps, as
+ * `framesAndNotches` says.
  */
 const inputScrollingMore = `<style>body { margin: 0; display: flex; flex-wrap: wrap } body > * { margin: 4px }
 .box { width: 300px; height: 100px; overflow: auto }</style>
@@ -537,7 +566,8 @@ document.getElementById("leaving").addEventListener("wheel", () => {
 // An element of SVG's namespace named as a frame is, which is no frame.
 document.body.append(document.createElementNS("http://www.w3.org/2000/svg", "iframe"))
 addEventListener("scroll", () => log("scrolled page " + scrollY))
-</script>`
+</script>
+${framesAndNotches("swapping")}`
 
 /**
  * A frame holding, side by side, a box with 600 pixels to scroll, under its

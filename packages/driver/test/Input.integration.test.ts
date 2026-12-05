@@ -70,6 +70,57 @@ const twoFrames = (world: IsolatedWorld.IsolatedWorld) =>
 const pageAndSwapped = (lines: ReadonlyArray<string>) =>
   lines.filter((line) => line.startsWith("scrolled page ") || line.startsWith("scrolled swapped "))
 
+/** The page's clock, read in `world`, which sends the page no event; not a number when the read gives none. */
+const pageClock = (world: IsolatedWorld.IsolatedWorld) =>
+  world.evaluate("performance.now()").pipe(
+    Effect.map((now) => Option.getOrElse(Option.filter(now, (time) => typeof time === "number"), () => Number.NaN))
+  )
+
+/**
+ * Runs `scrolling`, a scroll over a scrolling page's timed box, then gives
+ * the lines the page logged from its start, read two frames on, as
+ * `twoFrames` says, and `wholeOrUnseen`, which holds the lines of the box's
+ * notches to exactly one of the scroll's two outcomes: `whole`, every notch
+ * the box takes, as many notches as lines; or as many of its first lines as
+ * notches came, fewer, with no frame of the page's for at least half a
+ * second after the last, starting before the scroll answered. `Input.scroll`
+ * waits that long for the page's next frame after each notch and, with none,
+ * ends the scroll there without an error. A stop after a notch whose frame
+ * came in time fails, as any other count does. The page times its frames and
+ * notches as the test server's `framesAndNotches` says.
+ */
+const timedScroll = Effect.fn("timedScroll")(
+  function*<E, R>(page: Page.Page, world: IsolatedWorld.IsolatedWorld, scrolling: Effect.Effect<void, E, R>) {
+    const before = (yield* logged(page)).length
+    const from = yield* pageClock(world)
+    yield* scrolling
+    const to = yield* pageClock(world)
+    yield* twoFrames(world)
+    const lines = (yield* logged(page)).slice(before)
+    const timing = (/<pre id="timing"[^>]*>([^<]*)<\/pre>/.exec(yield* Page.content(page))?.[1] ?? "").split("\n")
+    const times = (kind: string) =>
+      timing.filter((line) => line.startsWith(`${kind} `)).map((line) => Number(line.slice(kind.length + 1)))
+    const notches = times("notch").filter((time) => time > from && time < to)
+    const wholeOrUnseen = (notched: ReadonlyArray<string>, whole: ReadonlyArray<string>) => {
+      const lastNotch = notches.at(-1) ?? from
+      // The last notch and every frame after it, in order: a stretch with no frame is two of them in a row.
+      const after = [lastNotch, ...times("frame").filter((time) => time > lastNotch)]
+      const told = `${notched.join(",")}; ${notches.length} notches, from ${Math.round(lastNotch)} to ${
+        Math.round(to)
+      } ms the frames ${after.slice(1).map(Math.round).join(",")}`
+      if (notches.length === whole.length) return assert.deepStrictEqual(notched, whole, told)
+      assert.isAbove(notches.length, 0, told)
+      assert.isBelow(notches.length, whole.length, told)
+      assert.deepStrictEqual(notched, whole.slice(0, notches.length), told)
+      const unseen = after.some((time, index) =>
+        time < to && index + 1 < after.length && (after[index + 1] ?? time) - time >= 500
+      )
+      assert.isTrue(unseen, told)
+    }
+    return { lines, wholeOrUnseen }
+  }
+)
+
 /**
  * What the input page has noted of the pointer, one line per event: a
  * press's pressure, and a move's or a wheel's distance from the viewport's
@@ -848,23 +899,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // With the inner box at its end, the first box under the pointer that can still scroll is the outer one, which
         // the wheel takes to its end and no further. That leaves the inner box out of view, so the scroll brings it
         // back, and the outer box goes back to 0, a scroll whose event the page logs at its next frame, after the
-        // command has returned: so the lines are read two frames on. A page too slow to answer the scroll's read of
-        // whether the box is in view leaves it where the wheel took it, as `Input.scroll` says: then the outer box ends
-        // at 200 and the inner box stays out of view. Either way the end, any bring-back and their order are exact; the
+        // command has returned: so the lines are read two frames on. When the page is too slow to answer the scroll's
+        // read of whether the box is in view, the scroll leaves it where the wheel took it, as `Input.scroll` says: then
+        // the inner box stays out of view. Either way the wheel's lines, any bring-back and their order are exact; the
+        // wheel's two notches, or fewer where the page drew no frame in time after one, as `timedScroll` says; the
         // bring-back itself is held by the case of an element the wheel left out of view.
-        yield* scroll("#inner", 0, 500)
-        yield* twoFrames(world)
-        const outer = (yield* logged(page)).filter((line) => line.startsWith("scrolled outer "))
+        const { lines, wholeOrUnseen } = yield* timedScroll(page, world, scroll("#inner", 0, 500))
+        const outer = lines.filter((line) => line.startsWith("scrolled outer "))
         const innerShown = yield* world.evaluate(`(() => {
           const inner = document.getElementById("inner").getBoundingClientRect()
           const outer = document.getElementById("outer").getBoundingClientRect()
           return inner.bottom > outer.top && inner.top < outer.bottom
         })()`)
-        const broughtBack = outer.length === 3
-        assert.deepStrictEqual(
-          outer,
-          ["scrolled outer 120 0", "scrolled outer 200 0", ...(broughtBack ? ["scrolled outer 0 0"] : [])]
-        )
+        const broughtBack = outer.at(-1) === "scrolled outer 0 0"
+        wholeOrUnseen(broughtBack ? outer.slice(0, -1) : outer, ["scrolled outer 120 0", "scrolled outer 200 0"])
         assert.deepStrictEqual(innerShown, Option.some(broughtBack), outer.join(","))
         // A box whose scroll goes no further stops at its end too, and once there, moves nothing more.
         yield* scroll("#contained", 0, 500)
@@ -941,14 +989,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // A box the page puts under the pointer as the first notch comes. Which box that notch scrolls is the browser's
         // order: the page's viewport, when the browser chose it before the page's handler put the box in, or the box
         // itself, when after. The wheel keeps to the box the first notch moved: after the viewport, one notch at most
-        // reaches the swapped box; after the swapped box, it goes to its end, and the page does not move. The next case
+        // reaches the swapped box; after the swapped box, it goes to its end, a notch at a time, or as far as a notch
+        // after which the page drew no frame in time, as `timedScroll` says, and the page does not move. The next case
         // takes the second order every time.
-        const beforeSwap = (yield* logged(page)).length
-        yield* scroll("#swapping", 0, 600)
-        const swapLines = pageAndSwapped((yield* logged(page)).slice(beforeSwap))
+        const swapped = yield* timedScroll(page, world, scroll("#swapping", 0, 600))
+        const swapLines = pageAndSwapped(swapped.lines)
         if (swapLines[0]?.startsWith("scrolled swapped ") === true) {
-          assert.deepStrictEqual(swapLines.filter((line) => line.startsWith("scrolled page ")), [], swapLines.join(","))
-          assert.strictEqual(yield* last("swapped"), "scrolled swapped 600 0", swapLines.join(","))
+          swapped.wholeOrUnseen(swapLines, [
+            "scrolled swapped 120 0",
+            "scrolled swapped 240 0",
+            "scrolled swapped 360 0",
+            "scrolled swapped 480 0",
+            "scrolled swapped 600 0"
+          ])
         } else {
           assert.match(swapLines[0] ?? "", /^scrolled page /, swapLines.join(","))
           assert.include([undefined, "scrolled swapped 120 0"], yield* last("swapped"), swapLines.join(","))
@@ -1102,11 +1155,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const swap = page.send("Runtime.evaluate", {
           expression: `document.getElementById("swapping").dispatchEvent(new WheelEvent("wheel")), 1`
         }).pipe(Effect.asVoid, Effect.orDie)
-        const before = (yield* logged(page)).length
-        yield* scroll(600, swap)
-        const lines = pageAndSwapped((yield* logged(page)).slice(before))
-        // Each notch on the box, read a frame after it, to its end, and the page still.
-        assert.deepStrictEqual(lines, [
+        const { lines, wholeOrUnseen } = yield* timedScroll(page, world, scroll(600, swap))
+        // Each notch on the box, read a frame after it, to its end, or as far as a notch after which the page drew no
+        // frame in time, as `timedScroll` says; and the page still.
+        wholeOrUnseen(pageAndSwapped(lines), [
           "scrolled swapped 120 0",
           "scrolled swapped 240 0",
           "scrolled swapped 360 0",
