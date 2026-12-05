@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
-import { Duration, Effect, FileSystem, Layer, Option, Schema, Stream } from "effect"
+import { Duration, Effect, Exit, FileSystem, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
@@ -320,6 +320,18 @@ const shareAnswerBound = Duration.seconds(5)
 const webShareChecks = "WebShare.SafeBrowsingCheck.Result"
 
 /**
+ * The buckets of the histogram `name`, as the browser has counted them.
+ * `Browser.getHistograms` gives every histogram whose name holds its query,
+ * so the one asked for is picked by its whole name.
+ */
+const histogramBuckets = Effect.fn("PhoneHome.histogramBuckets")(
+  function*(connection: Connection.Connection, name: string) {
+    const { histograms } = yield* connection.send("Browser.getHistograms", { query: name })
+    return histograms.find((histogram) => histogram.name === name)?.buckets ?? []
+  }
+)
+
+/**
  * Shares `shareFile` from `page`, made the active page first and with user
  * activation, as the browser requires, and gives how the share ended, as
  * `answerWithin` reads it, and the browser's count of Web Share's Safe
@@ -329,9 +341,7 @@ const share = Effect.fn("PhoneHome.share")(function*(connection: Connection.Conn
   yield* connection.send("Target.activateTarget", { targetId: page.targetId })
   const asked = `(${answerWithin})(() => ${shareFile}, ${Duration.toMillis(shareAnswerBound)})`
   const answer = yield* Schema.decodeUnknownEffect(Schema.String)(yield* evaluate(page, asked, true))
-  const { histograms } = yield* connection.send("Browser.getHistograms", { query: webShareChecks })
-  const checks = (histograms.find((histogram) => histogram.name === webShareChecks)?.buckets ?? [])
-    .map(({ low, count }) => ({ result: low, count }))
+  const checks = (yield* histogramBuckets(connection, webShareChecks)).map(({ low, count }) => ({ result: low, count }))
   return { answer, checks }
 })
 
@@ -340,14 +350,75 @@ const share = Effect.fn("PhoneHome.share")(function*(connection: Connection.Conn
  * checks the page's URL with Safe Browsing once, against Safe Browsing's
  * database, which this browser keeps empty, so the check answers safe, `0`
  * in Chromium's enumeration of its results, where a check that waited for an
- * answer and timed out would count as `2`; it then hands the file to the
- * system's share picker, which a headless browser shows no one, so the
- * share waits. On Linux, Chromium offers no Web Share: the call fails, and
- * nothing is checked.
+ * answer and timed out would count as `2`. The share then still waits after
+ * `shareAnswerBound`: in Chromium's source, the browser stores the file and
+ * hands it to the system's share picker, which a headless browser shows no
+ * one. On Linux, Chromium offers no Web Share: the call fails, and nothing
+ * is checked.
  */
 const sharedAsExpected = process.platform === "linux"
   ? { answer: "threw TypeError: navigator.share is not a function", checks: [] }
   : { answer: "pending", checks: [{ result: 0, count: 1 }] }
+
+/** The folder in which Chromium stores the files a page shares, in its profile's or Session's directory. */
+const webShareFolder = "WebShare"
+
+/** The folder of the user data directory that holds each Session's own directory. */
+const sessionsFolder = "Xrio Sessions"
+
+/** The regular profile's directory in the user data directory. */
+const regularProfile = "Default"
+
+/**
+ * The files Chromium has stored for shares, each in a folder of its own, in
+ * the regular profile's directory and in each Session's, by their path in
+ * `userDataDir`, with each Session's directory named `<Session>` and each
+ * share's folder `<share>`. A Session's directory that is gone, or that a
+ * closed Session left an empty file in place of, holds none.
+ */
+const storedShares = Effect.fn("PhoneHome.storedShares")(function*(userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const listed = (directory: string) =>
+    fileSystem.readDirectory(directory).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
+        () => Effect.succeed([])
+      )
+    )
+  const storedIn = Effect.fn("PhoneHome.storedIn")(function*(directory: string, named: string) {
+    const shares = yield* listed(`${directory}/${webShareFolder}`)
+    const files = yield* Effect.forEach(shares, (folder) => listed(`${directory}/${webShareFolder}/${folder}`))
+    return files.flat().map((file) => `${named}/${webShareFolder}/<share>/${file}`)
+  })
+  const sessions = yield* listed(`${userDataDir}/${sessionsFolder}`)
+  const inSessions = yield* Effect.forEach(
+    sessions,
+    (session) => storedIn(`${userDataDir}/${sessionsFolder}/${session}`, `${sessionsFolder}/<Session>`)
+  )
+  return [...(yield* storedIn(`${userDataDir}/${regularProfile}`, regularProfile)), ...inSessions.flat()].toSorted()
+})
+
+/** Whether a path that `storedShares` gives is in a Session's directory. */
+const inASession = (stored: string) => stored.startsWith(`${sessionsFolder}/`)
+
+/**
+ * Where `storedShares` must find the shared file, in each browser. Where
+ * Chromium offers Web Share, the share stores it while the share waits: a
+ * Session's, in that Session's own directory and nowhere in the regular
+ * profile's, and the regular profile's in its own. Once the Session has
+ * closed, nothing of its share is left, since a Session's directory is
+ * removed with it; the regular profile's stays while its profile is open.
+ * On Linux, nothing is stored.
+ */
+const storedAsExpected = process.platform === "linux"
+  ? { session: { whileOpen: [], afterClosing: [] }, regular: { whileOpen: [], afterClosing: [] } }
+  : {
+    session: { whileOpen: [`${sessionsFolder}/<Session>/${webShareFolder}/<share>/shared.html`], afterClosing: [] },
+    regular: {
+      whileOpen: [`${regularProfile}/${webShareFolder}/<share>/shared.html`],
+      afterClosing: [`${regularProfile}/${webShareFolder}/<share>/shared.html`]
+    }
+  }
 
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
@@ -358,19 +429,22 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * would: fills in the address form and submits it, then the password form,
  * each on a fresh load of the page, then types into the spell-checked field
  * and runs `discover`, which leaves the page open with its peer connection,
- * `prompted` and `started`, waits for the embedded PDF's viewer to reply, makes
- * `componentCalls`, shares a file, and downloads the executable, returning how
- * each call, the share and the download ended. In the regular profile the download completes, through Chrome's
- * download protection, which checks it as it completes; in a Session,
- * Chromium's headless browser cancels the save prompt it shows every
- * off-the-record profile, so the download ends canceled before it.
+ * `prompted` and `started`, waits for the embedded PDF's viewer to reply,
+ * makes `componentCalls`, shares a file, and downloads the executable,
+ * returning how each call, the share and the download ended, and what the
+ * share stored in the browser's `userDataDir`, as `storedShares` reads it.
+ * In the regular profile the download completes, through Chrome's download
+ * protection, which checks it as it completes; in a Session, Chromium's
+ * headless browser cancels the save prompt it shows every off-the-record
+ * profile, so the download ends canceled before it.
  */
 const usePage = Effect.fn("PhoneHome.usePage")(function*(
   connection: Connection.Connection,
   page: Page.Page,
   url: string,
   requests: ReadonlyArray<EchoRequest>,
-  session: string
+  session: string,
+  userDataDir: string
 ) {
   const isSubmitted = submitted(requests, session)
   for (const [form, fields] of Object.entries(forms)) {
@@ -394,9 +468,10 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
   const components = yield* askComponents(page)
   const shared = yield* share(connection, page)
+  const stored = yield* storedShares(userDataDir)
   const download = yield* downloadEnd(page, evaluate(page, `document.getElementById("download").click()`))
   yield* until(downloaded(requests, session), "the executable's download")
-  return { ...discovered, prompted, started, pdfText, components, shared, download }
+  return { ...discovered, prompted, started, pdfText, components, shared, stored, download }
 })
 
 /**
@@ -462,12 +537,15 @@ const httpsScheme = 2
  * in memory whether or not it reports them.
  */
 const httpsNavigations = Effect.fn("PhoneHome.httpsNavigations")(function*(connection: Connection.Connection) {
-  const { histograms } = yield* connection.send("Browser.getHistograms", { query: navigationsByScheme })
-  const counted = (name: string) =>
-    (histograms.find((histogram) => histogram.name === name)?.buckets ?? [])
+  const counted = Effect.fn("PhoneHome.countedHttps")(function*(name: string) {
+    return (yield* histogramBuckets(connection, name))
       .filter((bucket) => bucket.low <= httpsScheme && httpsScheme < bucket.high)
       .reduce((sum, bucket) => sum + bucket.count, 0)
-  return { all: counted(navigationsByScheme), nonUnique: counted(`${navigationsByScheme}NonUniqueHostname`) }
+  })
+  return {
+    all: yield* counted(navigationsByScheme),
+    nonUnique: yield* counted(`${navigationsByScheme}NonUniqueHostname`)
+  }
 })
 
 /** The readings so far of a browser's sockets, as `Machine` reads them. */
@@ -498,16 +576,19 @@ interface Control {
 
 /**
  * Starts a browser as the Engine starts it, or as `control` says, with its
- * NetLog, trusting the echo server's certificate by `pin`. Runs `use`,
- * watches the browser, then closes it and reads its NetLog, which Chromium
- * completes as it exits. Returns what `use` returned, what the NetLog names,
- * the readings of its processes' sockets, as `machine` reads them (what they
- * found and why any failed): those that listen off the loopback, and on
- * macOS those connected to a host off it, each taken every 250 milliseconds
- * from when it first answers until it is asked to close,
- * its HTTPS navigations as `httpsNavigations` counts them, and its exit
- * code. With `XRIO_NETLOG_DIR`, the NetLog is written there, as
- * `<name>.json`, so that it is kept whatever happens.
+ * NetLog, trusting the echo server's certificate by `pin`. Runs `use` in a
+ * scope of its own, watches the browser, then closes that scope, and with it
+ * any Session `use` made, as the Engine closes a Session before its browser,
+ * then closes the browser and reads its NetLog, which Chromium completes as
+ * it exits. Returns what `use` returned, what the NetLog names, the readings
+ * of its processes' sockets, as `machine` reads them (what they found and
+ * why any failed): those that listen off the loopback, and on macOS those
+ * connected to a host off it, each taken every 250 milliseconds from when it
+ * first answers until it is asked to close, what Chromium still stores for
+ * shares once `use`'s scope has closed, as `storedShares` reads it, its
+ * HTTPS navigations as `httpsNavigations` counts them, and its exit code.
+ * With `XRIO_NETLOG_DIR`, the NetLog is written there, as `<name>.json`, so
+ * that it is kept whatever happens.
  */
 const runBrowser = Effect.fn("PhoneHome.runBrowser")(
   function*<A, E, R>(
@@ -530,17 +611,23 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     })
     const listening = yield* poll(machine.listening(browser.pid))
     const connecting = yield* poll(machine.connected(browser.pid))
-    const used = yield* use(browser)
+    const useScope = yield* Effect.acquireRelease(Scope.make(), (scope, exit) => Scope.close(scope, exit))
+    const used = yield* use(browser).pipe(Scope.provide(useScope))
     if (typeof control.watch === "function") {
       yield* readUntil(control.watch({ listening: listening.seen, connected: connecting.seen }))
     } else yield* Effect.sleep(control.watch ?? watchedFor)
     const listened = yield* listening.stop
     const connected = yield* connecting.stop
+    yield* Scope.close(useScope, Exit.void)
+    // A closed Session's directory is removed as its BrowserContext goes,
+    // which the browser finishes after it answers the close.
+    yield* readUntil(Effect.map(storedShares(browser.userDataDir), (stored) => !stored.some(inASession)))
+    const sharesLeft = yield* storedShares(browser.userDataDir)
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
     const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
     const reading = Destinations.read(yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(netLog)))
-    return { name, used, netLog: reading, listened, connected, navigated, exitCode }
+    return { name, used, netLog: reading, listened, connected, sharesLeft, navigated, exitCode }
   },
   Effect.scoped
 )
@@ -624,9 +711,7 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * On Linux also: Chromium offers no Web Share there, so the share's Safe
  * Browsing check is held on macOS alone.
  *
- * On macOS also: a shared file goes no further than the system's share
- * picker, which a headless browser shows no one, so whatever a target
- * chosen in it would do is not reached; the browser is not cut off, so a request it makes leaves
+ * On macOS also: the browser is not cut off, so a request it makes leaves
  * the Mac; a lookup another service makes for the browser,
  * which the system log gives as that service's, though its answer carries
  * the browser; syspolicyd's check of a new build at its first launch; every
@@ -635,7 +720,14 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * them with the browser, as it does trustd's; a group another
  * process holds, such as mDNS's, which the browser's join adds nothing to in
  * `netstat`'s listing; and a group another process joins during the watch,
- * which fails the check.
+ * which fails the check. And a shared file goes no further than the
+ * system's share picker, which, in Chromium's source, the browser hands it
+ * to after its Safe Browsing check, and which a headless browser shows no
+ * one: the case reads only that the share still waits after
+ * `shareAnswerBound`, and whatever a target chosen in the picker would do
+ * is not reached. While a Session lives, each of its documents can hold one
+ * such pending share, of at most 10 files and 50 MiB, in that Session's
+ * directory, which is removed with the Session.
  */
 layer(
   Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })), Layer.provideMerge(NodeServices.layer)),
@@ -662,13 +754,20 @@ layer(
             Effect.gen(function*() {
               const context = yield* sessionContext(started, exit.port)
               const opened = yield* Page.open(context)
-              const used = yield* usePage(started.connection, opened, sessionUrl, echo.requests, "session")
+              const used = yield* usePage(
+                started.connection,
+                opened,
+                sessionUrl,
+                echo.requests,
+                "session",
+                started.userDataDir
+              )
               return { ...used, failed: yield* failLoads(Page.open(context), sessionFailing) }
             })),
-          runBrowser(machine, "regular", echo.pin, ({ connection }) =>
+          runBrowser(machine, "regular", echo.pin, ({ connection, userDataDir }) =>
             Effect.gen(function*() {
               const opened = yield* openRegularPage(connection, regularUrl)
-              const used = yield* usePage(connection, opened, regularUrl, echo.requests, "regular")
+              const used = yield* usePage(connection, opened, regularUrl, echo.requests, "regular", userDataDir)
               return { ...used, failed: yield* failLoads(openBlankRegularPage(connection), regularFailing) }
             }))
         ], { concurrency: "unbounded" })
@@ -723,6 +822,18 @@ layer(
           { session: session.used.shared, regular: regular.used.shared },
           { session: sharedAsExpected, regular: sharedAsExpected },
           "The shared file did not reach Web Share's Safe Browsing check as the case expects"
+        )
+        // Where Chromium stored the shared file while the share waited, and
+        // what was left of it once the Session had closed: a Session's, in
+        // its own directory alone, is gone with it, while the regular
+        // profile's, still open, shows that what is left can be read.
+        assert.deepStrictEqual(
+          {
+            session: { whileOpen: session.used.stored, afterClosing: session.sharesLeft },
+            regular: { whileOpen: regular.used.stored, afterClosing: regular.sharesLeft }
+          },
+          storedAsExpected,
+          "The shared file was not stored where the case expects, or a Session's was left once it had closed"
         )
         // Each failed load failed as it was made to, at TLS and at the name,
         // or the requests Chromium makes after such failures would not be

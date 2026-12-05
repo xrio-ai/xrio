@@ -93,13 +93,15 @@ export interface Launch {
   readonly switches?: ReadonlyArray<string>
 }
 
-/** A browser `startAsTheEngine` started, as `start` gives it. */
+/** A browser `startAsTheEngine` started, as `start` gives it, with its user data directory. */
 export interface Started {
   readonly connection: Connection.Connection
   /** As `Browser.getVersion` names its product, without the name. */
   readonly version: string
   readonly pid: number
   readonly exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>
+  /** The temporary user data directory it was started with, which goes with the scope. */
+  readonly userDataDir: string
 }
 
 /**
@@ -107,7 +109,8 @@ export interface Started {
  * Engine starts it, but for what `launch` changes: headless, with the
  * driver's switches and request settings, the files it writes into a new
  * user data directory, and the Engine's WebRTC policy, in a temporary
- * profile that goes with the scope. Returns what `start` does.
+ * profile that goes with the scope. Returns what `start` does, with that
+ * directory.
  */
 export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*(launch: Launch) {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -121,16 +124,19 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
   }
   const userDataDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-leaks-" })
   yield* Browser.prepareUserDataDir(userDataDir)
-  const started: Started = yield* start(
-    executablePath,
-    [
-      ...(launch.switches ?? []),
-      `--ignore-certificate-errors-spki-list=${launch.pin}`,
-      ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
-      ...Browser.switches(options, userDataDir)
-    ],
-    options.environment
-  )
+  const started: Started = {
+    ...(yield* start(
+      executablePath,
+      [
+        ...(launch.switches ?? []),
+        `--ignore-certificate-errors-spki-list=${launch.pin}`,
+        ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
+        ...Browser.switches(options, userDataDir)
+      ],
+      options.environment
+    )),
+    userDataDir
+  }
   return started
 })
 
