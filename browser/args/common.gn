@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # GN arguments shared by every Xrio Browser build. tools/build.sh appends a
-# variant from this directory and writes the result to the build's
-# args.gn. Start from Chrome's own defaults and change only what websites
+# variant from this directory, then win.gn for a Windows build, and writes
+# the result to the build's args.gn. Start from Chrome's own defaults and change only what websites
 # cannot observe, or what licensing requires.
 
 # One executable, as Chrome ships, rather than hundreds of shared libraries.

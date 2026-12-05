@@ -400,11 +400,14 @@ copy_xrio() {
 
 # The shared input identity used by build records and CI. A variant changes
 # settings, but the release identity remains byte-for-byte compatible with CI.
+# A Windows build's identity also covers args/win.gn; a Linux build's is as it
+# was before builds had a target system.
 browser_input_hash() (
   set -o pipefail
-  local variant=${1:-release} patch file checksum checksums='' inventory series dependencies dependency
+  local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
+  if [[ $target_os == win ]]; then files+=(args/win.gn); fi
   # read cannot distinguish an I/O error from EOF. Finish reading the series
   # with a checked status before interpreting any of its entries.
   series=$(cat patches/series) || exit
@@ -453,36 +456,72 @@ source_revisions() {
   done <<<"$dependencies"
 }
 
-# Identifies the listed native test binaries. build.sh writes this record only
-# after every listed executable was requested and the inputs stayed unchanged.
-browser_native_tests_record() {
-  local src=$1 out=$2 variant=$3 binary
-  local filter extra input_hash revisions
-  input_hash=$(browser_input_hash "$variant") || return
+# What an executable's file name ends with on a target system.
+executable_suffix() {
+  if [[ $1 == win ]]; then echo .exe; fi
+}
+
+# Whether a build made an executable for its target system. A Windows
+# executable needs no mode bits here, and Chromium's build leaves chrome.exe
+# without them.
+built_executable() {
+  local path=$1 target_os=$2
+  if [[ $target_os == win ]]; then
+    [[ -f $path ]]
+  else
+    [[ -x $path ]]
+  fi
+}
+
+# The lines every build record starts with: the inputs, the variant, for a
+# Windows build its target system, and the revisions compiled. A build for
+# the system it runs on has a record as it had before Windows builds.
+build_record_head() {
+  local src=$1 variant=$2 target_os=$3 input_hash revisions
+  input_hash=$(browser_input_hash "$variant" "$target_os") || return
   revisions=$(source_revisions "$src") || return
   echo "inputs $input_hash"
   echo "variant $variant"
+  if [[ $target_os == win ]]; then echo "target_os $target_os"; fi
   echo "$revisions"
+}
+
+# Identifies the listed native test binaries. build.sh writes this record only
+# after every listed executable was requested and the inputs stayed unchanged.
+browser_native_tests_record() {
+  local src=$1 out=$2 variant=$3 target_os=${4:-} binary
+  local filter extra exe
+  exe=$(executable_suffix "$target_os")
+  build_record_head "$src" "$variant" "$target_os" || return
   # shellcheck disable=SC2034
   while read -r binary filter extra || [[ -n ${binary:-} ]]; do
     [[ -z $binary || $binary == \#* ]] && continue
     echo "$binary"
   done <"$browser_dir/unit_tests.txt" | LC_ALL=C sort -u | while read -r binary; do
-    [[ -x "$out/$binary" ]] || die "$out has no executable $binary"
-    echo "$binary $(sha256sum <"$out/$binary" | cut -d' ' -f1)"
+    built_executable "$out/$binary$exe" "$target_os" || die "$out has no executable $binary$exe"
+    echo "$binary $(sha256sum <"$out/$binary$exe" | cut -d' ' -f1)"
   done
 }
 
-# Builds are for the operating system they run on: GN's default, which no
-# file in args/ changes. These name what the chrome target writes there.
+# Builds are for the operating system they run on, GN's default, but for a
+# Windows build, which build.sh --target-os win makes on Linux with
+# args/win.gn. These name what the chrome target writes.
 building_for_mac() {
   [[ $(uname -s) == Darwin ]]
 }
 
-# The browser's executable in a build's output directory. On macOS the chrome
-# target writes an app bundle, named after the unbranded product.
+# The system a build is for when it names none: the one it runs on.
+host_system() {
+  if building_for_mac; then echo mac; else echo linux; fi
+}
+
+# The browser's executable in a build's output directory, for the target
+# system given, the host's by default. On macOS the chrome target writes an
+# app bundle, named after the unbranded product.
 chrome_executable() {
-  if building_for_mac; then
+  if [[ ${2:-} == win ]]; then
+    echo "$1/chrome.exe"
+  elif building_for_mac; then
     echo "$1/Chromium.app/Contents/MacOS/Chromium"
   else
     echo "$1/chrome"
@@ -509,32 +548,30 @@ directory_sha256() (
 # this record; a partial target build removes an earlier record instead of
 # leaving a browser from different inputs. On macOS the app bundle's
 # executable only loads the framework inside the bundle, where the browser's
-# code is, so the whole bundle identifies the browser.
+# code is, so the whole bundle identifies the browser. On Windows chrome.exe
+# loads chrome.dll, where the browser's code is, so both identify it.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3 input_hash revisions identity
-  input_hash=$(browser_input_hash "$variant") || return
-  revisions=$(source_revisions "$src") || return
-  if building_for_mac; then
+  local src=$1 out=$2 variant=$3 target_os=${4:-} identity exe dll
+  if [[ $target_os == win ]]; then
+    exe=$(sha256sum <"$out/chrome.exe") || return
+    dll=$(sha256sum <"$out/chrome.dll") || return
+    identity="chrome ${exe%% *}"$'\n'"chrome_dll ${dll%% *}"
+  elif building_for_mac; then
     identity="chrome_app $(directory_sha256 "$out/Chromium.app")" || return
   else
     identity="chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)" || return
   fi
-  echo "inputs $input_hash"
-  echo "variant $variant"
-  echo "$revisions"
+  build_record_head "$src" "$variant" "$target_os" || return
   echo "$identity"
 }
 
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {
-  local src=$1 out=$2 variant=$3 input_hash revisions
-  input_hash=$(browser_input_hash "$variant") || return
-  revisions=$(source_revisions "$src") || return
-  echo "inputs $input_hash"
-  echo "variant $variant"
-  echo "$revisions"
-  echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture" | cut -d' ' -f1)"
+  local src=$1 out=$2 variant=$3 target_os=${4:-} exe
+  exe=$(executable_suffix "$target_os")
+  build_record_head "$src" "$variant" "$target_os" || return
+  echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture$exe" | cut -d' ' -f1)"
 }
 
 # Runs `docker run --name <name> <argument>...` with this shell's input and

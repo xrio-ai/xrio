@@ -96,10 +96,10 @@ index 39677fdd3c93da16bfe7eb373e54a9eafba8ea67..fcdefedcffb5efc8de8340d2bd258dd1
        std::move(pending_trusted_socket_manager));
    if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 58df679a7f8e5bddc29016332be72b70f08e6e99..8a3efcb5d4dd5a687b1b4415f7e5a618e9590acc 100644
+index 08d36085427c5f75a4aaa59f6a9220f3f46e75b0..046c9ed8f849e405818a849a9b0e2902d4755645 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3108,6 +3108,7 @@ test("content_unittests") {
+@@ -3106,6 +3106,7 @@ test("content_unittests") {
      "//xrio/gpu/linux_gl_unittest.cc",
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
@@ -107,7 +107,7 @@ index 58df679a7f8e5bddc29016332be72b70f08e6e99..8a3efcb5d4dd5a687b1b4415f7e5a618
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3472,6 +3473,7 @@ test("content_unittests") {
+@@ -3480,6 +3481,7 @@ test("content_unittests") {
      "//xrio/gpu:session_webgl",
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
