@@ -50,8 +50,8 @@ export interface Release {
  *   the pin names no database for it, as one made from a list that gives
  *   none.
  * - `Replaced`: the caller took the step for the build this release pins,
- *   and the default is another, of `version`, as another command made it
- *   meanwhile, whose database is that command's to fetch.
+ *   and the default is another, of `version`, as another install made it
+ *   meanwhile, whose database is that install's to fetch.
  * - `Moved`: the caller took the step for the build it installed, and the
  *   default is another, of `version`, as another install made it meanwhile,
  *   whose database is that install's to fetch.

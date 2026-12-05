@@ -182,9 +182,11 @@ export const sayDatabaseStep = (
  * nothing, it fetches the location database the list gives the build this
  * release then runs by default (`LocationDatabaseStep.take`), where no
  * setting names one, and says what that did (`sayDatabaseStep`), so that a
- * build kept is not left without its database: it ends with
- * `databaseNotFetched` where that fails, and otherwise as the browser's step
- * ended.
+ * build kept is not left without its database; where it installed a build
+ * and another install made another build the default meanwhile, it fetches
+ * nothing, and says so (`LocationDatabaseStep`'s `Moved`). It ends with
+ * `databaseNotFetched` where the fetch fails, and otherwise as the browser's
+ * step ended.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -339,7 +341,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     const done = outcome.value
     if (done.madeCurrentByAnother) {
       return yield* thenDatabase(
-        `Xrio Browser ${done.current}, which another xrio browser install or update installed meanwhile, is as new, at `
+        `Xrio Browser ${done.current}, which another install installed meanwhile, is as new, at `
           + `${printableLine(done.executablePath)}${wins}`,
         true
       )
@@ -397,12 +399,12 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * refused as the fetch refuses it, and replaced, where it is not as new, by
  * the one the list gives the pinned build, taken only where its SHA-256,
  * length and build time are the pin's (`PinnedBuild.isPinnedDatabase`). Where
- * another command has made another build the default by the time the step
+ * another install has made another build the default by the time the step
  * reads the default, it fetches nothing, and says so: the database it
  * fetches is the pinned build's alone. A default changed after that read is
  * not seen: the step goes on for the pinned build, keeping a database as
  * new as the pin's, and any database it fetches is the pinned build's, as
- * it would be had the other command run after this one.
+ * it would be had the other install run after this one.
  * The list is the one the browser's step read, or, where that read none, is
  * read then, as that step reads it, only where the database needs it. A pin
  * that names no database skips the step, and says so. It says what the step
@@ -533,8 +535,8 @@ const unavailable = (message: string) => Effect.fail(new LocationDatabaseStep.Re
 
 /** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
 const meanwhile = (version: string, executablePath: string, wins: string) =>
-  `Xrio Browser ${version}, the build this release pins, which another xrio browser install or update made the `
-  + `default meanwhile, is at ${printableLine(executablePath)}${wins}`
+  `Xrio Browser ${version}, the build this release pins, which another install made the default meanwhile, is `
+  + `at ${printableLine(executablePath)}${wins}`
 
 const install = Command.make("install", { config: configFlag, settings: settingsFlags }, runInstall).pipe(
   Command.withDescription(

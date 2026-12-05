@@ -10,8 +10,10 @@
  * as `xrio browser update` does, it fetches the location database the list
  * gives that build, where no setting names one (`LocationDatabaseStep`), so
  * that the build does not go on running with the database of the build
- * before it: an Engine that starts once the fetch is done loads it, and one
- * that starts while it runs loads the database there before. The default
+ * before it: an Engine that starts once the fetch has renamed the new
+ * database into place loads it, though the step has not ended, and one that
+ * starts before then loads the database there before, which a fetch that
+ * fails leaves in place. The default
  * file says that `autoUpdate` made the build the default, and when, which
  * `GET /v1/engine` and `xrio status` give while it is the default
  * (`BrowserBuilds.lastAutoUpdate`).
@@ -128,11 +130,11 @@ const logDatabaseStep = (step: LocationDatabaseStep.Step, browser: Pick<Reads["b
   })
 
 /**
- * Says, where `installed` is the build this release runs by default in
- * `directory`, as an install stopped by a close of the Engine leaves it once
- * its switch is made, that its location database's step did not end, and
- * names the command that takes it; says nothing where another build is the
- * default, as where the switch was not made, or where the default cannot be
+ * Says, where `installed`, which an install stopped by a close of the Engine
+ * made the default by its own switch, is still the build this release runs
+ * by default in `directory`, that its location database's step did not end,
+ * and names the command that takes it; says nothing where another install
+ * has made another build the default since, or where the default cannot be
  * read, as no Engine then starts on it.
  */
 const stoppedOnceDefault = Effect.fn("AutoUpdate.stoppedOnceDefault")(
@@ -182,9 +184,11 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * its switch is made, or the step after it, which no later check takes
  * again, since none hands a build once it is the default, it says so where
  * no setting names the database, and names the command that fetches it
- * (`stoppedOnceDefault`). Gives the
- * version of the build it made, or found, the default, where it stands for
- * `update`'s, whoever installed it, or none where it installed nothing.
+ * (`stoppedOnceDefault`); only where this install made the switch itself
+ * (`BrowserBuilds.InstallOptions.whenSwitched`), since another install of
+ * the same build leaves the same default, and takes the step itself. Gives
+ * the version of the build it made, or found, the default, where it stands
+ * for `update`'s, whoever installed it, or none where it installed nothing.
  */
 const install = Effect.fn("AutoUpdate.install")(
   function*(
@@ -211,9 +215,15 @@ const install = Effect.fn("AutoUpdate.install")(
     }
     const handed: LocationDatabaseStep.Build = { version, build: usable.success.download.build }
     const { locationDatabase } = reads
+    // Set by this install's own switch, in the step a stop does not cut, so that a close tells it from another
+    // install's switch to the same build.
+    let switched = false
     return yield* Effect.gen(function*() {
       const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-        madeDefaultBy: "autoUpdate"
+        madeDefaultBy: "autoUpdate",
+        whenSwitched: Effect.sync(() => {
+          switched = true
+        })
       })
       if (done.madeCurrentByAnother) return done.current
       yield* Effect.logWarning(
@@ -239,7 +249,9 @@ const install = Effect.fn("AutoUpdate.install")(
       // the browser directory, or the database's step after it; and no check hands a build once it is the default,
       // so nothing would take the step again.
       Effect.onInterrupt(() =>
-        locationDatabase.source._tag === "Default" ? stoppedOnceDefault(directory, runnable, handed) : Effect.void
+        switched && locationDatabase.source._tag === "Default"
+          ? stoppedOnceDefault(directory, runnable, handed)
+          : Effect.void
       )
     )
   },

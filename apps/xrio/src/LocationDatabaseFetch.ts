@@ -33,7 +33,7 @@ const lockWait = Duration.seconds(30)
 const lockNameOf = (file: string) => `.${basename(file)}.lock`
 
 /** What a wait for that lock says where it gives up. */
-const lockBusy = "another xrio browser install or update is putting a location database"
+const lockBusy = "another install is putting a location database"
 
 /**
  * What a fetch records beside the database it put in place, in a file of its

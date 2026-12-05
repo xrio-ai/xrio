@@ -31,7 +31,7 @@ import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
 import { archiveOf, platform, releases } from "./ServedBuilds.ts"
-import { xrio } from "./Xrio.ts"
+import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**
  * The version of Xrio Browser the Persona library is for, which this release
@@ -579,6 +579,58 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.strictEqual(annotations[0]?.["version"], library)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
+
+  it.live(
+    "says nothing where a close stops it before its switch, though xrio browser update made the build the default",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const fileSystem = yield* FileSystem.FileSystem
+        // autoUpdate's list holds its archive's answer open once asked for, so that the update by hand comes while
+        // it downloads.
+        const archiveAsked = yield* Deferred.make<void>()
+        const { list } = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          stalls: true,
+          asked: () => Effect.runSync(Deferred.succeed(archiveAsked, undefined)),
+          database: { packed: databaseOf().packed }
+        }])
+        // The update's list gives the same build, by its version and its identifier, with its database.
+        const byHand = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          database: { packed: databaseOf().packed }
+        }])
+        const home = yield* fileSystem.makeTempDirectoryScoped()
+        const file = defaultDatabaseIn(home)
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+        const state = yield* stateFolder
+        const installing = yield* Effect.forkChild(
+          Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
+        )
+        yield* Deferred.await(archiveAsked)
+        const ran = yield* xrio(
+          ["browser", "update", "--release-list", byHand.list, "--browser-directory", directory],
+          {
+            env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+            place: { workingDirectory: home, platform: process.platform, home }
+          }
+        )
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.isTrue(yield* fileSystem.exists(file))
+        // As the release check's close interrupts the install it handed, which never made its switch.
+        yield* Fiber.interrupt(installing)
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          library
+        )
+        assert.deepStrictEqual(logged, [])
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
 
   it.live("says nothing of the database where a close stops the install before its switch", () => {
     const { layer, logged } = warnings()

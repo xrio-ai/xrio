@@ -36,7 +36,7 @@ import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { archiveOf, browserScript, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
-import { xrio } from "./Xrio.ts"
+import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**
  * The version of Xrio Browser the Engine's own Persona library is for, whose
@@ -742,7 +742,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.include(
         ran.stdout,
-        `Xrio Browser ${library}, which another xrio browser install or update installed meanwhile`
+        `Xrio Browser ${library}, which another install installed meanwhile`
       )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
@@ -1186,16 +1186,6 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.include(ran.stdout, `${realpathSync(directory)}/${named.folder}/chrome`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
-
-/**
- * Where the location database is by default for a user whose home folder is
- * `home`, with no XDG variable set: in `~/Library/Caches/xrio` on macOS, and
- * in `~/.cache/xrio` on Linux.
- */
-const defaultDatabaseIn = (home: string) =>
-  process.platform === "darwin"
-    ? `${home}/Library/Caches/xrio/dbip-city-lite.mmdb`
-    : `${home}/.cache/xrio/dbip-city-lite.mmdb`
 
 /** A test's location database built at `epoch`, and the file a release gives of it, compressed with gzip. */
 const databaseOf = (epoch = buildEpoch) => {
@@ -1743,7 +1733,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
         const error = yield* Effect.flip(
           BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
         )
-        assert.include(error.message, "another xrio browser install or update is installing a build")
+        assert.include(error.message, "another install is installing a build")
         assert.include(error.message, ".lock.takeover if none is")
         assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), `${ended}\n${place}\n`)
         assert.deepStrictEqual(yield* contents(), [".lock", ".lock.takeover"])
@@ -1766,7 +1756,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       const error = yield* Effect.flip(
         BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
       )
-      assert.include(error.message, "another xrio browser install or update is installing a build")
+      assert.include(error.message, "another install is installing a build")
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), theirs)
       assert.deepStrictEqual(yield* contents(), [".lock"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -1824,7 +1814,7 @@ describe.skipIf(process.platform === "win32")("BrowserBuilds.install", () => {
       const error = yield* Effect.flip(
         BrowserBuilds.install(directory, library, usable, listUrl, runnable, { lockWait: Duration.millis(300) })
       )
-      assert.include(error.message, "another xrio browser install or update is installing a build")
+      assert.include(error.message, "another install is installing a build")
       assert.strictEqual(yield* fileSystem.readFileString(`${directory}/.lock`), held)
       assert.deepStrictEqual(yield* contents(), [".lock"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -2785,8 +2775,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(
         ran.stdout,
-        `Xrio Browser ${library}, the build this release pins, which another xrio browser install or update made the `
-          + `default meanwhile, is at ${realpathSync(directory)}/${library}/chrome\n`
+        `Xrio Browser ${library}, the build this release pins, which another install made the default meanwhile, is `
+          + `at ${realpathSync(directory)}/${library}/chrome\n`
       )
       assert.deepStrictEqual(yield* contents(), [library, defaultFile])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, ...identity, executable: "chrome" })
@@ -2922,7 +2912,7 @@ describe.skipIf(process.platform === "win32")("the files xrio reads in the brows
             lockWait: Duration.millis(300)
           })
         )
-        assert.include(error.message, "another xrio browser install or update is installing a build")
+        assert.include(error.message, "another install is installing a build")
 
         // `.lock.takeover`: read as the install lets go of its locks, which it does, and the install ends.
         const takeover = yield* setUp
