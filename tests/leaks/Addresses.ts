@@ -2,38 +2,54 @@
 // The addresses a leak test finds in what a page or the machine gives it,
 // and how a failure's message or a log line writes them: never as the
 // machine's own, which name its network.
-import { BlockList, isIPv6 } from "node:net"
+import { BlockList, isIP } from "node:net"
 import { networkInterfaces } from "node:os"
 
-/** An IPv4 address as text writes it, apart from the words and numbers around it. */
-const writtenIpv4 = /(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g
+/**
+ * A word that may be an address: a run of the characters any address is
+ * written with, hexadecimal digits, `:` and `.`, with a zone after `%`,
+ * that no letter, digit or `%` joins on either side. The run is taken as
+ * far as it goes, by the lookahead, and never in part, so that the
+ * system's parser, in `addressIn`, judges each way of writing an address
+ * whole, rather than a pattern for each way.
+ */
+const word = /(?<![\w%])(?=([0-9a-f:.]+(?:%\w+)?))\1(?![\w%])/gi
 
-/** What may be an IPv6 address as text writes it; `isIpv6Written` tells. */
-const maybeIpv6 = /(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi
+/**
+ * The address `found`, a `word`, is, as the system's parser reads one: the
+ * word itself; the word without a sentence's full stop or a colon after
+ * it; or a host with a dotted part, IPv4 or an IPv6 address's IPv4 tail,
+ * without the port after it, as `203.0.113.7:3478`. An IPv6 address's port
+ * is written after brackets, which no word holds. Undefined for any other
+ * word, such as a port, a time or a fingerprint.
+ */
+const addressIn = (found: string): string | undefined => {
+  const trimmed = found.replace(/[.:]+$/, "")
+  const host = /^(.*\..*):\d+$/.exec(trimmed)?.[1]
+  return [found, trimmed, host].find((written) => written !== undefined && isIP(written) !== 0)
+}
 
-/** An IPv4 address written as IPv6, as `::ffff:192.168.1.20`. */
-const writtenMappedIpv4 = /(?<![\w:])::ffff:(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/gi
-
-/** Whether `candidate`, found by `maybeIpv6`, is an address: shortened by `::`, or of eight groups. */
-const isIpv6Written = (candidate: string) => candidate.includes("::") || candidate.split(":").length === 8
-
-/** Every IPv4 and IPv6 address written in `text`, such as a candidate or an SDP line. */
-export const addressesIn = (text: string): ReadonlyArray<string> => [
-  ...Array.from(text.matchAll(writtenIpv4), (match) => match[0]),
-  ...Array.from(text.matchAll(maybeIpv6), (match) => match[0].toLowerCase()).filter(isIpv6Written)
-]
+/**
+ * Every IPv4 and IPv6 address written in `text`, such as a candidate or an
+ * SDP line, each as `canonicalAddress` writes it, so that it compares equal
+ * to the same address however `text` wrote it.
+ */
+export const addressesIn = (text: string): ReadonlyArray<string> =>
+  Array.from(text.matchAll(word), ([found]) => addressIn(found))
+    .filter((address) => address !== undefined)
+    .map(canonicalAddress)
 
 /**
  * `text` with each address `addressesIn` would find in it written as
  * `shownAddress` writes it, with `own` as the machine's own addresses, for
  * a failure's message or a log line: on macOS, a candidate or an SDP holds
- * the Mac's own addresses, which a log should not. An IPv4 address
- * written as IPv6 first, so that it is judged whole, by its IPv4 address.
+ * the Mac's own addresses, which a log should not.
  */
 export const withAddressesShown = (text: string, own: ReadonlySet<string> = interfaceAddresses()) =>
-  text.replace(writtenMappedIpv4, (address) => shownAddress(address, own))
-    .replace(maybeIpv6, (candidate) => isIpv6Written(candidate) ? shownAddress(candidate, own) : candidate)
-    .replace(writtenIpv4, (address) => shownAddress(address, own))
+  text.replace(word, (found) => {
+    const address = addressIn(found)
+    return address === undefined ? found : `${shownAddress(address, own)}${found.slice(address.length)}`
+  })
 
 /**
  * Addresses of the machine's own network, which a failure's message names
@@ -50,17 +66,16 @@ ownNetwork.addSubnet("fc00::", 7, "ipv6")
 ownNetwork.addSubnet("fe80::", 10, "ipv6")
 
 /**
- * `address` in one spelling for each address: IPv6 in its shortest form,
- * as a URL writes it, and an IPv4 address written as IPv6, in dotted or in
- * hexadecimal groups, as the IPv4 address in it. Its zone, after `%`, is
- * left out. Anything that is no address is given back in lower case.
+ * `address` in one spelling for each address, by the system's parsers: IPv6
+ * in its shortest form, as the URL parser writes it, and an IPv4 address
+ * written as IPv6, which the URL parser writes in hexadecimal groups
+ * however it was written, as the IPv4 address in it. Its zone, after `%`,
+ * is left out. Anything that is no address is given back in lower case.
  */
 export const canonicalAddress = (address: string): string => {
   const bare = address.replace(/%.*$/, "").toLowerCase()
-  if (!isIPv6(bare)) return bare
+  if (isIP(bare) !== 6) return bare
   const shortest = new URL(`http://[${bare}]`).hostname.slice(1, -1)
-  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(shortest)?.[1]
-  if (dotted !== undefined) return dotted
   const groups = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(shortest)
   if (groups === null) return shortest
   const [high, low] = [Number.parseInt(groups[1] ?? "0", 16), Number.parseInt(groups[2] ?? "0", 16)]
@@ -103,7 +118,7 @@ export const shownAddress = (address: string, own: ReadonlySet<string> = interfa
   const judged = canonicalAddress(address)
   if ([...own].some((each) => canonicalAddress(each) === judged)) return "<local network>"
   try {
-    return ownNetwork.check(judged, isIPv6(judged) ? "ipv6" : "ipv4") ? "<local network>" : address
+    return ownNetwork.check(judged, isIP(judged) === 6 ? "ipv6" : "ipv4") ? "<local network>" : address
   } catch {
     return address
   }

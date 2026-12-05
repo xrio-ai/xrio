@@ -296,16 +296,35 @@ describe("udpOffLoopback", () => {
 })
 
 describe("lsofListing", () => {
-  it.effect("reads an exit of 1 with nothing on the error output as no socket, and one with something there as a failure", () =>
+  it.effect("reads an exit of 1 with nothing on the error output as no socket", () =>
     Effect.gen(function*() {
       assert.strictEqual(yield* lsofListing({ stdout: "", stderr: "", exitCode: 1 }), "")
+    }))
+
+  it.effect("reads an exit of 0 with a warning that leaves the listing whole as the listing", () =>
+    Effect.gen(function*() {
       assert.strictEqual(
-        yield* lsofListing({ stdout: "p1\n", stderr: "lsof: WARNING: can't stat()\n", exitCode: 0 }),
+        yield* lsofListing({ stdout: "p1\n", stderr: "lsof: WARNING: -S time (1) changed to 2\n", exitCode: 0 }),
         "p1\n"
       )
+    }))
+
+  it.effect("fails an exit of 1 with something on the error output", () =>
+    Effect.gen(function*() {
       const failure = yield* Effect.flip(
         lsofListing({ stdout: "", stderr: "lsof: can't read kernel memory\n", exitCode: 1 })
       )
       assert.include(failure.message, "lsof could not list the sockets: lsof: can't read kernel memory")
+    }))
+
+  it.effect("fails a listing lsof says may be incomplete, with an exit of 0 and a socket listed", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(lsofListing({
+        stdout: "p1\nf20\ntUDP\nn127.0.0.1:5353\n",
+        stderr: "lsof: WARNING: can't stat() smbfs file system /Volumes/share\n" +
+          "      Output information may be incomplete.\n",
+        exitCode: 0
+      }))
+      assert.include(failure.message, "Output information may be incomplete")
     }))
 })

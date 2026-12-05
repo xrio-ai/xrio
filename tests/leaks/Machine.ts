@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Clock, Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
+import { Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
@@ -31,7 +31,7 @@ import {
   udpOffLoopback
 } from "./MacSockets.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
-import { asFindings, poll, type Readings } from "./Poll.ts"
+import { asFindings, poll, type Readings, untilUnchanged } from "./Poll.ts"
 import {
   describedListening,
   isLoopback,
@@ -222,31 +222,18 @@ const linux: Machine = {
   seesEveryJoin: true,
   gathersOverIpv6: true,
   cutsOff: true,
-  settled: Effect.gen(function*() {
-    const sentNow = Effect.map(sentOffLoopback(), (now) => sentBetween(new Map(), now).join())
-    let last = yield* sentNow
-    let quietSince = yield* Clock.currentTimeMillis
-    const quietLongEnough = Effect.gen(function*() {
-      yield* Effect.sleep("250 millis")
-      const sent = yield* sentNow
-      const now = yield* Clock.currentTimeMillis
-      if (sent !== last) {
-        last = sent
-        quietSince = now
-      }
-      return now - quietSince >= Duration.toMillis(settledAfter)
-    })
-    const quiet = yield* quietLongEnough.pipe(
-      Effect.repeat({ until: (done) => done }),
-      Effect.timeoutOption(settledBound)
-    )
-    if (quiet._tag === "None") {
-      return yield* new LeakSetupError({
+  settled: untilUnchanged(
+    // Each device's count of the packets it has sent, as one reading.
+    Effect.map(sentOffLoopback(), (now) => sentBetween(new Map(), now).join()),
+    settledAfter,
+    settledBound
+  ).pipe(Effect.flatMap((quiet) =>
+    quiet ? Effect.void : Effect.fail(
+      new LeakSetupError({
         message: `Packets went on leaving the namespace for ${Duration.format(settledBound)} after a control`
       })
-    }
-    return quiet.value
-  }).pipe(Effect.asVoid),
+    )
+  )),
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
 

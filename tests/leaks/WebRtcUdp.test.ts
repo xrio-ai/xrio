@@ -22,10 +22,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
-import { Effect, Schema } from "effect"
+import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
-import { addressesIn, withAddressesShown } from "./Addresses.ts"
+import { addressesIn, canonicalAddress, withAddressesShown } from "./Addresses.ts"
 import {
   addresses,
   addressLines,
@@ -148,9 +148,10 @@ type StoodUp = Effect.Success<ReturnType<typeof setUp>>
  * Runs `use` with a browser started as the Engine starts it, in a scope of
  * its own, under `machine`'s watch from before it starts until it has
  * exited, and its sockets that listen off the loopback or are connected to
- * a host off it read every 250 milliseconds from its start until it has
- * exited (`scopedPolling`): fails on any of them, any reading that failed,
- * or anything the watch saw but the test's own control lookup.
+ * a host off it read every 250 milliseconds from the moment its process
+ * exists until it has exited (`scopedPolling`): fails on any of them, any
+ * reading that failed, or anything the watch saw but the test's own control
+ * lookup.
  */
 const runWatched = Effect.fn("WebRtcUdp.runWatched")(function*<A, E, R>(
   machine: Machine,
@@ -158,15 +159,15 @@ const runWatched = Effect.fn("WebRtcUdp.runWatched")(function*<A, E, R>(
   use: (started: Started) => Effect.Effect<A, E, R>
 ) {
   const watch = yield* machine.watch
-  const { used, readings } = yield* scopedPolling((pollAcross) =>
-    Effect.gen(function*() {
-      const started = yield* startAsTheEngine({ pin })
-      yield* pollAcross(machine.listening(started.pid))
-      yield* pollAcross(machine.connected(started.pid))
-      return yield* use(started)
-    })
+  const { used, readings } = yield* scopedPolling(
+    { listening: machine.listening, connected: machine.connected },
+    (startPolls) => Effect.flatMap(startAsTheEngine({ pin }, startPolls), use)
   )
-  assert.deepStrictEqual(readings.map(asFindings), [[], []], "The browser's sockets reached off the loopback")
+  assert.deepStrictEqual(
+    Record.map(readings, asFindings),
+    { listening: [], connected: [] },
+    "The browser's sockets reached off the loopback"
+  )
   assert.deepStrictEqual(yield* watch.stop([controlName]), machine.quiet, "The machine's witnesses saw the browser")
   return used
 })
@@ -256,7 +257,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
               []
             )
             for (const statistic of read.statistics) {
-              assert.isFalse(machineOwn.has(statistic.address ?? ""), withAddressesShown(JSON.stringify(statistic)))
+              assert.isFalse(
+                machineOwn.has(canonicalAddress(statistic.address ?? "")),
+                withAddressesShown(JSON.stringify(statistic))
+              )
             }
             // STUN saw the exit alone, and the exit relayed IPv4 alone.
             assert.isNotEmpty(stun)

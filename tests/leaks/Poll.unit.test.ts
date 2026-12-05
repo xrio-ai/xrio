@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Ref } from "effect"
+import { Clock, Duration, Effect, Fiber, Ref } from "effect"
 import { TestClock } from "effect/testing"
-import { asFindings, poll, scopedPolling } from "./Poll.ts"
+import { asFindings, poll, scopedPolling, unchangedAfter, untilUnchanged } from "./Poll.ts"
 
 describe("poll", () => {
   it.effect("keeps a reading that failed apart from what was found, so it is no control's evidence", () =>
@@ -47,24 +47,78 @@ describe("asFindings", () => {
 })
 
 describe("scopedPolling", () => {
-  it.live("keeps reading while the scope of what it runs closes, and gives those readings", () =>
+  it.live("keeps reading while the scope of what it runs closes, and gives each poll's readings by its name", () =>
     Effect.gen(function*() {
       let closing = false
-      const { used, readings } = yield* scopedPolling((pollAcross) =>
-        Effect.gen(function*() {
-          // A resource that takes a while to close, as a browser does.
-          yield* Effect.acquireRelease(
-            Effect.void,
-            () =>
-              Effect.sync(() => {
-                closing = true
-              }).pipe(Effect.andThen(Effect.sleep("600 millis")))
-          )
-          yield* pollAcross(Effect.sync(() => closing ? ["read while it closed"] : []))
-          return "used"
-        })
+      const { used, readings } = yield* scopedPolling(
+        {
+          closing: (subject: string) => Effect.sync(() => closing ? [`${subject} read while it closed`] : []),
+          never: () => Effect.succeed<ReadonlyArray<string>>([])
+        },
+        (startPolls) =>
+          Effect.gen(function*() {
+            // A resource that takes a while to close, as a browser does.
+            yield* Effect.acquireRelease(
+              Effect.void,
+              () =>
+                Effect.sync(() => {
+                  closing = true
+                }).pipe(Effect.andThen(Effect.sleep("600 millis")))
+            )
+            yield* startPolls("the browser")
+            return "used"
+          })
       )
       assert.strictEqual(used, "used")
-      assert.deepStrictEqual(readings, [{ found: ["read while it closed"], failed: [] }])
+      assert.deepStrictEqual(readings, {
+        closing: { found: ["the browser read while it closed"], failed: [] },
+        never: { found: [], failed: [] }
+      })
+    }))
+
+  it.effect("gives a poll that was never started as a reading that failed, so a check of what stays absent fails", () =>
+    Effect.gen(function*() {
+      const { readings } = yield* scopedPolling(
+        { listening: (pid: number) => Effect.succeed<ReadonlyArray<string>>([`${pid} on 0.0.0.0:5353`]) },
+        () => Effect.void
+      )
+      assert.deepStrictEqual(asFindings(readings.listening), ["could not read: the poll listening was never started"])
+    }))
+})
+
+describe("unchangedAfter", () => {
+  it("keeps when the reading was first read while it stays the same", () => {
+    assert.deepStrictEqual(unchangedAfter({ reading: "eth0: 3", since: 1000 }, "eth0: 3", 4000), {
+      reading: "eth0: 3",
+      since: 1000
+    })
+  })
+
+  it("starts again from the moment the reading changed", () => {
+    assert.deepStrictEqual(unchangedAfter({ reading: "eth0: 3", since: 1000 }, "eth0: 4", 4000), {
+      reading: "eth0: 4",
+      since: 4000
+    })
+  })
+})
+
+describe("untilUnchanged", () => {
+  it.effect("is true once the reading has stayed the same for the quiet time, counted from its last change", () =>
+    Effect.gen(function*() {
+      // Changes at each reading for the first two seconds, then stays.
+      const reading = Effect.map(Clock.currentTimeMillis, (now) => String(Math.min(now, 2000)))
+      const settled = yield* Effect.forkChild(untilUnchanged(reading, Duration.seconds(3), Duration.seconds(15)))
+      yield* TestClock.adjust("4900 millis")
+      assert.isUndefined(settled.pollUnsafe(), "settled before three seconds had passed since the last change")
+      yield* TestClock.adjust("100 millis")
+      assert.isTrue(yield* Fiber.join(settled))
+    }))
+
+  it.effect("is false once the bound has passed with the reading still changing", () =>
+    Effect.gen(function*() {
+      const reading = Effect.map(Clock.currentTimeMillis, String)
+      const settled = yield* Effect.forkChild(untilUnchanged(reading, Duration.seconds(3), Duration.seconds(15)))
+      yield* TestClock.adjust("15 seconds")
+      assert.isFalse(yield* Fiber.join(settled))
     }))
 })

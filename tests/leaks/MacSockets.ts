@@ -213,16 +213,23 @@ export const macProcessesOfType = Effect.fn("MacSockets.macProcessesOfType")(fun
 })
 
 /**
+ * The sentence `lsof` writes to its error output after a warning when what
+ * it lists may lack some of what it was asked, whatever its exit code.
+ */
+const incompleteListing = "Output information may be incomplete"
+
+/**
  * What `lsof` listed, from what it printed and its exit code: with 1 and
  * nothing on its error output, no socket, as when every process asked of
  * has exited; with 1 and something there, it could not read what it was
- * asked, which fails, so that a reading it could not take is not one that
- * found nothing.
+ * asked, which fails; with any code, a listing it says may be incomplete
+ * fails too, so that a reading it could not take whole is not one that
+ * found nothing. Any other warning with 0 leaves the listing as it is.
  */
 export const lsofListing = (
   ran: { readonly stdout: string; readonly stderr: string; readonly exitCode: number }
 ): Effect.Effect<string, CommandError> =>
-  ran.exitCode === 1 && ran.stderr.trim() !== ""
+  (ran.exitCode === 1 && ran.stderr.trim() !== "") || ran.stderr.includes(incompleteListing)
     ? Effect.fail(new CommandError({ message: `lsof could not list the sockets: ${ran.stderr.trim()}` }))
     : Effect.succeed(ran.stdout)
 

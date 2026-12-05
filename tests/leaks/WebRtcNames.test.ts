@@ -14,7 +14,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Guard, Relay } from "@xrio-dev/engine"
-import { Effect, Schema } from "effect"
+import { Effect, Record, Schema } from "effect"
 import { createServer } from "node:https"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
 import { withAddressesShown } from "./Addresses.ts"
@@ -198,15 +198,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
         }).pipe(Effect.provide(Guard.layer({ allow: [] })))
         const watch = yield* machine.watch
         // The browser in a scope of its own, so that the machine is watched
-        // until it has closed its Sessions and exited.
-        const { readings } = yield* scopedPolling((pollAcross) =>
+        // until it has closed its Sessions and exited, and its sockets that
+        // listen off the loopback, and those connected to a host off it, read
+        // every 250 milliseconds from the moment its process exists until it
+        // has exited.
+        const sockets = { listening: machine.listening, connected: machine.connected }
+        const { readings } = yield* scopedPolling(sockets, (startPolls) =>
           Effect.gen(function*() {
-            const { connection, pid } = yield* startAsTheEngine({ pin: echo.pin })
-            // Its sockets that listen off the loopback, and those connected to a
-            // host off it, read every 250 milliseconds from its start until it
-            // has exited.
-            yield* pollAcross(machine.listening(pid))
-            yield* pollAcross(machine.connected(pid))
+            const { connection, pid } = yield* startAsTheEngine({ pin: echo.pin }, startPolls)
             const { proxyServer } = yield* relay.open({
               _tag: "ProxySource",
               url: `http://user-session-names:secret@127.0.0.1:${exit.port}`
@@ -276,9 +275,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
               networkServiceBefore,
               "The network service process changed: the one that ran the closed page's request crashed"
             )
-          })
+          }))
+        assert.deepStrictEqual(
+          Record.map(readings, asFindings),
+          { listening: [], connected: [] },
+          "The browser's sockets reached off the loopback"
         )
-        assert.deepStrictEqual(readings.map(asFindings), [[], []], "The browser's sockets reached off the loopback")
         // The machine looked up none of the names, sent nothing, and joined
         // no group, from before the browser started until it had exited, but
         // for the test's own control lookup.

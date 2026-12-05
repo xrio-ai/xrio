@@ -14,7 +14,7 @@ import { startCapture } from "./Capture.ts"
 import { LeakSetupError } from "./Fixtures.ts"
 import { machineRunsHere } from "./Machine.ts"
 
-/** How many datagrams the case sends, each a packet the capture must hold. */
+/** How many datagrams the case sends, each from a socket of its own and a packet the capture must hold. */
 const datagrams = 5
 
 /** A UDP socket on 127.0.0.1, at a port the system picks, until the scope closes, and that port. */
@@ -56,20 +56,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("Capture", (it) => {
       Effect.gen(function*() {
         const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "xrio-capture-" })
         const receiver = yield* loopbackSocket()
-        const sender = yield* loopbackSocket()
+        // A socket for each datagram, so that each is found by its own
+        // ports, and no other packet can stand in for one the capture lacks.
+        const senders = yield* Effect.forEach(Array.from({ length: datagrams }), () => loopbackSocket())
         const capture = yield* startCapture(directory)
-        for (let index = 0; index < datagrams; index++) {
+        for (const [index, sender] of senders.entries()) {
           yield* send(sender.socket, receiver.port, Buffer.from(`datagram ${index}`))
         }
         const packets = yield* capture.stop
-        const sent = packets.filter((packet) =>
-          packet.protocol === "udp" && packet.source?.port === sender.port &&
-          packet.destination?.port === receiver.port
+        const missing = senders.filter((sender) =>
+          !packets.some((packet) =>
+            packet.protocol === "udp" && packet.source?.port === sender.port &&
+            packet.destination?.port === receiver.port
+          )
         )
-        assert.isAtLeast(
-          sent.length,
-          datagrams,
-          `The capture held ${sent.length} of the ${datagrams} datagrams sent right before it was stopped`
+        assert.deepStrictEqual(
+          missing.map((sender) => sender.port),
+          [],
+          `The capture lacked ${missing.length} of the ${datagrams} datagrams sent right before it was stopped`
         )
       }).pipe(Effect.scoped),
     { timeout: 60_000 }

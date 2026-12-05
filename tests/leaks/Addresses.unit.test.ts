@@ -15,15 +15,48 @@ const candidate = (address: string) => `candidate:3 1 udp 2122262783 ${address} 
 const shortest = (groups: ReadonlyArray<number>) =>
   new URL(`http://[${groups.map((group) => group.toString(16)).join(":")}]`).hostname.slice(1, -1)
 
+/**
+ * Each way of writing the IPv4 address of `bytes` as IPv6 that the
+ * system's parser reads: the zero groups written short, long or padded,
+ * and the IPv4 address dotted or in two groups, in either case. The second
+ * is the spelling an earlier pattern missed.
+ */
+const mapped = ([first, second, third, fourth]: readonly [number, number, number, number]) => {
+  const dotted = [first, second, third, fourth].join(".")
+  const high = (first * 256 + second).toString(16)
+  const low = (third * 256 + fourth).toString(16)
+  return [
+    `::ffff:${dotted}`,
+    `0:0:0:0:0:ffff:${dotted}`,
+    `0000:0000:0000:0000:0000:ffff:${dotted}`,
+    `0::ffff:${dotted}`,
+    `::0:ffff:${dotted}`,
+    `::ffff:${high}:${low}`,
+    `0:0:0:0:0:ffff:${high}:${low}`,
+    `0000:0000:0000:0000:0000:ffff:${high.padStart(4, "0")}:${low.padStart(4, "0")}`.toUpperCase()
+  ]
+}
+
 describe("addressesIn", () => {
   it.prop("finds any IPv4 address in a candidate", [V4], ([bytes]) => {
     assert.deepStrictEqual(addressesIn(candidate(bytes.join("."))), [bytes.join(".")])
   })
 
-  it.prop("finds any IPv6 address in a candidate, written in full or shortest", [V6], ([groups]) => {
-    const full = groups.map((group) => group.toString(16)).join(":")
-    assert.deepStrictEqual(addressesIn(candidate(full)), [full])
-    assert.deepStrictEqual(addressesIn(candidate(shortest(groups))), [shortest(groups)])
+  it.prop(
+    "finds any IPv6 address in a candidate, written in full or shortest, as its one spelling",
+    [V6],
+    ([groups]) => {
+      const full = groups.map((group) => group.toString(16)).join(":")
+      assert.deepStrictEqual(addressesIn(candidate(full)), [canonicalAddress(shortest(groups))])
+      assert.deepStrictEqual(addressesIn(candidate(shortest(groups))), [canonicalAddress(shortest(groups))])
+    }
+  )
+
+  it("finds an address before its port, in brackets, or at a sentence's end, and none in a time or a version", () => {
+    assert.deepStrictEqual(addressesIn("stun:203.0.113.7:3478"), ["203.0.113.7"])
+    assert.deepStrictEqual(addressesIn("[2001:db8::7]:443"), ["2001:db8::7"])
+    assert.deepStrictEqual(addressesIn("connected to 203.0.113.7."), ["203.0.113.7"])
+    assert.deepStrictEqual(addressesIn("at 18:12:06, version 156.0.8078.80"), [])
   })
 
   it("finds no address in a .local name, a fingerprint or a port", () => {
@@ -69,7 +102,8 @@ describe("withAddressesShown", () => {
       candidate("2001:db8:5::21"),
       candidate("::ffff:cb00:7114"),
       candidate("2001:db8:5:0:0:0:0:20"),
-      candidate("2001:0db8:0005::0020")
+      candidate("2001:0db8:0005::0020"),
+      "raddr 203.0.113.20:54321, [2001:db8:5::20]:443, fe80::1%en0."
     ].join("\n")
     assert.deepStrictEqual(withAddressesShown(sdp, own).split("\n"), [
       candidate("<local network>"),
@@ -80,8 +114,28 @@ describe("withAddressesShown", () => {
       candidate("2001:db8:5::21"),
       candidate("<local network>"),
       candidate("<local network>"),
-      candidate("<local network>")
+      candidate("<local network>"),
+      "raddr <local network>:54321, [<local network>]:443, <local network>."
     ])
+  })
+
+  it.prop("hides each spelling of the machine's own IPv4 address", [V4], ([bytes]) => {
+    const own = new Set([bytes.join(".")])
+    for (const spelling of [bytes.join("."), ...mapped(bytes)]) {
+      assert.strictEqual(withAddressesShown(candidate(spelling), own), candidate("<local network>"), spelling)
+    }
+  })
+
+  it.prop("hides each spelling of the machine's own IPv6 address", [V6], ([groups]) => {
+    const own = new Set([shortest(groups)])
+    const spellings = [
+      shortest(groups),
+      groups.map((group) => group.toString(16)).join(":"),
+      groups.map((group) => group.toString(16).padStart(4, "0").toUpperCase()).join(":")
+    ]
+    for (const spelling of spellings) {
+      assert.strictEqual(withAddressesShown(candidate(spelling), own), candidate("<local network>"), spelling)
+    }
   })
 
   it.prop("hides any private IPv4 address in a candidate", [Byte, Byte, Byte], ([second, third, fourth]) => {
@@ -94,7 +148,7 @@ describe("withAddressesShown", () => {
 
 describe("canonicalAddress", () => {
   it("writes each spelling of one address alike", () => {
-    for (const spelling of ["203.0.113.20", "::ffff:203.0.113.20", "::ffff:cb00:7114", "0:0:0:0:0:ffff:cb00:7114"]) {
+    for (const spelling of ["203.0.113.20", ...mapped([203, 0, 113, 20])]) {
       assert.strictEqual(canonicalAddress(spelling), "203.0.113.20", spelling)
     }
     for (const spelling of ["2001:db8:5::20", "2001:db8:5:0:0:0:0:20", "2001:0DB8:0005::0020", "2001:db8:5::20%en0"]) {

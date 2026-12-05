@@ -13,7 +13,7 @@ import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
 import { endsOf, key as connectionKey } from "../reference/Connection.ts"
-import { interfaceAddressList } from "./Addresses.ts"
+import { canonicalAddress, interfaceAddressList } from "./Addresses.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -49,9 +49,15 @@ const notTheMachine = new Set(["exit0", "far0"])
 /**
  * Every address the machine has in the namespace, but the exit's and the
  * targets': loopback, `leak0`'s and the resolvers', which no page may learn.
+ * Each as `canonicalAddress` writes it, as `addressesIn` gives what a page
+ * read.
  */
 export const machineAddresses = (): ReadonlySet<string> =>
-  new Set(interfaceAddressList().filter(({ name }) => !notTheMachine.has(name)).map(({ address }) => address))
+  new Set(
+    interfaceAddressList().filter(({ name }) => !notTheMachine.has(name)).map(({ address }) =>
+      canonicalAddress(address)
+    )
+  )
 
 /**
  * The lines of an SDP that can carry the machine's addresses: its candidates
@@ -103,9 +109,13 @@ export interface Started {
  * driver's switches and request settings, the files it writes into a new
  * user data directory, and the Engine's WebRTC policy, in a temporary
  * profile that goes with the scope. Returns what `start` does, with that
- * directory.
+ * directory. `spawned` runs with the browser's process ID as `start` runs
+ * it, as soon as the process exists.
  */
-export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*(launch: Launch) {
+export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*<E = never, R = never>(
+  launch: Launch,
+  spawned?: (pid: number) => Effect.Effect<void, E, R>
+) {
   const executablePath = process.env["XRIO_BROWSER_PATH"]
   assert.isDefined(executablePath, "XRIO_BROWSER_PATH names the build of Xrio Browser to test")
   const options: Browser.LaunchOptions = {
@@ -126,7 +136,8 @@ export const startAsTheEngine = Effect.fn("Fixtures.startAsTheEngine")(function*
         ...Browser.requestSwitches(launch.settings ?? Browser.requestSettings),
         ...Browser.switches(options, userDataDir)
       ],
-      options.environment
+      options.environment,
+      spawned
     )),
     userDataDir
   }
