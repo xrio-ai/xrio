@@ -529,12 +529,16 @@ describe.runIf(process.platform === "win32")("EntrySecurity on Windows", () => {
           "[System.IO.File]::SetAccessControl($path, $security)"
         ].join("\n")
       )
-      // In the order Windows keeps them, which .NET may have put the entry of its own first in.
+      // The conditional entry, of its own type with no account read; the others, plain grants, as Windows gives them
+      // from the folder again when a list is set.
       const read = yield* EntrySecurity.entryOf(conditional)
-      assert.sameDeepMembers(
-        read?.list.entries?.map((entry) => [entry.type, entry.account]) ?? [],
-        [[9, undefined], [0, identifier], [0, "S-1-3-4"]]
+      const entries = read?.list.entries ?? []
+      assert.deepStrictEqual(
+        entries.filter((entry) => entry.type !== 0).map((entry) => [entry.type, entry.account]),
+        [[9, undefined]]
       )
+      assert.isTrue(entries.filter((entry) => entry.type === 0).every((entry) => entry.account?.startsWith("S-1-")))
+      assert.include(entries.map((entry) => entry.account), identifier)
       // A file of two names, counted by the handle.
       const outside = join(parent, "outside")
       writeFileSync(outside, "x")
