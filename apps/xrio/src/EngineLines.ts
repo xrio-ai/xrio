@@ -153,7 +153,7 @@ const browserWords = ({ product, version, xrioBrowser }: EngineDescription["brow
     ? "a browser other than Xrio Browser, of a product it does not report in the usual form"
     : `${valueCut(product)}, not Xrio Browser`
 
-/** The last install `autoUpdate` made on the state directory, as `describedLine` words it, if it gives one. */
+/** The last install `autoUpdate` made in the browser directory, as `describedLine` words it, if it gives one. */
 const lastAutoUpdateWords = (made: ReadDescription["lastAutoUpdate"]) =>
   made === undefined
     ? ""

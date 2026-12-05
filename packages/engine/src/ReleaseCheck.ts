@@ -80,7 +80,7 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * for itself. What it did, or why it did nothing, is its own to say; a
    * failure of it is warned of, and the check goes on. It may need the
    * state directory as the Engine's Storage opened it, which the check
-   * gives it, to keep a record there of what it installed.
+   * gives it, to keep there which builds it began under a claim.
    */
   readonly autoUpdate?: ((update: Update) => Effect.Effect<string | undefined, never, R>) | undefined
 }

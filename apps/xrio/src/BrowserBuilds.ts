@@ -14,11 +14,12 @@
  */
 import { Browser } from "@xrio-dev/driver"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
-import { Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { sep } from "node:path"
+import type { AutoUpdateInstall } from "xrio-contract"
 import { joinedAsWritten } from "./Folders.ts"
 import * as OwnFiles from "./OwnFiles.ts"
 import * as VerifiedDownload from "./VerifiedDownload.ts"
@@ -69,16 +70,25 @@ const decodeCurrent = Schema.decodeUnknownEffect(Schema.fromJsonString(Current))
  */
 const recordName = ".xrio-installed.json"
 
-/** What an install put in a build's folder: its version and identifier, its archive's SHA-256, and its executable. */
+/**
+ * What an install put in a build's folder: its version and identifier, its
+ * archive's SHA-256, and its executable; and, for an install `autoUpdate`
+ * made, who made it and when (`InstallOptions.installedBy`), so that a
+ * build installed with nobody asking can be found afterwards
+ * (`lastAutoUpdate`). A reader of an earlier release ignores the last two.
+ */
 const FolderRecord = Schema.Struct({
   version: ReleaseList.BuildVersion,
   build: ReleaseList.BuildIdentifier,
   sha256: ReleaseList.Sha256,
-  executable: ReleaseList.Executable
+  executable: ReleaseList.Executable,
+  installedBy: Schema.optionalKey(Schema.Literal("autoUpdate")),
+  installedAt: Schema.optionalKey(Schema.DateTimeUtcFromString)
 })
 type FolderRecord = typeof FolderRecord.Type
 
-const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(FolderRecord))
+const RecordText = Schema.fromJsonString(FolderRecord)
+const decodeRecord = Schema.decodeUnknownOption(RecordText)
 
 /**
  * The name of the file in the browser directory that names the build `xrio`
@@ -272,19 +282,50 @@ export const findInstalled = Effect.fn("BrowserBuilds.findInstalled")(function*(
   directory: string,
   matches: (record: Installed) => boolean
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
   const folder = yield* ownFolder(directory)
   if (Option.isNone(folder)) return Option.none<Found>()
-  // A name with a leading dot is an install's own scratch, or the lock.
-  const names = (yield* fileSystem.readDirectory(folder.value).pipe(
-    Effect.orElseSucceed((): ReadonlyArray<string> => [])
-  )).filter((name) => !name.startsWith(".") && isFolderName(name)).toSorted((a, b) => a.localeCompare(b, "en"))
-  for (const name of names) {
+  for (const name of yield* buildFolderNames(folder.value)) {
     const found = yield* recordIn(joinedAsWritten(folder.value, name))
     if (Option.isSome(found) && matches(found.value.record)) return Option.some({ name, ...found.value })
   }
   return Option.none<Found>()
 })
+
+/** The names in `resolved`, a browser directory, that may be builds' folders (`isFolderName`), sorted. */
+const buildFolderNames = Effect.fn("BrowserBuilds.buildFolderNames")(function*(resolved: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  // A name with a leading dot is an install's own scratch, or the lock.
+  return (yield* fileSystem.readDirectory(resolved).pipe(
+    Effect.orElseSucceed((): ReadonlyArray<string> => [])
+  )).filter((name) => !name.startsWith(".") && isFolderName(name)).toSorted((a, b) => a.localeCompare(b, "en"))
+})
+
+/**
+ * The last build `autoUpdate` installed in `directory`, by the records of
+ * its builds' folders (`FolderRecord.installedBy`), the latest by when, of a
+ * folder that is this user's alone with an executable it may run
+ * (`recordIn`): its version, its build's identifier and when. It stays so
+ * whatever is the default since, as after another build is made the default
+ * by hand. None where `autoUpdate` installed none there, or the directory is
+ * missing or is not this user's own.
+ */
+export const lastAutoUpdate = Effect.fn("BrowserBuilds.lastAutoUpdate")(
+  function*(directory: string) {
+    const folder = yield* ownFolder(directory)
+    if (Option.isNone(folder)) return Option.none<AutoUpdateInstall>()
+    let latest = Option.none<AutoUpdateInstall>()
+    for (const name of yield* buildFolderNames(folder.value)) {
+      const found = yield* recordIn(joinedAsWritten(folder.value, name))
+      if (Option.isNone(found)) continue
+      const { build, installedAt, installedBy, version } = found.value.record
+      if (installedBy !== "autoUpdate" || installedAt === undefined) continue
+      if (Option.isSome(latest) && !DateTime.isGreaterThan(installedAt, latest.value.installedAt)) continue
+      latest = Option.some({ version, build, installedAt })
+    }
+    return latest
+  },
+  Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
+)
 
 /**
  * Refuses `path` unless it is a file this user may run, as a build's
@@ -477,21 +518,12 @@ export interface InstallOptions {
    */
   readonly keeps?: ((installed: Default) => boolean) | undefined
   /**
-   * Runs the step that makes this build the default, `publish`, which it
-   * must run once and whose result it gives, while the lock is held, and
-   * never where another install's build is kept or anything before it
-   * failed: as `autoUpdate` records what it installed, readying its record
-   * before the switch and putting it in place after. A failure of its own
-   * before `publish` ends the install with the default as it was; once
-   * `publish` has run, it fails in nothing, since the build is the default
-   * by then, and says itself what went wrong.
+   * Who installs it, where not a command: `autoUpdate`, which the folder's
+   * record then says, with when it was installed (`FolderRecord`), so that
+   * the record is written with the install, in the folder before it takes
+   * its place, and is there whole wherever the build is.
    */
-  readonly recordDefault?:
-    | (<A, E, R>(
-      installed: { readonly version: string; readonly build: string },
-      publish: Effect.Effect<A, E, R>
-    ) => Effect.Effect<A, E | { readonly message: string }, R>)
-    | undefined
+  readonly installedBy?: "autoUpdate" | undefined
 }
 
 /**
@@ -637,7 +669,9 @@ const startTimeout = Duration.seconds(30)
  *   folder that this user may run, say, asked, the version the list gives
  *   (`versionOf`), and start as the Engine starts a browser and say it again
  *   (`startsAs`). The folder is then made this user's alone, whatever the
- *   archive said of its top, and its record (`recordName`) written in it.
+ *   archive said of its top, and its record (`recordName`) written in it,
+ *   with who installed it and when for an install `options.installedBy`
+ *   names, so that the record is in the folder whole wherever it goes.
  * - Then, while this install alone holds the folder's lock
  *   (`OwnFiles.whileLocked`), the build this release runs by default is read again:
  *   one that `options.keeps` keeps, by default a build as new or newer that
@@ -648,9 +682,9 @@ const startTimeout = Duration.seconds(30)
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, all as one step a stop does not
- *   cut, which `options.recordDefault`, where given, runs. The default of a
- *   release that runs other builds, or of one on another platform, is left
- *   as it is. So an install that fails or is stopped leaves `xrio` running
+ *   cut. The default of a release that runs other builds, or of one on
+ *   another platform, is left as it is. So an install that fails or is
+ *   stopped leaves `xrio` running
  *   the old build or the new one whole, never part of one. A loss of power
  *   soon after can still leave the build's own files unwritten, as `tar`
  *   does not sync them.
@@ -686,7 +720,10 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     version,
     build: listed.build,
     sha256: listed.sha256,
-    executable: listed.executable
+    executable: listed.executable,
+    ...(options.installedBy === undefined
+      ? {}
+      : { installedBy: options.installedBy, installedAt: yield* DateTime.now })
   }
   const folderOf = (name: string) => joinedAsWritten(resolved, name)
   // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them.
@@ -720,7 +757,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     if (says !== version) return yield* problem(`its browser says it is ${says}, where the list gives ${version}`)
     yield* startsAs(executable, version, options.startTimeout ?? startTimeout)
     yield* fileSystem.chmod(unpacked, 0o700)
-    yield* writeSynced(joinedAsWritten(unpacked, recordName), `${JSON.stringify(record)}\n`)
+    yield* writeSynced(joinedAsWritten(unpacked, recordName), `${yield* Schema.encodeEffect(RecordText)(record)}\n`)
     return yield* OwnFiles.whileLocked(
       resolved,
       ".lock",
@@ -742,7 +779,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         let published = false
         // The folder's rename and the switch, as one step a stop does not cut, with the record of how far it
         // went, so that what is undone is exactly what was made.
-        const publish = Effect.uninterruptible(Effect.gen(function*() {
+        return yield* Effect.uninterruptible(Effect.gen(function*() {
           yield* fileSystem.rename(unpacked, folder)
           placed = true
           yield* pointTo(resolved, defaultFile, name, record)
@@ -756,12 +793,6 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
           // Undone, while the lock is still held, only where this install placed its folder and the switch was not
           // made: the folder is this install's own, which nothing names.
           Effect.onExit(() => placed && !published ? removed(folder) : Effect.void)
-        )
-        const { recordDefault } = options
-        if (recordDefault === undefined) return yield* publish
-        // Every failure, the record's own or the switch's, as a problem of the install's.
-        return yield* recordDefault({ version, build: record.build }, publish).pipe(
-          Effect.mapError((error) => problem(error.message))
         )
       })
     )

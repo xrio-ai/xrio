@@ -149,17 +149,18 @@ export const ReleaseCheckState = Schema.Union([
 export type ReleaseCheckState = typeof ReleaseCheckState.Type
 
 /**
- * The last build of Xrio Browser that `autoUpdate` installed on the Engine's
- * state directory, recorded as it made the build the default: its version,
- * its build's identifier and when. It stays until `autoUpdate` installs
- * another, whatever the release check says since and whichever Engine runs,
- * so that a browser replaced with nobody asking can be found afterwards.
+ * The last build of Xrio Browser that `autoUpdate` installed in the browser
+ * directory the Engine's settings name, as the build's folder records it:
+ * its version, its build's identifier and when. It stays until `autoUpdate`
+ * installs another, whatever the release check says since, whichever build
+ * is the default and whichever Engine runs, so that a browser replaced with
+ * nobody asking can be found afterwards.
  * Nothing of the machine, as the build's path, is given.
  */
 export const AutoUpdateInstall = Schema.Struct({
   version: described(BuildVersion, "The build's version, such as 156.0.8078.95"),
   build: described(BuildIdentifier, "The build's identifier, 16 lowercase hexadecimal digits"),
-  installedAt: described(Schema.DateTimeUtcFromString, "When autoUpdate made it the build xrio runs by default")
+  installedAt: described(Schema.DateTimeUtcFromString, "When autoUpdate installed it, before it made it the default")
 })
 export type AutoUpdateInstall = typeof AutoUpdateInstall.Type
 
@@ -173,7 +174,8 @@ export const EngineDescription = Schema.Struct({
   lastAutoUpdate: Schema.optionalKey(
     described(
       AutoUpdateInstall,
-      "The last build autoUpdate installed on the Engine's state directory, given where it has installed one"
+      "The last build autoUpdate installed in the browser directory the Engine's settings name, given where it has "
+        + "installed one"
     )
   ),
   settings: Schema.optionalKey(

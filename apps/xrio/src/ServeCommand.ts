@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Engine, Storage } from "@xrio-dev/engine"
-import { Config, Deferred, Duration, Effect, Layer, Option, Redacted } from "effect"
+import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { randomUUID } from "node:crypto"
 import { engineKeyForm } from "xrio-contract"
-import { lastInstall, withAutoUpdate } from "./AutoUpdate.ts"
+import { withAutoUpdate } from "./AutoUpdate.ts"
+import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as CdpEndpoint from "./CdpEndpoint.ts"
 import { configFlag } from "./ConfigFile.ts"
 import * as Lines from "./EngineLines.ts"
@@ -21,6 +22,7 @@ import * as ProcessState from "./ProcessState.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
+  browserDirectoryOf,
   comparable,
   engineOptionsFor,
   nameTheBrowser,
@@ -274,6 +276,14 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         )
       }
       const key = yield* KeyFile.ensure(opened.path)
+      // Read for each `GET /v1/engine`; none where the browser directory cannot be made, as from a relative HOME.
+      const browsers = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option)
+      const fileSystem = yield* FileSystem.FileSystem
+      const lastAutoUpdate = Option.match(browsers, {
+        onNone: () => Effect.succeedNone,
+        onSome: (directory) =>
+          BrowserBuilds.lastAutoUpdate(directory).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem))
+      })
       // A server's key is the one a client on another machine is given; were it the key file's, that client would
       // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
       // Engine's settings (`Server.fromThisMachine`).
@@ -284,8 +294,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         key,
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
-        // What `autoUpdate` last installed on this state directory, whichever Engine installed it.
-        lastAutoUpdate: lastInstall(opened.path),
+        // What `autoUpdate` last installed in the browser directory these settings name, by its builds' folders.
+        lastAutoUpdate,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),

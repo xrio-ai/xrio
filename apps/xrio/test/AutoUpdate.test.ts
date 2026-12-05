@@ -24,7 +24,7 @@ import {
 } from "effect"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { lastInstall, withAutoUpdate } from "../src/AutoUpdate.ts"
+import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
@@ -114,12 +114,36 @@ const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
     ({ list }): ReleaseCheck.Update => ({ version, replaces, list, listUrl: new URL(url), platform, claim })
   )
 
-/** The names of the scratch files a write of the install record leaves in `state`, which none should. */
-const scratchIn = (state: string) =>
+/** The attempt files in `state`, the state directory, sorted. */
+const attemptsIn = (state: string) =>
   Effect.map(
     Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.readDirectory(state)),
-    (names) => names.filter((name) => name.startsWith(".auto-update.json."))
+    (names) => names.filter((name) => name.startsWith(".auto-update-attempt-")).toSorted()
   )
+
+/** The last build autoUpdate installed in `directory`, by its folders' records. */
+const lastInstall = (directory: string) => BrowserBuilds.lastAutoUpdate(directory)
+
+/** A call of the file system's `method` refused, as a full disk or a scanner holding a file refuses one. */
+const refused = (method: string) =>
+  Effect.fail(
+    PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, description: "refused" })
+  )
+
+/** A file system whose `fails` calls fail (`refused`). */
+const failingWhere = (
+  fileSystem: FileSystem.FileSystem,
+  fails: { readonly writeFileString?: (path: string) => boolean; readonly rename?: (to: string) => boolean }
+): FileSystem.FileSystem => {
+  return {
+    ...fileSystem,
+    writeFileString: (path, data, options) =>
+      fails.writeFileString?.(path) === true
+        ? refused("writeFileString")
+        : fileSystem.writeFileString(path, data, options),
+    rename: (from, to) => fails.rename?.(to) === true ? refused("rename") : fileSystem.rename(from, to)
+  }
+}
 
 /** `options`' `autoUpdate`, which the test fails without. */
 const autoUpdateOf = (options: Engine.EngineOptions) =>
@@ -212,13 +236,13 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
       const state = yield* stateFolder
-      // A scratch file of the record, as an Engine stopped while it wrote one leaves, which this install removes.
-      yield* (yield* FileSystem.FileSystem).writeFileString(`${state}/.auto-update.json.left`, "{}\n")
+      // An earlier claim's attempt, which this install's begin removes.
+      yield* (yield* FileSystem.FileSystem).writeFileString(`${state}/.auto-update-attempt-0-${older}`, "")
       const started = yield* DateTime.now
       assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
-      assert.deepStrictEqual(yield* scratchIn(state), [])
-      // Recorded in the state directory, by its version, its build's identifier and when.
-      const made = Option.getOrUndefined(yield* lastInstall(state))
+      assert.deepStrictEqual(yield* attemptsIn(state), [`.auto-update-attempt-1-${library}`])
+      // Recorded in the build's folder, by its version, its build's identifier and when.
+      const made = Option.getOrUndefined(yield* lastInstall(directory))
       assert.strictEqual(made?.version, library)
       assert.strictEqual(made?.build, yield* buildOf(list, library))
       assert.isTrue(made !== undefined && DateTime.isGreaterThanOrEqualTo(made.installedAt, started))
@@ -252,8 +276,8 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       )
       assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
       assert.deepStrictEqual(logged, [])
-      // autoUpdate installed nothing, so it records nothing.
-      assert.isTrue(Option.isNone(yield* lastInstall(state)))
+      // autoUpdate installed nothing, so nothing records it: the build there was installed by another.
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
@@ -271,7 +295,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         )
       )
       // An install that failed records nothing.
-      assert.isTrue(Option.isNone(yield* lastInstall(state)))
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.strictEqual(annotations[0]?.["version"], library)
       assert.match(
@@ -290,44 +314,95 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
+  it.effect("leaves no folder and no record, and the default as it was, where the switch fails", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const state = yield* stateFolder
+      // The default file's rename fails, as a scanner holding the file fails one, once the build's folder is placed.
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          failingWhere(yield* FileSystem.FileSystem, {
+            rename: (to) => to.endsWith(".json") && to.includes("current-")
+          })
+        )
+      )
+      assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)))
+      // Downloaded and checked, so that what failed is the switch.
+      assert.include(asked, `/${library}.tar.gz`)
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
+      assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+      assert.deepStrictEqual(
+        (yield* (yield* FileSystem.FileSystem).readDirectory(directory)).filter((name) =>
+          !name.startsWith(".") && !name.startsWith("current-")
+        ),
+        [older]
+      )
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.match(String(annotations[0]?.["reason"]), /was not installed/u)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("downloads nothing, and says why, where the state directory cannot record the attempt", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+      const state = yield* stateFolder
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          failingWhere(yield* FileSystem.FileSystem, {
+            writeFileString: (path) => path.startsWith(`${state}/.auto-update-attempt-`)
+          })
+        )
+      )
+      assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)))
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
+      assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
+      assert.match(String(annotations[0]?.["reason"]), /the state directory cannot record its attempt/u)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
   it.effect(
-    "leaves the default as it was, and records nothing, where the record cannot be written before the switch",
+    "tries each build once under one claim, whichever builds are tried between, and two begins at once once",
     () => {
-      const { annotations, layer, logged } = warnings()
+      const { layer } = warnings()
       return Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        // Each served as another build's archive, so that each install fails its check.
+        const sent = yield* archiveOf(older)
+        const { asked, list } = yield* releases([
+          { version: library, archive: yield* archiveOf(library), sent },
+          { version: later, archive: yield* archiveOf(later), sent }
+        ])
+        const archivesOf = (version: string) => asked.filter((path) => path === `/${version}.tar.gz`).length
         const state = yield* stateFolder
-        const fileSystem = yield* FileSystem.FileSystem
-        let writes = 0
-        // The record's second write, the install's own, readied before the switch, fails as on a full disk; the
-        // first, the attempt's, before the download, is made.
-        const failing: FileSystem.FileSystem = {
-          ...fileSystem,
-          writeFileString: (path, data, options) =>
-            path.startsWith(`${state}/.auto-update.json.`) && ++writes === 2
-              ? Effect.fail(
-                PlatformError.systemError({
-                  _tag: "Unknown",
-                  module: "FileSystem",
-                  method: "writeFileString",
-                  description: "no space left on the device"
-                })
-              )
-              : fileSystem.writeFileString(path, data, options)
+        // A, then B, then A under one claim, each by an installer of its own, as three Engines one after the other.
+        for (const version of [library, later, library]) {
+          const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+          assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, version, older, 7)))
         }
-        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)).pipe(
-          Effect.provideService(FileSystem.FileSystem, failing)
+        assert.strictEqual(archivesOf(library), 1)
+        assert.strictEqual(archivesOf(later), 1)
+        // Two installers handed one build under another claim at the same moment: one goes on.
+        const [first, second] = yield* Effect.all(
+          [0, 1].map(() =>
+            Effect.flatMap(
+              withAutoUpdate(optionsOf(list), readsOf(true, directory)),
+              (options) => Effect.flatMap(updateOf(list, library, older, 8), autoUpdateIn(options, state))
+            )
+          ),
+          { concurrency: 2 }
         )
-        assert.isUndefined(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)))
-        // Downloaded and checked, so that what failed is the record's write before the switch.
-        assert.include(asked, `/${library}.tar.gz`)
-        assert.strictEqual(writes, 2)
-        assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
-        assert.isTrue(Option.isNone(yield* lastInstall(state)))
-        assert.deepStrictEqual(yield* scratchIn(state), [])
-        assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
-        assert.match(String(annotations[0]?.["reason"]), /the state directory cannot record it/u)
+        assert.isUndefined(first)
+        assert.isUndefined(second)
+        assert.strictEqual(archivesOf(library), 2)
+        // The earlier claim's attempts are gone.
+        assert.deepStrictEqual(yield* attemptsIn(state), [`.auto-update-attempt-8-${library}`])
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
     { timeout: 60_000 }
@@ -348,12 +423,15 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const state = yield* stateFolder
         const storage = Storage.layer(state)
         const handed: Array<number> = []
+        const ended: Array<string | undefined> = []
         const checked = (options: Engine.EngineOptions) =>
           ReleaseCheck.run(
             {
               list: urlOf(list),
               autoUpdate: (update) =>
-                Effect.andThen(Effect.sync(() => handed.push(update.claim)), autoUpdateIn(options, state)(update))
+                Effect.andThen(Effect.sync(() => handed.push(update.claim)), autoUpdateIn(options, state)(update)).pipe(
+                  Effect.tap((result) => Effect.sync(() => ended.push(result)))
+                )
             },
             { xrioBrowser: true, version: older, runnable: releaseRuns },
             platform
@@ -367,8 +445,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const second = yield* Effect.forkChild(
           checked(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))
         )
-        yield* until(Effect.sync(() => handed.length === 2), "the second Engine's hand")
-        yield* Effect.sleep("200 millis")
+        yield* until(Effect.sync(() => ended.length === 2), "the second Engine's install")
         yield* Fiber.interrupt(second)
         assert.strictEqual(handed[0], handed[1])
         assert.strictEqual(archives(), 1)
@@ -422,7 +499,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const { path: state } = Context.get(built, Storage.StateDirectory)
         const session = yield* pool.fresh()
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, later, library)), later)
-        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(state))?.version, later)
+        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
         assert.isTrue(
           logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
           String(logged)
@@ -487,7 +564,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
             yield* until(Effect.sync(() => logged.some((line) => line.endsWith(made))), "the warning")
             assert.include(asked, `/${library}.tar.gz`)
             assert.isTrue(logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)))
-            assert.strictEqual(Option.getOrUndefined(yield* lastInstall(state))?.version, library)
+            assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
             // The build xrio ran made the default again by hand: what the warning says stays true, and the record
             // still names the last install autoUpdate made.
             const found = yield* BrowserBuilds.findInstalled(directory, ({ version }) => version === older)
@@ -497,7 +574,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
               older
             )
             assert.isFalse(logged.some((line) => line.includes("is now the default")), String(logged))
-            assert.strictEqual(Option.getOrUndefined(yield* lastInstall(state))?.version, library)
+            assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
           } else {
             yield* until(
               Effect.sync(() => logged.includes("The release check could not read the release list")),
@@ -510,7 +587,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
               Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
               older
             )
-            assert.isTrue(Option.isNone(yield* lastInstall(state)))
+            assert.isTrue(Option.isNone(yield* lastInstall(directory)))
           }
           assert.deepStrictEqual(yield* filesOf(folder), before)
           yield* Fiber.interrupt(checked)
@@ -576,7 +653,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
-        const made = Option.getOrThrow(yield* lastInstall(state))
+        const made = Option.getOrThrow(yield* lastInstall(directory))
         // A later Engine on that state directory, whose release check reads a list that names nothing newer.
         const run = yield* serving(directory, (yield* releases([])).list, state)
         const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))

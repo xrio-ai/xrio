@@ -1154,9 +1154,9 @@ export type ServerOptions = Access & {
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
   /**
-   * A read of the last install `autoUpdate` made on the Engine's state
-   * directory (`AutoUpdate.lastInstall`), made for each `GET /v1/engine`,
-   * which gives it; none unless given.
+   * A read of the last install `autoUpdate` made in the browser directory
+   * the Engine's settings name (`BrowserBuilds.lastAutoUpdate`), made for
+   * each `GET /v1/engine`, which gives it; none unless given.
    */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**
