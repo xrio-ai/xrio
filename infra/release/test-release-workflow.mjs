@@ -33,7 +33,10 @@
 //    actions get it through their own inputs, which default to it: no test
 //    of this file can see that, and actions/checkout's
 //    persist-credentials: false keeps it out of Git's settings;
-// 6. files and draft each gather the files with release-files.sh; draft
+// 6. files and draft each gather the files by one step that runs
+//    gather-release.sh alone, which checks the tag and runs
+//    release-files.sh, and gives the job's output sums; no step runs
+//    release-files.sh itself; draft
 //    writes the list with write-release-list.ts, and uploads it as the
 //    list's unsigned text with the files it gathered, the location
 //    database's credit among them, by a step that gives the upload the run's
@@ -331,9 +334,21 @@ const problems = (text) => {
   // 6. What is gathered, and what is uploaded.
   const runsOf = (name) => (jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n")
   const runs = runsOf("draft")
+  const gatherRun =
+    "bash infra/release/gather-release.sh \"$TAG\" \"/opt/xrio/releases/$TAG\" \"$RUNNER_TEMP/release\" \\\n"
+    + "  \"$RUNNER_TEMP/notes.md\" \"$GITHUB_OUTPUT\" >"
   for (const name of ["files", "draft"]) {
-    if (!runsOf(name).includes("bash infra/release/release-files.sh . ")) {
-      found.push(`6: ${name} does not gather the files with release-files.sh`)
+    const gathering = (jobs[name]?.steps ?? []).find((step) => step.id === "gather") ?? {}
+    if (
+      !(gathering.run ?? "").startsWith(gatherRun) || gathering.env?.TAG !== "${{ github.ref_name }}"
+      || jobs[name]?.outputs?.sums !== "${{ steps.gather.outputs.sums }}"
+    ) {
+      found.push(`6: ${name} does not gather the files with gather-release.sh, or give its sums`)
+    }
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
+      found.push(`6: ${name} runs release-files.sh itself, not through gather-release.sh`)
     }
   }
   if (!runs.includes("packages/engine/scripts/write-release-list.ts")) {
@@ -687,6 +702,17 @@ const edits = [
   ["5", "bash infra/release/upload-draft.sh", "GITHUB_TOKEN=${{ github.token }} bash infra/release/upload-draft.sh"],
   ["6", "--out \"$RUNNER_TEMP/release/release-list.unsigned.json\"", "--out \"$RUNNER_TEMP/release/list.json\""],
   ["6", "\"$RUNNER_TEMP/release\"/*", "\"$RUNNER_TEMP/release\"/*.tar.xz"],
+  [
+    "6",
+    "bash infra/release/gather-release.sh \"$TAG\" \"/opt/xrio/releases/$TAG\" \"$RUNNER_TEMP/release\" \\\n            \"$RUNNER_TEMP/notes.md\" \"$GITHUB_OUTPUT\" >/dev/null",
+    "bash infra/release/release-files.sh . \"${TAG#browser-}\" \"/opt/xrio/releases/$TAG\" \"$RUNNER_TEMP/release\" \"$RUNNER_TEMP/notes.md\" >/dev/null"
+  ],
+  [
+    "6",
+    "\"$RUNNER_TEMP/notes.md\" \"$GITHUB_OUTPUT\" >\"$RUNNER_TEMP/build-arguments\"",
+    "\"$RUNNER_TEMP/notes.md\" /dev/null >\"$RUNNER_TEMP/build-arguments\""
+  ],
+  ["6", "      sums: ${{ steps.gather.outputs.sums }}\n      macos:", "      macos:"],
   ["6", "\"$TAG\" \"$GITHUB_SHA\"", "\"$TAG\" \"$(git rev-parse HEAD)\""],
   ["6", "\"$(<\"$RUNNER_TEMP/earlier\")\" \\", "\"\" \\"],
   [
