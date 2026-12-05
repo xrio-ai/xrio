@@ -547,11 +547,11 @@ describe("the Engine's private files", () => {
         // Made in place, a file takes exactly the list the folder passes on.
         writeFileSync(join(directory, "notes"), "x")
         yield* Storage.openStateDirectory(directory)
-        // Made in a folder that passes on a deny of reading to this user, then moved in on the same volume, it keeps
-        // the entries it took there, marked inherited: the Engine could not read it.
+        // Made in a folder private as the state directory is but for a deny of reading to this user it passes on, then
+        // moved in on the same volume, it keeps the entries it took there, marked inherited, and gives no other account
+        // a right: the Engine could not read it.
         const identifier = yield* AccessList.user
-        const elsewhere = join(parent, "elsewhere")
-        mkdirSync(elsewhere)
+        const elsewhere = yield* Storage.openStateDirectory(join(parent, "elsewhere"))
         // Passed on to the files made in it alone, so that the folder itself stays readable and is removed after.
         icacls(elsewhere, "/deny", `*${identifier}:(OI)(IO)(RD)`)
         const made = join(elsewhere, Storage.databaseFile)
