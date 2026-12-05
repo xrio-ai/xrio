@@ -659,16 +659,53 @@ const inboxAs = (keys: ReadonlyArray<TestKey>) =>
 const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
 
+/** PROBE: the runs of the property so far, and what the run in progress counts of Storage's sleeps between tries. */
+let probeRuns = 0
+const probeSleeps = { short: 0, sleptMs: 0 }
+
+/** PROBE: milliseconds from `from` to `to`, or -1 where either was not reached. */
+const ms = (to: number, from: number) => to === 0 || from === 0 ? -1 : Math.round(to - from)
+
+/** PROBE: `live`, counting each sleep of up to `longestLockRetrySleep` and the time it took. */
+const countingSleeps = (live: Clock.Clock): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+  currentTimeMillis: live.currentTimeMillis,
+  currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+  currentTimeNanos: live.currentTimeNanos,
+  monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: live.monotonicTimeNanos,
+  sleep: (duration) => {
+    if (Duration.toMillis(duration) > Duration.toMillis(Storage.longestLockRetrySleep)) return live.sleep(duration)
+    const from = performance.now()
+    return Effect.ensuring(
+      live.sleep(duration),
+      Effect.sync(() => {
+        probeSleeps.short += 1
+        probeSleeps.sleptMs += performance.now() - from
+      })
+    )
+  }
+})
+
 describe("VerifiedLists properties", () => {
   // On the live clock, by which Storage waits for the lock, but for a step that waits behind the other Engine's
   // lock, which runs on `tellingLocks`.
   it.live.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
-    ([steps]) =>
-      Effect.gen(function*() {
+    ([steps]) => {
+      const probeRun = (probeRuns += 1)
+      const times = { from: 0, opened: 0, loopEnd: 0, checks: 0 }
+      const stepTimes: Array<
+        { readonly index: number; readonly ms: number; readonly overlap: number; readonly met?: number }
+      > = []
+      return Effect.gen(function*() {
+        times.from = performance.now()
+        probeSleeps.short = 0
+        probeSleeps.sleptMs = 0
         // Two Engines on one state directory, each with its connection.
         const [ours, theirs] = yield* twoEngines
+        times.opened = performance.now()
         const live = yield* Clock.Clock
         // What each release has gone by, and the texts refused for it.
         const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
@@ -729,6 +766,8 @@ describe("VerifiedLists properties", () => {
         while (index < steps.length) {
           const step = steps[index]
           if (step === undefined) break
+          const stepFrom = performance.now()
+          let metAt: number | undefined
           const during = steps.slice(index + 1, index + 1 + step.overlap)
           // Writes are refused in a step run alone: in the other Engine's transaction, a write that ends the
           // transaction would undo steps of it that already ended, as no path of the Engine's nests them.
@@ -764,11 +803,19 @@ describe("VerifiedLists properties", () => {
               )
             )
             yield* Deferred.await(met)
+            metAt = performance.now() - stepFrom
             yield* Deferred.succeed(go, undefined)
             yield* Fiber.join(holder)
             yield* Fiber.join(waiting)
           }
           if (refused) yield* refusingNoMore.pipe(Effect.provide(ours))
+          const checksFrom = performance.now()
+          stepTimes.push({
+            index,
+            ms: Math.round(checksFrom - stepFrom),
+            overlap: during.length,
+            ...(metAt === undefined ? {} : { met: Math.round(metAt) })
+          })
           // Whatever any release did, what each has gone by is still kept for it.
           for (const [release, keysOf] of releases.entries()) {
             const went = wentBy[release]
@@ -787,9 +834,30 @@ describe("VerifiedLists properties", () => {
               `after step ${index} of ${JSON.stringify(steps)}, key ${keyIds.indexOf(key.trusted.id)}`
             )
           }
+          times.checks += performance.now() - checksFrom
           index += 1 + during.length
         }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    { arbitrary: { runs: 60 } }
+        times.loopEnd = performance.now()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+        Effect.updateService(Clock.Clock, countingSleeps),
+        Effect.ensuring(Effect.sync(() => {
+          const end = performance.now()
+          process.stdout.write(
+            `PROBE verified run ${probeRun}: total ${ms(end, times.from)} ms; opens ${
+              ms(times.opened, times.from)
+            }; steps ${Math.round(stepTimes.reduce((sum, each) => sum + each.ms, 0))} (${stepTimes.length} run, ${
+              stepTimes.filter((each) => each.overlap > 0).length
+            } overlapped); checks ${Math.round(times.checks)}; close ${
+              ms(end, times.loopEnd)
+            }; lock retry sleeps ${probeSleeps.short} (${Math.round(probeSleeps.sleptMs)} ms); each step ${
+              JSON.stringify(stepTimes)
+            }; case ${JSON.stringify(steps)}\n`
+          )
+        }))
+      )
+    },
+    { arbitrary: { runs: 60 }, timeout: 120_000, repeats: 2 }
   )
 })
