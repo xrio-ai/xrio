@@ -13,8 +13,8 @@ and NOTICE.
 This repository also holds material from other projects, each under its own
 license. Each is listed below with its holder and its license, and with
 where that license's text is: in the file itself, in the LICENSE of the
-folder listed, in another file the entry names, or in a part of this file
-below the list.
+folder listed, in another file the entry names, in a part of this file
+below the list, or at an address the entry gives.
 
 - apps/xrio/scripts/embedded/: license texts and notices kept for the xrio
   package's notices. Three are of code that npm packages embed, each
@@ -47,7 +47,7 @@ below the list.
     adapted/shumway/LICENSE.
   - mime/LICENSE: Copyright 2023 Robert Kieffer; MIT.
   - node/LICENSE: the part of Node.js's license on its own code; Copyright
-    Node.js contributors; MIT.
+    Node.js contributors, and Joyent, Inc. and other Node contributors; MIT.
   - open-in-browser/LICENSE: Rob Wu's open-in-browser, whose notice names no
     holder; MPL-2.0, whose text is at the address the notice gives.
   - proposal-math-sum/LICENSE: Copyright 2024 Kevin Gibbons; MIT.
