@@ -63,6 +63,8 @@ unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=github-api.sh
 source "$here/github-api.sh"
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
 
 workflow=.github/workflows/release.yml
 # The display name of the release workflow's job that attests the archives.
@@ -70,45 +72,10 @@ attest_job="an attestation of each archive"
 # Who uploads a release run's files: the workflow's token.
 uploader="github-actions[bot]"
 
-# Every page of the releases of <owner/name>, drafts among them, joined as
-# one JSON array in <out>. Any read or write that fails fails it.
-all_releases() { # <owner/name> <out>
-  local page_file page count
-  page_file=$(mktemp) || return 1
-  if ! echo '[]' >"$2"; then
-    rm -f "$page_file"
-    return 1
-  fi
-  for ((page = 1; ; page++)); do
-    if ! github --fail-with-body --output "$page_file" "$api/repos/$1/releases?per_page=100&page=$page" ||
-      ! count=$(json 'return Array.isArray(value) ? value.length : undefined' <"$page_file") ||
-      ! json 'return JSON.stringify([...value, ...JSON.parse(require("node:fs").readFileSync(args[0], "utf8"))])' \
-        "$page_file" <"$2" >"$2.next" ||
-      ! mv -- "$2.next" "$2"; then
-      rm -f "$page_file" "$2.next"
-      return 1
-    fi
-    ((count == 100)) || break
-  done
-  rm -f "$page_file"
-}
-
-# The browser releases of <releases>, as all_releases joins them, sorted,
-# into <out>, a line each, tab-separated: when it was published, or "draft";
-# its tag; and its release-list.json's id and last change, or nothing
-# without one. A browser tag starts with browser- and a digit, as the
-# release workflow's trigger has them.
+# The browser releases of <releases>, as browser_lines gives them, sorted,
+# into <out>.
 release_lines() { # <releases> <out>
-  json '
-    return value.filter((release) => /^browser-[0-9]/u.test(release.tag_name ?? "")).map((release) => {
-      const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-      return [
-        release.draft === true ? "draft" : release.published_at,
-        release.tag_name,
-        lists.map((asset) => asset.id + " " + asset.updated_at).join(",")
-      ].join("\t")
-    }).join("\n")
-  ' <"$1" | awk 'NF' | LC_ALL=C sort >"$2"
+  browser_lines "$1" | awk 'NF' | LC_ALL=C sort >"$2"
 }
 
 # The one release of <tag> in <releases>, as all_releases joins them, which
@@ -121,24 +88,14 @@ draft_of() { # <releases> <tag>
   ' "$2" <"$1"
 }
 
-# The release's id and each file's id and name, of the release on standard
-# input as draft_of gives it, a line each, so that a release made again,
-# or a file uploaded again, is told from the one checked by its id.
+# The release's id, then each file's id and name, of the release on
+# standard input as draft_of gives it, a line each, so that a release made
+# again, or a file uploaded again, is told from the one checked by its id.
 identity() {
   json '
     const assets = (value.assets ?? []).map((asset) => asset.id + " " + asset.name).toSorted()
     return ["release " + value.id, ...assets].join("\n")
   '
-}
-
-# The files a release run uploads, and the signed list, by name: each
-# platform's archive, SHA256SUMS, the list's text and its signed form, the
-# location database and its credit.
-allowed_name() { # <name>
-  [[ $1 =~ ^xrio-browser-[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[a-z0-9]+-[a-z0-9]+\.tar\.xz$ ||
-    $1 =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mmdb\.gz$ ||
-    $1 == SHA256SUMS || $1 == release-list.json || $1 == release-list.unsigned.json ||
-    $1 == LOCATION_DATABASE_NOTICE.txt ]]
 }
 
 if [[ ${1-} == save ]]; then
@@ -167,7 +124,7 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ ^browser-[0-9][A-Za-z0-9_.-]*$ ]] || die "$tag is not a browser release's tag"
+[[ $tag =~ $browser_tag && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
@@ -221,36 +178,40 @@ tag_on_run "at the start"
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release, or more than one release"
 json 'return value.body ?? ""' <"$work/draft.json" >"$work/body" || die "the draft's text cannot be read"
 identity <"$work/draft.json" >"$work/identity" || die "the draft's ids cannot be read"
-json '
+late=$(json '
   const [uploader, started, ended] = args
-  const assets = value.assets ?? []
-  const late = assets.find((asset) => asset.uploader?.login !== uploader || !(asset.created_at >= started && asset.created_at <= ended))
-  if (late !== undefined) return "late " + late.name
-  return assets.map((asset) => asset.id + " " + asset.name).join("\n")
-' "$uploader" "$started" "$ended" <"$work/draft.json" >"$work/assets" || die "the draft's files cannot be read"
-if [[ $(head -n 1 "$work/assets") == late\ * ]]; then
-  die "the draft's $(sed 's/^late //' "$work/assets") was not uploaded by the run $run, between $started and $ended, by $uploader: remove the draft and its tag"
-fi
+  const late = (value.assets ?? []).find((asset) => asset.uploader?.login !== uploader || !(asset.created_at >= started && asset.created_at <= ended))
+  return late === undefined ? "" : late.name
+' "$uploader" "$started" "$ended" <"$work/draft.json") || die "the draft's files cannot be read"
+[[ -z $late ]] ||
+  die "the draft's $late was not uploaded by the run $run, between $started and $ended, by $uploader: remove the draft and its tag"
 mkdir -m 700 -- "$folder"
+# Each file by its id and name, as identity lists them after the release's id.
 while read -r id name; do
-  [[ -n ${id-} ]] || continue
   allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
   github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
     "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
-done <"$work/assets"
+done < <(tail -n +2 "$work/identity")
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
 [[ -f $folder/release-list.unsigned.json ]] ||
   die "the draft holds no release-list.unsigned.json, the text the list's writer wrote in the run, which the signed list must sign"
-notice=$folder/LOCATION_DATABASE_NOTICE.txt
-[[ -f $notice ]] || die "the draft holds no LOCATION_DATABASE_NOTICE.txt, the location database's credit"
-credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit"
+notice=$folder/$notice_name
+[[ -f $notice ]] || die "the draft holds no $notice_name, the location database's credit"
+credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "$notice_name gives no line of DB-IP's credit"
 grep -qF -- "$credit" "$work/body" || die "the draft's text does not give DB-IP's credit line: $credit"
 
-# 4: SHA256SUMS and the archives.
-shopt -s nullglob
-archives=("$folder"/xrio-browser-*.tar.xz)
-databases=("$folder"/*.mmdb.gz)
-shopt -u nullglob
+# 4: SHA256SUMS and the archives, each with its platform, told by the names allowed_name let in.
+archives=()
+platformed=()
+databases=()
+for file in "$folder"/*; do
+  if [[ ${file##*/} =~ $archive_name ]]; then
+    archives+=("$file")
+    platformed+=("${BASH_REMATCH[2]}=$file")
+  elif [[ ${file##*/} =~ $database_name ]]; then
+    databases+=("$file")
+  fi
+done
 ((${#archives[@]} > 0)) || die "the draft holds no archive"
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
@@ -278,13 +239,6 @@ if [[ -n ${earlier-} ]]; then
     "$api/repos/$repository/releases/assets/${BASH_REMATCH[1]}" || die "the release-list.json of $earlier cannot be downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
 fi
-platformed=()
-for archive in "${archives[@]}"; do
-  # allowed_name let in xrio-browser-<version>-<platform>.tar.xz alone, its version without a dash.
-  name=${archive##*/}
-  name=${name%.tar.xz}
-  platformed+=("${name#xrio-browser-*-}=$archive")
-done
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
   --location-database "${databases[0]}" --unsigned "$folder/release-list.unsigned.json" \

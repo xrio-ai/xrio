@@ -9,7 +9,8 @@
 # - the build's archives, one per platform, each made by
 #   browser/tools/pack.py and named xrio-browser-<version>-<platform>.tar.xz;
 # - the location database the build's release is tested with, one .mmdb.gz,
-#   as DB-IP publishes it;
+#   as DB-IP publishes it, named with letters, digits, dots, dashes and
+#   underscores;
 # - a file named security that says `yes` or `no`: whether the build fixes a
 #   security issue, as each weekly Chromium update does, which the release
 #   list tells each Engine.
@@ -18,7 +19,9 @@
 # <folder> meanwhile cannot pair one file's checks with another's bytes.
 #
 # It refuses, with the reason:
-# - anything in <folder> but those files, a folder or a link among them;
+# - anything in <folder> but those files, a folder or a link among them, so
+#   that each name it gives a file is one check-draft.sh allows a draft
+#   (release-names.sh);
 # - no archive, or an archive of a version other than <version>;
 # - an archive whose xrio-build.json names a version other than its name's,
 #   or inputs other than <repository>'s browser/, as browser-inputs.sh hashes
@@ -49,12 +52,13 @@ version=$2
 folder=$3
 out=$4
 notes=$5
-notice_name=LOCATION_DATABASE_NOTICE.txt
-notice=$repository/apps/xrio/$notice_name
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
+notice=$repository/apps/xrio/$notice_name
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$version is not a version of four numbers"
 [[ -d $folder && ! -L $folder ]] || die "$folder is not a folder"
@@ -69,8 +73,6 @@ shopt -s nullglob dotglob
 entries=("$folder"/*)
 shopt -u nullglob dotglob
 
-# The platform is <os>-<processor>, as the release list names a download's.
-archive_name="^xrio-browser-${version//./\\.}-([a-z0-9]+-[a-z0-9]+)\\.tar\\.xz\$"
 archives=()
 databases=()
 security=
@@ -81,12 +83,12 @@ for entry in "${entries[@]}"; do
     security=$(<"$entry")
     [[ $security == yes || $security == no ]] || die "security says neither yes nor no"
     continue
-  elif [[ $name =~ $archive_name ]]; then
-    archives+=("$name=${BASH_REMATCH[1]}")
-  elif [[ $name == *.mmdb.gz ]]; then
+  elif [[ $name =~ $archive_name && ${BASH_REMATCH[1]} == "$version" ]]; then
+    archives+=("$name=${BASH_REMATCH[2]}")
+  elif [[ $name =~ $database_name ]]; then
     databases+=("$name")
   else
-    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, a location database (.mmdb.gz) nor the file security"
+    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores, nor the file security"
   fi
   cp -- "$entry" "$out/$name"
 done

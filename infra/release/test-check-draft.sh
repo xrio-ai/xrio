@@ -31,7 +31,7 @@ fail() {
 
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
-ln -s "$here/check-draft.sh" "$here/github-api.sh" "$work/repo/infra/release/"
+ln -s "$here/check-draft.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
 # in place of the keys a release trusts.

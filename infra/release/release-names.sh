@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# shellcheck shell=bash
+# The names of a browser release's files, sourced by release-files.sh, which
+# gives them, and check-draft.sh, which allows a draft no others, so that a
+# name the first gives is never one the second refuses.
+
+# shellcheck disable=SC2034 # read by the scripts that source this file
+# The build's archive for a platform: xrio-browser-<version>-<platform>.tar.xz,
+# its version four numbers and its platform <os>-<processor>, as the release
+# list names a download's. A match leaves the version in BASH_REMATCH[1] and
+# the platform in BASH_REMATCH[2].
+archive_name='^xrio-browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)-([a-z0-9]+-[a-z0-9]+)\.tar\.xz$'
+# The location database, a .mmdb.gz as DB-IP publishes it, named with the
+# letters, digits, dots, dashes and underscores a release's file may hold.
+database_name='^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mmdb\.gz$'
+# The location database's credit, which its license, CC BY 4.0, asks for
+# wherever the database ships.
+notice_name=LOCATION_DATABASE_NOTICE.txt
+
+# Whether <name> is one of the files a release run uploads, or the signed
+# list: each platform's archive, SHA256SUMS, the list's text and its signed
+# form, the location database and its credit.
+allowed_name() { # <name>
+  [[ $1 =~ $archive_name || $1 =~ $database_name ||
+    $1 == SHA256SUMS || $1 == release-list.json || $1 == release-list.unsigned.json ||
+    $1 == "$notice_name" ]]
+}
