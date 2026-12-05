@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Cause, Clock, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { BlockList, isIPv6 } from "node:net"
-import { networkInterfaces } from "node:os"
+import { isIPv6 } from "node:net"
+import { shownAddress } from "./Addresses.ts"
 import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 import type { Endpoint } from "./Sockets.ts"
@@ -111,49 +111,6 @@ export const reachesListener = (packet: CapturedPacket, listeners: ReadonlySet<s
   return [to.address, ...anyAddresses].some((address) =>
     listeners.has(listenerKey({ protocol: packet.protocol, local: { address, port } }))
   )
-}
-
-/**
- * Addresses of the machine's own network, which a failure's message names
- * as such and not by address: private, shared, link-local and unique local
- * ones.
- */
-const ownNetwork = new BlockList()
-ownNetwork.addSubnet("10.0.0.0", 8, "ipv4")
-ownNetwork.addSubnet("100.64.0.0", 10, "ipv4")
-ownNetwork.addSubnet("169.254.0.0", 16, "ipv4")
-ownNetwork.addSubnet("172.16.0.0", 12, "ipv4")
-ownNetwork.addSubnet("192.168.0.0", 16, "ipv4")
-ownNetwork.addSubnet("fc00::", 7, "ipv6")
-ownNetwork.addSubnet("fe80::", 10, "ipv6")
-
-/**
- * The addresses of this machine's interfaces but its loopback's, whatever
- * their scope: a global address of the machine's names it as much as a
- * private one does.
- */
-export const interfaceAddresses = (): ReadonlySet<string> =>
-  new Set(
-    Object.values(networkInterfaces()).flatMap((entries) =>
-      (entries ?? []).filter((entry) => !entry.internal).map((entry) => entry.address.toLowerCase().replace(/%.*$/, ""))
-    )
-  )
-
-/**
- * `address` for a failure's message or a log line: one of the machine's own
- * network or of `own`, by default its interfaces' addresses, as `<local
- * network>`. An IPv4 address written as IPv6, as `::ffff:192.168.1.20`, is
- * judged by the IPv4 address in it.
- */
-export const shownAddress = (address: string, own: ReadonlySet<string> = interfaceAddresses()) => {
-  const bare = address.replace(/%.*$/, "").toLowerCase()
-  const judged = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare)?.[1] ?? bare
-  if (own.has(bare) || own.has(judged)) return "<local network>"
-  try {
-    return ownNetwork.check(judged, isIPv6(judged) ? "ipv6" : "ipv4") ? "<local network>" : address
-  } catch {
-    return address
-  }
 }
 
 /**

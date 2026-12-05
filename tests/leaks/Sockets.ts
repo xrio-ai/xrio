@@ -2,7 +2,7 @@
 import { Effect, FileSystem, type PlatformError } from "effect"
 import { BlockList, isIPv6 } from "node:net"
 import { endianness } from "node:os"
-import { shownAddress } from "./Capture.ts"
+import { shownAddress } from "./Addresses.ts"
 
 /** An address and port as the kernel lists a socket's. */
 export interface Endpoint {

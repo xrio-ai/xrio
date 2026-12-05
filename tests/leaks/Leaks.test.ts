@@ -9,10 +9,9 @@ import { Duration, Effect, type FileSystem, Layer, Schema, Stream } from "effect
 import type { ChildProcessSpawner } from "effect/process"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
-import { shownAddress } from "./Capture.ts"
+import { addressesIn, shownAddress, withAddressesShown } from "./Addresses.ts"
 import {
   addresses,
-  addressesIn,
   addressLines,
   controlName,
   machineAddresses,
@@ -20,8 +19,7 @@ import {
   serveEcho,
   serveStun,
   startAsTheEngine,
-  typed,
-  withAddressesShown
+  typed
 } from "./Fixtures.ts"
 import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere, type WitnessError } from "./Machine.ts"
 import { asFindings, poll } from "./Poll.ts"
@@ -343,13 +341,6 @@ const serveExit = Effect.fn("Leaks.serveExit")(function*() {
   return { ...proxy, targets }
 })
 
-/**
- * Whether the machine has an IPv6 address WebRTC gathers on, for the control
- * without the WebRTC policy to send STUN over IPv6 from: Linux's namespace
- * gives it one, while a Mac's own network may have none.
- */
-const gathersOverIpv6 = process.platform === "linux"
-
 /** The port of multicast DNS, on which Chromium's responder for the `.local` names it gives local addresses listens. */
 const mdnsPort = 5353
 
@@ -498,7 +489,7 @@ layer(
             evidence: () =>
               Effect.map(
                 allLookedUp,
-                (looked) => looked && stun.v4 > 0 && (!gathersOverIpv6 || stun.v6 > 0)
+                (looked) => looked && stun.v4 > 0 && (!machine.gathersOverIpv6 || stun.v6 > 0)
               )
           })
           return {
@@ -522,7 +513,7 @@ layer(
           "The control without the WebRTC policy did not resolve the candidates' and TURN servers' names"
         )
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
-        if (gathersOverIpv6) {
+        if (machine.gathersOverIpv6) {
           assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")
         }
         assert.isNotEmpty(revealedBy(unprotected), `The control that shows local addresses revealed none`)

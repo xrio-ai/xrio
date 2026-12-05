@@ -6,15 +6,8 @@ import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { createServer } from "node:http"
-import {
-  type CapturedPacket,
-  describedSent,
-  listenerKey,
-  reachesListener,
-  sentFor,
-  shownAddress,
-  startCapture
-} from "./Capture.ts"
+import { shownAddress } from "./Addresses.ts"
+import { type CapturedPacket, describedSent, listenerKey, reachesListener, sentFor, startCapture } from "./Capture.ts"
 import { type CommandError, output } from "./Command.ts"
 import {
   counts,
@@ -115,6 +108,12 @@ export interface Machine {
   ) => Effect.Effect<ReadonlyArray<number>, WitnessError, Requirements>
   /** Whether a browser's join of a group shows however many processes already hold it, as one of the controls needs. */
   readonly seesEveryJoin: boolean
+  /**
+   * Whether the machine has an IPv6 address WebRTC gathers on, so that a
+   * peer connection without the WebRTC policy sends STUN over IPv6: Linux's
+   * namespace gives it one, while a Mac's own network may have none.
+   */
+  readonly gathersOverIpv6: boolean
   /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
   readonly cutsOff: boolean
   /** The findings of a run in which nothing was seen. */
@@ -206,6 +205,7 @@ const linux: Machine = {
   }),
   processesOfType,
   seesEveryJoin: true,
+  gathersOverIpv6: true,
   cutsOff: true,
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
@@ -533,6 +533,7 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
     }),
     processesOfType: macProcessesOfType,
     seesEveryJoin: false,
+    gathersOverIpv6: false,
     cutsOff: false,
     quiet: { lookups: [], sent: [], joined: [], downloadSessions: [] }
   } satisfies Machine

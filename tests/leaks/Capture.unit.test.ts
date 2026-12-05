@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, Schema } from "effect"
+import { shownAddress } from "./Addresses.ts"
 import {
   type CapturedPacket,
   capturedPacket,
@@ -11,8 +12,7 @@ import {
   listenerKey,
   reachesListener,
   reportedCounts,
-  sentFor,
-  shownAddress
+  sentFor
 } from "./Capture.ts"
 import { CommandError } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"

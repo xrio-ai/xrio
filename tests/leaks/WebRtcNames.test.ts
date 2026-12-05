@@ -17,6 +17,7 @@ import { Guard, Relay } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:https"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
+import { withAddressesShown } from "./Addresses.ts"
 import {
   addresses,
   controlName,
@@ -25,8 +26,7 @@ import {
   makeCertificate,
   serveEcho,
   startAsTheEngine,
-  until,
-  withAddressesShown
+  until
 } from "./Fixtures.ts"
 import { serveIceLitePeer, serveTurnServer } from "./IceServers.ts"
 import { machineHere, machineRunsHere } from "./Machine.ts"

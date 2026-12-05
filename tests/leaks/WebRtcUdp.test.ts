@@ -11,10 +11,10 @@
  * On Linux in a network namespace from `network.sh`; on macOS on the Mac's
  * own network, alone on it, with `Machine.ts`'s witnesses and their limits.
  * The source that carries UDP is read where the browser presents Personas
- * alone: the Engine tells the browser a Session's proxy carries UDP with
- * the Session's Persona, in the one command that makes a Session's context
- * with one, and where the browser presents the machine instead, as on
- * macOS, it makes a Session as a plain BrowserContext, which carries no such
+ * alone: the Engine tells the browser a Session's proxy carries UDP in the
+ * command that makes a Session's context, which the browser takes only with
+ * a Persona for now; where it presents the machine instead, as on macOS, the
+ * Engine makes a Session as a plain BrowserContext, which carries no such
  * setting, so that Session's WebRTC sends no UDP whatever its Route carries.
  * The case runs there once such a Session is made as a Session.
  */
@@ -25,9 +25,9 @@ import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
+import { addressesIn, withAddressesShown } from "./Addresses.ts"
 import {
   addresses,
-  addressesIn,
   addressLines,
   controlName,
   evaluate,
@@ -35,8 +35,7 @@ import {
   machineAddresses,
   makeCertificate,
   startAsTheEngine,
-  type Started,
-  withAddressesShown
+  type Started
 } from "./Fixtures.ts"
 import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
 import { asFindings, poll } from "./Poll.ts"
