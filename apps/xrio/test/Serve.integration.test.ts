@@ -767,7 +767,8 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  // On Linux and macOS, where a link to the browser runs it by the link's name.
+  // On Linux, where a link to the browser runs it by the link's name, and on macOS by a script, since a Chromium build
+  // there starts only by its path inside its bundle: through a link elsewhere it finds no framework beside it.
   it.live(
     "gives in GET /v1/engine the browser a client names alone as the executable PATH finds, as the client makes its own",
     () =>
@@ -778,7 +779,14 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
         const startedFile = yield* endsStartedEngines(where)
         // The browser by a name of its own, which only PATH's first folder holds.
         const folder = yield* fileSystem.makeTempDirectoryScoped()
-        yield* fileSystem.symlink(executablePath ?? "", join(folder, "xrio-named-browser"))
+        const named = join(folder, "xrio-named-browser")
+        if (process.platform === "darwin") {
+          const quoted = `'${(executablePath ?? "").replaceAll("'", "'\\''")}'`
+          yield* fileSystem.writeFileString(named, `#!/bin/sh\nexec ${quoted} "$@"\n`)
+          yield* fileSystem.chmod(named, 0o755)
+        } else {
+          yield* fileSystem.symlink(executablePath ?? "", named)
+        }
         const ran = yield* runToEnd(
           where,
           FinderProcess.path,
