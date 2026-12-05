@@ -75,8 +75,9 @@ describe("browser-credits.mjs", () => {
   })
 
   it("refuses a page that names licenses.py further in, not at its start", () => {
-    const { status } = run(packOf([...others, brotli(`<!-- Credits placeholder. -->\n${credits}`)]))
+    const { status, stderr } = run(packOf([...others, brotli(`<!-- Credits placeholder. -->\n${credits}`)]))
     assert.strictEqual(status, 1)
+    assert.include(stderr, "holds no page of credits that licenses.py wrote")
   })
 
   it("refuses a pack of another format, one cut inside its table, and one whose offsets lie outside it", () => {
