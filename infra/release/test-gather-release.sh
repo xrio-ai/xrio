@@ -1,57 +1,86 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks gather-release.sh against a stand-in for release-files.sh, which
-# test-release-files.sh checks: the stand-in records its arguments, writes
-# SHA256SUMS into the folder it is given, prints two build arguments, and
-# fails when FAKE_FAILS is set.
+# Checks gather-release.sh with release-files.sh, which test-release-files.sh
+# checks in full, on a release folder packed here of this repository's own
+# browser inputs, run from a copy of the repository, as the release
+# workflow runs it from its checkout.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/repo/apps/xrio"
+cp -R "$repo/browser" "$work/repo/browser"
+cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
+inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
+version=150.0.7800.12
 
 fail() {
   echo "$*" >&2
   exit 1
 }
 
-mkdir "$work/script"
-cp "$here/gather-release.sh" "$work/script/"
-cat >"$work/script/release-files.sh" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >"$FAKE_LOG"
-[[ -z ${FAKE_FAILS:-} ]] || exit 1
-mkdir "$4"
-echo "aaaa  xrio-browser-$2-linux-x64.tar.xz" >"$4/SHA256SUMS"
-printf '%s\n' --security no
-EOF
+# A release's folder, as a maintainer packs it: an archive of this
+# repository's build of $version, as pack.py makes one, with a build file
+# and a chrome at its top, the location database and the security file.
+archive=xrio-browser-$version-linux-x64.tar.xz
+database=dbip-city-lite-2026-12.mmdb.gz
+mkdir "$work/packed" "$work/tree"
+printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$version" "$inputs" \
+  >"$work/tree/xrio-build.json"
+printf 'chrome\n' >"$work/tree/chrome"
+tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome
+printf 'database' | gzip >"$work/packed/$database"
+echo no >"$work/packed/security"
+
 run() { # <tag>
-  rm -rf "$work/out" "$work/log" "$work/outputs" "$work/stdout"
+  rm -rf "$work/out" "$work/notes.md" "$work/outputs"
   : >"$work/outputs"
-  FAKE_LOG=$work/log bash "$work/script/gather-release.sh" "$1" /releases/"$1" "$work/out" "$work/notes.md" \
-    "$work/outputs" >"$work/stdout" 2>"$work/stderr"
+  (cd "$work/repo" && bash "$here/gather-release.sh" "$1" "$work/packed" "$work/out" "$work/notes.md" "$work/outputs") \
+    >"$work/stdout" 2>"$work/stderr"
 }
 
-for tag in browser-150.0.7800.12 browser-150.0.7800.12-2; do
+# Both tag forms give release-files.sh their version, which its archive must
+# be of: it writes the release's files and text, the build's arguments to the
+# list's writer are printed, and its SHA256SUMS is the output sums.
+for tag in browser-$version browser-$version-2; do
   run "$tag" || {
     cat "$work/stderr" >&2
     fail "Refused: $tag"
   }
-  [[ $(<"$work/log") == ". 150.0.7800.12 /releases/$tag $work/out $work/notes.md" ]] ||
-    fail "$tag: release-files.sh was given $(<"$work/log")"
-  [[ $(<"$work/stdout") == $'--security\nno' ]] || fail "$tag: the build's arguments are not printed"
-  [[ $(<"$work/outputs") == $'sums<<SHA256SUMS\naaaa  xrio-browser-150.0.7800.12-linux-x64.tar.xz\nSHA256SUMS' ]] ||
+  cmp -s "$work/packed/$archive" "$work/out/$archive" || fail "$tag: the archive was not gathered"
+  [[ -s $work/notes.md ]] || fail "$tag: the release's text was not written"
+  printf '%s\n' --security no --location-database "$work/out/$database" "linux-x64=$work/out/$archive" \
+    >"$work/expected"
+  cmp -s "$work/expected" "$work/stdout" || fail "$tag: the build's arguments are not printed: $(<"$work/stdout")"
+  (cd "$work/out" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$tag: SHA256SUMS does not check"
+  [[ $(<"$work/outputs") == "sums<<SHA256SUMS"$'\n'"$(<"$work/out/SHA256SUMS")"$'\n'"SHA256SUMS" ]] ||
     fail "$tag: the output sums is not SHA256SUMS: $(<"$work/outputs")"
+  grep -qF "*$archive" "$work/outputs" || fail "$tag: the output sums does not name $archive"
 done
+
+# A tag of another version: release-files.sh is given that version, and refuses the archive of this one.
+if run browser-150.0.7800.13; then fail "Not refused: a tag of a version the folder holds no archive of"; fi
+grep -qF "$archive is neither an archive of 150.0.7800.13 named" "$work/stderr" ||
+  fail "A tag of another version refused without saying why: $(<"$work/stderr")"
+[[ ! -s $work/outputs ]] || fail "The output sums was given though release-files.sh failed"
+
 for tag in browser-150.0.7800 browser-150.0.7800.12-x browser-150.0.7800.12- v150.0.7800.12 "browser-150.0.7800.12 -2"; do
   if run "$tag"; then fail "Not refused: the tag $tag"; fi
   grep -qF "the tag $tag is not browser-<version> or browser-<version>-<n>" "$work/stderr" ||
     fail "The tag $tag refused without saying why"
-  [[ ! -e $work/log ]] || fail "The tag $tag reached release-files.sh"
+  [[ ! -e $work/out && ! -e $work/notes.md ]] || fail "The tag $tag reached release-files.sh"
+  [[ ! -s $work/outputs ]] || fail "The output sums was given for the tag $tag"
 done
-if FAKE_FAILS=1 run browser-150.0.7800.12; then fail "Not refused: a release-files.sh that fails"; fi
-[[ ! -s $work/outputs ]] || fail "The output sums was given though release-files.sh failed"
+
+# A folder release-files.sh refuses: no output sums, nothing printed for the list's writer.
+rm "$work/packed/security"
+if run "browser-$version"; then fail "Not refused: a folder with no security file"; fi
+grep -qF "holds no file security that says yes or no" "$work/stderr" ||
+  fail "A folder release-files.sh refuses was refused without its reason: $(<"$work/stderr")"
+[[ ! -s $work/outputs && ! -s $work/stdout ]] || fail "The output sums or the build's arguments were given though release-files.sh failed"
 
 echo "gather-release.sh: takes the two tag forms alone, gives release-files.sh their version, prints its arguments and gives SHA256SUMS as sums"
