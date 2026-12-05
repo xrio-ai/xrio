@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Storage } from "@xrio-dev/engine"
-import { newStateDirectory, systemPath } from "@xrio-dev/engine/test/Paths"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import type { FileHandle } from "node:fs/promises"
@@ -313,7 +313,7 @@ describe("xrio serve, refused, on a file system slow to open", () => {
 describe("Finder.findOrStart, on a file system slow to open, when the Engine it started fails", () => {
   it.live("says so as the Engine exits, without waiting for the look under way to end", () =>
     Effect.gen(function*() {
-      const directory = yield* systemPath(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped())
+      const directory = yield* openedStateDirectory
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           opens.slow = false
