@@ -76,8 +76,21 @@ const probe = Effect.fn("WebRtcPolicy.probe")(function*(webRtcPolicy: Browser.We
 
 describe.skipIf(process.env["XRIO_BROWSER_PATH"] === undefined)("WebRTC policy", () => {
   layer(NodeServices.layer, { excludeTestServices: true })("with a live local STUN endpoint", (it) => {
-    it.effect("the default policy reaches the UDP endpoint", () =>
+    // Under WebRTC's default policy, gathering opens the browser's UDP sockets
+    // on every interface of the machine and announces an mDNS name there, any
+    // VPN's or tailnet's interface among them, which reaches past the local
+    // network. Linux runs it in a container, whose interfaces lead nowhere;
+    // elsewhere it is skipped by the condition of the leak tests' controls,
+    // `webRtcControlsRunHere` in tests/leaks/Machine.ts, written out here
+    // because no test under packages/ imports from the repository's tests.
+    // The two lift together.
+    it.effect("the default policy reaches the UDP endpoint", (test) =>
       Effect.gen(function*() {
+        if (process.platform !== "linux") {
+          test.skip(
+            "off Linux, WebRTC's default policy opens UDP sockets on the machine's own network, as the leak tests' WebRTC controls do"
+          )
+        }
         assert.isAbove(yield* probe("default"), 0)
       }))
     it.effect("the configured policy sends no non-proxied UDP", () =>
