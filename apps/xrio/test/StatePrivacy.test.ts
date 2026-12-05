@@ -570,20 +570,30 @@ describe("the Engine's private files", () => {
         const parent = yield* folder
         const directory = yield* Storage.openStateDirectory(join(parent, "state"))
         // A name in a script the hosted runner's code page lacks, so that cacls names it otherwise than readdir.
-        writeFileSync(join(directory, "\u0437\u0430\u043c\u0435\u0442\u043a\u0438"), "x")
+        const file = join(directory, "\u0437\u0430\u043c\u0435\u0442\u043a\u0438")
+        writeFileSync(file, "x")
         yield* Storage.openStateDirectory(directory)
         // A folder whose list is what a file takes, made in a folder whose entries go no further than what it holds,
         // then moved in: it passes on nothing to what is made in it, which the folder's own list would.
+        const identifier = yield* AccessList.user
         const elsewhere = yield* Storage.openStateDirectory(join(parent, "elsewhere"))
+        // A grant that goes no further is given beside one that does, so the folder's own are removed first.
+        icacls(elsewhere, "/remove:g", `*${identifier}`, "*S-1-5-18", "*S-1-3-4")
         icacls(
           elsewhere,
-          "/grant:r",
-          `*${yield* AccessList.user}:(OI)(CI)(NP)F`,
+          "/grant",
+          `*${identifier}:(OI)(CI)(NP)F`,
           "*S-1-5-18:(OI)(CI)(NP)F",
           "*S-1-3-4:(OI)(CI)(NP)(RC)"
         )
         const made = join(elsewhere, "\u043a\u044d\u0448")
         mkdirSync(made)
+        // The very list a file made in the state directory takes, which the walk took for either kind before.
+        assert.deepStrictEqual(
+          (yield* AccessList.read(made)).entries,
+          AccessList.passedOn((yield* AccessList.read(directory)).entries ?? [], "File")
+        )
+        assert.deepStrictEqual((yield* AccessList.read(made)).entries, (yield* AccessList.read(file)).entries)
         const moved = join(directory, "\u043a\u044d\u0448")
         renameSync(made, moved)
         const refused = yield* Effect.flip(Storage.openStateDirectory(directory))
