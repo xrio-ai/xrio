@@ -84,12 +84,22 @@ describe("browser-credits.mjs", () => {
     const pack = packOf([...others, brotli(credits)])
     const otherFormat = Buffer.from(pack)
     otherFormat.writeUInt32LE(4, 0)
-    const outside = Buffer.from(pack)
-    outside.writeUInt32LE(pack.length + 1, 12 + others.length * 6 + 2)
-    for (const broken of [otherFormat, pack.subarray(0, 20), outside]) {
+    /** The pack with the offset of its entry `index` set to `offset`; the entry past the last marks the end. */
+    const withOffset = (index: number, offset: number) => {
+      const broken = Buffer.from(pack)
+      broken.writeUInt32LE(offset, 12 + index * 6 + 2)
+      return broken
+    }
+    const cases: ReadonlyArray<readonly [Buffer, string]> = [
+      [otherFormat, "is not a resource pack of format 5"],
+      [pack.subarray(0, 20), "ends inside its table of resources"],
+      [withOffset(others.length + 1, pack.length + 1), "lies outside it"],
+      [withOffset(others.length, pack.length + 1), "lies outside it"]
+    ]
+    for (const [broken, why] of cases) {
       const { status, stderr } = run(broken)
       assert.strictEqual(status, 1)
-      assert.match(stderr, /^browser-credits\.mjs: /u)
+      assert.include(stderr, why)
     }
   })
 
