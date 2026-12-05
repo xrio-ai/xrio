@@ -3,11 +3,13 @@
  * Checks a published browser release's list before the `release-list`
  * branch serves it (`PublishedListCheck`):
  *
- *   node scripts/check-published-list.ts --unsigned TEXT --version VERSION [--branch BRANCH] LIST
+ *   node scripts/check-published-list.ts --unsigned TEXT --version VERSION --downloads-at URL
+ *     [--branch BRANCH] LIST
  *
  * LIST is the release's `release-list.json`, as it is served, signed, and it
  * must sign TEXT, the release's `release-list.unsigned.json`, byte for byte;
- * its newest build must be VERSION, the release tag's. BRANCH is the list the
+ * its newest build must be VERSION, the release tag's, with every file of it
+ * in the folder URL, the release's own under its tag. BRANCH is the list the
  * branch serves now, if the branch exists: an Engine that kept it must take
  * LIST. It exits 0 only when every check passes, and otherwise prints why and
  * exits 1.

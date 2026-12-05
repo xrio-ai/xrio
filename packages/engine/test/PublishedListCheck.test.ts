@@ -57,7 +57,13 @@ const textOf = (served: Uint8Array): Uint8Array => {
  * refusal's message, or "passed".
  */
 const check = (options: Partial<PublishedOptions> & Pick<PublishedOptions, "served">) =>
-  checkedPublished({ unsigned: textOf(options.served), version, branch: signed(branchList), ...options }).pipe(
+  checkedPublished({
+    unsigned: textOf(options.served),
+    version,
+    downloadsAt: at,
+    branch: signed(branchList),
+    ...options
+  }).pipe(
     Effect.map(() => "passed"),
     Effect.catchTag("PublishedListRefused", (error) => Effect.succeed(error.message))
   )
@@ -137,6 +143,53 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       })
     }))
 
+  it.effect("refuses a list whose newest build names a file outside the release's own folder", () =>
+    Effect.gen(function*() {
+      const why = "not a file of"
+      // The list of browser-150.0.7800.12 carried over to the release of its rebuild, browser-150.0.7800.12-2.
+      yield* refuses(`gives its newest build a file at ${at}xrio-browser-${version}-linux-x64.tar.xz, ${why} `, {
+        served: signed(releaseList()),
+        downloadsAt: `https://github.com/o/r/releases/download/browser-${version}-2/`
+      })
+      const newest = build(version)
+      const withDownload = (download: Readonly<Record<string, unknown>>) =>
+        signed(releaseList({ builds: [{ ...newest, downloads: { "linux-x64": download } }] }))
+      const download = newest.downloads["linux-x64"]
+      yield* refuses(why, { served: withDownload({ ...download, url: `${at}nested/archive.tar.xz` }) })
+      yield* refuses(why, { served: withDownload({ ...download, url: at }) })
+      yield* refuses(
+        `gives its newest build a file at https://github.com/o/r/releases/download/other/database.mmdb.gz`,
+        {
+          served: signed(releaseList({
+            builds: [{
+              ...newest,
+              locationDatabase: {
+                url: "https://github.com/o/r/releases/download/other/database.mmdb.gz",
+                sha256: "b".repeat(64),
+                size: 1,
+                buildEpoch: 1
+              }
+            }]
+          }))
+        }
+      )
+      assert.strictEqual(
+        yield* check({
+          served: signed(releaseList({
+            builds: [{
+              ...newest,
+              locationDatabase: { url: `${at}database.mmdb.gz`, sha256: "b".repeat(64), size: 1, buildEpoch: 1 }
+            }]
+          }))
+        }),
+        "passed"
+      )
+      yield* refuses("gives its newest build no download", {
+        served: signed(releaseList({ builds: [{ ...newest, downloads: {} }] }))
+      })
+      yield* refuses("The release's folder cannot be used", { served: signed(releaseList()), downloadsAt: "not a URL" })
+    }))
+
   it.effect("refuses a list an Engine that kept the branch's list refuses", () =>
     Effect.gen(function*() {
       yield* refuses(
@@ -158,8 +211,13 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       assert.strictEqual(yield* check({ served: signed(atOnce(greater ?? 0)) }), "passed")
     }))
 
-  it.effect("refuses where the branch's list is one an Engine refuses", () =>
+  it.effect("refuses where the branch's list is one an Engine refuses, saying what a person does", () =>
     Effect.gen(function*() {
+      // As after the signing key was replaced with no list signed by both: the branch's key is not this release's.
+      yield* refuses("a person sets the branch by hand or removes it, and runs the workflow again", {
+        served: signed(releaseList()),
+        branch: signed(branchList, [makeTestKey()])
+      })
       yield* refuses("The list the branch serves now is refused, as an Engine refuses it: its signature is refused", {
         served: signed(releaseList()),
         branch: signed(branchList, [makeTestKey()])

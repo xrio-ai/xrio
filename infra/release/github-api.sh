@@ -175,16 +175,17 @@ browser_releases() { # <owner/name> [<tag>]
   [[ -z $newest ]] || echo "$newest"
 }
 
-# The tag of the release on standard input, as GitHub gives one, where the
-# release is <id>, published and no draft, and its tag one of the two forms
-# the release workflow starts on: browser-<version>, or browser-<version>-<n>
-# for a later build of the same version.
-published_browser_tag() { # <id>
+# Whether the release on standard input, as GitHub gives one, is <id>,
+# published and no draft, of the tag <tag>: one of the two forms the release
+# workflow starts on, browser-<version>, or browser-<version>-<n> for a later
+# build of the same version.
+published_browser_release() { # <id> <tag>
+  [[ $2 =~ ^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$ ]] || return 1
   json '
-    const tag = value.tag_name
-    const published = String(value.id) === args[0] && value.draft === false && typeof value.published_at === "string"
-    return published && typeof tag === "string" && /^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$/u.test(tag) ? tag : undefined
-  ' "$1"
+    const [id, tag] = args
+    const published = String(value.id) === id && value.draft === false && typeof value.published_at === "string"
+    return published && value.tag_name === tag ? "" : undefined
+  ' "$1" "$2" >/dev/null
 }
 
 # The commit the branch release-list of <owner/name> is at, from which the

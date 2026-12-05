@@ -17,6 +17,7 @@ commit=cccccccccccccccccccccccccccccccccccccccc
 moved=dddddddddddddddddddddddddddddddddddddddd
 at=1111111111111111111111111111111111111111
 other_commit=2222222222222222222222222222222222222222
+reset=3333333333333333333333333333333333333333
 # The tree and the commit the stand-in makes.
 tree=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 written=ffffffffffffffffffffffffffffffffffffffff
@@ -36,6 +37,8 @@ sha256=${sha256%% *}
 other=$(printf 'another list\n' | sha256sum)
 other=${other%% *}
 printf 'another list\n' >"$work/other.json"
+# Git's id of the list as a blob, as GitHub gives the branch's file.
+list_blob=$(git hash-object "$list")
 
 # The release 7 as GitHub gives it once published: of the tag, holding the
 # list with the digest given, by default the list's, and any other asset
@@ -63,21 +66,21 @@ refs_at() { # <commit>
   printf '[{"ref": "refs/heads/release-list", "object": {"type": "commit", "sha": "%s"}}, {"ref": "refs/heads/release-list-old", "object": {"type": "commit", "sha": "%s"}}]' \
     "$1" "$other_commit"
 }
-run() { # [<branch>] [<sha256>]
+run() { # [<branch>] [<sha256>] [<tag>]
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSET=${FAKE_ASSET:-$list} GITHUB_TOKEN=$token \
     GITHUB_API_URL=https://api.example \
-    bash "$here/write-list-branch.sh" o/r 7 "$commit" "${2:-$sha256}" "${1:-none}" >"$work/stdout" 2>"$work/stderr"
+    bash "$here/write-list-branch.sh" o/r 7 "${3:-$tag}" "$commit" "${2:-$sha256}" "${1:-none}" >"$work/stdout" 2>"$work/stderr"
 }
-passes() { # <the case> [<branch>] [<sha256>]
+passes() { # <the case> [<branch>] [<sha256>] [<tag>]
   run "${@:2}" || {
     cat "$work/stderr" >&2
     fail "Refused: $1"
   }
   token_kept "$1"
 }
-refused() { # <what the refusal says> <the case> [<branch>] [<sha256>]
+refused() { # <what the refusal says> <the case> [<branch>] [<sha256>] [<tag>]
   if run "${@:3}"; then fail "Not refused: $2"; fi
   grep -qF -- "$1" "$work/stderr" || {
     cat "$work/stderr" >&2
@@ -126,32 +129,62 @@ grep -qF "The release-list branch serves the list of $tag, at $written" "$work/s
 grep -qx 'https://api.example/repos/o/r/releases/7' "$work/log/calls" || fail "The release was not read by its id"
 if grep -q 'releases?per_page' "$work/log/calls"; then fail "The release was looked for among the releases"; fi
 
-# A later list: on top of the branch's commit, which GitHub moves only forward.
+# A later list: a commit on the branch's that GitHub makes only where the branch is still there.
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "a later list" "$at"
-[[ $(writes) == "blobs trees commits moved" ]] || fail "A later list was written as $(writes)"
-[[ $(written_field commits parents) == "[\"$at\"]" ]] || fail "The commit is not on top of the branch's"
-[[ $(written_field moved sha) == "\"$written\"" && $(written_field moved force) == false ]] ||
-  fail "The branch was not moved to the commit written, by an update that is not forced"
-grep -qx 'https://api.example/repos/o/r/git/refs/heads/release-list' "$work/log/calls" ||
-  fail "Another ref than the branch was moved"
+[[ $(writes) == "graphql" ]] || fail "A later list was written as $(writes)"
+node -e '
+  const [request, list, branch, tag] = process.argv.slice(1)
+  const fs = require("node:fs")
+  const { query, variables } = JSON.parse(fs.readFileSync(request, "utf8"))
+  const { input } = variables
+  const [addition, ...more] = input.fileChanges.additions
+  const ok = query.includes("createCommitOnBranch(input: \x24input)") && input.expectedHeadOid === branch
+    && input.branch.repositoryNameWithOwner === "o/r" && input.branch.branchName === "release-list"
+    && input.message.headline === "The release list of " + tag && more.length === 0
+    && input.fileChanges.deletions === undefined && addition.path === "release-list.json"
+    && Buffer.from(addition.contents, "base64").equals(fs.readFileSync(list))
+  process.exit(ok ? 0 : 1)
+' "$work/log/graphql.json" "$list" "$at" "$tag" ||
+  fail "The commit asked for does not replace release-list.json with the list's bytes, expecting the branch at $at"
+grep -qx 'https://api.example/graphql' "$work/log/calls" || fail "The commit was not asked of GitHub's GraphQL API"
+grep -qF "The release-list branch serves the list of $tag, at $written" "$work/stdout" ||
+  fail "The commit the branch is at was not printed"
 FAKE_TAG_ANNOTATED=1 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "an annotated tag" "$at"
 
+# A reset or a write between the read and the commit: GitHub refuses, and the branch stays where it was put.
+FAKE_HEAD_NOW=$reset FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
+  "the release-list branch cannot be moved from $at: it may have moved meanwhile" "a branch reset after the read" "$at"
+nothing_written "a branch reset after the read"
+FAKE_GIT_FAILS=graphql FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
+  "the branch's commit cannot be made" "a failed request" "$at"
+
 # The list the branch serves already, as when a release is published again: no commit.
-FAKE_BRANCH_TREE=$tree FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "the branch's own list" "$at"
-[[ $(writes) == "blobs trees" ]] || fail "The branch's own list was written as $(writes)"
+FAKE_BRANCH_BLOB=$list_blob FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "the branch's own list" "$at"
+nothing_written "the branch's own list"
 grep -qF "serves the list of $tag already, at $at: nothing was written" "$work/stdout" ||
   fail "It did not say the branch serves the list already"
 
+# A branch that holds another file than its list.
+entry() { # <path> [<mode>]
+  printf '{"path": "%s", "mode": "%s", "type": "blob", "sha": "%s"}' "$1" "${2:-100644}" "$list_blob"
+}
+for entries in "[$(entry release-list.json), $(entry README.md)]" "[$(entry other.json)]" \
+  "[$(entry release-list.json 100755)]" "[]"; do
+  FAKE_BRANCH_ENTRIES=$entries FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
+    "the release-list branch holds another file than release-list.json at $at" "a branch holding $entries" "$at"
+  nothing_written "a branch holding $entries"
+done
+
 # The release: published, of a browser tag, the one asked for.
-for case in 'draft=true' 'published_at=null' 'published_at=' 'id=8' 'tag_name="v0.1.0"' \
-  'tag_name="browser-150.0.7800.12-typo"' 'tag_name="browser-150.0.7800"'; do
+for case in 'draft=true' 'published_at=null' 'published_at=' 'id=8' 'tag_name="browser-150.0.7800.13"' \
+  'tag_name="browser-150.0.7800.12-2"' 'tag_name=null'; do
   FAKE_RELEASE=$(release "sha256:$sha256" "" "$case") refused \
-    "the release 7 is a draft, is not published, or is of no browser tag" "a release with $case"
+    "the release 7 is a draft, is not published, or is no longer of $tag" "a release with $case"
   nothing_written "a release with $case"
 done
 refused "the release 7 cannot be read" "a release removed"
 FAKE_RELEASE=$(release "sha256:$sha256" "" 'tag_name="browser-150.0.7800.12-2"') FAKE_REFS=$(refs_at "$at") \
-  passes "a later build of a version" "$at"
+  passes "a later build of a version" "$at" "$sha256" browser-150.0.7800.12-2
 
 # The tag moved since the release was published.
 FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) refused "$tag names $moved, not $commit" "a tag moved"
@@ -180,9 +213,7 @@ FAKE_REFS='{"message": "Not Found"}' FAKE_RELEASE=$(release) refused "the releas
   "an answer that lists no refs"
 nothing_written "an answer that lists no refs"
 
-# GitHub refuses the update: the branch made or moved meanwhile, after the read above.
-FAKE_GIT_FAILS=moved FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
-  "the release-list branch cannot be moved from $at: it may have moved meanwhile" "a branch moved during the write" "$at"
+# GitHub refuses to make the branch: made meanwhile, after the read above.
 FAKE_GIT_FAILS=refs FAKE_RELEASE=$(release) refused \
   "the release-list branch cannot be made: another run may have made it meanwhile" "a branch made during the write"
 FAKE_GIT_FAILS=commits FAKE_RELEASE=$(release) refused "the branch's commit cannot be made" "a commit refused"
@@ -195,12 +226,13 @@ refused_args() { # <what the refusal says> <the case> <argument>...
   fi
   grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
 }
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$commit" "$sha256" none
-refused_args "usage:" "four arguments" o/r 7 "$commit" "$sha256"
-refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$commit" "$sha256" none
-refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$commit" "$sha256" none
-refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 cccc "$sha256" none
-refused_args "is not a SHA-256 in hexadecimal" "a short SHA-256" o/r 7 "$commit" "${sha256:0:63}" none
-refused_args "is not a commit's full SHA-1, or none" "a branch named by its name" o/r 7 "$commit" "$sha256" release-list
+TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$tag" "$commit" "$sha256" none
+refused_args "usage:" "five arguments" o/r 7 "$commit" "$sha256" none
+refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$tag" "$commit" "$sha256" none
+refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$tag" "$commit" "$sha256" none
+refused_args "is not a browser release's tag" "another tag" o/r 7 v0.1.0 "$commit" "$sha256" none
+refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 "$tag" cccc "$sha256" none
+refused_args "is not a SHA-256 in hexadecimal" "a short SHA-256" o/r 7 "$tag" "$commit" "${sha256:0:63}" none
+refused_args "is not a commit's full SHA-1, or none" "a branch named by its name" o/r 7 "$tag" "$commit" "$sha256" release-list
 
 echo "write-list-branch.sh: every case passed"

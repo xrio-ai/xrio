@@ -1,18 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Release list
 
-# Serves a browser release's signed list from the branch release-list, as
-# the branch's one file, release-list.json, where every Engine reads it,
-# once a person has published the release. It starts when a release is
-# published, never on a push or a pull request, and runs nothing while the
-# repository is private, so that the branch is neither made nor written
-# before the first public release is published. It reads no secret. A job
-# that can only read checks the list as an Engine of the release's commit
-# reads it; then a job on a runner GitHub hosts, which installs and runs
-# nothing of the repository's but the script that writes, gives the branch
-# that list alone, by an update GitHub makes only where the branch is still
-# where the check read it. test-release-list-workflow.mjs holds the workflow
-# to these rules.
+# Writes a browser release's signed list to the branch release-list, as the
+# branch's one file, release-list.json, once a person has published the
+# release: the address the Engine's release check is to read the list from.
+# It starts when a release is published, never on a push or a pull request,
+# and runs nothing while the repository is private, so that the branch is
+# neither made nor written before the first public release is published. It
+# reads no secret. Both jobs run on runners GitHub hosts and discards after
+# each job, never on our own runners, which keep what a job leaves for the
+# next one and run every pull request's code: what the first job decides is
+# what the second writes. A job that can only read checks the list as an
+# Engine of the release's commit reads it; then a job that installs and runs
+# nothing of the repository's but the script that writes gives the branch
+# that list alone, by a commit GitHub makes only where the branch is still
+# where the check read it.
+#
+# A list the release's keys cannot verify on the branch, as after a key is
+# replaced at once, without a release whose list both keys sign, is refused:
+# a person sets the branch by hand, or removes it, and runs the workflow
+# again. test-release-list-workflow.mjs holds the workflow to these rules.
 on:
   release:
     types: [published]
@@ -20,26 +27,29 @@ on:
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
 
-# One run at a time, and none in progress cancelled, so that two releases
-# published together are written one after the other. GitHub keeps one run
-# waiting in a group: a newer one replaces it, and the run replaced is
-# re-run by hand once the others have ended.
+# A browser release's runs, one at a time, and none in progress cancelled,
+# so that two releases published together are written one after the other.
+# GitHub keeps one run waiting in a group, and a newer one replaces it: the
+# newer release's list then holds the replaced one's build, issued later, so
+# the replaced run is run again only where its release is still the newest.
+# Any other release's run, whose jobs are skipped, is in a group of its own,
+# so that it never replaces a browser release's.
 concurrency:
-  group: release-list
+  group: release-list-${{ startsWith(github.event.release.tag_name, 'browser-') && 'browser' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   # The release, its tag, the run that made its files and its list, checked
-  # by check-published-list.sh against the list the branch serves now. It
-  # runs on our own runner, whose image holds the packages' tools, as the
-  # release's files job does, and can read the repository and its workflow
-  # runs alone. Its token goes to that script alone, in its env, and to
-  # actions/checkout through its input, which defaults to it and which
-  # persist-credentials: false keeps out of Git's settings.
+  # by check-published-list.sh against the list the branch serves now, with
+  # this repository's packages, at the versions our own runners' image pins.
+  # Its token reads the repository and its workflow runs alone, and goes to
+  # that script alone, in its env, and to actions/checkout through its
+  # input, which defaults to it and which persist-credentials: false keeps
+  # out of Git's settings.
   check:
     name: the published release's list, checked
     if: github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-')
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       # To read the release, its tag, and the branch.
@@ -56,16 +66,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Remove what earlier jobs left in /tmp
-        run: bash infra/ci-runner/cleanup-tmp.sh
+      - name: Install Node and pnpm
+        run: bash infra/release/install-node.sh
       - run: pnpm install --frozen-lockfile
       - name: Check the published release's list
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RELEASE" "$GITHUB_SHA" \
+          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$GITHUB_SHA" \
             "$RUNNER_TEMP/published" >"$RUNNER_TEMP/checked"
           {
             echo "sha256=$(sed -n 1p "$RUNNER_TEMP/checked")"
@@ -74,11 +85,9 @@ jobs:
 
   # The list checked, written to the branch by write-list-branch.sh, which
   # writes only the release's release-list.json of the SHA-256 check gave,
-  # on the commit check read the branch at. It runs on a runner GitHub hosts
-  # and discards after the job, never on our own runners, which keep what a
-  # job leaves for the next one and run every pull request's code. Its token
-  # goes to that script alone, in its env, and to actions/checkout through
-  # its input.
+  # on the commit check read the branch at, for the release's tag as the
+  # event gave it. Its token goes to that script alone, in its env, and to
+  # actions/checkout through its input.
   write:
     name: the release-list branch, written
     needs: check
@@ -97,6 +106,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name }}
           SHA256: ${{ needs.check.outputs.sha256 }}
           BRANCH: ${{ needs.check.outputs.branch }}
-        run: bash infra/release/write-list-branch.sh "$GITHUB_REPOSITORY" "$RELEASE" "$GITHUB_SHA" "$SHA256" "$BRANCH"
+        run: |
+          bash infra/release/write-list-branch.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$GITHUB_SHA" "$SHA256" \
+            "$BRANCH"

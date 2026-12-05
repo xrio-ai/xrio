@@ -28,13 +28,14 @@
 # - FAKE_RUNS, the release workflow's runs on a tag's push, none by default;
 # - FAKE_REFS, the refs that start as the branch release-list's, [] by
 #   default, or FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
-#   the file the branch's release-list.json gives; and FAKE_BRANCH_TREE, the
-#   tree of any commit read, zeros by default;
+#   the file the branch's release-list.json gives; FAKE_BRANCH_ENTRIES, the
+#   entries of any tree read, as JSON, by default release-list.json alone as
+#   the blob FAKE_BRANCH_BLOB, zeros by default;
 # - for the branch's writes, each recorded in $FAKE_LOG/<what>.json, what
-#   being blobs, trees, commits, refs for a ref made or moved for one moved,
-#   and named in $FAKE_LOG/written in turn: FAKE_TREE, the tree made, e...e
-#   by default; FAKE_GIT_FAILS, the one of them that fails, as GitHub fails
-#   an update that is not on top of where the branch is.
+#   being blobs, trees, commits, refs or graphql, and named in
+#   $FAKE_LOG/written in turn: FAKE_GIT_FAILS, the one of them that fails;
+#   FAKE_HEAD_NOW, the commit the branch is at when GitHub makes a commit on
+#   it, by default the one the request expects, a GraphQL error otherwise.
 set -euo pipefail
 {
   echo "--"
@@ -154,25 +155,36 @@ case "$method $url" in
     answer <"$FAKE_BRANCH_LIST"
     ;;
   "GET "*/git/commits/*)
-    printf '{"tree": {"sha": "%s"}}\n' "${FAKE_BRANCH_TREE:-$(printf '0%.0s' {1..40})}" | answer
+    printf '{"tree": {"sha": "%s"}}\n' "$(printf '7%.0s' {1..40})" | answer
     ;;
-  "POST "*/git/blobs | "POST "*/git/trees | "POST "*/git/commits | "POST "*/git/refs | "PATCH "*/git/refs/heads/release-list)
-    what=${url##*/git/}
-    what=${what%%/*}
-    if [[ $method == PATCH ]]; then what=moved; fi
+  "GET "*/git/trees/*)
+    blob=${FAKE_BRANCH_BLOB:-$(printf '0%.0s' {1..40})}
+    list_alone='[{"path": "release-list.json", "mode": "100644", "type": "blob", "sha": "'$blob'"}]'
+    printf '{"truncated": false, "tree": %s}\n' "${FAKE_BRANCH_ENTRIES:-$list_alone}" | answer
+    ;;
+  "POST "*/git/blobs | "POST "*/git/trees | "POST "*/git/commits | "POST "*/git/refs | "POST "*/graphql)
+    what=${url##*/}
     cp "${body#@}" "$FAKE_LOG/$what.json"
     if [[ $what == "${FAKE_GIT_FAILS:-}" ]]; then
-      echo '{"message": "Reference update failed"}' | answer
+      echo '{"message": "Reference already exists"}' | answer
       exit 22
+    fi
+    if [[ $what == graphql ]]; then
+      expected=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).variables.input.expectedHeadOid)' \
+        "$FAKE_LOG/graphql.json")
+      if [[ ${FAKE_HEAD_NOW:-$expected} != "$expected" ]]; then
+        echo '{"data": {"createCommitOnBranch": null}, "errors": [{"type": "STALE_DATA", "message": "Expected branch to point to a different commit"}]}' | answer
+        exit 0
+      fi
     fi
     echo "$what" >>"$FAKE_LOG/written"
     case $what in
-      blobs) sha=$(printf 'b%.0s' {1..40}) ;;
-      trees) sha=${FAKE_TREE:-$(printf 'e%.0s' {1..40})} ;;
-      commits) sha=$(printf 'f%.0s' {1..40}) ;;
-      *) sha= ;;
-    esac
-    printf '{"sha": "%s"}\n' "$sha" | answer
+      blobs) printf '{"sha": "%s"}\n' "$(printf 'b%.0s' {1..40})" ;;
+      trees) printf '{"sha": "%s"}\n' "$(printf 'e%.0s' {1..40})" ;;
+      commits) printf '{"sha": "%s"}\n' "$(printf 'f%.0s' {1..40})" ;;
+      graphql) printf '{"data": {"createCommitOnBranch": {"commit": {"oid": "%s"}}}}\n' "$(printf 'f%.0s' {1..40})" ;;
+      *) echo '{}' ;;
+    esac | answer
     ;;
   *)
     echo "the stand-in has no answer for $method $url" >&2

@@ -3,16 +3,17 @@
 # Checks a browser release, once it is published, before the repository's
 # release-list branch serves its list:
 #
-#   GITHUB_TOKEN=... bash infra/release/check-published-list.sh <owner/name> <release> <commit> <folder>
+#   GITHUB_TOKEN=... bash infra/release/check-published-list.sh <owner/name> <release> <tag> <commit> <folder>
 #
-# <release> is the release's id, and <commit> the commit its tag named when
-# the release was published, as the event that starts the run gives them. It
+# <release> is the release's id, <tag> its tag, and <commit> the commit the
+# tag named when the release was published, as the event that starts the run
+# gives them. It
 # downloads into <folder>, a new folder, the release's release-list.json and
 # release-list.unsigned.json, and the list the branch serves now, where there
 # is a branch, as branch-list.json. Each of these must hold, or it says which
 # does not and exits 1:
-# 1. <release> is published, no draft, and of a browser tag, as the release
-#    workflow starts on;
+# 1. <release> is published, no draft, and still of <tag>, a browser tag, as
+#    the release workflow starts on;
 # 2. a run of the release workflow on the push of that tag passed, every
 #    such run ran on <commit>, and the tag still names it: a tag moved since
 #    the run that made the release's files is refused;
@@ -22,8 +23,9 @@
 # 4. the list passes the published list's check (check-published-list.ts in
 #    this repository's packages/engine/scripts): read as an Engine of this
 #    checkout reads it, signing release-list.unsigned.json byte for byte, its
-#    newest build of the tag's version, and taken by an Engine that kept the
-#    list the branch serves now.
+#    newest build of the tag's version with each of its files in the folder
+#    the tag names, and taken by an Engine that kept the list the branch
+#    serves now.
 # It prints two lines, which write-list-branch.sh takes: the SHA-256 of the
 # list checked, and the commit the branch was read at, or "none" with no
 # branch.
@@ -46,13 +48,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=github-api.sh
 source "$here/github-api.sh"
 
-(($# == 4)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-published-list.sh <owner/name> <release> <commit> <folder>"
+(($# == 5)) ||
+  die "usage: GITHUB_TOKEN=... bash infra/release/check-published-list.sh <owner/name> <release> <tag> <commit> <folder>"
 repository=$1
 release=$2
-commit=$3
-folder=$4
+tag=$3
+commit=$4
+folder=$5
 github_needs "$repository"
 [[ $release =~ ^[0-9]+$ ]] || die "$release is not a release's id"
+[[ $tag =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || die "$tag is not a browser release's tag"
+version=${BASH_REMATCH[1]}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
 root=$(cd "$here/../.." && pwd)
@@ -62,16 +68,15 @@ trap 'rm -rf "$work"' EXIT
 # 1: the release.
 github --fail-with-body --output "$work/release.json" "$api/repos/$repository/releases/$release" ||
   die "the release $release cannot be read"
-tag=$(published_browser_tag "$release" <"$work/release.json") ||
-  die "the release $release is a draft, is not published, or is of no browser tag"
-version=${tag#browser-}
-version=${version%%-*}
+published_browser_release "$release" "$tag" <"$work/release.json" ||
+  die "the release $release is a draft, is not published, or is no longer of $tag"
 
 # 2: the run that made its files, and the tag.
 github --fail-with-body --output "$work/runs.json" \
   "$api/repos/$repository/actions/workflows/release.yml/runs?event=push&branch=$tag&status=success&per_page=100" ||
   die "the release workflow's runs on the push of $tag cannot be read"
-json '
+# "none" with no passed run, "moved" with one at another commit, or nothing.
+ran=$(json '
   const [tag, commit] = args
   const runs = value.workflow_runs
   if (!Array.isArray(runs) || value.total_count !== runs.length) return undefined
@@ -79,9 +84,11 @@ json '
     run.path === ".github/workflows/release.yml" && run.event === "push" && run.head_branch === tag
     && run.conclusion === "success"
   )
-  return passed.length > 0 && passed.every((run) => run.head_sha === commit) ? "" : undefined
-' "$tag" "$commit" <"$work/runs.json" >/dev/null ||
-  die "no run of the release workflow on the push of $tag passed at $commit alone: the tag was moved since the run that made its files"
+  return passed.length === 0 ? "none" : passed.every((run) => run.head_sha === commit) ? "" : "moved"
+' "$tag" "$commit" <"$work/runs.json") || die "the release workflow's runs on the push of $tag cannot be read whole"
+[[ $ran != none ]] || die "no run of the release workflow on the push of $tag passed: no run made this release's files"
+[[ $ran != moved ]] ||
+  die "a run of the release workflow on the push of $tag passed at another commit than $commit: the tag was moved since the run that made its files"
 named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read"
 [[ $named == "$commit" ]] || die "$tag names $named, not $commit, the commit it named when the release was published"
 
@@ -111,7 +118,8 @@ if [[ $branch != none ]]; then
   branch_list=(--branch "$folder/branch-list.json")
 fi
 node "$root/packages/engine/scripts/check-published-list.ts" --unsigned "$folder/release-list.unsigned.json" \
-  --version "$version" ${branch_list[@]+"${branch_list[@]}"} "$folder/release-list.json" >&2 ||
+  --version "$version" --downloads-at "https://github.com/$repository/releases/download/$tag/" \
+  ${branch_list[@]+"${branch_list[@]}"} "$folder/release-list.json" >&2 ||
   die "the release-list.json of $tag fails the published list's check"
 
 sum=$(sha256sum "$folder/release-list.json")

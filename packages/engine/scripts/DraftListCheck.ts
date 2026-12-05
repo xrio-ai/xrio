@@ -48,7 +48,7 @@ const refused = (message: string) => new DraftListRefused({ message })
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 
 /** `value` as an object's fields, or none where it is no object. */
-const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
+export const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
   Option.getOrElse(decodeRecord(value), () => ({}))
 
 /**
@@ -109,7 +109,7 @@ const newestProblem = (
 }
 
 /** The list a verified text holds, as JSON, with every field the Engine's decoder leaves out. */
-const rawOf = (text: string): Record<string, unknown> => JSON.parse(text)
+export const rawOf = (text: string): Record<string, unknown> => JSON.parse(text)
 
 /**
  * Why `read`, the draft's list, was not written on `earlier`, the list of
