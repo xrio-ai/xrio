@@ -143,8 +143,8 @@ class Fixture:
         self.write(self.out / name, data)
         self.record()
 
-    def write_persona(self, name, version, weight=1):
-        entry = {"device": {"browserVersion": version}, "weight": weight}
+    def write_persona(self, name, version, weight=1, schema=1):
+        entry = {"device": {"schemaVersion": schema, "browserVersion": version}, "weight": weight}
         self.write(self.repo / "packages/engine/personas" / name, json.dumps(entry).encode())
 
     def pack(self, name="browser.tar.xz", variant="release"):
@@ -270,8 +270,9 @@ class PackTest(unittest.TestCase):
             tar.extractall(unpacked)
             modes = {member.name: member.mode for member in tar if member.isfile() and member.name != "xrio-build.json"}
         said = self.fixture.said(archive)
-        self.assertEqual(set(said), {"version", "build", "variant", "inputs"})
+        self.assertEqual(set(said), {"version", "build", "variant", "inputs", "personaSchema"})
         self.assertEqual((said["version"], said["variant"], said["inputs"]), (VERSION, "release", self.fixture.inputs()))
+        self.assertEqual(said["personaSchema"], 1)
         lines = f"inputs {said['inputs']}\n" + "".join(
             f"{modes[name]:o} {sha256((unpacked / name).read_bytes())} {name}\n" for name in sorted(modes)
         )
@@ -386,6 +387,34 @@ class PackTest(unittest.TestCase):
         self.fixture.write_persona("laptop-b.json", "156.0.8078.79")
         with self.assertRaisesRegex(pack.PackError, "laptop-b.json is for browser version 156.0.8078.79"):
             self.fixture.pack()
+
+    def test_names_the_library_s_persona_schema_and_refuses_one_in_two_or_none(self):
+        self.fixture.write_persona("laptop-b.json", VERSION, schema=2)
+        self.fixture.write_persona("desktop-a.json", VERSION, schema=2)
+        self.assertEqual(self.fixture.said(self.fixture.pack())["personaSchema"], 2)
+        self.fixture.write_persona("desktop-a.json", VERSION, schema=1)
+        with self.assertRaisesRegex(pack.PackError, r"more than one Persona schema: \[1, 2\]"):
+            self.fixture.pack("two.tar.xz")
+        self.fixture.write_persona("desktop-a.json", VERSION, schema="1")
+        with self.assertRaisesRegex(pack.PackError, "desktop-a.json gives no Persona schema version"):
+            self.fixture.pack("none.tar.xz")
+
+    def test_writes_the_library_an_archive_carries_with_no_build_and_its_checks(self):
+        shutil.rmtree(self.fixture.out)
+        self.fixture.write_persona("desktop-a.json", VERSION, schema=2)
+        self.fixture.write_persona("laptop-b.json", VERSION, schema=2)
+        folder = self.root / "library"
+        self.assertEqual(pack.write_library(self.fixture.repo, folder), 2)
+        packed = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+        self.assertEqual(packed, ["personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"])
+        for name in ("desktop-a.json", "laptop-b.json"):
+            self.assertEqual((folder / "personas" / name).read_bytes(), (self.fixture.repo / "packages/engine/personas" / name).read_bytes())
+        self.assertEqual(json.loads((folder / "xrio-build.json").read_text()), {"version": VERSION, "personaSchema": 2})
+        with self.assertRaises(FileExistsError):
+            pack.write_library(self.fixture.repo, folder)
+        self.fixture.write_persona("laptop-b.json", "156.0.8078.79", schema=2)
+        with self.assertRaisesRegex(pack.PackError, "laptop-b.json is for browser version 156.0.8078.79"):
+            pack.write_library(self.fixture.repo, self.root / "other")
 
     def test_never_writes_over_an_archive(self):
         archive = self.fixture.pack()
@@ -590,7 +619,7 @@ class PackTest(unittest.TestCase):
         original = font.read_bytes(), entry.read_bytes()
         self.strip_first(
             f"printf changed > '{font}'",
-            f"printf '{{\"device\": {{\"browserVersion\": \"1.0.0.0\"}}}}' > '{entry}'",
+            f"printf '{{\"device\": {{\"schemaVersion\": 1, \"browserVersion\": \"1.0.0.0\"}}}}' > '{entry}'",
         )
         archive = self.fixture.pack()
         self.assertNotEqual((font.read_bytes(), entry.read_bytes()), original)

@@ -4,8 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { type EntryJson, forVersion, libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -37,9 +39,9 @@ import { archiveOf, browserScript, listedBuild, listText, platform, releases, sh
 import { xrio } from "./Xrio.ts"
 
 /**
- * The version of Xrio Browser the Persona library is for, the one build this
- * release runs where Sessions present Personas; the tests' builds are made
- * around it, so that they hold whatever version the library moves to.
+ * The version of Xrio Browser the Engine's own Persona library is for, whose
+ * major version this release runs; the tests' builds are made around it, so
+ * that they hold whatever version the library moves to.
  */
 const library = Option.getOrThrow(
   await Effect.runPromise(SessionPool.personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
@@ -49,15 +51,21 @@ const [major = 0, minor = 0, build = 0, patch = 0] = library.split(".").map(Numb
 /** A build older than the library's version, of its major version: the browser the tests start from. */
 const older = `${major}.${minor}.${build - 1}.${patch}`
 
-/** A newer build than the library's version, which this release cannot run where Sessions present Personas. */
+/** A newer build than the library's version, of its major version, which carries a library of its own. */
 const later = `${major}.${minor}.${build}.${patch + 1}`
 
-/** Whether this release runs one version of Xrio Browser alone here, as on Linux. */
-const oneVersion = SessionPool.presentsPersonasOn(process.platform)
+/** A build newer still, of the same major version. */
+const newest = `${major}.${minor}.${build}.${patch + 2}`
+
+/** A build of the next major version, which this release does not run. */
+const beyond = `${major + 1}.0.${build}.0`
+
+/** Whether Sessions present Personas here, as on Linux, so that an update checks a build's library. */
+const presentsPersonas = SessionPool.presentsPersonasOn(process.platform)
 
 /** The builds this release runs here, as the update asks them. */
 const releaseRuns = await Effect.runPromise(
-  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+  SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
 /** Where this process's ids are looked for, as a lock's marker gives it, if that can be told here (on Linux). */
@@ -81,6 +89,34 @@ const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this 
 const versionScript = (version: string) => `#!/bin/sh\necho "Chromium ${version}"\n`
 
 /**
+ * Gives `folder`, a build's folder in the browser directory written by hand,
+ * the Persona library an install of a build of `version` leaves there: the
+ * Engine's own, made for that version, each entry passed through `change`.
+ */
+const libraryIn = (folder: string, version: string, change: (entry: EntryJson) => EntryJson = (entry) => entry) =>
+  libraryInto(folder, (entry) => change(forVersion(version)(entry)))
+
+/**
+ * Installs a build of `version`, by default `beyond`, which this release does
+ * not run, in a folder of `directory` this user's alone, with its library,
+ * each entry passed through `change`, and makes it this release's default,
+ * as one written by hand or by another release.
+ */
+const installAsDefault = (
+  directory: string,
+  version: string = beyond,
+  change: (entry: EntryJson) => EntryJson = (entry) => entry
+) => {
+  mkdirSync(`${directory}/${version}`, { recursive: true, mode: 0o700 })
+  writeFileSync(`${directory}/${version}/chrome`, browserScript(version), { mode: 0o755 })
+  libraryIn(`${directory}/${version}`, version, change)
+  writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version, executable: "chrome" }))
+}
+
+/** The identifier of a build a test's update passes over, its own as each build's is. */
+const passedOverBuild = "3".repeat(16)
+
+/**
  * A location database a setting names, so that `xrio browser update` leaves
  * the database alone, as for a user's own file: the tests of its database's
  * step name none.
@@ -94,7 +130,8 @@ const ownDatabase = { XRIO_LOCATION_DATABASE: "/nonexistent/xrio/own.mmdb" }
  */
 const setUp = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const scratch = yield* fileSystem.makeTempDirectoryScoped()
+  // As the system resolves it, as xrio gives a browser's path, wherever the system's temporary folder is a link.
+  const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
   const browser = `${scratch}/chrome-${older}`
   yield* fileSystem.writeFileString(browser, browserScript(older), { mode: 0o755 })
   const directory = `${scratch}/browsers`
@@ -175,22 +212,264 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!oneVersion)(
-    "refuses, before downloading anything, a newer build this release cannot run, naming the release it needs",
+  it.effect("installs a newer build of its major version than its own library is for, with the library it carries", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(later)
+      const { list } = yield* releases([{ version: later, archive }])
+      const { browser, contents, directory, update } = yield* setUp
+      const ran = yield* update(list, "--browser", browser)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed Xrio Browser ${later}, which replaces ${older}`)
+      assert.deepStrictEqual(yield* contents(), [later, defaultFile])
+      // Its own library, for its own version, which the Engine loads as it starts it.
+      const installed = `${directory}/${later}/chrome`
+      const entries = yield* SessionPool.buildLibrary(installed, later)
+      assert.isAbove(entries.length, 0)
+      assert.isTrue(entries.every((entry) => entry.device.browserVersion === later))
+      assert.isTrue((yield* fileSystem.readDirectory(`${directory}/${later}/personas`)).length > 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("installs a newer build whose library this release reads, passing over one in another Persona schema", () =>
+    Effect.gen(function*() {
+      const laterSchema = yield* archiveOf(newest)
+      {
+        const { asked, close, list } = yield* releases([
+          { version: newest, archive: laterSchema, personaSchema: 2 },
+          { version: later, archive: yield* archiveOf(later) }
+        ])
+        const { browser, contents, update } = yield* setUp
+        const ran = yield* update(list, "--browser", browser)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(ran.stdout, `Installed Xrio Browser ${later}, which replaces ${older}`)
+        assert.deepStrictEqual(asked, ["/releases.json", `/${later}.tar.gz`])
+        assert.deepStrictEqual(yield* contents(), [later, defaultFile])
+        close()
+      }
+      // With that one alone, refused before downloading anything, naming the release it needs.
+      const { asked, list } = yield* releases([{ version: newest, archive: laterSchema, personaSchema: 2 }])
+      const { browser, contents, update } = yield* setUp
+      const ran = yield* update(list, "--browser", browser)
+      assert.strictEqual(ran.code, notUpdated, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: Xrio Browser ${newest} needs a newer release of xrio: its Persona library is in Persona schema 2, and `
+          + "this release reads schema 1\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      assert.deepStrictEqual(yield* contents(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Where Sessions present Personas, as the update reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "passes over a newer build whose library it cannot use though the list gives its schema, for an older one",
     () =>
       Effect.gen(function*() {
-        const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        const unusable = yield* archiveOf(newest, { library: (entry) => ({ ...entry, laterField: true }) })
+        {
+          const { asked, close, list } = yield* releases([
+            { version: newest, archive: unusable, build: passedOverBuild },
+            { version: later, archive: yield* archiveOf(later) }
+          ])
+          const { browser, contents, update } = yield* setUp
+          const ran = yield* update(list, "--browser", browser)
+          assert.strictEqual(ran.code, 0, ran.stderr)
+          // Said, and passed over.
+          assert.include(
+            ran.stderr,
+            `xrio: Xrio Browser ${newest} was passed over: its Persona library is not one this release of xrio can use: `
+          )
+          assert.include(ran.stderr, "laterField")
+          assert.include(ran.stdout, `Installed Xrio Browser ${later}, which replaces ${older}`)
+          assert.deepStrictEqual(asked, ["/releases.json", `/${newest}.tar.gz`, `/${later}.tar.gz`])
+          assert.deepStrictEqual(yield* contents(), [later, defaultFile])
+          close()
+        }
+        // With no other, it fails, having installed nothing.
+        const { list } = yield* releases([{ version: newest, archive: unusable }])
         const { browser, contents, update } = yield* setUp
         const ran = yield* update(list, "--browser", browser)
         assert.strictEqual(ran.code, notUpdated, ran.stderr)
-        assert.strictEqual(
+        assert.include(
           ran.stderr,
-          `xrio: Xrio Browser ${later} needs a newer release of xrio: this release runs Xrio Browser ${library} alone, `
-            + `where its Sessions present Personas, and the release made for ${later} carries the Persona library for `
-            + "it\n"
+          `xrio: No other security build for ${platform} that this release of xrio runs is on the release list in place `
+            + `of Xrio Browser ${older}`
         )
-        assert.deepStrictEqual(asked, ["/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // Where Sessions present Personas, as the update reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "installs the next archive of a version in its own Persona schema past a rebuild of it whose library it cannot use",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(later)
+        // A rebuild of the version in this release's schema, listed first, whose library holds a field it does not know.
+        const { asked, list } = yield* releases([
+          {
+            version: later,
+            archive: yield* archiveOf(later, { library: (entry) => ({ ...entry, laterField: true }) }),
+            build: rebuiltBuild,
+            file: "rebuilt.tar.gz"
+          },
+          { version: later, archive }
+        ])
+        const { browser, currentFile, update } = yield* setUp
+        const ran = yield* update(list, "--browser", browser)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(ran.stderr, `xrio: Xrio Browser ${later} was passed over: `)
+        assert.include(ran.stdout, `Installed Xrio Browser ${later}, which replaces ${older}`)
+        assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz", `/${later}.tar.gz`])
+        assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+          version: later,
+          build: listedBuild,
+          sha256: sha256(archive),
+          executable: "chrome"
+        })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("installs the archive of a version in its own Persona schema where a rebuild in another is listed first", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      // A rebuild of the version in a later schema, listed first, as the list's writer puts a new build.
+      const { asked, list } = yield* releases([
+        {
+          version: later,
+          archive: yield* rebuildOf(later),
+          build: rebuiltBuild,
+          file: "rebuilt.tar.gz",
+          personaSchema: 2
+        },
+        { version: later, archive }
+      ])
+      const { browser, currentFile, update } = yield* setUp
+      const ran = yield* update(list, "--browser", browser)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed Xrio Browser ${later}, which replaces ${older}`)
+      assert.deepStrictEqual(asked, ["/releases.json", `/${later}.tar.gz`])
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: later,
+        build: listedBuild,
+        sha256: sha256(archive),
+        executable: "chrome"
+      })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Where Sessions present Personas, as the Engine reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "installs a build it runs in place of a named build whose own library it cannot use, though that one is newer",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        for (
+          const carried of [
+            // A field this release does not know, as the library of a build made for a later release may have.
+            "unreadable",
+            // None, though its archive's `xrio-build.json` says it is a build of Xrio Browser.
+            "removed"
+          ] as const
+        ) {
+          // A newer build, unpacked where a setting names it.
+          const folder = yield* fileSystem.makeTempDirectoryScoped()
+          yield* fileSystem.writeFileString(`${folder}/chrome`, browserScript(newest), { mode: 0o755 })
+          yield* fileSystem.writeFileString(`${folder}/xrio-build.json`, JSON.stringify({ version: newest }))
+          if (carried === "unreadable") libraryIn(folder, newest, (entry) => ({ ...entry, laterField: true }))
+          const { close, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+          const { contents, update } = yield* setUp
+          const ran = yield* update(list, "--browser", `${folder}/chrome`)
+          assert.strictEqual(ran.code, 0, `${carried}: ${ran.stderr}`)
+          assert.include(ran.stdout, `Installed Xrio Browser ${later} at `, carried)
+          assert.deepStrictEqual(yield* contents(), [later, defaultFile], carried)
+          close()
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("judges a named browser with neither a Persona library nor a build's file by its version, as Chrome", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // As Chrome, or a build run from its output directory, which the update does not start to tell apart.
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      yield* fileSystem.writeFileString(`${folder}/chrome`, browserScript(newest), { mode: 0o755 })
+      const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+      const { contents, update } = yield* setUp
+      const ran = yield* update(list, "--browser", `${folder}/chrome`)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Xrio Browser ${newest} is up to date`)
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      assert.deepStrictEqual(yield* contents(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Where Sessions present Personas, as the Engine reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "replaces a default of its major version whose Persona library this release cannot use, there before or meanwhile",
+    () =>
+      Effect.gen(function*() {
+        for (const when of ["before", "meanwhile"] as const) {
+          const { contents, currentFile, directory, update } = yield* setUp
+          // As another release of this major version installs it: a newer build whose library holds a field this
+          // release does not know, which the default file both releases read names.
+          const installTheirs = () => installAsDefault(directory, newest, (entry) => ({ ...entry, laterField: true }))
+          if (when === "before") {
+            mkdirSync(directory, { mode: 0o700 })
+            installTheirs()
+          }
+          const archive = yield* archiveOf(later)
+          const { close, list } = yield* releases([
+            { version: later, archive, ...(when === "meanwhile" ? { asked: installTheirs } : {}) }
+          ])
+          // Neither up to date with it nor keeping it under the lock: a build its Engine would refuse.
+          const ran = yield* update(list)
+          assert.strictEqual(ran.code, 0, `${when}: ${ran.stderr}`)
+          assert.include(ran.stdout, `Installed Xrio Browser ${later}`, when)
+          assert.strictEqual(JSON.parse(yield* currentFile()).version, later, when)
+          // Its folder is kept, as an Engine of the release that installed it may run it.
+          assert.deepStrictEqual(yield* contents(), [later, newest, defaultFile].toSorted(), when)
+          close()
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // Where Sessions present Personas, as the Engine needs the build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "refuses, before installing anything, a build whose Persona library this release cannot use",
+    () =>
+      Effect.gen(function*() {
+        // The version this release's own library is for, and a newer one of its major version.
+        for (const [version, other] of [[library, later], [later, library]] as const) {
+          for (
+            const [archive, why] of [
+              [yield* archiveOf(version, { library: "none" }), "personas: there is no such folder"],
+              // An empty one, with which its Sessions would present no Persona.
+              [yield* archiveOf(version, { library: "empty" }), "personas: it holds no entries"],
+              // A field this release does not know, as the library of a build made for a later release may have.
+              [yield* archiveOf(version, { library: (entry) => ({ ...entry, laterField: true }) }), "laterField"],
+              // A library for another version than the build's.
+              [
+                yield* archiveOf(version, { library: forVersion(other) }),
+                `the device is for Chrome ${other}, not ${version}`
+              ]
+            ] as const
+          ) {
+            const { asked, close, list } = yield* releases([{ version, archive }])
+            const { browser, contents, update } = yield* setUp
+            const ran = yield* update(list, "--browser", browser)
+            assert.strictEqual(ran.code, notUpdated, `${version}: ${ran.stderr}`)
+            assert.include(
+              ran.stderr,
+              `xrio: Xrio Browser ${version} was passed over: its Persona library is not one this release of xrio can `
+                + "use: "
+            )
+            assert.include(ran.stderr, why)
+            assert.include(ran.stderr, `xrio: No other security build for ${platform} that this release of xrio runs `)
+            assert.deepStrictEqual(asked, ["/releases.json", `/${version}.tar.gz`])
+            // Nothing of it is left: no folder, no default, no scratch.
+            assert.deepStrictEqual(yield* contents(), [])
+            close()
+          }
+        }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -268,6 +547,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       yield* fileSystem.makeDirectory(`${directory}/${older}`, { recursive: true })
       yield* fileSystem.chmod(directory, 0o700)
       yield* fileSystem.writeFileString(`${directory}/${older}/chrome`, browserScript(older), { mode: 0o755 })
+      libraryIn(`${directory}/${older}`, older)
       yield* fileSystem.writeFileString(
         `${directory}/${defaultFile}`,
         JSON.stringify({ version: older, executable: "chrome" })
@@ -454,6 +734,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const meanwhile = () => {
         mkdirSync(`${directory}/${library}`)
         writeFileSync(`${directory}/${library}/chrome`, browserScript(library), { mode: 0o755 })
+        libraryIn(`${directory}/${library}`, library)
         writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
       }
       const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library), asked: meanwhile }])
@@ -467,25 +748,26 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, executable: "chrome" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!oneVersion)(
+  it.effect(
     "installs over a newer build this release does not run, made current meanwhile or before, and keeps its folder",
     () =>
       Effect.gen(function*() {
         for (const when of ["before", "meanwhile"] as const) {
           const { browser, contents, currentFile, directory, update } = yield* setUp
-          // This release's default naming `later`, which this release does not run, as one written by hand.
-          const installLater = () => {
-            mkdirSync(`${directory}/${later}`, { recursive: true })
-            writeFileSync(`${directory}/${later}/chrome`, browserScript(later), { mode: 0o755 })
-            writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: later, executable: "chrome" }))
-          }
+          // This release's default naming `beyond`, which this release does not run, as one written by hand.
           if (when === "before") {
             mkdirSync(directory, { mode: 0o700 })
-            installLater()
+            installAsDefault(directory)
           }
           const archive = yield* archiveOf(library)
           const { close, list } = yield* releases([
-            { version: library, archive, ...(when === "meanwhile" ? { asked: installLater } : {}) }
+            {
+              version: library,
+              archive,
+              ...(when === "meanwhile"
+                ? { asked: () => installAsDefault(directory) }
+                : {})
+            }
           ])
           const ran = yield* update(list, "--browser", browser)
           assert.strictEqual(ran.code, 0, `${when}: ${ran.stderr}`)
@@ -496,7 +778,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
             sha256: sha256(archive),
             executable: "chrome"
           }, when)
-          assert.deepStrictEqual(yield* contents(), [library, later, defaultFile].toSorted(), when)
+          assert.deepStrictEqual(yield* contents(), [library, beyond, defaultFile].toSorted(), when)
           close()
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -504,11 +786,10 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
 
   it.effect("installs this release's default beside another release's or another platform's, leaving each as it was", () =>
     Effect.gen(function*() {
-      const beyond = `${major + 1}.0.${build}.0`
       // Another release, made for a build of a later major version, which this release runs on no platform; and this
       // release on another platform, as a machine of another processor, whose download is another build of `library`.
       const others = [
-        { runs: { madeFor: beyond, alone: oneVersion }, platform, version: beyond },
+        { runs: { madeFor: beyond, personaSchema: 1 }, platform, version: beyond },
         { runs: releaseRuns, platform: platform === "linux-x64" ? "linux-arm64" : "linux-x64", version: library }
       ]
       for (const other of others) {
@@ -519,6 +800,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         const otherDefault = JSON.stringify({ version: other.version, folder, executable: "chrome" })
         mkdirSync(`${directory}/${folder}`, { recursive: true, mode: 0o700 })
         writeFileSync(`${directory}/${folder}/chrome`, browserScript(other.version), { mode: 0o755 })
+        libraryIn(`${directory}/${folder}`, other.version)
         writeFileSync(`${directory}/${otherFile}`, otherDefault)
         const archive = yield* archiveOf(library)
         const { close, list } = yield* releases([{ version: library, archive }])
@@ -557,15 +839,9 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
     Effect.gen(function*() {
       // A build of a later major version that this release's own default names, as one written by hand, which this
       // release runs on no platform: with no browser named, the update compares the list with it.
-      const beyond = `${major + 1}.0.${build}.0`
-      const installBeyond = (directory: string) => {
-        mkdirSync(`${directory}/${beyond}`, { recursive: true, mode: 0o700 })
-        writeFileSync(`${directory}/${beyond}/chrome`, browserScript(beyond), { mode: 0o755 })
-        writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: beyond, executable: "chrome" }))
-      }
       {
         const { contents, currentFile, directory, update } = yield* setUp
-        installBeyond(directory)
+        installAsDefault(directory)
         const archive = yield* archiveOf(library)
         const { close, list } = yield* releases([{ version: library, archive }])
         const ran = yield* update(list)
@@ -582,7 +858,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       }
       for (const installed of [true, false]) {
         const { contents, directory, update } = yield* setUp
-        if (installed) installBeyond(directory)
+        if (installed) installAsDefault(directory)
         // With none installed, a list with no build for this platform, since one this release is not made for would
         // be refused as needing its own release.
         const { asked, close, list } = yield* releases(
@@ -690,6 +966,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { directory } = yield* setUp
       yield* fileSystem.makeDirectory(`${directory}/${library}`, { recursive: true })
       yield* fileSystem.writeFileString(`${directory}/${library}/chrome`, browserScript(library), { mode: 0o755 })
+      libraryIn(`${directory}/${library}`, library)
       yield* fileSystem.writeFileString(
         `${directory}/${defaultFile}`,
         JSON.stringify({ version: library, executable: "chrome" })
@@ -863,7 +1140,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       assert.deepStrictEqual(asked, ["/releases.json"])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!oneVersion)(
+  it.effect(
     "refuses a build this release does not run over a browser of an earlier major version, by what this release runs",
     () =>
       Effect.gen(function*() {
@@ -872,32 +1149,14 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         const earlier = `${major - 1}.0.${build}.0`
         const browser = `${directory}-earlier-chrome`
         yield* fileSystem.writeFileString(browser, browserScript(earlier), { mode: 0o755 })
-        // Only a later build of this release's major version, which it does not run where it runs one version.
-        const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        // Only a build of a later major version, which this release does not run.
+        const { asked, list } = yield* releases([{ version: beyond, archive: yield* archiveOf(beyond) }])
         const ran = yield* update(list, "--browser", browser)
         assert.strictEqual(ran.code, notUpdated, ran.stderr)
         assert.include(
           ran.stderr,
-          `Xrio Browser ${later} needs a newer release of xrio: this release runs Xrio Browser ${library} alone`
-        )
-        assert.deepStrictEqual(asked, ["/releases.json"])
-        assert.deepStrictEqual(yield* contents(), [])
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
-  )
-
-  it.effect.skipIf(!oneVersion)(
-    "refuses a build older than the version this release runs alone as needing an earlier release",
-    () =>
-      Effect.gen(function*() {
-        // Newer than the browser named, older than the Persona library's version.
-        const between = `${major}.${minor}.${build - 1}.${patch + 1}`
-        const { asked, list } = yield* releases([{ version: between, archive: yield* archiveOf(between) }])
-        const { browser, contents, update } = yield* setUp
-        const ran = yield* update(list, "--browser", browser)
-        assert.strictEqual(ran.code, notUpdated, ran.stderr)
-        assert.include(
-          ran.stderr,
-          `Xrio Browser ${between} needs an earlier release of xrio: this release runs Xrio Browser ${library} alone`
+          `Xrio Browser ${beyond} needs a newer release of xrio: it is of a later major version than this release, `
+            + `made for Xrio Browser ${library}, runs`
         )
         assert.deepStrictEqual(asked, ["/releases.json"])
         assert.deepStrictEqual(yield* contents(), [])
@@ -1048,6 +1307,33 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
         )
         close()
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("replaces a link at the database's default place, and keeps the file it led to as it was", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { file, home, update } = yield* databaseSetUp
+      // An older database kept elsewhere, which the default place is a link to.
+      const olderDatabase = databaseOf(buildEpoch - day).bytes
+      const kept = `${home}/kept.mmdb`
+      yield* fileSystem.writeFile(kept, olderDatabase)
+      yield* fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 })
+      yield* fileSystem.symlink(kept, file)
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+      assert.strictEqual(databaseAsks(asked).length, 1)
+      // The default place holds the release's database as a file of its own, and the file the link led to is as
+      // it was: the update writes the place the setting names, not what a link there leads to.
+      assert.isTrue(Option.isNone(yield* fileSystem.readLink(file).pipe(Effect.option)))
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(yield* fileSystem.readFile(kept), olderDatabase)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("keeps the database there when a download fails its checks, or holds another than the list says", () =>
@@ -1273,7 +1559,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!oneVersion)(
+  it.effect(
     "fetches the kept build's database where the newest build needs a newer release of xrio",
     () =>
       Effect.gen(function*() {
@@ -1286,12 +1572,12 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
         yield* fileSystem.remove(file)
         const second = yield* releases([
           { version: library, archive, database: { packed } },
-          { version: later, archive: yield* archiveOf(later) }
+          { version: beyond, archive: yield* archiveOf(beyond) }
         ])
         const ran = yield* update(second.list)
         // The browser's step fails as before, and the build it keeps gets its database.
         assert.strictEqual(ran.code, notUpdated, ran.stderr)
-        assert.include(ran.stderr, `xrio: Xrio Browser ${later} needs a newer release of xrio`)
+        assert.include(ran.stderr, `xrio: Xrio Browser ${beyond} needs a newer release of xrio`)
         assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
         assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -1341,6 +1627,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       yield* fileSystem.writeFileString(`${unknown.directory}/${library}/chrome`, browserScript(library), {
         mode: 0o755
       })
+      libraryIn(`${unknown.directory}/${library}`, library)
       yield* fileSystem.writeFileString(
         `${unknown.directory}/${defaultFile}`,
         JSON.stringify({ version: library, executable: "chrome" })
@@ -1365,9 +1652,9 @@ const usableOf = (list: string, version: string) =>
     const { list: read } = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list)).pipe(
       trusting()
     )
-    const usable = ReleaseList.downloadOf(read, listUrl, version, platform)
+    const usable = ReleaseList.downloadOf(read, listUrl, version, platform, 1)
     assert.isTrue(Result.isSuccess(usable))
-    const runnable = yield* SessionPool.runnableBuilds(process.platform)
+    const runnable = yield* SessionPool.runnableBuilds()
     return { listUrl, usable: Result.getOrThrow(usable), runnable }
   })
 
@@ -1534,18 +1821,20 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
       // Folders whose names a URL parser reads as a scheme and a query, and as user info with a password.
-      const scratch = yield* fileSystem.makeTempDirectoryScoped()
+      const scratch = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const args = ["browser", "path", "--browser-directory", directory]
       for (const folder of ["chrome:stable?blue", "https:", "https://reader:PASSWORD4471@example.test"]) {
         yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
         const named = `${scratch}/${folder}/chrome`
         yield* fileSystem.symlink(browser, named)
+        // In its folder as the system resolves it, as the Engine launches it: `//` is one separator.
+        const launched = `${yield* systemPath(`${scratch}/${folder}`)}/chrome`
         const ran = yield* xrio([...args, "--browser", named], { connection })
         assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.strictEqual(ran.stdout, `${named}\n`)
+        assert.strictEqual(ran.stdout, `${launched}\n`)
         const json = yield* xrio([...args, "--browser", named, "--json"], { connection })
         assert.strictEqual(json.code, 0, json.stderr)
-        assert.strictEqual(readPath(json.stdout.trim()).data.path, named)
+        assert.strictEqual(readPath(json.stdout.trim()).data.path, launched)
       }
       // A tab, which a line would otherwise carry raw, written as its escape, and the path itself in JSON's text.
       const tabbed = `${scratch}/https\t:reader:PASSWORD4471@example.test`
@@ -1562,8 +1851,8 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { browser, directory } = yield* setUp
-      const first = yield* fileSystem.makeTempDirectoryScoped()
-      const second = yield* fileSystem.makeTempDirectoryScoped()
+      const first = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const second = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       yield* fileSystem.symlink(browser, `${first}/xrio-path-browser`)
       yield* fileSystem.symlink(browser, `${second}/xrio-path-browser`)
       const args = ["browser", "path", "--browser-directory", directory]
@@ -1670,6 +1959,7 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       yield* fileSystem.makeDirectory(`${directory}/${library}/bin`, { recursive: true, mode: 0o700 })
       yield* fileSystem.chmod(directory, 0o700)
       yield* fileSystem.writeFileString(`${directory}/${library}/bin/chrome`, browserScript(library), { mode: 0o755 })
+      libraryIn(`${directory}/${library}/bin`, library)
       yield* fileSystem.writeFileString(
         `${directory}/${defaultFile}`,
         `${JSON.stringify({ version: library, executable: "bin/chrome" })}\n`
@@ -1851,6 +2141,7 @@ interface Identity {
 const installedBefore = (directory: string, version: string, identity: Identity, folder = version) => {
   mkdirSync(`${directory}/${folder}`, { recursive: true, mode: 0o700 })
   writeFileSync(`${directory}/${folder}/chrome`, browserScript(version), { mode: 0o755 })
+  libraryIn(`${directory}/${folder}`, version)
   if (identity.build !== undefined && identity.sha256 !== undefined) {
     writeFileSync(
       `${directory}/${folder}/.xrio-installed.json`,
@@ -1912,6 +2203,30 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // Where Sessions present Personas, as the Engine reads a build's library only there.
+  it.effect.skipIf(!presentsPersonas)(
+    "installs the pinned build again where the one installed before has lost its Persona library",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const archive = yield* archiveOf(library)
+        const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { currentFile, directory } = yield* setUp
+        assert.strictEqual((yield* install(directory, list, pin)).code, 0)
+        // As though something removed it: its Engine would refuse the build, so neither the default nor the folder
+        // stands for the pin.
+        yield* fileSystem.remove(`${directory}/${library}/personas`, { recursive: true })
+        const again = yield* install(directory, list, pin)
+        assert.strictEqual(again.code, 0, again.stderr)
+        assert.include(again.stdout, `Installed Xrio Browser ${library}, the build this release pins, at `)
+        assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`, "/releases.json", `/${library}.tar.gz`])
+        const named = JSON.parse(yield* currentFile())
+        assert.notStrictEqual(named.folder, undefined)
+        assert.isAbove((yield* fileSystem.readDirectory(`${directory}/${named.folder}/personas`)).length, 0)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("names what it needs, before asking for anything: a list, a pin, one for this platform, one it can read", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -1956,22 +2271,22 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.deepStrictEqual(yield* contents(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!oneVersion)(
+  it.effect(
     "refuses, before asking for anything, a pin of a build this release does not run",
     () =>
       Effect.gen(function*() {
-        const archive = yield* archiveOf(later)
-        const { asked, list } = yield* releases([{ version: later, archive, build: pinnedBuild }])
+        const archive = yield* archiveOf(beyond)
+        const { asked, list } = yield* releases([{ version: beyond, archive, build: pinnedBuild }])
         const { contents, directory } = yield* setUp
         const ran = yield* install(
           directory,
           list,
-          yield* pinOf(later, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+          yield* pinOf(beyond, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
         )
         assert.strictEqual(ran.code, notInstalled)
         assert.strictEqual(
           ran.stderr,
-          `xrio: This release of xrio pins Xrio Browser ${later}, which it is not made to run\n`
+          `xrio: This release of xrio pins Xrio Browser ${beyond}, which it is not made to run\n`
         )
         assert.deepStrictEqual(asked, [])
         assert.deepStrictEqual(yield* contents(), [])
@@ -2918,7 +3233,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
       const { directory, file, home } = yield* databaseSetUp
       mkdirSync(directory, { mode: 0o700 })
       installedBefore(directory, library, { build: pinnedBuild, sha256: "a".repeat(64) })
-      const runnable = yield* SessionPool.runnableBuilds(process.platform)
+      const runnable = yield* SessionPool.runnableBuilds()
       let reads = 0
       const release = Effect.gen(function*() {
         reads += 1
@@ -2984,7 +3299,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
   it.effect("fetches nothing where no build is installed, or its identifier is not known, reading no release", () =>
     Effect.gen(function*() {
       const { directory, file } = yield* databaseSetUp
-      const runnable = yield* SessionPool.runnableBuilds(process.platform)
+      const runnable = yield* SessionPool.runnableBuilds()
       const take = LocationDatabaseStep.take({
         setting: { value: file, source: { _tag: "Default" } },
         directory,

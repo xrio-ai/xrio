@@ -8,6 +8,7 @@ import { Clock, Effect, FileSystem, Match, Option, PlatformError, Result, Schema
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"
 import { basename } from "node:path"
+import { buildFileName } from "../src/Files.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
@@ -38,9 +39,6 @@ const layoutOf = (platform: string) => Object.hasOwn(platforms, platform) ? plat
 const noArchives = (platform: string) =>
   `No archive of Xrio Browser is made for ${platform}: expected one of ${Object.keys(platforms).join(", ")}`
 
-/** The file at the top of each archive that names its build: its version and identifier, among others. */
-const buildFileName = "xrio-build.json"
-
 /**
  * What an archive's `xrio-build.json` gives that the list takes, and the
  * variant of its build: CI stages DCHECK builds from archives too, which no
@@ -49,7 +47,8 @@ const buildFileName = "xrio-build.json"
 const BuildFile = Schema.Struct({
   version: ReleaseList.BuildVersion,
   build: ReleaseList.BuildIdentifier,
-  variant: Schema.String
+  variant: Schema.String,
+  personaSchema: ReleaseList.PersonaSchema
 })
 
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(BuildFile))
@@ -182,7 +181,8 @@ const elfMachine = (head: Buffer): number | undefined =>
  * What `archive`, an archive for `platform`, gives its download in the list:
  * its URL, its file's name in `downloadsAt`; and, all read from its copy
  * (`copyFile`), so that each is of the same bytes, its length and
- * SHA-256, its build's version and identifier, from its `xrio-build.json`,
+ * SHA-256, its build's version and identifier and its library's Persona
+ * schema, from its `xrio-build.json`,
  * which must name a release build, and its executable, which must be one
  * file at its place in the archive that its user may run, built for the
  * archive's platform (`platforms`).
@@ -226,7 +226,8 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
     sha256,
     size,
     executable,
-    build: buildFile.build
+    build: buildFile.build,
+    personaSchema: buildFile.personaSchema
   }
   return { platform, version: buildFile.version, download } satisfies ArchiveRead
 })

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type Context, Deferred, Effect, Schema } from "effect"
-import type { Endpoint } from "./Address.ts"
+import { type Context, Deferred, Effect, Result, Schema } from "effect"
+import { canonicalAddress, type Endpoint } from "./Address.ts"
+import type { NodeWithoutFfi, SocketCallsUnavailable } from "./SocketCalls.ts"
 
 // What every system's way of finding the user of a connection's socket shares:
-// the Relay's interface to it, its errors, and the reads shared by the
-// lookups that wait.
+// the Relay's interface to it, its errors, the reads shared by the lookups
+// that wait, and, for the systems whose calls go through `node:ffi`, how
+// those calls are made ready and attempted and how a socket is matched to a
+// connection's end.
 
 /** The user that holds a socket could not be read. */
 export class OwnerUnknown extends Schema.TaggedError<OwnerUnknown>()("OwnerUnknown", {
@@ -83,6 +86,65 @@ export interface Owners {
    * connection was closed at `client`'s end before it could be, which each
    * system's lookup decides by what it can read: on macOS a reset only, since
    * a client's close cannot be told from another user's half-close there.
+   *
+   * It gives a user only when it is certain the connection is that user's,
+   * and fails on every doubt, since the Relay serves a connection it gives
+   * the browser's user and closes any other. On macOS and Windows, each
+   * lookup lists the ways it can be in doubt beside its code, with the test
+   * that holds each.
    */
   readonly ownerOf: (client: Endpoint, server: Endpoint) => Effect.Effect<User, OwnerUnknown | ConnectionClosed>
+}
+
+/** Owners that fail every lookup with `unknown`. */
+const refusing = (unknown: OwnerUnknown): Owners => ({ ownerOf: () => Effect.fail(unknown) })
+
+/**
+ * The calls a lookup makes, made ready by `calls`, or, where they cannot be,
+ * as when the system's library cannot be opened, owners that fail every
+ * lookup with {@link OwnerUnknown}, saying that `records` cannot be read and
+ * why: a Session's port then refuses every connection, and the Engine still
+ * starts. On a Node without `node:ffi` it fails with `NodeWithoutFfi`, so
+ * that the Engine does not start there.
+ */
+export const loadCalls = <Calls>(
+  calls: Effect.Effect<Calls, NodeWithoutFfi | SocketCallsUnavailable>,
+  records: string
+): Effect.Effect<Result.Result<Calls, Owners>, NodeWithoutFfi> =>
+  calls.pipe(
+    Effect.map((ready) => Result.succeed(ready)),
+    Effect.catchTag("SocketCallsUnavailable", (unavailable) =>
+      Effect.succeed(Result.fail(refusing(
+        new OwnerUnknown({ reason: `${records} cannot be read: ${unavailable.reason}` })
+      ))))
+  )
+
+/**
+ * Attempts `call`, one of the system's calls through `node:ffi`, which may
+ * throw where the system's records are not as read: a throw fails with
+ * {@link OwnerUnknown}, saying that `records` could not be read and why.
+ */
+export const attemptCall = <A>(records: string, call: () => A): Effect.Effect<A, OwnerUnknown> =>
+  Effect.try({
+    try: call,
+    catch: (cause) => new OwnerUnknown({ reason: `${records} could not be read: ${String(cause)}` })
+  })
+
+/** A TCP socket's two ends as a system's records give them, each address written as `canonicalAddress` writes it. */
+export interface Ends {
+  readonly local: Endpoint
+  readonly remote: Endpoint
+}
+
+/**
+ * Whether a socket is the end at `local` of a connection to `remote`: both
+ * its ends are exactly these, so that neither the other end of the same
+ * connection nor a connection that shares one end with it is taken for it.
+ */
+export const isEndOf = (local: Endpoint, remote: Endpoint): (socket: Ends) => boolean => {
+  const localHost = canonicalAddress(local.host)
+  const remoteHost = canonicalAddress(remote.host)
+  return (socket) =>
+    socket.local.port === local.port && socket.remote.port === remote.port &&
+    socket.local.host === localHost && socket.remote.host === remoteHost
 }

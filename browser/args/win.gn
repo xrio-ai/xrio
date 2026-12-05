@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Added after the variant's file for a Windows build, which tools/build.sh
+# cross-compiles on Linux with Microsoft's toolchain, as Chromium's guide to
+# cross-compiling for Windows, win_cross.md, describes (build.sh --target-os
+# win).
+
+# Windows on 64-bit x86, the one Windows build Xrio Browser makes.
+target_os = "win"
+target_cpu = "x64"
+
+# Start V8 from the context snapshot, v8_context_snapshot.bin, as Chrome on
+# Windows does. Chromium turns it off only for Windows builds made on another
+# system, to build faster (tools/v8_context_snapshot/v8_context_snapshot.gni),
+# and its installer's archive then lists a snapshot no target makes, which
+# GN refuses.
+use_v8_context_snapshot = true

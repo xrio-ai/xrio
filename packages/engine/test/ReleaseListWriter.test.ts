@@ -200,11 +200,12 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         assert.strictEqual(sha256(database), listed.locationDatabase.sha256)
         const { list: read } = yield* ReleaseList.read(urlOf(listUrl.href))
         for (const { build, name, path, platform } of archives) {
-          assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform), {
+          assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform, 1), {
             versions: [version],
-            installable: [version]
+            installable: [version],
+            personaSchemas: new Map([[version, 1]])
           })
-          const usable = ReleaseList.downloadOf(read, listUrl, version, platform)
+          const usable = ReleaseList.downloadOf(read, listUrl, version, platform, 1)
           assert.isTrue(Result.isSuccess(usable), platform)
           if (Result.isFailure(usable)) return
           const bytes = readFileSync(path)
@@ -213,7 +214,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
             sha256: sha256(bytes),
             size: bytes.length,
             executable: "chrome",
-            build
+            build,
+            personaSchema: 1
           })
           const body = yield* Effect.scoped(
             Effect.flatMap(ReleaseList.openDownload(usable.success.url, listUrl, "5 seconds"), bodyOf)
@@ -271,7 +273,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
                   sha256: sha256(bytes),
                   size: bytes.length,
                   executable: "chrome",
-                  build: first
+                  build: first,
+                  personaSchema: 1
                 }
               },
               locationDatabase: databaseEntry(locationDatabase, "https://releases.example/156.0.8078.80/")
@@ -289,7 +292,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           linuxList(archiveIn(at, "rebuild.tar.xz", { build: rebuilt }), signedList(built))
         )
         const listUrl = new URL("https://releases.example/releases.json")
-        const usable = ReleaseList.downloadOf(decodeList(rebuild), listUrl, version, "linux-x64")
+        const usable = ReleaseList.downloadOf(decodeList(rebuild), listUrl, version, "linux-x64", 1)
         assert.strictEqual(Result.isSuccess(usable) ? usable.success.download.build : usable.failure, rebuilt)
       }))
 
@@ -307,7 +310,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           sha256: sha256(bytes),
           size: bytes.length,
           executable: "chrome",
-          build: first
+          build: first,
+          personaSchema: 1
         })
       }).pipe(Effect.scoped))
 
@@ -335,7 +339,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           sha256: sha256(bytes),
           size: bytes.length,
           executable: "chrome",
-          build: first
+          build: first,
+          personaSchema: 1
         })
       }).pipe(Effect.scoped))
 
@@ -417,6 +422,15 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           (at: string) => [
             one(at, "linux-x64", "a.tar.xz", {
               buildFile: JSON.stringify({ version, build: first, inputs: "1".repeat(64) })
+            })
+          ],
+          "'s xrio-build.json cannot be read"
+        ],
+        [
+          "an archive whose xrio-build.json names no Persona schema",
+          (at: string) => [
+            one(at, "linux-x64", "a.tar.xz", {
+              buildFile: JSON.stringify({ version, build: first, variant: "release", inputs: "1".repeat(64) })
             })
           ],
           "'s xrio-build.json cannot be read"

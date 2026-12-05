@@ -6,7 +6,14 @@
 # - The build of Xrio Browser made from this commit's browser/, which the
 #   build server stages under the hash of its inputs and mounts read-only
 #   (stage-browser.sh), unpacked from its archive, so that the suites run the
-#   bytes a user gets, and its Persona validator fixture.
+#   bytes a user gets, and its Persona validator fixture. It is named in a
+#   folder of links to the stage's files, made in RUNNER_TEMP, with this
+#   commit's Persona library as `personas` in place of the one the stage was
+#   packed with: the Engine reads a build's library beside the executable it
+#   is named by, and a stage is found by browser inputs, which the library is
+#   not among, so a commit that changes only the library would otherwise run
+#   its suites with another. The browser finds its own files by its resolved
+#   path, which stays the stage's.
 # - Chrome for Testing of the same Chromium version, in the runner image,
 #   which the parity harness compares Xrio Browser with, and which some
 #   integration tests start in its place.
@@ -29,6 +36,9 @@
 # The folders are the runner's, /opt/xrio/builds and /opt/chrome-for-testing,
 # unless given, as test-find-browsers.sh gives its own.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 
 : "${GITHUB_ENV:?find-browsers.sh names the browsers to a GitHub Actions job}"
 variant=release
@@ -65,10 +75,28 @@ if [[ ! -x $build/xrio_persona_validator_fixture ]]; then
   echo "::error::The $name staged for this commit's browser/ (inputs $inputs) has no Persona validator fixture. Stage it again with $stage."
   exit 1
 fi
+# The stage's folder as a whole path, so that the links below, which are read
+# from the browser's folder, lead to its files whatever folder was given.
+build=$(cd "$build" && pwd)
+
+# The stage's files, linked, with this commit's library beside them, as the
+# header says, once every check has passed. Made again from nothing each
+# time, so that no link of an earlier job's stays.
+browser=${RUNNER_TEMP:?find-browsers.sh makes the folder of the browser in RUNNER_TEMP, as a GitHub Actions job has it}/xrio-browser-$variant
+link_browser() {
+  local file
+  rm -rf "$browser"
+  mkdir "$browser"
+  for file in "$build"/*; do
+    [[ ${file##*/} == personas ]] || ln -s "$file" "$browser/"
+  done
+  ln -s "$PWD/packages/engine/personas" "$browser/personas"
+}
 
 if [[ $variant == dcheck ]]; then
+  link_browser
   {
-    echo "XRIO_BROWSER_PATH=$build/chrome"
+    echo "XRIO_BROWSER_PATH=$browser/chrome"
     echo "XRIO_BROWSER_VARIANT=dcheck"
     echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture"
   } >>"$GITHUB_ENV"
@@ -86,8 +114,9 @@ if ! "$reference" --version | grep -F " $version"; then
   exit 1
 fi
 
+link_browser
 {
-  echo "XRIO_BROWSER_PATH=$build/chrome"
+  echo "XRIO_BROWSER_PATH=$browser/chrome"
   echo "XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture"
   echo "XRIO_REFERENCE_PATH=$reference"
 } >>"$GITHUB_ENV"

@@ -16,6 +16,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { page } from "./BlockSite.ts"
 import { browserWith, headedOutOfSight, isXrioBrowserAt } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import {
   browserReadingThrough,
   engineLayer,
@@ -173,7 +174,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const fileSystem = yield* FileSystem.FileSystem
           const { origin } = yield* site
           // A browser that launches once: its wrapper removes itself as it starts the browser.
-          const wrapper = `${yield* fileSystem.makeTempDirectoryScoped()}/browser`
+          const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
           yield* fileSystem.writeFileString(
             wrapper,
             `#!/bin/sh\nrm -f "$0"\nexec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"\n`
@@ -212,7 +213,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const { origin } = yield* site
           // A browser that launches once: its wrapper replaces itself, as it starts the browser, with one that
           // starts nothing and never ends, until the Engine stops it.
-          const wrapper = `${yield* fileSystem.makeTempDirectoryScoped()}/browser`
+          const wrapper = `${yield* folderForWrapper(executablePath ?? "")}/browser`
           yield* fileSystem.writeFileString(
             wrapper,
             [

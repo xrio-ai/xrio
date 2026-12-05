@@ -87,10 +87,10 @@ index 2a61a295d8a3f8492fd6ab6244d1da6aaa890c2d..3b0ae4e2f7393217abc94d7258d48d80
    IsUVPlatformAuthenticatorAvailable(GetBrowserContext(),
                                       std::move(uma_decorated_callback));
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 9cd7d09371b69aa773f2c165686b0bf8a21cf19e..d4feab1e92e69e6163fe0ee686ead5a287c01adf 100644
+index b79c7baf94ffb87d6ce2b16afd90cc3396bda866..b6ab90f7df7f5b1eed0ed9b9911d880a03685dc7 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3096,6 +3096,7 @@ test("content_unittests") {
+@@ -3094,6 +3094,7 @@ test("content_unittests") {
      "//xrio/browser/session_speech_unittest.cc",
      "//xrio/browser/session_storage_unittest.cc",
      "//xrio/browser/session_voices_tests.inc",

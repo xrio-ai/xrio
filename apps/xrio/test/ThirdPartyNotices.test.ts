@@ -3,13 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, FileSystem, Path, Schema } from "effect"
+import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseSync } from "rolldown/utils"
 import {
+  type AdaptedCode,
+  adaptedCode,
+  adaptedLeadingForms,
+  type AdaptedMarker,
+  adaptedMarkerForms,
+  adaptedMarkersOf,
+  commentsOf,
   embeddedPackages,
   type EmbeddedRecord,
   LicenseNotAllowed,
@@ -138,6 +145,7 @@ const outerRecord = (license: string) => (root: string): EmbeddedRecord => ({
     ownCopyright: [],
     embedded: { "./vendor/work.js": { name: "work", license, copyright: [], licenseText: "kept" } }
   }],
+  adapted: [],
   keptFolder: join(root, "kept")
 })
 
@@ -151,8 +159,90 @@ const outerEmbedding = (sources: ReadonlyArray<string>, kept: string): Files => 
   "kept/outer@1.0.0/work/LICENSE": kept
 })
 
+/** `outerRecord`'s record under MIT, with `adapted` as its adapted code. */
+const outerAdapted = (adapted: ReadonlyArray<AdaptedCode>) => (root: string): EmbeddedRecord => ({
+  ...outerRecord("MIT")(root),
+  adapted
+})
+
+/** `text` as a regular expression that matches it as written. */
+const literalPattern = (text: string): string => text.replaceAll(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+
+/** `outerAdapted`'s record of `inner`'s code from `project`, which keeps `inner`'s text only as `outer` 0.9.0 embeds it. */
+const innerKeptForAnotherOuter = (root: string): EmbeddedRecord => ({
+  ...outerAdapted([fromProject("inner", projectNotice())])(root),
+  packages: [{ name: "inner", version: "2.0.0", license: "MIT", host: "outer", hostVersion: "0.9.0" }]
+})
+
 /** The module of `outer` that `outerEmbedding` writes. */
 const outerModules = (root: string) => [storedModule(root, "outer", "1.0.0", "main.js")]
+
+/** A record of nothing but `adapted`, whose notices it keeps in the workspace's `kept/adapted` folder. */
+const adaptedRecord = (adapted: ReadonlyArray<AdaptedCode>) => (root: string): EmbeddedRecord => ({
+  packages: [],
+  trees: [],
+  adapted,
+  keptFolder: join(root, "kept")
+})
+
+/** Where the fixtures' origin, `project`, is. */
+const projectAddress = "https://example.com/origin/project"
+
+/** The address `adaptedModule`'s marker gives, of a file of `project` at a commit. */
+const projectCodeAddress = `${projectAddress}/blob/1234/src/x.js#L1-L9`
+
+/** The words of `adaptedModule`'s attribution. */
+const projectWords = `Adapted from ${projectCodeAddress}`
+
+/** An entry for code `name`'s files hold from `project`, found by `projectWords`, with `notice`. */
+const fromProject = (name: string, notice: AdaptedCode["notice"]): AdaptedCode => ({
+  package: name,
+  origin: "project",
+  found: { _tag: "Marker", says: projectWords },
+  notice
+})
+
+/** The notice `adaptedRecord` keeps for `project`, under `license`. */
+const projectNotice = (license = "MIT"): AdaptedCode["notice"] => ({
+  _tag: "Kept",
+  license,
+  kept: "project/LICENSE",
+  takenFrom: `${projectAddress}/blob/1234/LICENSE`
+})
+
+/** The package `name` at `version`, under MIT, whose module `lib/borrowed.js` is `code`. */
+const borrower = (name: string, version: string, code: string): Files =>
+  stored(name, version, "MIT", { LICENSE: "MIT\n", "lib/borrowed.js": code })
+
+/** The module `lib/borrowed.js` of each of `names` at 1.0.0, as `borrower` writes it. */
+const borrowedModules = (...names: ReadonlyArray<string>) => (root: string) =>
+  names.map((name) => storedModule(root, name, "1.0.0", "lib/borrowed.js"))
+
+/** A module that says, on its second line, that its code was adapted from `project`, in `projectWords`. */
+const adaptedModule = `'use strict'\n// ${projectWords}\nexport {}\n`
+
+/** `lender` and `borrower` at 1.0.0, each with `adaptedModule`, and `kept` as the notice `adaptedRecord` keeps for `project`. */
+const twoBorrowers = (kept: string): Files => ({
+  ...borrower("lender", "1.0.0", adaptedModule),
+  ...borrower("borrower", "1.0.0", adaptedModule),
+  "kept/adapted/project/LICENSE": kept
+})
+
+/** `lender` 1.0.0, whose module `lib/borrowed.js` names a map that holds `content` as its one source's, with the notice `adaptedRecord` keeps for `project`. */
+const mappedLender = (content: string): Files => ({
+  ...borrower("lender", "1.0.0", "export {}\n//# sourceMappingURL=borrowed.js.map\n"),
+  ...stored("lender", "1.0.0", "MIT", {
+    LICENSE: "MIT\n",
+    "lib/borrowed.js.map": JSON.stringify({ sources: ["../src/borrowed.ts"], sourcesContent: [content] })
+  }),
+  "kept/adapted/project/LICENSE": "Project's MIT\n"
+})
+
+/** `lender` 1.0.0, whose module `lib/borrowed.js` is `code`, with the notice `adaptedRecord` keeps for `project`. */
+const lenderSaying = (code: string): Files => ({
+  ...borrower("lender", "1.0.0", code),
+  "kept/adapted/project/LICENSE": "Project's MIT\n"
+})
 
 /** `outer`, whose module's map names `sources` under `sourceRoot`, with the text `outerRecord` keeps for its work. */
 const outerMapped = (sourceRoot: string | undefined, sources: ReadonlyArray<string>): Files => ({
@@ -197,7 +287,9 @@ describe("writeThirdPartyNotices", () => {
           "license. Each is listed with the license it declares and the license and",
           "notice files it ships, at its root and in each of its folders that bundled",
           "code comes from. Code that one of them embeds from another project is",
-          "listed as embedded in it, with that project's license.",
+          "listed as embedded in it, with that project's license, and code that one",
+          "of their own files says it adapted from another project is listed by",
+          "that project, with its notice.",
           "",
           rule,
           "@scope/a 2.0.0",
@@ -621,6 +713,351 @@ describe("writeThirdPartyNotices", () => {
       }
     }))
 
+  it.effect("fails on a file that says its code came from another project by a marker the record lacks, naming its file and line", () =>
+    Effect.gen(function*() {
+      // Each form, in any case, with its address on its line or the next, and its words.
+      const marked = adaptedMarkerForms.flatMap((form): ReadonlyArray<readonly [code: string, words: string]> => [
+        [`/*\n * ${form.toUpperCase()} ${projectAddress}/x.js\n */\n`, `${form.toUpperCase()} ${projectAddress}/x.js`],
+        [`/*\n * Its code is ${form}\n * ${projectAddress}/x.js\n */\n`, `Its code is ${form} ${projectAddress}/x.js`]
+      ])
+      const records: ReadonlyArray<ReadonlyArray<AdaptedCode>> = [
+        [],
+        // Listed for another package only.
+        [fromProject("borrower", projectNotice())],
+        // Listed for this package by other words, as a release's marker that
+        // names another commit or file of the project gives.
+        [fromProject("lender", projectNotice())]
+      ]
+      for (const adapted of records) {
+        for (const [code, words] of marked) {
+          let module = ""
+          const failed = yield* failure(borrower("lender", "1.0.0", code), (root) => {
+            const modules = borrowedModules("lender")(root)
+            module = modules[0] ?? ""
+            return modules
+          }, { record: adaptedRecord(adapted) })
+          assert.instanceOf(failed, NoticesProblem)
+          assert.include(failed?.message, `${module}, line 2, says its code is `)
+          assert.include(
+            failed?.message,
+            ` ${projectAddress}/x.js, in the words "${words}", which adaptedCode lists for no origin of lender's: `
+          )
+        }
+      }
+    }))
+
+  it.effect("lists a listed origin's notice once, naming each package and release whose files carry its marker", () =>
+    Effect.gen(function*() {
+      const heading = "project, adapted in borrower 0.9.0, lender 1.0.0, lender 2.0.0"
+      const { result, text } = yield* notices(
+        {
+          ...borrower("lender", "1.0.0", adaptedModule),
+          ...borrower("lender", "2.0.0", adaptedModule),
+          ...borrower("borrower", "0.9.0", adaptedModule),
+          // A second module of one release with the same marker.
+          ...stored("lender", "2.0.0", "MIT", { LICENSE: "MIT\n", "lib/again.js": adaptedModule }),
+          "kept/adapted/project/LICENSE": "Project's MIT\n"
+        },
+        (root) => [
+          storedModule(root, "lender", "2.0.0", "lib/borrowed.js"),
+          storedModule(root, "lender", "2.0.0", "lib/again.js"),
+          storedModule(root, "lender", "1.0.0", "lib/borrowed.js"),
+          storedModule(root, "borrower", "0.9.0", "lib/borrowed.js")
+        ],
+        {
+          record: adaptedRecord([
+            fromProject("lender", projectNotice()),
+            fromProject("borrower", projectNotice())
+          ])
+        }
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), ["borrower 0.9.0", "lender 1.0.0", "lender 2.0.0", heading])
+      assert.include(
+        text,
+        `${heading}\nLicense: MIT\nIts notice, as taken from ${projectAddress}/blob/1234/LICENSE\n\n---- project/LICENSE ----\n\nProject's MIT\n`
+      )
+    }))
+
+  it.effect("passes a listed origin that needs no notice, and writes nothing for it", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices(
+        borrower("lender", "1.0.0", adaptedModule),
+        (root) => [storedModule(root, "lender", "1.0.0", "lib/borrowed.js")],
+        {
+          record: adaptedRecord([
+            fromProject("lender", { _tag: "None", reason: "the origin is lender's own repository" })
+          ])
+        }
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), ["lender 1.0.0"])
+    }))
+
+  it.effect("reads the sources a bundled module's map holds for markers, as it reads the module", () =>
+    Effect.gen(function*() {
+      const listed = yield* notices(mappedLender(adaptedModule), borrowedModules("lender"), {
+        record: adaptedRecord([fromProject("lender", projectNotice())])
+      })
+      assert.deepStrictEqual(listedIn(listed.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
+      let module = ""
+      const failed = yield* failure(mappedLender(adaptedModule), (root) => {
+        const modules = borrowedModules("lender")(root)
+        module = modules[0] ?? ""
+        return modules
+      }, { record: adaptedRecord([]) })
+      assert.instanceOf(failed, NoticesProblem)
+      assert.include(
+        failed?.message,
+        `the source map of ${module} holds ../src/borrowed.ts, whose line 2 says its code is Adapted from ${projectCodeAddress}, in the words "${projectWords}", which adaptedCode lists for no origin of lender's`
+      )
+    }))
+
+  it.effect("matches a marker in an embedded package's source, which the host's map holds, against that package's entries", () =>
+    Effect.gen(function*() {
+      const files: Files = {
+        ...host("outer", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({
+            sources: ["webpack://outer/./node_modules/inner/index.js"],
+            sourcesContent: [adaptedModule]
+          })
+        }),
+        "kept/inner@2.0.0/LICENSE": "MIT, as kept\n",
+        "kept/adapted/project/LICENSE": "Project's MIT\n"
+      }
+      const embedded = yield* notices(files, outerModules, {
+        record: outerAdapted([fromProject("inner", projectNotice())])
+      })
+      assert.deepStrictEqual(listedIn(embedded.text), [
+        "inner 2.0.0, embedded in outer 1.0.0",
+        "outer 1.0.0",
+        "project, adapted in inner 2.0.0"
+      ])
+      const underHost = yield* failure(files, outerModules, {
+        record: outerAdapted([fromProject("outer", projectNotice())])
+      })
+      assert.instanceOf(underHost, NoticesProblem)
+      assert.include(
+        underHost?.message,
+        `holds webpack://outer/./node_modules/inner/index.js, whose line 2 says its code is Adapted from ${projectCodeAddress}, in the words "${projectWords}", which adaptedCode lists for no origin of inner's`
+      )
+    }))
+
+  it.effect("fails on a marker whose words are not the list's whole, at a listed address: said otherwise, or saying more", () =>
+    Effect.gen(function*() {
+      const idea: AdaptedCode = {
+        ...fromProject("lender", { _tag: "None", reason: "it names an idea" }),
+        found: { _tag: "Marker", says: `Based on ${projectCodeAddress}` }
+      }
+      const ideaOnly = yield* notices(
+        lenderSaying(`// Based on ${projectCodeAddress}\nexport {}\n`),
+        borrowedModules("lender"),
+        { record: adaptedRecord([idea]) }
+      )
+      assert.deepStrictEqual(listedIn(ideaOnly.text), ["lender 1.0.0"])
+      for (
+        const words of [
+          `Copied from ${projectCodeAddress}`,
+          `Based on ${projectCodeAddress} and includes code from that repository.`,
+          `This implementation is based on ${projectCodeAddress}`,
+          `based on ${projectCodeAddress}`
+        ]
+      ) {
+        const other = yield* failure(lenderSaying(`// ${words}\nexport {}\n`), borrowedModules("lender"), {
+          record: adaptedRecord([idea])
+        })
+        assert.instanceOf(other, NoticesProblem, words)
+        assert.include(other?.message, `, line 1, says its code is `, words)
+        assert.include(
+          other?.message,
+          ` ${projectCodeAddress}, in the words "${words}", which adaptedCode lists`,
+          words
+        )
+      }
+    }))
+
+  it.effect("takes each address of a marker that names two origins by its words, and fails on it unlisted", () =>
+    Effect.gen(function*() {
+      const other = "https://example.com/another/origin"
+      const words = `Adapted from ${projectCodeAddress} and ${other}/a.js`
+      const files = {
+        ...borrower("lender", "1.0.0", `// ${words}\nexport {}\n`),
+        "kept/adapted/project/LICENSE": "Both\n"
+      }
+      // One attribution, whose notice is the one its entry keeps for both.
+      const both: AdaptedCode = { ...fromProject("lender", projectNotice()), found: { _tag: "Marker", says: words } }
+      const listed = yield* notices(files, borrowedModules("lender"), { record: adaptedRecord([both]) })
+      assert.deepStrictEqual(listedIn(listed.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
+      const failed = yield* failure(files, borrowedModules("lender"), {
+        record: adaptedRecord([fromProject("lender", projectNotice())])
+      })
+      assert.instanceOf(failed, NoticesProblem)
+      assert.include(
+        failed?.message,
+        `, line 1, says its code is Adapted from ${projectCodeAddress}, in the words "${words}"`
+      )
+    }))
+
+  it.effect("fails on two entries of one package with the same words, in either order, whatever their notices", () =>
+    Effect.gen(function*() {
+      const kept = fromProject("lender", projectNotice())
+      const none = fromProject("lender", { _tag: "None", reason: "it names an idea" })
+      const otherOrigin = { ...fromProject("lender", projectNotice()), origin: "another" }
+      for (const adapted of [[kept, none], [none, kept], [kept, otherOrigin], [kept, kept]]) {
+        const twice = yield* failure(lenderSaying(adaptedModule), borrowedModules("lender"), {
+          record: adaptedRecord(adapted)
+        })
+        assert.instanceOf(twice, NoticesProblem)
+        assert.strictEqual(
+          twice?.message,
+          `adaptedCode lists lender's code twice by the words "${projectWords}": keep one entry for them`
+        )
+      }
+      // Two packages' entries with the same words are each their own.
+      const two = yield* notices(twoBorrowers("Project's MIT\n"), borrowedModules("lender", "borrower"), {
+        record: adaptedRecord([kept, fromProject("borrower", projectNotice())])
+      })
+      assert.strictEqual(two.result._tag, "Success")
+    }))
+
+  it.effect("fails on a marker of an embedded package whose text the record does not keep, as its notice would", () =>
+    Effect.gen(function*() {
+      const files: Files = {
+        ...host("outer", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({
+            sources: ["webpack://outer/./node_modules/inner/index.js"],
+            sourcesContent: [adaptedModule]
+          })
+        }),
+        "kept/adapted/project/LICENSE": "Project's MIT\n"
+      }
+      const unkept = yield* failure(files, outerModules, { record: innerKeptForAnotherOuter })
+      assert.instanceOf(unkept, NoticesProblem)
+      assert.strictEqual(
+        unkept?.message,
+        "outer 1.0.0 embeds inner, whose license text this repository keeps only as outer 0.9.0 embeds it: read which version of inner it embeds, and keep that version's text in embeddedPackages"
+      )
+    }))
+
+  it.effect("fails, naming it, on a bundled file or a source its map holds that the parser cannot read", () =>
+    Effect.gen(function*() {
+      let module = ""
+      const named = (root: string) => {
+        const modules = borrowedModules("lender")(root)
+        module = modules[0] ?? ""
+        return modules
+      }
+      const record = { record: adaptedRecord([fromProject("lender", projectNotice())]) }
+      const file = yield* failure(lenderSaying(`${adaptedModule}const = ;\n`), named, record)
+      assert.instanceOf(file, NoticesProblem)
+      assert.match(
+        file?.message ?? "",
+        new RegExp(
+          `^${
+            literalPattern(module)
+          } cannot be read by the parser, so what its comments say of code from other projects cannot be told: .*Unexpected token`
+        )
+      )
+      const source = yield* failure(mappedLender(`${adaptedModule}const = ;\n`), named, record)
+      assert.instanceOf(source, NoticesProblem)
+      assert.include(
+        source?.message,
+        `the source map of ${module} holds ../src/borrowed.ts, which cannot be read by the parser, so what its comments say of code from other projects cannot be told: `
+      )
+    }))
+
+  it.effect("reads a source its map holds in the language of the path it resolves to, whatever its query or fragment", () =>
+    Effect.gen(function*() {
+      const typed = `const said: string = "x"\n// ${projectWords}\nexport {}\n`
+      for (const suffix of ["?input=/node_modules/tldts/index.js", "#source", "?raw"]) {
+        const files: Files = {
+          ...borrower("lender", "1.0.0", "export {}\n//# sourceMappingURL=borrowed.js.map\n"),
+          ...stored("lender", "1.0.0", "MIT", {
+            LICENSE: "MIT\n",
+            "lib/borrowed.js.map": JSON.stringify({ sources: [`../src/borrowed.ts${suffix}`], sourcesContent: [typed] })
+          }),
+          "kept/adapted/project/LICENSE": "Project's MIT\n"
+        }
+        const { result, text } = yield* notices(files, borrowedModules("lender"), {
+          record: adaptedRecord([fromProject("lender", projectNotice())])
+        })
+        assert.strictEqual(result._tag, "Success", suffix)
+        assert.deepStrictEqual(listedIn(text), ["lender 1.0.0", "project, adapted in lender 1.0.0"], suffix)
+      }
+    }))
+
+  it.effect("lists an origin found by the file of a marker with no address only when that file is bundled, and still says its line whole", () =>
+    Effect.gen(function*() {
+      const record = adaptedRecord([{
+        package: "lender",
+        origin: "project",
+        found: { _tag: "File", file: "lib/borrowed.js", says: "Copied from project 1.0, with changes" },
+        notice: projectNotice()
+      }])
+      const said = lenderSaying("x()\n  // Copied from project 1.0, with changes  \nexport {}\n")
+      const bundled = yield* notices(said, borrowedModules("lender"), { record })
+      assert.deepStrictEqual(listedIn(bundled.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
+      const other = yield* notices(said, (root) => [storedModule(root, "lender", "1.0.0")], { record })
+      assert.deepStrictEqual(listedIn(other.text), ["lender 1.0.0"])
+      // A release whose file names another version or build of the project,
+      // whose words start or end as the listed ones do, or says more on the line.
+      for (const version of ["2.0", "1.0.1", "1.0-rc.1", "1.0+fork.1", "11.0"]) {
+        for (
+          const line of [
+            `Copied from project ${version}, with changes`,
+            `Copied from project 1.0, with changes; ${version}`
+          ]
+        ) {
+          let module = ""
+          const changed = yield* failure(lenderSaying(`// ${line}\nexport {}\n`), (root) => {
+            const modules = borrowedModules("lender")(root)
+            module = modules[0] ?? ""
+            return modules
+          }, { record })
+          assert.instanceOf(changed, NoticesProblem, line)
+          assert.strictEqual(
+            changed?.message,
+            `${module}, which adaptedCode names for project's code, no longer says "Copied from project 1.0, with changes": read it again, and list what it holds now in adaptedCode`
+          )
+        }
+      }
+    }))
+
+  it.effect("holds an origin's notice to the list of licenses, to holding text, and to being one notice", () =>
+    Effect.gen(function*() {
+      const modules = borrowedModules("lender", "borrower")
+      const notAllowed = yield* failure(twoBorrowers("GPL\n"), modules, {
+        record: adaptedRecord([
+          fromProject("lender", projectNotice("GPL-3.0-only")),
+          fromProject("borrower", projectNotice("GPL-3.0-only"))
+        ])
+      })
+      assert.instanceOf(notAllowed, LicenseNotAllowed)
+      assert.deepInclude(notAllowed, {
+        named: "project, adapted in borrower 1.0.0, lender 1.0.0",
+        license: "GPL-3.0-only"
+      })
+      const blank = yield* failure(twoBorrowers(" \n\t\n"), modules, {
+        record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", projectNotice())])
+      })
+      assert.instanceOf(blank, NoticesProblem)
+      assert.include(blank?.message, "the license text of project, adapted in borrower 1.0.0, lender 1.0.0, ")
+      assert.include(blank?.message, "/kept/adapted/project/LICENSE, holds no text")
+      const otherNotices: ReadonlyArray<AdaptedCode["notice"]> = [
+        projectNotice("ISC"),
+        { _tag: "None", reason: "the origin is borrower's own repository" }
+      ]
+      for (const other of otherNotices) {
+        const twoNotices = yield* failure(twoBorrowers("Project's MIT\n"), modules, {
+          record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", other)])
+        })
+        assert.instanceOf(twoNotices, NoticesProblem)
+        assert.strictEqual(twoNotices?.message, "adaptedCode gives project two different notices")
+      }
+    }))
+
   it.effect("reads a source named by a URL as the URL it resolves to, under its sourceRoot with or without a slash", () =>
     Effect.gen(function*() {
       const work = "work, embedded in outer 1.0.0 as vendor/work.js"
@@ -1010,6 +1447,326 @@ describe("sourceLocationOf and placeInTree", () => {
   )
 })
 
+/** A form of `adaptedMarkerForms`, by its place in the list. */
+const FormAt = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: adaptedMarkerForms.length - 1 }))
+/** A form of `adaptedLeadingForms`, by its place in the list. */
+const LeadingFormAt = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: adaptedLeadingForms.length - 1 }))
+/** How a form's letters are written. */
+const LetterCase = Schema.Literals(["lower", "upper", "first"])
+/** A web address, of URL characters, that ends in none of what `adaptedMarkersOf` drops from an address's end. */
+const Address = Schema.String.check(
+  Schema.isPattern(/^https?:\/\/[a-z0-9-]{1,10}\.[a-z]{2,4}(?:\/[A-Za-z0-9_~%.,;:=&?#+-]{0,8}[A-Za-z0-9_~%=&?#+-])?$/)
+)
+/** Words before a form, of letters that spell no form, and no address. */
+const Before = Schema.String.check(Schema.isPattern(/^[xyz ]{0,16}$/))
+/** What may end an address: a sentence's end, a closing bracket, a quote, an angle bracket or a backslash. */
+const Ending = Schema.Literals(["", ". Then", ", then", ";", ":", ").", ")", "]", "\" +", "' +", "` +", ">", "\\n"])
+/** How a comment is written: as `//` lines, as a block on one line, or as a block of ` * ` lines. */
+const Written = Schema.Literals(["line", "block", "lines of a block"])
+/** Text of comments, of letters that spell no form of `adaptedMarkerForms` and never end a block comment. */
+const NoForm = Schema.String.check(Schema.isPattern(/^[xyz0-9 .:#]{0,40}$/))
+
+/** `form`, written in `letters`. */
+const written = (form: string, letters: typeof LetterCase.Type): string =>
+  letters === "upper"
+    ? form.toUpperCase()
+    : letters === "first"
+    ? `${form.slice(0, 1).toUpperCase()}${form.slice(1)}`
+    : form
+
+/** A comment that says `lines`, written as `as` says, on the lines after a first line of code. */
+const commentSaying = (lines: ReadonlyArray<string>, as: typeof Written.Type): string =>
+  `code\n${
+    as === "line"
+      ? lines.map((line) => `// ${line}\n`).join("")
+      : as === "block"
+      ? `/* ${lines.join("\n")} */\n`
+      : `/**\n${lines.map((line) => ` * ${line}\n`).join("")} */\n`
+  }`
+
+/** The line the first line of `commentSaying` is on. */
+const firstLineOf = (as: typeof Written.Type): number => as === "lines of a block" ? 3 : 2
+
+/** The markers of `text`, read as a file named `file`, which the parser must read. */
+const markersIn = (text: string, file = "module.js"): ReadonlyArray<AdaptedMarker> => {
+  const comments = commentsOf(file, text)
+  assert.isTrue(Result.isSuccess(comments), `the parser cannot read ${JSON.stringify(text)}`)
+  return Result.isSuccess(comments) ? adaptedMarkersOf(comments.success) : []
+}
+
+/** The addresses of the markers of `text`. */
+const addressesOf = (text: string, file?: string): ReadonlyArray<string> =>
+  markersIn(text, file).map(({ address }) => address)
+
+describe("adaptedMarkersOf", () => {
+  it.prop(
+    "reads a form in any letter case, in any comment, for the address after it on its line, ended as a sentence ends it, or by a quote, an angle bracket or a backslash",
+    [Before, FormAt, LetterCase, Address, Ending, Written],
+    ([before, at, letters, address, ending, as]) => {
+      const form = written(adaptedMarkerForms[at] ?? "", letters)
+      const words = `${before} ${form} ${address}${ending}`.trim()
+      assert.deepStrictEqual(markersIn(commentSaying([`${before} ${form} ${address}${ending}`], as)), [
+        { line: firstLineOf(as), form, address, words }
+      ])
+    }
+  )
+
+  it.prop(
+    "reads a leading form as the first word of a comment, or of a line within one, in any letter case, for the address right after it",
+    [LeadingFormAt, LetterCase, Address, Ending, Written],
+    ([at, letters, address, ending, as]) => {
+      const form = written(adaptedLeadingForms[at] ?? "", letters)
+      const words = `${form} ${address}${ending}`
+      assert.deepStrictEqual(markersIn(commentSaying([`${form} ${address}${ending}`], as)), [
+        { line: firstLineOf(as), form, address, words }
+      ])
+      // As a comment after code on its line.
+      assert.deepStrictEqual(markersIn(`code()  // ${form} ${address}${ending}\n`), [{ line: 1, form, address, words }])
+    }
+  )
+
+  it.prop(
+    "reads the comment's next line's address too after a line left open by its last address, and not after a full stop",
+    [FormAt, Address, Address, Schema.Literals([" and", " or", ",", " &", " And"]), Written],
+    ([at, first, second, open, as]) => {
+      const form = adaptedMarkerForms[at] ?? ""
+      assert.deepStrictEqual(addressesOf(commentSaying([`${form} ${first}${open}`, second], as)), [first, second])
+      assert.deepStrictEqual(addressesOf(commentSaying([`${form} ${first}${open} it.`, second], as)), [first])
+    }
+  )
+
+  it.prop(
+    "reads the address on the comment's next line for a form with none after it on its own",
+    [Before, FormAt, LetterCase, Address, Written],
+    ([before, at, letters, address, as]) => {
+      const form = written(adaptedMarkerForms[at] ?? "", letters)
+      assert.deepStrictEqual(markersIn(commentSaying([`${before} ${form} it`, address], as)), [
+        { line: firstLineOf(as), form, address, words: `${`${before} ${form} it`.trim()} ${address}` }
+      ])
+    }
+  )
+
+  it.prop("reads no marker in a comment with no form", [NoForm, Address, Written], ([text, address, as]) => {
+    assert.deepStrictEqual(markersIn(commentSaying([`${text} ${address}`, address], as)), [])
+  })
+
+  it.prop(
+    "gives no address holding whitespace, a quote, an angle bracket or a backslash, nor ending a sentence",
+    [Schema.String.check(Schema.isMaxLength(80)), FormAt],
+    ([noise, at]) => {
+      // In a block comment, which no `*` of the noise can end.
+      for (const address of addressesOf(`/* ${adaptedMarkerForms[at]} https://a.b/${noise.replaceAll("*", "")} */`)) {
+        assert.notMatch(address, /[\s"'`<>\\]/)
+        assert.notMatch(address, /[.,;:]$/)
+      }
+    }
+  )
+
+  it("takes the next line's address only where that line goes on with the comment and holds no form of its own", () => {
+    assert.deepStrictEqual(markersIn(`// scored based on link density\nconst home = "${projectAddress}"\n`), [])
+    assert.deepStrictEqual(markersIn(`// based on an algorithm\n// adapted from ${projectAddress}/a.js\n`), [
+      { line: 2, form: "adapted from", address: `${projectAddress}/a.js`, words: `adapted from ${projectAddress}/a.js` }
+    ])
+    assert.deepStrictEqual(markersIn(`/* Original work by A.\n${projectAddress}\n*/\n`), [
+      { line: 1, form: "Original work", address: projectAddress, words: `Original work by A. ${projectAddress}` }
+    ])
+    // Line comments with a line of code, or a blank line, between them are two comments.
+    for (const between of ["x()\n", "\n"]) {
+      assert.deepStrictEqual(markersIn(`// based on an algorithm\n${between}// ${projectAddress}/a.js\n`), [])
+    }
+  })
+
+  it("drops a closing bracket the address does not open, and keeps one it does", () => {
+    assert.deepStrictEqual(addressesOf(`// Adapted from it (${projectAddress}).`), [projectAddress])
+    assert.deepStrictEqual(addressesOf(`// Based on https://en.wikipedia.org/wiki/A_(b)`), [
+      "https://en.wikipedia.org/wiki/A_(b)"
+    ])
+  })
+
+  it("gives each address of one form, and each form of a line its own", () => {
+    assert.deepStrictEqual(addressesOf(`// adapted from ${projectAddress}/a.js and ${projectAddress}/b.js\n`), [
+      `${projectAddress}/a.js`,
+      `${projectAddress}/b.js`
+    ])
+    assert.deepStrictEqual(
+      markersIn(`// based on an idea, adapted from ${projectAddress}/a.js\n`).map(({ form }) => form),
+      ["adapted from"]
+    )
+  })
+
+  it("reads no marker in a string, a template or a regular expression, whatever it holds", () => {
+    for (
+      const code of [
+        `x("// based on an idea\\n// adapted from ${projectAddress}/a.js\\nvar y = 'https://other.example'")\n`,
+        `const said = "/* Adapted from ${projectAddress}/a.js */"\n`,
+        `const said = \`\n// Adapted from \${where} ${projectAddress}/a.js\n\`\n`,
+        `const said = /\\/\\/ Adapted from https:\\/\\/example\\.com/\n`
+      ]
+    ) {
+      assert.deepStrictEqual(markersIn(code), [], code)
+    }
+  })
+
+  it("takes no source map's directive as the comment's next line", () => {
+    for (const directive of ["//# sourceMappingURL=", "//@ sourceMappingURL=", "//# sourceURL="]) {
+      assert.deepStrictEqual(
+        markersIn(`// scored based on link density\n${directive}https://cdn.example/x.js.map\n`),
+        []
+      )
+    }
+  })
+
+  it("reads the next line's addresses too where the line leaves its sentence open after its last one", () => {
+    for (const open of [" and", " or", ",", " &"]) {
+      assert.deepStrictEqual(
+        addressesOf(`// Adapted from ${projectAddress}/a.js${open}\n// ${projectAddress}/b.js\n`),
+        [
+          `${projectAddress}/a.js`,
+          `${projectAddress}/b.js`
+        ]
+      )
+    }
+    assert.deepStrictEqual(addressesOf(`// Adapted from ${projectAddress}/a.js.\n// ${projectAddress}/b.js\n`), [
+      `${projectAddress}/a.js`
+    ])
+  })
+
+  it("ends an attribution with its comment: no address after it on its line, nor the next line, is its", () => {
+    assert.deepStrictEqual(markersIn(`/* Adapted from ${projectAddress}*/ const x = 1`), [
+      { line: 1, form: "Adapted from", address: projectAddress, words: `Adapted from ${projectAddress}` }
+    ])
+    assert.deepStrictEqual(
+      markersIn(`/* Adapted from ${projectAddress}/a.js */ const docs = "https://example.org/docs"\n`),
+      [{
+        line: 1,
+        form: "Adapted from",
+        address: `${projectAddress}/a.js`,
+        words: `Adapted from ${projectAddress}/a.js`
+      }]
+    )
+    assert.deepStrictEqual(markersIn(`/* Score based on link density. */\n// See https://example.org/docs\n`), [])
+    assert.deepStrictEqual(markersIn(`/* Adapted from ${projectAddress}/a.js and */\n// https://example.org/docs\n`), [
+      {
+        line: 1,
+        form: "Adapted from",
+        address: `${projectAddress}/a.js`,
+        words: `Adapted from ${projectAddress}/a.js and`
+      }
+    ])
+    assert.deepStrictEqual(markersIn(`/* x */ y() // Adapted from ${projectAddress}`), [
+      { line: 1, form: "Adapted from", address: projectAddress, words: `Adapted from ${projectAddress}` }
+    ])
+  })
+
+  it("gives each of two comments on one line its own words", () => {
+    const idea = `Based on Google Ink's sliding window input model (${projectAddress}/ink).`
+    assert.deepStrictEqual(markersIn(`/* ${idea} */ /* Copied from ${projectAddress}/copied. */\nexport {}\n`), [
+      { line: 1, form: "Based on", address: `${projectAddress}/ink`, words: idea },
+      {
+        line: 1,
+        form: "Copied from",
+        address: `${projectAddress}/copied`,
+        words: `Copied from ${projectAddress}/copied.`
+      }
+    ])
+  })
+
+  it("reads a leading form only as the first word of a comment or of a line within one, right before an address", () => {
+    for (const form of adaptedLeadingForms) {
+      const first = `${form.slice(0, 1).toUpperCase()}${form.slice(1)}`
+      const words = `${first} ${projectAddress}/a.js#L1`
+      for (
+        const [code, line] of [
+          [`// ${words}\n`, 1],
+          [`/* ${words} */\n`, 1],
+          [`/**\n * ${words}\n */\n`, 2],
+          [`x() // ${words}\n`, 1],
+          [`x(); /* ${words} */\n`, 1]
+        ] as const
+      ) {
+        assert.deepStrictEqual(
+          markersIn(code),
+          [{ line, form: first, address: `${projectAddress}/a.js#L1`, words }],
+          code
+        )
+      }
+    }
+    for (
+      const none of [
+        `const from = "${projectAddress}"`,
+        `x("From ${projectAddress}")`,
+        `// read from ${projectAddress}`,
+        `// From the spec, ${projectAddress}`
+      ]
+    ) {
+      assert.deepStrictEqual(markersIn(none), [], none)
+    }
+  })
+
+  it("reads no form inside a longer word, and no address that is not a web address", () => {
+    assert.deepStrictEqual(markersIn(`// readapted fromage ${projectAddress}\n// Taken from ftp://a/b\n`), [])
+  })
+
+  it("counts a comment's lines as the file's, whatever comes before it, and reads TypeScript by its file's name", () => {
+    assert.deepStrictEqual(
+      markersIn(`const é = "ü𝔸"\n\n/*\n *\n * Adapted from ${projectAddress}\n */\n`).map(({ line }) => line),
+      [5]
+    )
+    assert.deepStrictEqual(addressesOf(`const x: number = 1\n// Adapted from ${projectAddress}\n`, "a.ts"), [
+      projectAddress
+    ])
+  })
+
+  it("reads a JSON file, by its name, as having no comments", () => {
+    assert.deepStrictEqual(
+      commentsOf("package.json", `{"description": "Adapted from ${projectAddress}"}`),
+      Result.succeed([])
+    )
+  })
+
+  it("reads a file that is no module as CommonJS, as one with a return at its top", () => {
+    assert.deepStrictEqual(
+      addressesOf(`module.exports = {}\nif (process.env.X) return\n// Adapted from ${projectAddress}\n`, "index.js"),
+      [projectAddress]
+    )
+  })
+
+  it("gives the parser's errors for a file it reads neither as a module nor as CommonJS", () => {
+    const comments = commentsOf("module.js", `// Adapted from ${projectAddress}\nconst = ;\n`)
+    assert.isTrue(Result.isFailure(comments))
+    assert.match(
+      Result.isFailure(comments) ? comments.failure : "",
+      /^as a module: .*Unexpected token.*; as CommonJS: .*Unexpected token/
+    )
+  })
+
+  it("ends lines at each of JavaScript's line terminators, in a run of // comments, a block comment and the line count", () => {
+    for (const terminator of ["\r", "\u2028", "\u2029", "\r\n"]) {
+      const named = JSON.stringify(terminator)
+      assert.deepStrictEqual(
+        markersIn(`x()${terminator}// This function is adapted from${terminator}// ${projectAddress}/a.js\n`),
+        [{
+          line: 2,
+          form: "adapted from",
+          address: `${projectAddress}/a.js`,
+          words: `This function is adapted from ${projectAddress}/a.js`
+        }],
+        named
+      )
+      assert.deepStrictEqual(
+        markersIn(`x()${terminator}/*${terminator} * Adapted from${terminator} * ${projectAddress}/a.js */\n`),
+        [{
+          line: 3,
+          form: "Adapted from",
+          address: `${projectAddress}/a.js`,
+          words: `Adapted from ${projectAddress}/a.js`
+        }],
+        named
+      )
+    }
+  })
+})
+
 describe("packageFolderOf", () => {
   it.prop(
     "finds the package under the last node_modules folder, scoped or not, with either separator",
@@ -1190,7 +1947,43 @@ const productionPackages = (): ReadonlyArray<string> => {
   return [...found].filter((folder) => folder.includes("/node_modules/"))
 }
 
-/** The code files in the package at `folder`, by their full paths, without its own `node_modules`. */
+/** A source map, as the case on real dependencies reads one. */
+const SourceMap = Schema.fromJsonString(Schema.Struct({
+  sourceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  sources: Schema.Array(Schema.NullOr(Schema.String)),
+  sourcesContent: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String)))
+}))
+
+/**
+ * The sources of the map that `code`, the code file at `codeFile`, names,
+ * none when it names none or a file that is not there: each as the map names
+ * it, the URL it resolves to as the writer places it (`sourceLocationOf`),
+ * and its content where the map holds it.
+ */
+const mapSourcesOf = (
+  codeFile: string,
+  code: string
+): ReadonlyArray<{ readonly source: string | null; readonly resolved?: URL; readonly content?: string }> => {
+  const reference = sourceMapReferenceOf(code)
+  if (reference === undefined || reference._tag === "Unreadable") return []
+  const mapFile = reference._tag === "Inline" ? codeFile : join(dirname(codeFile), reference.path)
+  if (reference._tag === "File" && !existsSync(mapFile)) return []
+  const map = Schema.decodeUnknownSync(SourceMap)(
+    reference._tag === "Inline" ? reference.json : readFileSync(mapFile, "utf8")
+  )
+  const mapFolder = pathToFileURL(dirname(mapFile))
+  return map.sources.map((source, index) => {
+    const location = source === null ? undefined : sourceLocationOf(mapFolder, map.sourceRoot ?? "", source)
+    const content = map.sourcesContent?.[index]
+    return {
+      source,
+      ...(location?._tag === "Url" ? { resolved: location.resolved } : {}),
+      ...(typeof content === "string" ? { content } : {})
+    }
+  })
+}
+
+/** The JavaScript files, `.js`, `.cjs` or `.mjs`, in the package at `folder`, by their full paths, without its own `node_modules`. */
 const codeFilesIn = (folder: string): ReadonlyArray<string> =>
   readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const full = join(folder, entry.name)
@@ -1199,164 +1992,215 @@ const codeFilesIn = (folder: string): ReadonlyArray<string> =>
   })
 
 describe("the xrio command's dependencies", () => {
-  it.effect("each has a license on the list and a license file, so a bundle of any of them gets its notice", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const root = yield* fileSystem.makeTempDirectoryScoped()
-      // The repository's own settings, so that its patches are named, in a
-      // workspace of the test's own, where the notices file is written.
-      yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
-      yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
-      const folders = productionPackages()
-      // pdf.js's legacy builds, which the content package reads PDFs with,
-      // embed core-js, at the version whose text is kept for them.
-      const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
-      const coreJs = embeddedPackages.find((embedded) => embedded.name === "core-js" && embedded.host === "pdfjs-dist")
-      for (const file of ["pdf.mjs", "pdf.worker.mjs"]) {
-        assert.include(readFileSync(join(pdfjs, "legacy/build", file), "utf8"), `version: '${coreJs?.version}'`)
-      }
-      // Every code file each of them ships, whichever a bundle holds, so that
-      // each source map among them is read for the packages it embeds; but
-      // pdf.js's viewer, in its two builds, which the bundle does not hold,
-      // since nothing imports it, and whose maps name packages it embeds at
-      // versions its files do not record. The build's own call of the writer
-      // runs over the modules the bundle really holds, so a viewer bundled one
-      // day fails the build there.
-      const viewer = ["web/pdf_viewer.mjs", "legacy/web/pdf_viewer.mjs"].map((file) => join(pdfjs, file))
-      const codeFiles = folders.flatMap((folder) => codeFilesIn(folder)).filter((file) => !viewer.includes(file))
-      assert.isAbove(codeFiles.length, 1000, "the dependencies' code files were not found")
-      assert.lengthOf(viewer.filter((file) => existsSync(file)), 2, "pdf.js's viewer is not where it was")
-      yield* writeThirdPartyNotices({
-        packageFolder: root,
-        modules: [...folders.map((folder) => join(folder, "package.json")), ...codeFiles]
-      })
-      const text = yield* fileSystem.readFileString(join(root, noticesFileName))
-      const listed = listedIn(text)
-      const installed = new Set(folders.map((folder) => {
-        const { name, version } = manifestOf(folder)
-        return `${name} ${version}`
-      }))
-      const embedded = embeddedPackages.flatMap((kept) =>
-        installed.has(`${kept.host} ${kept.hostVersion}`)
-          ? [`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`]
-          : []
-      )
-      // Every file each named tree embeds, so that a file named that no
-      // build embeds fails here.
-      const works = sourceTrees.flatMap((tree) =>
-        installed.has(`${tree.host} ${tree.hostVersion}`)
-          ? Object.entries(tree.embedded).map(([file, work]) =>
-            `${work.name}, embedded in ${tree.host} ${tree.hostVersion} as ${file.replace(/^\.\//, "")}`
-          )
-          : []
-      )
-      assert.sameMembers(listed, [...installed, ...embedded, ...works])
-      assert.includeMembers(embedded, [
-        `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
-        "tldts-core 7.5.4, embedded in tldts 7.5.4"
-      ])
-      // pdf.js's worker, which the content package reads PDFs with, embeds
-      // these from its external folder. Each notice holds the copyright lines
-      // of the file's header, as the worker's map holds the file, and its
-      // license: Brotli's MIT text, kept; the MIT text of pdf.js.qcms and the
-      // BSD-2-Clause text of pdf.js.openjpeg, as pdfjs-dist ships them; and for
-      // pdf.js.jbig2, pdf.js's own Apache-2.0 notice of it, which points to the
-      // Apache-2.0 text that pdfjs-dist's LICENSE, in pdf.js's notices, holds.
-      const pdfjsVersion = manifestOf(pdfjs).version
-      const workerMap = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
-        sources: Schema.Array(Schema.String),
-        sourcesContent: Schema.Array(Schema.String)
-      })))(readFileSync(join(pdfjs, "legacy/build/pdf.worker.mjs.map"), "utf8"))
-      const noticeOf = (heading: string) =>
-        text.split(`${rule}\n`).find((part) => part.startsWith(`${heading}\n`)) ?? ""
-      const pdfjsWorks = [
-        ["brotli", "external/brotli/decode.js", "by the Brotli Authors."],
-        ["pdf.js.qcms", "external/qcms/qcms.js", "Permission is hereby granted, free of charge"],
-        ["pdf.js", "external/qcms/qcms_utils.js", "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"],
-        ["pdf.js.jbig2", "external/jbig2/jbig2.js", "Licensed under the Apache License, Version 2.0"],
-        ["pdf.js.openjpeg", "external/openjpeg/openjpeg.js", "Copyright (c) 2024, Mozilla Foundation"]
-      ] as const
-      for (const [name, file, words] of pdfjsWorks) {
-        const notice = noticeOf(`${name}, embedded in pdfjs-dist ${pdfjsVersion} as ${file}`)
-        assert.include(notice, words, `${name}'s notice lacks its license`)
-        const source = workerMap.sourcesContent[workerMap.sources.indexOf(`webpack://pdf.js/./${file}`)] ?? ""
-        assert.isNotEmpty(source, `the worker's map holds no ${file}`)
-        for (const line of headerCopyrightLines(source)) {
-          assert.include(notice, `\n${line}\n`, `${file}'s ${line} is not kept`)
-        }
-      }
-      assert.include(noticeOf(`pdfjs-dist ${pdfjsVersion}`), "Version 2.0, January 2004")
-      // Each copyright line of the header of each file of a named tree's own
-      // code, in every map of its host's code files the bundle may hold, which
-      // the bundle drops with its comments, is in the host's notice: as the
-      // header gives it, or with its file, or within the years a line of the
-      // same holder spans. So a later version of the host whose files name
-      // another holder, or a later year, fails here. A map that holds no
-      // sources' content, as TypeScript writes for each file it builds, names
-      // one source, whose comments are the built file's, since TypeScript keeps
-      // them, though not always first: each copyright line of any comment of
-      // the built file is read for it. Each tree's maps name at least as many
-      // files of its own code as it is known to have, so that a lookup that
-      // finds too few fails.
-      const SourceMap = Schema.fromJsonString(Schema.Struct({
-        sourceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        sources: Schema.Array(Schema.NullOr(Schema.String)),
-        sourcesContent: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String)))
-      }))
-      const fewestOwnFiles: Readonly<Record<string, number>> = { "pdfjs-dist": 100, domutils: 10, entities: 10 }
-      for (const tree of sourceTrees) {
-        const hostFolder = folders.find((folder) =>
-          manifestOf(folder).name === tree.host && manifestOf(folder).version === tree.hostVersion
+  it.effect(
+    "each has a license on the list and a license file, so a bundle of any of them gets its notice",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const root = yield* fileSystem.makeTempDirectoryScoped()
+        // The repository's own settings, so that its patches are named, in a
+        // workspace of the test's own, where the notices file is written.
+        yield* fileSystem.copyFile(join(repositoryRoot, "pnpm-workspace.yaml"), join(root, "pnpm-workspace.yaml"))
+        yield* fileSystem.writeFileString(join(root, "package.json"), manifest("bundled", "0.0.0", "AGPL-3.0-only"))
+        const folders = productionPackages()
+        // pdf.js's legacy builds, which the content package reads PDFs with,
+        // embed core-js, at the version whose text is kept for them.
+        const pdfjs = folders.find((folder) => manifestOf(folder).name === "pdfjs-dist") ?? ""
+        const coreJs = embeddedPackages.find((embedded) =>
+          embedded.name === "core-js" && embedded.host === "pdfjs-dist"
         )
-        assert.isDefined(hostFolder, `${tree.host} ${tree.hostVersion}, which sourceTrees names, is not installed`)
-        const hostNotice = noticeOf(`${tree.host} ${tree.hostVersion}`).split("\n")
-        // The lines between the notice's license and its files.
-        const printed = hostNotice.slice(2, hostNotice.indexOf(""))
-        const named = (line: string, file: string) =>
-          printed.some((candidate) => {
-            if (candidate === line || candidate === `${line} (${file})`) return true
-            const span = /^Copyright (\d{4})-(\d{4}) (.+)$/.exec(candidate)
-            const single = /^Copyright (\d{4}) (.+)$/.exec(line)
-            if (span === null || single === null) return false
-            const [, from = "", to = "", holder] = span
-            const [, year = "", lineHolder] = single
-            return lineHolder === holder && from <= year && year <= to
-          })
-        let ownFiles = 0
-        for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
-          const code = readFileSync(codeFile, "utf8")
-          const reference = sourceMapReferenceOf(code)
-          if (reference === undefined || reference._tag === "Unreadable") continue
-          const mapFile = reference._tag === "Inline" ? codeFile : join(dirname(codeFile), reference.path)
-          const mapFolder = pathToFileURL(dirname(mapFile))
-          const map = Schema.decodeUnknownSync(SourceMap)(
-            reference._tag === "Inline" ? reference.json : readFileSync(mapFile, "utf8")
-          )
-          map.sources.forEach((source, index) => {
-            // Placed as the writer places it.
-            const location = source === null ? undefined : sourceLocationOf(mapFolder, map.sourceRoot ?? "", source)
-            const place = location?._tag === "Url" ? placeInTree(tree, location.resolved) : undefined
-            if (place?._tag !== "Own") return
-            const content = map.sourcesContent?.[index]
-            assert.isTrue(
-              content !== undefined && content !== null || map.sources.length === 1,
-              `${codeFile}'s map holds no ${source}`
-            )
-            ownFiles += 1
-            const lines = typeof content === "string" ? headerCopyrightLines(content) : commentCopyrightLines(code)
-            for (const line of lines) {
-              assert.isTrue(named(line, place.path), `${tree.host}'s notice does not name ${line}, of ${place.path}`)
-            }
-          })
+        for (const file of ["pdf.mjs", "pdf.worker.mjs"]) {
+          assert.include(readFileSync(join(pdfjs, "legacy/build", file), "utf8"), `version: '${coreJs?.version}'`)
         }
-        const fewest = fewestOwnFiles[tree.host]
-        assert.isDefined(fewest, `no count of ${tree.host}'s own files is known`)
-        assert.isAbove(ownFiles, fewest, `the maps of ${tree.host} name too few files of its own code`)
-      }
-      // The packages the bundle is known to hold, so that a lookup that found
-      // too few fails here too.
-      for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {
-        assert.isTrue(listed.some((line) => line.startsWith(`${name} `)), `${name} is not listed`)
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+        // Every JavaScript file each of them ships, whichever a bundle holds, so
+        // that each source map among them is read for the packages it embeds;
+        // not the TypeScript some ship, as Effect's `src/`, which this case does
+        // not read, nor
+        // pdf.js's viewer, in its two builds, which the bundle does not hold,
+        // since nothing imports it, and whose maps name packages it embeds at
+        // versions its files do not record. The build's own call of the writer
+        // runs over the modules the bundle really holds, so a viewer bundled one
+        // day fails the build there.
+        const viewer = ["web/pdf_viewer.mjs", "legacy/web/pdf_viewer.mjs"].map((file) => join(pdfjs, file))
+        const codeFiles = folders.flatMap((folder) => codeFilesIn(folder)).filter((file) => !viewer.includes(file))
+        assert.isAbove(codeFiles.length, 1000, "the dependencies' code files were not found")
+        assert.lengthOf(viewer.filter((file) => existsSync(file)), 2, "pdf.js's viewer is not where it was")
+        yield* writeThirdPartyNotices({
+          packageFolder: root,
+          modules: [...folders.map((folder) => join(folder, "package.json")), ...codeFiles]
+        })
+        const text = yield* fileSystem.readFileString(join(root, noticesFileName))
+        const listed = listedIn(text)
+        const installed = new Set(folders.map((folder) => {
+          const { name, version } = manifestOf(folder)
+          return `${name} ${version}`
+        }))
+        const embedded = embeddedPackages.flatMap((kept) =>
+          installed.has(`${kept.host} ${kept.hostVersion}`)
+            ? [`${kept.name} ${kept.version}, embedded in ${kept.host} ${kept.hostVersion}`]
+            : []
+        )
+        // Every file each named tree embeds, so that a file named that no
+        // build embeds fails here.
+        const works = sourceTrees.flatMap((tree) =>
+          installed.has(`${tree.host} ${tree.hostVersion}`)
+            ? Object.entries(tree.embedded).map(([file, work]) =>
+              `${work.name}, embedded in ${tree.host} ${tree.hostVersion} as ${file.replace(/^\.\//, "")}`
+            )
+            : []
+        )
+        // One notice for each origin of the adapted code that a kept notice is
+        // for, naming the packages of its entries. That an entry's own marker is
+        // still there is read below, since another entry of its package and
+        // origin can keep the heading.
+        const installedNames = new Set(folders.map((folder) => manifestOf(folder).name))
+        const kept = adaptedCode.filter((entry) => entry.notice._tag === "Kept")
+        const adapted = listed.filter((line) => kept.some(({ origin }) => line.startsWith(`${origin}, adapted in `)))
+        assert.lengthOf(adapted, new Set(kept.map(({ origin }) => origin)).size)
+        for (const entry of kept) {
+          assert.isTrue(
+            installedNames.has(entry.package) || embedded.some((line) => line.startsWith(`${entry.package} `)),
+            `${entry.package}, which adaptedCode names, is neither installed nor embedded in an installed package`
+          )
+          const heading = adapted.find((line) => line.startsWith(`${entry.origin}, adapted in `)) ?? ""
+          assert.match(
+            heading.slice(`${entry.origin}, adapted in `.length),
+            new RegExp(`(?:^|, )${literalPattern(entry.package)} `),
+            `no file of ${entry.package} needs ${entry.origin}'s notice`
+          )
+        }
+        assert.sameMembers(listed, [...installed, ...embedded, ...works, ...adapted])
+        assert.includeMembers(embedded, [
+          `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
+          "tldts-core 7.5.4, embedded in tldts 7.5.4"
+        ])
+        // pdf.js's worker, which the content package reads PDFs with, embeds
+        // these from its external folder. Each notice holds the copyright lines
+        // of the file's header, as the worker's map holds the file, and its
+        // license: Brotli's MIT text, kept; the MIT text of pdf.js.qcms and the
+        // BSD-2-Clause text of pdf.js.openjpeg, as pdfjs-dist ships them; and for
+        // pdf.js.jbig2, pdf.js's own Apache-2.0 notice of it, which points to the
+        // Apache-2.0 text that pdfjs-dist's LICENSE, in pdf.js's notices, holds.
+        const pdfjsVersion = manifestOf(pdfjs).version
+        const workerMap = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+          sources: Schema.Array(Schema.String),
+          sourcesContent: Schema.Array(Schema.String)
+        })))(readFileSync(join(pdfjs, "legacy/build/pdf.worker.mjs.map"), "utf8"))
+        const noticeOf = (heading: string) =>
+          text.split(`${rule}\n`).find((part) => part.startsWith(`${heading}\n`)) ?? ""
+        const pdfjsWorks = [
+          ["brotli", "external/brotli/decode.js", "by the Brotli Authors."],
+          ["pdf.js.qcms", "external/qcms/qcms.js", "Permission is hereby granted, free of charge"],
+          ["pdf.js", "external/qcms/qcms_utils.js", "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"],
+          ["pdf.js.jbig2", "external/jbig2/jbig2.js", "Licensed under the Apache License, Version 2.0"],
+          ["pdf.js.openjpeg", "external/openjpeg/openjpeg.js", "Copyright (c) 2024, Mozilla Foundation"]
+        ] as const
+        for (const [name, file, words] of pdfjsWorks) {
+          const notice = noticeOf(`${name}, embedded in pdfjs-dist ${pdfjsVersion} as ${file}`)
+          assert.include(notice, words, `${name}'s notice lacks its license`)
+          const source = workerMap.sourcesContent[workerMap.sources.indexOf(`webpack://pdf.js/./${file}`)] ?? ""
+          assert.isNotEmpty(source, `the worker's map holds no ${file}`)
+          for (const line of headerCopyrightLines(source)) {
+            assert.include(notice, `\n${line}\n`, `${file}'s ${line} is not kept`)
+          }
+        }
+        assert.include(noticeOf(`pdfjs-dist ${pdfjsVersion}`), "Version 2.0, January 2004")
+        // Each copyright line of the header of each file of a named tree's own
+        // code, in every map of its host's code files the bundle may hold, which
+        // the bundle drops with its comments, is in the host's notice: as the
+        // header gives it, or with its file, or within the years a line of the
+        // same holder spans. So a later version of the host whose files name
+        // another holder, or a later year, fails here. A map that holds no
+        // sources' content, as TypeScript writes for each file it builds, names
+        // one source, whose comments are the built file's, since TypeScript keeps
+        // them, though not always first: each copyright line of any comment of
+        // the built file is read for it. Each tree's maps name at least as many
+        // files of its own code as it is known to have, so that a lookup that
+        // finds too few fails.
+        const fewestOwnFiles: Readonly<Record<string, number>> = { "pdfjs-dist": 100, domutils: 10, entities: 10 }
+        for (const tree of sourceTrees) {
+          const hostFolder = folders.find((folder) =>
+            manifestOf(folder).name === tree.host && manifestOf(folder).version === tree.hostVersion
+          )
+          assert.isDefined(hostFolder, `${tree.host} ${tree.hostVersion}, which sourceTrees names, is not installed`)
+          const hostNotice = noticeOf(`${tree.host} ${tree.hostVersion}`).split("\n")
+          // The lines between the notice's license and its files.
+          const printed = hostNotice.slice(2, hostNotice.indexOf(""))
+          const named = (line: string, file: string) =>
+            printed.some((candidate) => {
+              if (candidate === line || candidate === `${line} (${file})`) return true
+              const span = /^Copyright (\d{4})-(\d{4}) (.+)$/.exec(candidate)
+              const single = /^Copyright (\d{4}) (.+)$/.exec(line)
+              if (span === null || single === null) return false
+              const [, from = "", to = "", holder] = span
+              const [, year = "", lineHolder] = single
+              return lineHolder === holder && from <= year && year <= to
+            })
+          let ownFiles = 0
+          for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
+            const code = readFileSync(codeFile, "utf8")
+            const sources = mapSourcesOf(codeFile, code)
+            for (const { source, resolved, content } of sources) {
+              const place = resolved === undefined ? undefined : placeInTree(tree, resolved)
+              if (place?._tag !== "Own") continue
+              assert.isTrue(content !== undefined || sources.length === 1, `${codeFile}'s map holds no ${source}`)
+              ownFiles += 1
+              const lines = content === undefined ? commentCopyrightLines(code) : headerCopyrightLines(content)
+              for (const line of lines) {
+                assert.isTrue(named(line, place.path), `${tree.host}'s notice does not name ${line}, of ${place.path}`)
+              }
+            }
+          }
+          const fewest = fewestOwnFiles[tree.host]
+          assert.isDefined(fewest, `no count of ${tree.host}'s own files is known`)
+          assert.isAbove(ownFiles, fewest, `the maps of ${tree.host} name too few files of its own code`)
+        }
+        // Each entry found by a marker's words is said by a marker of its
+        // package's, in a JavaScript file it ships or a source that file's map
+        // holds, as the writer reads them, the viewer's included; and each
+        // entry found by a file names a file its package ships, whose words the
+        // writer's run above holds to the entry. So an entry no file needs any
+        // longer fails here: a marker's words changed, or its file moved.
+        const said = new Set<string>()
+        const read = (owner: string, file: string, content: string) => {
+          for (const { words } of markersIn(content, file)) said.add(JSON.stringify([owner, words]))
+        }
+        for (const folder of folders) {
+          const owner = manifestOf(folder).name
+          for (const codeFile of codeFilesIn(folder)) {
+            const code = readFileSync(codeFile, "utf8")
+            read(owner, codeFile, code)
+            for (const { resolved, content } of mapSourcesOf(codeFile, code)) {
+              if (content === undefined) continue
+              // A source in a package's folder, as the writer places it, is that package's.
+              const inPackage = resolved === undefined
+                ? undefined
+                : packageFolderOf(resolved.protocol === "file:" ? fileURLToPath(resolved) : resolved.pathname)
+              read(inPackage === undefined ? owner : packageNameOf(inPackage), resolved?.pathname ?? codeFile, content)
+            }
+          }
+        }
+        for (const { package: name, origin, found } of adaptedCode) {
+          if (found._tag === "Marker") {
+            assert.isTrue(
+              said.has(JSON.stringify([name, found.says])),
+              `no marker of ${name}'s for ${origin} says "${found.says}"`
+            )
+          } else {
+            assert.isTrue(
+              folders.some((folder) => manifestOf(folder).name === name && existsSync(join(folder, found.file))),
+              `${name} ships no ${found.file}, which adaptedCode names for ${origin}'s code`
+            )
+          }
+        }
+        // The packages the bundle is known to hold, so that a lookup that found
+        // too few fails here too.
+        for (const name of ["effect", "pdfjs-dist", "@photostructure/tz-lookup", "linkedom", "yaml"]) {
+          assert.isTrue(listed.some((line) => line.startsWith(`${name} `)), `${name} is not listed`)
+        }
+        // It parses every JavaScript file the dependencies ship, twice: about
+        // 5 s alone on a developer's machine, more beside other tests.
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
 })

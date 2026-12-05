@@ -39,6 +39,7 @@ import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browsersToCompare, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
+import { folderForWrapper } from "./BuildFolder.ts"
 import { pinnedLibrary } from "./Library.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
@@ -639,7 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const fileSystem = yield* FileSystem.FileSystem
         const path = yield* Path.Path
         const { origin } = yield* site
-        const wrapper = path.join(yield* fileSystem.makeTempDirectoryScoped(), "browser")
+        const wrapper = path.join(yield* folderForWrapper(executablePath ?? ""), "browser")
         const wrapperScript = `#!/bin/sh\nexec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@"\n`
         const writeWrapper = fileSystem.writeFileString(wrapper, wrapperScript).pipe(
           Effect.andThen(fileSystem.chmod(wrapper, 0o755))

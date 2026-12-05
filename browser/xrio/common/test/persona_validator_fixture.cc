@@ -50,7 +50,10 @@ base::DictValue Validate(const base::Value& input, bool pattern_mode) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const base::CommandLine command_line(argc, argv);
+  // Windows has no constructor from argv: Init reads the process's own command
+  // line there, and argv elsewhere.
+  base::CommandLine::Init(argc, argv);
+  const base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   const bool pattern_mode = argc == 2 && command_line.HasSwitch("pattern");
   if (argc != 1 && !pattern_mode) {
     return 2;

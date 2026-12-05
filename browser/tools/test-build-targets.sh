@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Checks target selection, build priority and input identity without
-# compiling Chromium.
+# Checks target selection, build priority, input identity and the Windows
+# toolchain's setup without compiling Chromium.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -11,7 +11,11 @@ unset CDPATH
 source "$(dirname "$0")/common.sh"
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The Windows toolchain's fixture, apart from the checkout and the repository,
+# as a build requires.
+toolchain_work=$(mktemp -d)
+# A case below takes away its fixture's ~/xrio's read access, which rm needs.
+trap 'chmod -f u+rwx "$toolchain_work/home/xrio" || true; rm -rf "$work" "$toolchain_work"' EXIT
 cp -R "$browser_dir" "$work/browser"
 # The fixture checkout pins no dependency, so none of the repository's
 # patches to dependencies can apply to it.
@@ -58,15 +62,22 @@ set -euo pipefail
 [[ $1 == -C ]]
 out=$2
 shift 2
+exe=
+if grep -qxF 'target_os = "win"' "$out/args.gn"; then exe=.exe; fi
 printf '%s\n' "$@" >"$XRIO_TEST_TARGETS"
 priority $$ >"$XRIO_TEST_PRIORITY"
 for target in "$@"; do
   case $target in
     chrome)
-      # On macOS, an app bundle whose executable loads the framework beside
-      # it, through the link a framework keeps to its current version, here
-      # one of two that hold the same files; and a resource with a link to it.
-      if [[ $(uname -s) == Darwin ]]; then
+      # For Windows, chrome.exe, which Chromium's build leaves without mode
+      # bits, and chrome.dll, which it loads. On macOS, an app bundle whose
+      # executable loads the framework beside it, through the link a
+      # framework keeps to its current version, here one of two that hold the
+      # same files; and a resource with a link to it.
+      if [[ -n $exe ]]; then
+        executable=$out/chrome.exe
+        printf '%s\n' "${XRIO_TEST_CHROME_DLL:-browser}" >"$out/chrome.dll"
+      elif [[ $(uname -s) == Darwin ]]; then
         app=$out/Chromium.app/Contents
         framework="$app/Frameworks/Chromium Framework.framework/Versions"
         mkdir -p "$app/MacOS" "$app/Resources" "$framework/1" "$framework/2"
@@ -81,15 +92,15 @@ for target in "$@"; do
         executable=$out/chrome
       fi
       printf '#!/usr/bin/env bash\nprintf "Chromium %%s\\n" "%s"\n' "$XRIO_TEST_VERSION" >"$executable"
-      chmod +x "$executable"
+      if [[ -z $exe ]]; then chmod +x "$executable"; fi
       ;;
     xrio/common:xrio_persona_validator_fixture)
-      : >"$out/xrio_persona_validator_fixture"
+      : >"$out/xrio_persona_validator_fixture$exe"
       ;;
     *_unittests)
       [[ ${XRIO_TEST_NATIVE_MODE:-} != missing ]] || continue
-      printf '#!/usr/bin/env bash\nexit 0\n' >"$out/$target"
-      if [[ ${XRIO_TEST_NATIVE_MODE:-} != not-executable ]]; then chmod +x "$out/$target"; fi
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$out/$target$exe"
+      if [[ ${XRIO_TEST_NATIVE_MODE:-} != not-executable && -z $exe ]]; then chmod +x "$out/$target$exe"; fi
       ;;
   esac
 done
@@ -114,8 +125,10 @@ export XRIO_TEST_TARGETS="$work/targets.txt" XRIO_TEST_VERSION="$version"
 export XRIO_TEST_PRIORITY="$work/priority.txt"
 unset XRIO_BUILD_JOBS
 
+# The input identity of a variant, for the host's system or the one given.
 hash_variant() {
-  bash -c 'source "$1"; browser_input_hash "$2"' bash "$work/browser/tools/common.sh" "$1"
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  bash -c 'source "$1"; browser_input_hash "$2" "$3"' bash "$work/browser/tools/common.sh" "$1" "${2:-}"
 }
 
 check_chrome_record() {
@@ -229,6 +242,13 @@ chmod +x "$work/macos"/*
   grep -qF "the selected Xcode's macOS SDK is 27.2, and $version builds with 26.5" "$work/build.log" ||
     { cat "$work/build.log" >&2; die "another macOS SDK was not reported"; }
   [[ ! -e $XRIO_TEST_TARGETS ]] || die "a build with another macOS SDK compiled"
+  # A Windows build is cross-compiled on Linux only.
+  if XRIO_WIN_TOOLCHAIN=/nonexistent "$work/browser/tools/build.sh" --target-os win "$src" release chrome >"$work/build.log" 2>&1; then
+    die "a Windows build on macOS was not refused"
+  fi
+  grep -qF "a Windows build is cross-compiled on Linux only" "$work/build.log" ||
+    { cat "$work/build.log" >&2; die "a Windows build on macOS was not refused for its host"; }
+  [[ ! -e $XRIO_TEST_TARGETS ]] || die "a Windows build on macOS compiled"
 )
 
 # A font the list no longer names is removed, and one whose checksum differs
@@ -383,4 +403,236 @@ printf '\n# Test-list change\n' >>"$work/browser/unit_tests.txt"
 release_before=$(hash_variant release)
 printf '\n# Font-list change\n' >>"$work/browser/fonts/sources.txt"
 [[ $release_before != "$(hash_variant release)" ]] || die "release inputs ignore the font list"
-echo "Default targets, build priority, fonts, browser and native build records and unit-test and font input identity passed."
+
+# A Windows build is cross-compiled on Linux only; the stand-in macOS above
+# checks that macOS refuses one.
+if [[ $(uname -s) != Linux ]]; then
+  echo "Default targets, build priority, fonts, browser and native build records and unit-test and font input identity passed; Windows builds are checked on Linux only."
+  exit 0
+fi
+
+# A Windows build. Microsoft's toolchain stands in as a folder laid out as
+# depot_tools lays it out, and the tools that mount it and check it as
+# scripts that record what they were asked: ciopfs, mountpoint and fusermount
+# share one file of what is mounted, and depot_tools' script and Chromium's
+# vs_toolchain.py are stood in for in the checkout, where the build runs them.
+win_home=$toolchain_work/home
+toolchain=$toolchain_work/toolchain
+mounts=$toolchain_work/mounts.txt
+mkdir -p "$win_home" "$toolchain/vs_files.ciopfs" "$toolchain/vs_files/0123456789"
+chmod 700 "$toolchain"
+: >"$mounts"
+mkdir -p "$src/build/toolchain/win/rc/linux64" "$src/third_party/depot_tools/win_toolchain"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$src/build/toolchain/win/rc/linux64/rc"
+cat >"$src/build/ciopfs" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+# The lock's descriptor must not reach the mount's process.
+[[ -z $(find /proc/$$/fd -lname "$XRIO_TEST_TOOLCHAIN/lock") ]] || exit 3
+[[ $* == "-o use_ino vs_files.ciopfs vs_files" ]] || exit 4
+# It holds a file open for each one a compiler has open through it.
+[[ $(ulimit -n) == "$(ulimit -Hn)" ]] || exit 5
+echo "$(pwd -P)/vs_files" >>"$XRIO_TEST_MOUNTS"
+STUB
+cat >"$work/bin/mountpoint" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == -q ]] && grep -qxF "$2" "$XRIO_TEST_MOUNTS"
+STUB
+cat >"$work/bin/fusermount" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == -u ]] && grep -qxF "$2" "$XRIO_TEST_MOUNTS"
+# A mount still busy, as a process left running in it keeps it.
+[[ -z ${XRIO_TEST_UNMOUNT_FAILS:-} ]] || { echo "fusermount: $2: Device or resource busy" >&2; exit 1; }
+grep -vxF "$2" "$XRIO_TEST_MOUNTS" >"$XRIO_TEST_MOUNTS.new" || true
+mv "$XRIO_TEST_MOUNTS.new" "$XRIO_TEST_MOUNTS"
+STUB
+cat >"$src/third_party/depot_tools/win_toolchain/get_toolchain_if_necessary.py" <<'STUB'
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["XRIO_TEST_TOOLCHAIN_CALL"], "w") as f:
+    f.write(os.getcwd() + "\n" + " ".join(args) + "\n")
+with open(args[args.index("--output-json") + 1], "w") as f:
+    json.dump({"version": "2026"}, f)
+STUB
+cat >"$src/build/vs_toolchain.py" <<'STUB'
+import json, os
+def ShouldUpdateToolchain():
+    with open(os.path.join(os.path.dirname(__file__), "win_toolchain.json")) as f:
+        return json.load(f)["version"] != os.environ.get("XRIO_TEST_VS_VERSION", "2026")
+STUB
+# stat as the system's, but for one directory that answers as another, as a
+# bind mount of that other one would: XRIO_TEST_BIND is <path>:<path it shows>.
+cat >"$work/bin/stat" <<STUB
+#!/usr/bin/env bash
+arguments=("\$@")
+if [[ -n \${XRIO_TEST_BIND:-} && \${arguments[-1]} == "\${XRIO_TEST_BIND%%:*}" ]]; then
+  arguments[-1]=\${XRIO_TEST_BIND#*:}
+fi
+exec "$(command -v stat)" "\${arguments[@]}"
+STUB
+chmod +x "$src/build/ciopfs" "$src/build/toolchain/win/rc/linux64/rc" "$work/bin/mountpoint" "$work/bin/fusermount" "$work/bin/stat"
+export XRIO_TEST_MOUNTS=$mounts XRIO_TEST_TOOLCHAIN=$toolchain XRIO_TEST_TOOLCHAIN_CALL=$toolchain_work/call.txt
+# Below the hard limit, as the usual soft limit of 1024 is, so that a build
+# that left ciopfs at it would show.
+(( $(ulimit -Hn) > 256 )) || die "run this test where more than 256 files may be open"
+ulimit -Sn 256
+win_out=$src/out/xrio-win-release
+
+win_build() {
+  HOME=$win_home XRIO_WIN_TOOLCHAIN=${XRIO_WIN_TOOLCHAIN-$toolchain} \
+    "$work/browser/tools/build.sh" --target-os win "$src" release "$@" >"$work/build.log" 2>&1
+}
+
+# Fails unless a Windows build is refused with a message holding the text
+# given, before it compiled anything, and leaves nothing mounted.
+refused() {
+  local expected=$1
+  shift
+  rm -f "$XRIO_TEST_TARGETS"
+  if win_build "$@"; then
+    die "a Windows build was not refused for: $expected"
+  fi
+  grep -qF -- "$expected" "$work/build.log" || { cat "$work/build.log" >&2; die "the refusal did not say: $expected"; }
+  [[ ! -e $XRIO_TEST_TARGETS ]] || die "a refused Windows build compiled"
+  [[ ! -s $mounts ]] || die "a refused Windows build left the toolchain mounted"
+  [[ ! -e $src/build/win_toolchain.json ]] || die "a refused Windows build left its toolchain record"
+}
+
+win_build || { cat "$work/build.log" >&2; die "the Windows build failed"; }
+printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
+diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
+tail -n "$(( $(wc -l <"$work/browser/args/win.gn") + 1 ))" "$win_out/args.gn" | diff -u <(echo; cat "$work/browser/args/win.gn") - ||
+  die "a Windows build's settings do not end with args/win.gn"
+printf '%s\n%s\n' "$toolchain" "--force --no-download --toolchain-dir . --output-json $src/build/win_toolchain.json 0123456789" |
+  diff -u - "$XRIO_TEST_TOOLCHAIN_CALL" || die "depot_tools' script was not run in the toolchain folder, downloading nothing"
+[[ ! -s $mounts ]] || die "the Windows build left the toolchain mounted"
+[[ ! -e $src/build/win_toolchain.json ]] || die "the Windows build left its toolchain record in the checkout"
+[[ ! -e $win_out/xrio_fonts ]] || die "the Windows build installed the Linux Sessions' fonts"
+{
+  echo "inputs $(hash_variant release win)"
+  echo "variant release"
+  echo "target_os win"
+  echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "chrome $(sha256sum <"$win_out/chrome.exe" | cut -d' ' -f1)"
+  echo "chrome_dll $(sha256sum <"$win_out/chrome.dll" | cut -d' ' -f1)"
+} | diff -u - "$win_out/XRIO_CHROME_BUILD.txt"
+grep -qx "content_unittests $(sha256sum <"$win_out/content_unittests.exe" | cut -d' ' -f1)" "$win_out/XRIO_NATIVE_TESTS_BUILD.txt" ||
+  die "the Windows build's native test record does not name content_unittests.exe"
+[[ $(hash_variant release) != "$(hash_variant release win)" ]] ||
+  die "a Windows build's inputs are a Linux build's"
+release_before=$(hash_variant release)
+win_before=$(hash_variant release win)
+printf '\n# Windows change\n' >>"$work/browser/args/win.gn"
+[[ $release_before == "$(hash_variant release)" ]] || die "a Linux build's inputs include args/win.gn"
+[[ $win_before != "$(hash_variant release win)" ]] ||
+  die "a Windows build's inputs ignore args/win.gn"
+cp "$browser_dir/args/win.gn" "$work/browser/args/win.gn"
+
+# The browser's code is in chrome.dll, which chrome.exe loads: a change to it
+# alone changes the record.
+before=$(tail -n 2 "$win_out/XRIO_CHROME_BUILD.txt")
+XRIO_TEST_CHROME_DLL=changed win_build chrome || { cat "$work/build.log" >&2; die "the Windows build failed"; }
+[[ $(tail -n 2 "$win_out/XRIO_CHROME_BUILD.txt") != "$before" ]] || die "a change to chrome.dll alone left the Windows browser's record as it was"
+# A build that cannot unmount the toolchain has not finished, whatever it
+# compiled.
+if XRIO_TEST_UNMOUNT_FAILS=1 win_build chrome; then
+  die "a Windows build that could not unmount the toolchain succeeded"
+fi
+grep -qF "could not unmount $toolchain/vs_files" "$work/build.log" || { cat "$work/build.log" >&2; die "the failed unmount was not reported"; }
+[[ ! -e $src/build/win_toolchain.json ]] || die "a Windows build that could not unmount left its toolchain record"
+: >"$mounts"
+# A mount left by a build that was stopped is replaced.
+echo "$toolchain/vs_files" >>"$mounts"
+win_build chrome || { cat "$work/build.log" >&2; die "a Windows build after a stopped one failed"; }
+[[ ! -s $mounts ]] || die "the Windows build left the toolchain mounted"
+# Without mode bits a Windows executable counts; a missing one does not.
+rm -f "$win_out/content_unittests.exe"
+if XRIO_TEST_NATIVE_MODE=missing win_build content_unittests; then
+  die "a Windows build without content_unittests.exe succeeded"
+fi
+grep -qF "has no executable content_unittests.exe" "$work/build.log" || { cat "$work/build.log" >&2; die "the missing Windows executable was not reported"; }
+[[ ! -e $win_out/XRIO_NATIVE_TESTS_BUILD.txt && ! -s $mounts ]] || die "a Windows build without its test binary left a record or a mount"
+
+rm -f "$XRIO_TEST_TARGETS"
+if HOME=$win_home XRIO_WIN_TOOLCHAIN=$toolchain "$work/browser/tools/build.sh" "$src" win >"$work/build.log" 2>&1; then
+  die "args/win.gn was taken as a variant"
+fi
+grep -qF "no build variant 'win'" "$work/build.log" || { cat "$work/build.log" >&2; die "the variant win was not refused"; }
+if "$work/browser/tools/build.sh" --target-os mac "$src" release >"$work/build.log" 2>&1; then
+  die "a target system other than linux and win was taken"
+fi
+grep -qF "no target system 'mac'" "$work/build.log" || { cat "$work/build.log" >&2; die "the target system mac was not refused"; }
+
+XRIO_WIN_TOOLCHAIN='' refused "a Windows build needs XRIO_WIN_TOOLCHAIN"
+XRIO_WIN_TOOLCHAIN=toolchain refused "must be an absolute path"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/none refused "which is not a folder"
+# Inside the checkout, the repository or the folder of CI's staging and the
+# copies builds and tests run from, by a link too, or holding one of them.
+for place in "$src/third_party/toolchain" "$work/toolchain" "$win_home/xrio/ci/toolchain"; do
+  mkdir -p "$place"
+  chmod 700 "$place"
+  XRIO_WIN_TOOLCHAIN=$place refused "must not be inside"
+  ln -sfn "$place" "$toolchain_work/link"
+  XRIO_WIN_TOOLCHAIN=$toolchain_work/link refused "must not be inside"
+  rm -rf "$place" "$toolchain_work/link"
+done
+# CI's staging as a link to a folder outside ~/xrio, as a disk of its own
+# would be.
+mkdir -p "$win_home/xrio" "$toolchain_work/staging/toolchain"
+chmod 700 "$toolchain_work/staging/toolchain"
+rm -rf "$win_home/xrio/ci"
+ln -s "$toolchain_work/staging" "$win_home/xrio/ci"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/staging/toolchain refused "must not be inside $toolchain_work/staging"
+rm -rf "$win_home/xrio/ci" "$toolchain_work/staging"
+# Any folder directly in ~/xrio, as the copies that builds and tests run
+# from, linked to a folder elsewhere.
+mkdir -p "$toolchain_work/copies/toolchain"
+chmod 700 "$toolchain_work/copies/toolchain"
+ln -s "$toolchain_work/copies" "$win_home/xrio/work"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/copies/toolchain refused "must not be inside $toolchain_work/copies"
+rm -rf "$win_home/xrio/work" "$toolchain_work/copies"
+# CI's staging as a bind mount of a folder elsewhere: two paths to one folder
+# that share no prefix.
+mkdir -p "$win_home/xrio/ci" "$toolchain_work/backing/toolchain"
+chmod 700 "$toolchain_work/backing/toolchain"
+XRIO_TEST_BIND=$toolchain_work/backing:$win_home/xrio/ci XRIO_WIN_TOOLCHAIN=$toolchain_work/backing/toolchain \
+  refused "must not be inside $win_home/xrio/ci"
+rm -rf "$win_home/xrio/ci" "$toolchain_work/backing"
+# The checkout's src as a bind mount of a folder elsewhere, which src's
+# parent does not hold.
+mkdir -p "$toolchain_work/backing/toolchain"
+chmod 700 "$toolchain_work/backing/toolchain"
+XRIO_TEST_BIND=$toolchain_work/backing:$src XRIO_WIN_TOOLCHAIN=$toolchain_work/backing/toolchain \
+  refused "must not be inside $src"
+rm -rf "$toolchain_work/backing"
+# A ~/xrio that cannot be listed leaves its folders unknown.
+chmod 300 "$win_home/xrio"
+if ls "$win_home/xrio" >/dev/null 2>&1; then
+  die "a folder at mode 300 could still be listed: run this test as a user whom a folder's mode stops"
+fi
+refused "cannot list the folders in $win_home/xrio"
+chmod 700 "$win_home/xrio"
+XRIO_WIN_TOOLCHAIN=/ refused "or hold it"
+chmod 750 "$toolchain"
+refused "must be readable by its user alone (mode 700), not 750"
+chmod 700 "$toolchain"
+mv "$toolchain/vs_files.ciopfs" "$toolchain_work/ciopfs-moved"
+ln -s "$toolchain_work/ciopfs-moved" "$toolchain/vs_files.ciopfs"
+refused "vs_files.ciopfs is not a folder"
+rm "$toolchain/vs_files.ciopfs"
+mv "$toolchain_work/ciopfs-moved" "$toolchain/vs_files.ciopfs"
+exec {held}>"$toolchain/lock"
+flock -n "$held"
+refused "is using $toolchain"
+exec {held}>&-
+mkdir "$toolchain/vs_files/abcdef0123"
+refused "must hold exactly one toolchain"
+rmdir "$toolchain/vs_files/abcdef0123"
+XRIO_TEST_VS_VERSION=2022 refused "is not the Visual Studio version"
+mv "$src/build/ciopfs" "$toolchain_work/ciopfs"
+refused 'add target_os = ["win"] to its .gclient'
+mv "$toolchain_work/ciopfs" "$src/build/ciopfs"
+win_build chrome || { cat "$work/build.log" >&2; die "the Windows build failed after the refusals"; }
+
+echo "Default targets, build priority, fonts, browser and native build records, unit-test and font input identity, and Windows builds and their toolchain passed."

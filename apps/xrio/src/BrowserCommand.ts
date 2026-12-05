@@ -176,38 +176,43 @@ export const sayDatabaseStep = (
  * `xrio` runs: the one a setting names, if any, which wins over the build
  * installed, or else the build this release runs by default
  * (`BrowserBuilds.current`). A named browser also stands in for an installed
- * build that cannot be used, which the update then tries to replace where
- * the list gives a build to install for the named browser, and for a browser
+ * build that cannot be used, which the update then tries to replace where the
+ * list gives a build to install for the named browser, and for a browser
  * directory that cannot be used, which `BrowserBuilds.install`, where the
  * update reaches it, refuses before anything is downloaded. With neither, it
  * installs the newest build this release runs, as it does in place of a
- * browser this release is not made for, of any version, since an Engine of
- * this release refuses such a browser where Sessions present Personas, and
- * elsewhere its patches are made for another major version; with none on the
- * list, it says so, and fails. Where the build installed already stands for
- * the one chosen, as new and one this release runs
- * (`ReleaseList.standsFor`), it downloads no build, and says that a setting
- * naming another browser wins over it. Where the list names a newer security
- * build, or, with no browser to compare with, any, but no build this release
- * runs qualifies by its version, the newest of them is refused before any
- * build is downloaded, naming the release of `xrio` it needs; a build
- * that qualifies is chosen whatever its download, which may then fail its
- * check. The list is read as the release check reads it, against the lists
- * the state directory keeps (`readNewerList`). A setting that cannot be
- * used, a named browser that does not say its version among them, or no list
- * to go by, ends it with code 2 (`usageError`). It ends with `notUpdated`,
- * the build `xrio` ran kept, where the Persona library cannot be read, the
- * list cannot be read or is earlier than the one this release goes by, the
- * state directory cannot read or keep the lists, the list names no build
- * this release runs where it needs one, the build the list gives in its
- * place is one this release is not made for, or a build cannot be
- * downloaded, verified or installed. Once the list is read and the browser's
- * step has said what it did, or why it installed nothing, it fetches the
- * location database the list gives the build this release then runs by
- * default (`LocationDatabaseStep.take`), where no setting names one, and
- * says what that did (`sayDatabaseStep`), so that a build kept is not left
- * without its database: it ends with `databaseNotFetched` where that fails,
- * and otherwise as the browser's step ended.
+ * browser this release is not made for, of any version, since its patches are
+ * made for another major version; with none on the list, it says so, and
+ * fails. Where the build installed already stands for the one chosen, as new
+ * and one this release runs (`ReleaseList.standsFor`), it downloads no build,
+ * and says that a setting naming another browser wins over it. Where the list
+ * names a newer security build, or, with no browser to compare with, any, but
+ * no build this release runs qualifies by its version, the newest of them is
+ * refused before any build is downloaded, naming the release of `xrio` it
+ * needs; a build that qualifies is chosen whatever its download, which may
+ * then fail its check. A build whose archive's Persona library this release
+ * cannot use, which the list cannot show, is said and passed over, by its
+ * identifier, for the next that qualifies, another record of its version
+ * among them, and with none left the update fails; a named build of Xrio
+ * Browser with no library this release can use is judged as one this
+ * release is not made for (`BrowserBuilds.carriesUnusableLibrary`). The list
+ * is read as the release check reads it, against the lists the state
+ * directory keeps (`readNewerList`). A setting that cannot be used, a named
+ * browser that does not say its version among them, or no list to go by,
+ * ends it with code 2 (`usageError`). It ends with `notUpdated`, the build
+ * `xrio` ran kept, where the Persona library cannot be read, the list cannot
+ * be read or is earlier than the one this release goes by, the state
+ * directory cannot read or keep the lists, the list names no build this
+ * release runs where it needs one, the build the list gives in its place is
+ * one this release is not made for, or a build cannot be downloaded, verified
+ * or installed for another reason than its Persona library. Once the list is
+ * read and the browser's step has said what it did, or why it installed
+ * nothing, it fetches the location database the list gives the build this
+ * release then runs by default (`LocationDatabaseStep.take`), where no
+ * setting names one, and says what that did (`sayDatabaseStep`), so that a
+ * build kept is not left without its database: it ends with
+ * `databaseNotFetched` where that fails, and otherwise as the browser's step
+ * ended.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -217,7 +222,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   // The update always reads the list, so it asks for it first.
   const address = yield* requireListAddress
   const listUrl = new URL(address)
-  const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(Effect.catch(failed))
+  const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.catch(failed))
   const { source } = reads.browser
   // The browser a setting names, which wins over the build installed; the default is the build installed itself.
   const named = source._tag === "Default" ? Option.none<string>() : reads.browser.value
@@ -232,10 +237,16 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     ? yield* browserFileOf(named.value).pipe(Effect.catch((error) => stop(error.message, usageError)))
     : undefined
   // None where no browser is named and none installed for this release: the update then installs its first.
-  const running = namedFile !== undefined
+  const said = namedFile !== undefined
     // A setting that cannot be used, as one naming no browser that says its version.
     ? yield* BrowserBuilds.versionOf(namedFile).pipe(Effect.catch((error) => stop(error.message, usageError)))
     : Option.getOrUndefined(Option.map(installed, ({ version }) => version))
+  // A named build whose own library this release cannot use is none it runs, as its Engine would refuse it: the
+  // update then installs the newest build this release runs, as where none is installed.
+  const running = namedFile !== undefined && said !== undefined
+      && (yield* BrowserBuilds.carriesUnusableLibrary(namedFile, said))
+    ? undefined
+    : said
   const wins = stillWins(reads.browser)
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
@@ -264,74 +275,106 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
    */
   const failedThenDatabase = (message: string) =>
     Effect.andThen(Effect.andThen(warn(message), databaseStep(false)), Effect.fail(new Exit({ code: notUpdated })))
-  const next = ReleaseList.nextBuild(ReleaseList.foundIn(list, listUrl, platform), running, runnable)
-  if (next === undefined) {
-    // Never up to date where this release is not made for it: an Engine of this release refuses it where Sessions
-    // present Personas, and elsewhere its patches are made for another major version.
-    if (running === undefined || !ReleaseList.runs(runnable, running)) {
+  // The identifiers of the list's builds whose archive's library this release could not use, each passed over for
+  // the next (`BuildLibraryRefused`, which `BrowserBuilds.install` fails with): by its build, not its version, so
+  // that another record of that version is still taken.
+  const passedOver = new Set<string>()
+  for (;;) {
+    // The list without its downloads of the builds passed over, which every choice below reads.
+    const left = ReleaseList.withoutBuilds(list, platform, passedOver)
+    const next = ReleaseList.nextBuild(
+      ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema),
+      running,
+      runnable
+    )
+    // Once a build is passed over, only another that replaces the browser is tried: none left is a failure.
+    if (passedOver.size > 0 && next?._tag !== "Replaces") {
       return yield* failedThenDatabase(
-        (running === undefined
-          ? "No build of Xrio Browser is installed for this release of xrio"
-          : `Xrio Browser ${running} is not a build this release of xrio is made for`)
-          + `, and the release list names no security build for ${platform} that it is made for`
+        `No other security build for ${platform} that this release of xrio runs is on the release list`
+          + (running === undefined ? "" : ` in place of Xrio Browser ${running}`)
+      )
+    }
+    if (next === undefined) {
+      // Never up to date where this release is not made for it: its patches are made for another major version.
+      if (running === undefined || !ReleaseList.runs(runnable, running)) {
+        return yield* failedThenDatabase(
+          (running === undefined
+            ? "No build of Xrio Browser is installed for this release of xrio"
+            : `Xrio Browser ${running} is not a build this release of xrio is made for`)
+            + `, and the release list names no security build for ${platform} that it is made for`
+        )
+      }
+      return yield* thenDatabase(
+        `Xrio Browser ${running} is up to date: the release list names no newer security build for ${platform} `
+          + "that this release runs",
+        false
+      )
+    }
+    if (next._tag === "NeedsRelease") {
+      // Refused before any build is downloaded, measured against what this release is made for.
+      if (next.reason === "Unknown") {
+        return yield* failedThenDatabase(
+          `Xrio Browser ${next.version} needs the release of xrio made for it: this release's Persona library is not `
+            + "for one version, so no build is one it runs"
+        )
+      }
+      const release = ReleaseList.releaseNeeded(next) === "newer" ? "a newer" : "an earlier"
+      if ("personaSchema" in next) {
+        return yield* failedThenDatabase(
+          `Xrio Browser ${next.version} needs ${release} release of xrio: its Persona library is in Persona schema `
+            + `${next.personaSchema}, and this release reads schema ${next.reads}`
+        )
+      }
+      return yield* failedThenDatabase(
+        `Xrio Browser ${next.version} needs ${release} release of xrio: it is of ${
+          release === "a newer" ? "a later" : "an earlier"
+        } major version than this release, made for Xrio Browser ${next.madeFor}, runs`
+          + (release === "a newer" ? ", and the release made for it carries the patches for it" : "")
+      )
+    }
+    // A build installed already counts only where this release runs it, by its version and, where Sessions present
+    // Personas, by its library (`BrowserBuilds.current`), as an Engine would refuse another.
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
+      // Installed already: no build to download.
+      return yield* thenDatabase(
+        `Xrio Browser ${installed.value.version} is installed already, at `
+          + `${printableLine(installed.value.executablePath)}${wins}`,
+        false
+      )
+    }
+    const usable = ReleaseList.downloadOf(left, listUrl, next.version, platform, runnable.personaSchema)
+    if (Result.isFailure(usable)) {
+      return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
+    }
+    const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable).pipe(
+      Effect.map(Option.some),
+      // A library the list could not show unusable: said, and the build passed over for the next this release runs.
+      Effect.catchTag(
+        "BuildLibraryRefused",
+        (refusal) =>
+          Effect.as(warn(`Xrio Browser ${refusal.version} was passed over: ${refusal.reason}`), Option.none())
+      ),
+      Effect.catch((error) => failedThenDatabase(error.message))
+    )
+    if (Option.isNone(outcome)) {
+      passedOver.add(usable.success.download.build)
+      continue
+    }
+    const done = outcome.value
+    if (done.madeCurrentByAnother) {
+      return yield* thenDatabase(
+        `Xrio Browser ${done.current}, which another xrio browser install or update installed meanwhile, is as new, at `
+          + `${printableLine(done.executablePath)}${wins}`,
+        true
       )
     }
     return yield* thenDatabase(
-      `Xrio Browser ${running} is up to date: the release list names no newer security build for ${platform} `
-        + "that this release runs",
-      false
-    )
-  }
-  if (next._tag === "NeedsRelease") {
-    // Refused before any build is downloaded, measured against what this release is made for.
-    if (next.reason === "Unknown") {
-      return yield* failedThenDatabase(
-        `Xrio Browser ${next.version} needs the release of xrio made for it: this release's Persona library is not `
-          + "for one version, so no build is one it runs"
-      )
-    }
-    const { madeFor } = next
-    const why = next.reason === "LaterMajor"
-      ? `it is of a later major version than this release, made for Xrio Browser ${madeFor}, runs, and the release `
-        + "made for it carries the patches and the Persona library for it"
-      : next.reason === "EarlierMajor"
-      ? `it is of an earlier major version than this release, made for Xrio Browser ${madeFor}, runs`
-      : `this release runs Xrio Browser ${madeFor} alone, where its Sessions present Personas, and the release made `
-        + `for ${next.version} carries the Persona library for it`
-    return yield* failedThenDatabase(
-      `Xrio Browser ${next.version} needs ${next.release === "earlier" ? "an earlier" : "a newer"} release of xrio: `
-        + why
-    )
-  }
-  // A build installed already counts only where this release runs it, as an Engine would refuse another.
-  if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
-    // Installed already: no build to download.
-    return yield* thenDatabase(
-      `Xrio Browser ${installed.value.version} is installed already, at `
-        + `${printableLine(installed.value.executablePath)}${wins}`,
-      false
-    )
-  }
-  const usable = ReleaseList.downloadOf(list, listUrl, next.version, platform)
-  if (Result.isFailure(usable)) {
-    return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
-  }
-  const done = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable).pipe(
-    Effect.catch((error) => failedThenDatabase(error.message))
-  )
-  if (done.madeCurrentByAnother) {
-    return yield* thenDatabase(
-      `Xrio Browser ${done.current}, which another xrio browser install or update installed meanwhile, is as new, at `
-        + `${printableLine(done.executablePath)}${wins}`,
+      `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
+        + printableLine(done.executablePath)
+        + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
       true
     )
   }
-  return yield* thenDatabase(
-    `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
-      + printableLine(done.executablePath)
-      + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
-    true
-  )
 })
 
 const update = Command.make("update", { config: configFlag, settings: settingsFlags }, runUpdate).pipe(
@@ -410,7 +453,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   if (pinned === undefined) {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version} with no build for ${platform}`)
   }
-  const runnable = yield* SessionPool.runnableBuilds(process.platform).pipe(
+  const runnable = yield* SessionPool.runnableBuilds().pipe(
     Effect.catch((error) => notDone(error.message))
   )
   if (!ReleaseList.runs(runnable, version)) {
@@ -635,7 +678,7 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   )
   // The build this release runs, as `readSettings` found it, which it had refused already where it cannot be used;
   // no other build is judged, as another release installed it and checks it with its own command.
-  const installed = yield* SessionPool.runnableBuilds(process.platform).pipe(
+  const installed = yield* SessionPool.runnableBuilds().pipe(
     Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable)),
     Effect.map(Option.getOrUndefined),
     Effect.orElseSucceed(() => undefined)

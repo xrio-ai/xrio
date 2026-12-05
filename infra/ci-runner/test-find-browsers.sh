@@ -6,7 +6,9 @@
 # archive, or a reference of another version, it fails and names none, so
 # that no part runs its suites with a browser missing, which would skip the
 # tests that need it. With --variant dcheck it names the DCHECK build alone,
-# held to the same checks.
+# held to the same checks. Either build is named in a folder of links to its
+# stage's files with this commit's Persona library beside them, in place of
+# the stage's own.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -15,6 +17,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# As a job's own temporary folder, where find-browsers.sh makes the browser's folder.
+export RUNNER_TEMP=$work/runner-temp
+mkdir "$RUNNER_TEMP"
 fail() { echo "FAIL: $*" >&2; cat "$work/find.log" >&2 2>/dev/null || true; exit 1; }
 
 inputs=$(cd "$repo" && infra/ci-runner/browser-inputs.sh .)
@@ -31,6 +36,11 @@ stage() {
   printf 'variant %s\nunpacked from its archive, build 0123456789abcdef\n' "$variant" >"$build/STAGED.txt"
   printf '#!/usr/bin/env bash\n' >"$build/xrio_persona_validator_fixture"
   chmod +x "$build/xrio_persona_validator_fixture"
+  # The browser and the library it was packed with, which the commit's replaces.
+  printf '#!/usr/bin/env bash\n' >"$build/chrome"
+  chmod +x "$build/chrome"
+  mkdir "$build/personas"
+  printf '{}\n' >"$build/personas/packed.json"
   printf '#!/usr/bin/env bash\necho "Google Chrome for Testing %s"\n' "${1:-$version}" >"$reference"
   chmod +x "$reference"
 }
@@ -48,6 +58,20 @@ fails() {
   [[ ! -s $work/env ]] || fail "find-browsers.sh named a browser with $1: $(<"$work/env")"
   grep -qF "::error::" "$work/find.log" || fail "find-browsers.sh gave no error with $1"
 }
+# The browser's folder holds a link to each of the stage's files, and this
+# commit's library as its personas, not the stage's.
+links_the_stage() {
+  local folder=$RUNNER_TEMP/xrio-browser-$variant file
+  for file in "$build"/*; do
+    [[ ${file##*/} == personas ]] && continue
+    [[ $(readlink "$folder/${file##*/}") == "$file" ]] || fail "$folder does not link $file"
+  done
+  [[ $(readlink "$folder/personas") == "$repo/packages/engine/personas" ]] ||
+    fail "$folder/personas is $(readlink "$folder/personas"), not this commit's library"
+  [[ $(find "$folder" -mindepth 1 -maxdepth 1 | wc -l) == $(find "$build" -mindepth 1 -maxdepth 1 | wc -l) ]] ||
+    fail "$folder holds other entries than the stage's"
+}
+
 # A stage refused with the instruction to stage it again.
 fails_restaging() {
   fails "$1"
@@ -57,10 +81,26 @@ fails_restaging() {
 
 stage
 find_browsers || fail "find-browsers.sh failed with both browsers"
-expected="XRIO_BROWSER_PATH=$build/chrome
+expected="XRIO_BROWSER_PATH=$RUNNER_TEMP/xrio-browser-release/chrome
 XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture
 XRIO_REFERENCE_PATH=$reference"
 [[ $(<"$work/env") == "$expected" ]] || fail "find-browsers.sh named $(<"$work/env"), not $expected"
+links_the_stage
+# Made again from nothing: a link an earlier job left goes.
+touch "$RUNNER_TEMP/xrio-browser-release/left"
+find_browsers || fail "find-browsers.sh failed with an earlier job's folder"
+links_the_stage
+
+# A builds folder given relative to the working directory: the browser it
+# names still runs, its links leading to the stage's files.
+stage
+: >"$work/env"
+(cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh \
+  "$(realpath --relative-to="$repo" "$work/builds")" "$work/references") >"$work/find.log" 2>&1 ||
+  fail "find-browsers.sh failed with a relative builds folder"
+[[ $(<"$work/env") == "$expected" ]] || fail "find-browsers.sh named $(<"$work/env") with a relative builds folder"
+links_the_stage
+"$RUNNER_TEMP/xrio-browser-release/chrome" || fail "the browser named with a relative builds folder does not run"
 
 stage
 rm "$build/STAGED.txt"
@@ -93,10 +133,11 @@ variant=dcheck build=$work/builds/$dcheck_inputs
 stage
 rm "$reference"
 find_browsers || fail "find-browsers.sh --variant dcheck failed with its build staged"
-expected="XRIO_BROWSER_PATH=$build/chrome
+expected="XRIO_BROWSER_PATH=$RUNNER_TEMP/xrio-browser-dcheck/chrome
 XRIO_BROWSER_VARIANT=dcheck
 XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture"
 [[ $(<"$work/env") == "$expected" ]] || fail "find-browsers.sh --variant dcheck named $(<"$work/env"), not $expected"
+links_the_stage
 
 stage
 rm "$build/STAGED.txt"
@@ -122,4 +163,4 @@ if (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh --v
 fi
 grep -qF "CI finds release and dcheck builds, not 'asan'" "$work/find.log" || fail "find-browsers.sh did not refuse --variant asan"
 
-echo "find-browsers.sh: both browsers named, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks; any other variant refused"
+echo "find-browsers.sh: both browsers named, each build in a folder of links with this commit's library, from a relative builds folder too, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks; any other variant refused"

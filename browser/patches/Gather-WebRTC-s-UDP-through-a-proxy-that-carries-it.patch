@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  8 files changed, 38 insertions(+), 2 deletions(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 05601ab8ee52710576766f27dbc0c883a920e8ad..9cd7d09371b69aa773f2c165686b0bf8a21cf19e 100644
+index 5e3fb4756d92dd8ece68e6f4298dab31f4b7b443..b79c7baf94ffb87d6ce2b16afd90cc3396bda866 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3112,6 +3112,7 @@ test("content_unittests") {
+@@ -3110,6 +3110,7 @@ test("content_unittests") {
      "//xrio/network/proxied_datagram_socket_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
      "//xrio/renderer/name_refusing_socket_factory_unittest.cc",
@@ -42,7 +42,7 @@ index 05601ab8ee52710576766f27dbc0c883a920e8ad..9cd7d09371b69aa773f2c165686b0bf8
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3482,6 +3483,7 @@ test("content_unittests") {
+@@ -3490,6 +3491,7 @@ test("content_unittests") {
      "//xrio/network:proxied_datagram_socket",
      "//xrio/network:proxied_name_resolver",
      "//xrio/renderer:name_refusing_socket_factory",

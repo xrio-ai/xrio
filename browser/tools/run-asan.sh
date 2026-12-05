@@ -86,13 +86,17 @@ prepare() {
   local binary=$1 directory=$scratch/$2 file
   mkdir -p "$directory"
   for file in /browser/*; do
-    [[ $(basename "$file") == "$binary" ]] || ln -s "$file" "$directory/"
+    [[ $(basename "$file") == "$binary" || $(basename "$file") == personas ]] || ln -s "$file" "$directory/"
   done
   cp --reflink=auto "/browser/$binary" "$directory/$binary.real"
   cp /work/browser/tools/asan-executable.sh "$directory/$binary"
   printf '/reports/raw\n' > "$directory/asan-report-directory"
 }
 prepare chrome chrome
+# The Engine reads a build's Persona library beside its executable, where its
+# archive holds it; an output directory holds none, so the browser's folder
+# takes this repository's.
+ln -s /work/packages/engine/personas "$scratch/chrome/personas"
 prepare xrio_persona_validator_fixture validator
 # An existing host install can name a pnpm store unavailable in this container.
 # Install in a temporary copy so the caller's dependencies remain usable.

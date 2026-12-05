@@ -24,7 +24,7 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
@@ -33,9 +33,10 @@ import { archiveOf, platform, releases } from "./ServedBuilds.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
- * The version of Xrio Browser the Persona library is for, the one build this
- * release runs where Sessions present Personas; the tests' builds are made
- * around it, so that they hold whatever version the library moves to.
+ * The version of Xrio Browser the Persona library is for, which this release
+ * is made for; it runs any build of that major version whose library it can
+ * use. The tests' builds are made around it, so that they hold whatever
+ * version the library moves to.
  */
 const library = Option.getOrThrow(
   await Effect.runPromise(SessionPool.personaLibraryVersion().pipe(Effect.provide(NodeServices.layer)))
@@ -50,7 +51,7 @@ const later = `${major}.${minor}.${build}.${patch + 1}`
 
 /** The builds this release runs here. */
 const releaseRuns = await Effect.runPromise(
-  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+  SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
 const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
@@ -179,16 +180,22 @@ const autoUpdateIn = (options: Engine.EngineOptions, stateDirectory: string) => 
 /** The build identifier the list at `list` gives `version`'s download for this platform. */
 const buildOf = (list: string, version: string) =>
   Effect.map(ReleaseList.read(urlOf(list)).pipe(trusting()), ({ list: read }) => {
-    const usable = ReleaseList.downloadOf(read, new URL(list), version, platform)
+    const usable = ReleaseList.downloadOf(read, new URL(list), version, platform, releaseRuns.personaSchema)
     return usable._tag === "Success" ? usable.success.download.build : assert.fail(usable.failure)
   })
 
-/** The bytes of every file of a build's folder, by name, to tell whether anything in it changed. */
+/**
+ * The bytes of every file of a build's folder, by its path there, its
+ * Persona library's among them, to tell whether anything in it changed.
+ */
 const filesOf = (folder: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const names = (yield* fileSystem.readDirectory(folder)).toSorted()
-    return names.map((name) => [name, readFileSync(`${folder}/${name}`).toString("base64")])
+    const names = (yield* fileSystem.readDirectory(folder, { recursive: true })).toSorted()
+    return names.filter((name) => statSync(`${folder}/${name}`).isFile()).map((name) => [
+      name,
+      readFileSync(`${folder}/${name}`).toString("base64")
+    ])
   })
 
 /** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */
@@ -199,7 +206,7 @@ const withDefault = (version: string) =>
     const served = yield* releases([{ version, archive: yield* archiveOf(version) }])
     const listUrl = new URL(served.list)
     const { list } = yield* ReleaseList.read(urlOf(served.list)).pipe(trusting())
-    const usable = ReleaseList.downloadOf(list, listUrl, version, platform)
+    const usable = ReleaseList.downloadOf(list, listUrl, version, platform, releaseRuns.personaSchema)
     if (usable._tag !== "Success") return assert.fail(usable.failure)
     const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, releaseRuns, {
       keeps: () => false
@@ -666,6 +673,46 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     { timeout: 60_000 }
   )
 
+  // On the live clock, as the release check runs in an Engine. A build newer than this release's own library is
+  // for, which it runs with the library that build carries, on Linux as on the other systems.
+  it.live(
+    "installs a newer build of its major version than its own library is for, which its release check hands",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(library)
+        const { asked, list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+        const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder) }
+        const checked = yield* Effect.forkChild(
+          ReleaseCheck.run(releaseCheck, { xrioBrowser: true, version: library, runnable: releaseRuns }, platform).pipe(
+            Effect.provide(Storage.layerMemory),
+            trusting()
+          )
+        )
+        yield* until(
+          Effect.map(
+            BrowserBuilds.current(directory, releaseRuns),
+            (now) => Option.getOrUndefined(now)?.version === later
+          ),
+          "the install"
+        )
+        assert.include(asked, `/${later}.tar.gz`)
+        assert.isTrue(
+          logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
+          String(logged)
+        )
+        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, later)
+        // The build made the default carries a library for its own version, which an Engine of this release loads.
+        const now = Option.getOrThrow(yield* BrowserBuilds.current(directory, releaseRuns))
+        const entries = yield* SessionPool.buildLibrary(now.executablePath, later)
+        assert.isAbove(entries.length, 0)
+        yield* Fiber.interrupt(checked)
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
   // On the live clock, as `xrio` runs: `xrio serve` in this process, on a stand-in browser.
   it.live(
     "has xrio serve, with autoUpdate on and a setting naming its browser, say at its start that it installs nothing",
@@ -696,7 +743,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         // Another build made the default, as autoUpdate or xrio browser update makes one while the Engine runs.
         const { list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
         const { list: read } = yield* ReleaseList.read(urlOf(list)).pipe(trusting())
-        const usable = ReleaseList.downloadOf(read, new URL(list), later, platform)
+        const usable = ReleaseList.downloadOf(read, new URL(list), later, platform, releaseRuns.personaSchema)
         if (usable._tag !== "Success") assert.fail(usable.failure)
         const made = yield* BrowserBuilds.install(directory, later, usable.success, new URL(list), releaseRuns)
         // A command with the same settings still uses the Engine: the browser is still the default for both.

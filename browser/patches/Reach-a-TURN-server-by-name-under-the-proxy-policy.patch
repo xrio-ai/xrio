@@ -31,10 +31,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 8a3efcb5d4dd5a687b1b4415f7e5a618e9590acc..596cd023a0e0bd1d3ef4931f5d215ac3a731e2d7 100644
+index 046c9ed8f849e405818a849a9b0e2902d4755645..adc0946c0e9244c6ff4132882e9e2e7bafdf45cf 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3109,6 +3109,7 @@ test("content_unittests") {
+@@ -3107,6 +3107,7 @@ test("content_unittests") {
      "//xrio/gpu/shader_cache_unittest.cc",
      "//xrio/gpu/webgpu_on_software_gl_unittest.cc",
      "//xrio/network/proxied_name_resolver_unittest.cc",
@@ -42,7 +42,7 @@ index 8a3efcb5d4dd5a687b1b4415f7e5a618e9590acc..596cd023a0e0bd1d3ef4931f5d215ac3
      "//xrio/renderer/webgpu_canvas_readback_unittest.cc",
      "//xrio/renderer/session_audio_tests.inc",
      "navigation_simulator_unittest.cc",
-@@ -3474,6 +3475,7 @@ test("content_unittests") {
+@@ -3482,6 +3483,7 @@ test("content_unittests") {
      "//xrio/gpu:shader_cache",
      "//xrio/gpu:webgpu_on_software_gl",
      "//xrio/network:proxied_name_resolver",

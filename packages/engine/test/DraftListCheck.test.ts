@@ -50,7 +50,13 @@ const newest = (changes: Changes = {}) => ({
   version: "150.0.7800.12",
   security: true,
   downloads: {
-    "linux-x64": { ...recordOf(archive), executable: "chrome", build: firstBuild, ...changes.archive },
+    "linux-x64": {
+      ...recordOf(archive),
+      executable: "chrome",
+      build: firstBuild,
+      personaSchema: 1,
+      ...changes.archive
+    },
     ...changes.others
   },
   ...(changes.database === null
@@ -71,7 +77,8 @@ const earlierList = {
         sha256: "a".repeat(64),
         size: 1,
         executable: "chrome",
-        build: "fedcba9876543210"
+        build: "fedcba9876543210",
+        personaSchema: 1
       }
     },
     locationDatabase: {

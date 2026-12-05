@@ -518,7 +518,7 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
     if (!base::PathExists(directory.AppendASCII(file))) {
       return base::unexpected(
           base::StrCat({"fonts: the browser's bundled fonts are missing from ",
-                        directory.value()}));
+                        directory.AsUTF8Unsafe()}));
     }
   }
   return settings;

@@ -13,7 +13,8 @@
  */
 import { Result } from "effect"
 import { posix } from "node:path"
-import { parseSync, Visitor } from "rolldown/utils"
+import { Visitor } from "rolldown/utils"
+import { parsedCode } from "./ParsedCode.ts"
 
 /** The paths a text may not name, from the repository's files (`repositoryPaths`). */
 export interface RepositoryPaths {
@@ -110,9 +111,8 @@ export interface Named {
  * and says which, rather than pass one that does.
  */
 export const namedIn = (source: string, paths: RepositoryPaths): Result.Result<ReadonlyArray<Named>, string> => {
-  const parsed = parseSync("module.js", source, { sourceType: "module" })
-  const errors = parsed.errors.filter((error) => error.severity === "Error")
-  if (errors.length > 0) return Result.fail(errors.map((error) => error.message).join("; "))
+  const parsed = parsedCode("module.js", source, { sourceType: "module" })
+  if (Result.isFailure(parsed)) return Result.fail(parsed.failure)
   const strings: Array<string> = []
   new Visitor({
     Literal: (node) => {
@@ -124,6 +124,6 @@ export const namedIn = (source: string, paths: RepositoryPaths): Result.Result<R
       strings.push(node.value.raw)
       if (node.value.cooked !== null && node.value.cooked !== node.value.raw) strings.push(node.value.cooked)
     }
-  }).visit(parsed.program)
+  }).visit(parsed.success.program)
   return Result.succeed(strings.flatMap((text) => pathsIn(text, paths).map((path) => ({ path, text }))))
 }

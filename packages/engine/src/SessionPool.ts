@@ -14,12 +14,13 @@ import {
 } from "@xrio-dev/driver"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
+import { realpath } from "node:fs/promises"
 import { availableParallelism, totalmem } from "node:os"
 import type { CountryCode, PersonaId, PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
-import { personaLibraryFolder } from "./Files.ts"
+import { besideBuild, buildFileName, buildLibraryName, personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import {
@@ -589,39 +590,123 @@ export const refuseMacosOnLinux = Effect.fn("SessionPool.refuseMacosOnLinux")(fu
 const nowhere: Location = { country: undefined, city: undefined, timezone: undefined }
 
 /**
- * Whether Xrio Browser presents Personas on `platform`, and so runs only the
- * browser version its Persona library is for: on Linux.
+ * Whether Xrio Browser presents Personas on `platform`, and so runs with the
+ * Persona library its build carries (`buildLibrary`): on Linux.
  */
 export const presentsPersonasOn = (platform: NodeJS.Platform): boolean => platform === "linux"
 
+/** The one value `values` hold, if they hold one alone. */
+const onlyOf = <A>(values: ReadonlyArray<A>): Option.Option<A> => {
+  const distinct = new Set(values)
+  const [only] = distinct
+  return distinct.size === 1 && only !== undefined ? Option.some(only) : Option.none()
+}
+
 /**
- * The one browser version the Persona library that ships with the Engine is
- * for, if its devices share one: the only version of Xrio Browser the Engine
- * runs where it presents Personas (`presentsPersonasOn`), since it refuses a
- * library with any device for another. None when its devices differ, as no
- * browser could then start.
+ * The one browser version the Engine's own Persona library is for, if its
+ * devices share one: the version of Xrio Browser this release is made for,
+ * whose major version it runs (`runnableBuilds`). None when its devices
+ * differ, as no version can then be told.
  */
 export const personaLibraryVersion = Effect.fn("SessionPool.personaLibraryVersion")(function*() {
-  const versions = new Set(
-    (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion)
-  )
-  const [only] = versions
-  return versions.size === 1 && only !== undefined ? Option.some(only) : Option.none<string>()
+  return onlyOf((yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device.browserVersion))
 })
 
 /**
- * Which builds of Xrio Browser this release of `xrio` runs on `platform`
- * (`ReleaseList.Runnable`): the version its Persona library is for; where it
- * presents Personas (`presentsPersonasOn`), that version alone; elsewhere,
- * any of that version's major version, which its patches are made for. When
- * the library's devices differ, it is made for no version that can be told,
- * and no build is taken as one it runs. The release check and `xrio browser
- * update` both ask it, so that they agree on what this release runs.
+ * Which builds of Xrio Browser this release of `xrio` runs
+ * (`ReleaseList.Runnable`): any of the major version its own Persona library
+ * is for, which its patches are made for, whose library is in the Persona
+ * schema its own library is in, which the release list says of each build
+ * (`ReleaseList.runsBuild`). Where Sessions present Personas
+ * (`presentsPersonasOn`), the build's library must also pass this release's
+ * checks (`buildLibrary`), which only its archive shows: `xrio browser
+ * update` loads it before it installs the build, and the Engine as the
+ * browser starts. When the Engine's library's devices differ in either, it
+ * is made for no version or schema that can be told, and no build is taken
+ * as one it runs. The release check and `xrio browser update` both ask it,
+ * so that they agree on what this release runs.
  */
-export const runnableBuilds = Effect.fn("SessionPool.runnableBuilds")(function*(platform: NodeJS.Platform) {
-  const library = yield* personaLibraryVersion()
-  const runnable: Runnable = { madeFor: Option.getOrUndefined(library), alone: presentsPersonasOn(platform) }
+export const runnableBuilds = Effect.fn("SessionPool.runnableBuilds")(function*() {
+  const devices = (yield* PersonaLibrary.read(personaLibraryFolder)).map(([, entry]) => entry.device)
+  const runnable: Runnable = {
+    madeFor: Option.getOrUndefined(onlyOf(devices.map((device) => device.browserVersion))),
+    personaSchema: Option.getOrUndefined(onlyOf(devices.map((device) => device.schemaVersion)))
+  }
   return runnable
+})
+
+/**
+ * Where `name`, a file or folder at the top of a build's archive
+ * (`Files.besideBuild`), is for the build of Xrio Browser at
+ * `executablePath`, and whether it is there: the one beside the path as
+ * named, where it is there, so that a folder of links to a build's files can
+ * give it another library, as CI gives a stage the library of the commit it
+ * tests; else the one beside the file the path resolves to, so that a link to
+ * a build, as one a user puts on `PATH`, finds that build's own. The first is
+ * given as the system resolves it, and the second beside the executable as
+ * the system resolves it, so that no later join of a folder's entries' names
+ * reads a `..` after a link as text. Where neither is there, the second,
+ * which a refusal then names.
+ */
+const foundBesideBuild = Effect.fn("SessionPool.foundBesideBuild")(function*(executablePath: string, name: string) {
+  const named = yield* resolvedBySystem(besideBuild(executablePath, name))
+  if (Option.isSome(named)) return { path: named.value, found: true }
+  const path = besideBuild(Option.getOrElse(yield* resolvedBySystem(executablePath), () => executablePath), name)
+  return { path, found: Option.isSome(yield* resolvedBySystem(path)) }
+})
+
+/**
+ * The folder of the Persona library of the build of Xrio Browser at
+ * `executablePath` (`foundBesideBuild`), there or not.
+ */
+export const buildLibraryFolder = Effect.fn("SessionPool.buildLibraryFolder")(function*(executablePath: string) {
+  return (yield* foundBesideBuild(executablePath, buildLibraryName)).path
+})
+
+/**
+ * Whether the browser at `executablePath` is a build of Xrio Browser unpacked
+ * from its archive, which has the file that names its build
+ * (`Files.buildFileName`) where it has its library (`foundBesideBuild`), as
+ * Chrome has not. Only that the file is there is read, not what it holds,
+ * and nothing is started.
+ */
+export const carriesBuildFile = Effect.fn("SessionPool.carriesBuildFile")(function*(executablePath: string) {
+  return (yield* foundBesideBuild(executablePath, buildFileName)).found
+})
+
+/**
+ * `path` as the system resolves it, links followed, or none where it cannot:
+ * by the system's own call, as `fs.promises.realpath` makes it, since the
+ * callback form, which `FileSystem.realPath` uses, reads a `..` after a link
+ * as text.
+ */
+export const resolvedBySystem = (path: string): Effect.Effect<Option.Option<string>> =>
+  Effect.option(Effect.tryPromise(() => realpath(path)))
+
+/**
+ * The Persona library of the build of Xrio Browser at `executablePath`
+ * (`buildLibraryFolder`), of `browserVersion`, held to this release's checks
+ * (`libraryIn`).
+ */
+export const buildLibrary = Effect.fn("SessionPool.buildLibrary")(
+  function*(executablePath: string, browserVersion: string) {
+    return yield* libraryIn(yield* buildLibraryFolder(executablePath), browserVersion)
+  }
+)
+
+/**
+ * The Persona library a build of `browserVersion` carries in `folder`, held
+ * to this release's checks (`PersonaLibrary.load`), as the Engine holds the
+ * library of each build it starts: refused where the folder is missing, holds
+ * no entry, with which its Sessions would present no Persona, or holds one
+ * this release cannot read or one with a device for another version.
+ */
+export const libraryIn = Effect.fn("SessionPool.libraryIn")(function*(folder: string, browserVersion: string) {
+  const entries = yield* PersonaLibrary.load(folder, browserVersion)
+  if (entries.length === 0) {
+    return yield* new PersonaLibrary.PersonaLibraryError({ entry: folder, reason: "it holds no entries" })
+  }
+  return entries
 })
 
 /**
@@ -787,10 +872,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     const xrioBrowser = yield* isXrioBrowser(connection)
     // Its product, such as `HeadlessChrome/156.0.8078.80`, without the name before the slash.
     const browserVersion = Browser.versionOfProduct(version.product)
-    // Xrio Browser applies Personas on Linux, each of which must then pass
-    // the library's checks for the version it runs.
+    // Xrio Browser applies Personas on Linux, from the library its build
+    // carries, each of which must then pass this release's checks for the
+    // version it runs.
     const library = xrioBrowser && presentsPersonasOn(process.platform)
-      ? yield* PersonaLibrary.load(personaLibraryFolder, browserVersion)
+      ? yield* buildLibrary(options.browser.executablePath, browserVersion)
       : undefined
     // One per connection, since it owns the browser's auto-attach there.
     // Not traced, nor is its event fiber, which sets up and supervises the

@@ -462,6 +462,52 @@ describe("SocketCalls.tokenUserAccount", () => {
   )
 })
 
+// Stand-ins for the functions node:ffi opens from Windows' libraries, each
+// returning what the system returns for a call that succeeds, though none
+// writes a record; a case replaces one with `throwing`. node:ffi throws where
+// it cannot make a call as its signature says: on Node 26.13.1 on Linux, a
+// function it opened from libc threw a TypeError, ERR_INVALID_ARG_VALUE, for
+// an argument its signature does not take, and getRawPointer threw one,
+// ERR_INVALID_ARG_TYPE, for a value that is not a buffer. No such throw was
+// seen from these calls on Windows Server 2025, so only a stand-in gives one.
+const windowsFunctions: SocketCalls.WindowsFunctions = {
+  ipHelper: { GetExtendedTcpTable: () => 0 },
+  kernel: {
+    OpenProcess: () => 1n,
+    CloseHandle: () => 1,
+    GetCurrentProcess: () => -1n,
+    GetProcessTimes: () => 1
+  },
+  security: { OpenProcessToken: () => 1, GetTokenInformation: () => 1 },
+  getRawPointer: () => 0n
+}
+const throwing = () => {
+  throw new Error("the call could not be made")
+}
+
+describe("SocketCalls.windowsOf", () => {
+  for (
+    const [name, standIn] of [
+      ["the address of a buffer", { ...windowsFunctions, getRawPointer: throwing }],
+      ["this process's handle", {
+        ...windowsFunctions,
+        kernel: { ...windowsFunctions.kernel, GetCurrentProcess: throwing }
+      }],
+      ["this process's times", {
+        ...windowsFunctions,
+        kernel: { ...windowsFunctions.kernel, GetProcessTimes: throwing }
+      }]
+    ] as const
+  ) {
+    it.effect(`fails as unavailable, and says why, when the call that reads ${name} as it starts throws`, () =>
+      Effect.gen(function*() {
+        const failed = yield* Effect.flip(SocketCalls.windowsOf(standIn))
+        assert.strictEqual(failed._tag, "SocketCallsUnavailable")
+        assert.include(failed.reason, "the call could not be made")
+      }))
+  }
+})
+
 // The system's own records, which only Windows writes.
 describe.runIf(process.platform === "win32")("SocketCalls.windows on Windows", () => {
   it.live("reads this process's account, and when it started", () =>
