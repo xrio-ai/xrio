@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Engine, Relay, ReleaseList, Site, Telemetry } from "@xrio-dev/engine"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Ajv2020 } from "ajv/dist/2020.js"
 import { ConfigProvider, Effect, FileSystem, Metric, Option, Redacted, Result, Schema } from "effect"
 import { Command } from "effect/cli"
@@ -109,11 +110,15 @@ const partitionFor = (args: ReadonlyArray<string>, workingDirectory: string, pat
 const refusal = (args: ReadonlyArray<string>, workingDirectory: string, path?: string) =>
   Effect.map(Effect.flip(partitionFor(args, workingDirectory, path)), (error) => String(error))
 
-/** A folder of the test's own holding a program named `name`, which does nothing. */
+/**
+ * A folder of the test's own holding a program named `name`, which does
+ * nothing, as the system resolves it, as the Engine's options give a
+ * browser's path, wherever the system's temporary folder is a link.
+ */
 const folderWithProgram = (name: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
     yield* fileSystem.writeFileString(`${folder}/${name}`, "#!/bin/sh\n")
     yield* fileSystem.chmod(`${folder}/${name}`, 0o755)
     return folder
@@ -170,7 +175,7 @@ describe("a browser named without a /", () => {
       )
       // The first file of that name is taken, whether or not it can run: the Engine launches it, and one that cannot
       // run fails the start, naming it, rather than a later folder's being run.
-      const unrunnable = yield* fileSystem.makeTempDirectoryScoped()
+      const unrunnable = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       yield* fileSystem.writeFileString(`${unrunnable}/xrio-test-browser`, "#!/bin/sh\n")
       yield* fileSystem.chmod(`${unrunnable}/xrio-test-browser`, 0o644)
       assert.include(

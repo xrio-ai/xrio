@@ -1052,6 +1052,33 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("replaces a link at the database's default place, and keeps the file it led to as it was", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed }
+      }])
+      const { file, home, update } = yield* databaseSetUp
+      // An older database kept elsewhere, which the default place is a link to.
+      const olderDatabase = databaseOf(buildEpoch - day).bytes
+      const kept = `${home}/kept.mmdb`
+      yield* fileSystem.writeFile(kept, olderDatabase)
+      yield* fileSystem.makeDirectory(dirname(file), { recursive: true, mode: 0o700 })
+      yield* fileSystem.symlink(kept, file)
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(ran.stdout, `Installed the location database of Xrio Browser ${library}'s release`)
+      assert.strictEqual(databaseAsks(asked).length, 1)
+      // The default place holds the release's database as a file of its own, and the file the link led to is as
+      // it was: the update writes the place the setting names, not what a link there leads to.
+      assert.isTrue(Option.isNone(yield* fileSystem.readLink(file).pipe(Effect.option)))
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(yield* fileSystem.readFile(kept), olderDatabase)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("keeps the database there when a download fails its checks, or holds another than the list says", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

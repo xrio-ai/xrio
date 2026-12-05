@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Option, Redacted } from "effect"
-import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join, sep } from "node:path"
 import { keyText } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
@@ -112,8 +112,11 @@ describe("path settings", () => {
           Effect.map(engineIn(root, [`--${flag}`, path]), ({ compared }) => compared.values[name])
         const plain = yield* valueAt(at(first))
         const spellings = [`${first}${sep}.`, `${first}${sep}below${sep}..`, link].map(at)
-        // Windows reads a path's letters whatever their case, a file's own name's among them.
-        if (process.platform === "win32") spellings.push(at(first).toUpperCase())
+        // Windows reads a path's letters whatever their case, in the part that exists, a file's own name's among
+        // them; a name not made yet is as written, so only its folder is spelled otherwise.
+        if (process.platform === "win32") {
+          spellings.push(existsSync(at(first)) ? at(first).toUpperCase() : at(first.toUpperCase()))
+        }
         for (const spelled of spellings) {
           assert.deepStrictEqual(yield* valueAt(spelled), plain, `${name} at ${spelled}`)
         }
@@ -148,15 +151,22 @@ describe("path settings", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("keep a browser named as a folder as written, so that it is refused as it was", () =>
+  it.effect("keep a separator after a browser named as a folder, so that it is refused as it was", () =>
     Effect.gen(function*() {
-      const { first, root } = yield* folders
+      const { first, link, root } = yield* folders
       // The system refuses a file followed by a separator, as a folder that is not there.
       const asFolder = `${join(first, "chrome")}${sep}`
       const engine = yield* engineIn(root, ["--browser", asFolder])
       assert.strictEqual(engine.options.browser.executablePath, asFolder)
       const file = yield* engineIn(root, ["--browser", join(first, "chrome")])
       assert.notDeepEqual(engine.compared.values["browser"], file.compared.values["browser"])
+      // One not made yet: its folder resolved and the separator kept, so that a file made there later is refused
+      // as the path as written refuses it, rather than run.
+      const later = yield* engineIn(root, ["--browser", `${link}${sep}later${sep}`])
+      assert.strictEqual(later.options.browser.executablePath, `${join(first, "later")}${sep}`)
+      // A folder that exists is one value with or without a separator after it.
+      const directory = yield* engineIn(root, ["--browser-directory", `${link}${sep}`])
+      assert.strictEqual(Option.getOrThrow(directory.settings.browserDirectory), first)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.

@@ -509,11 +509,21 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
  * resolves as it opens it: the browser directory as the settings are read,
  * and the browser and the location database as the Engine's options are
  * made (`engineOptionsFor`), so that what the Engine uses is what it and a
- * command compare (`comparable`), whichever way each wrote it.
+ * command compare (`comparable`), whichever way each wrote it. A separator
+ * the path ends with is kept where what it reaches is not a folder, as a
+ * file not made yet, whose name `realpath(3)` cannot give back with one: a
+ * file made there later is then refused, as the path as written refuses it,
+ * rather than run.
  */
 const systemPathOf = Effect.fn("Settings.systemPathOf")(function*(path: string) {
-  return yield* Storage.systemPath(path).pipe(Effect.orElseSucceed(() => path))
+  const resolved = yield* Storage.systemPath(path).pipe(Effect.orElseSucceed(() => path))
+  if (!endsWithSeparator(path) || endsWithSeparator(resolved)) return resolved
+  const reached = yield* (yield* FileSystem.FileSystem).stat(resolved).pipe(Effect.option)
+  return Option.isSome(reached) && reached.value.type === "Directory" ? resolved : `${resolved}${sep}`
 })
+
+/** Whether `path` ends with a separator: a `/`, or the system's own, which is `\` on Windows. */
+const endsWithSeparator = (path: string): boolean => path.endsWith("/") || path.endsWith(sep)
 
 /**
  * Whether `command` names a program alone, as `chrome` does, for a look in
@@ -1917,12 +1927,13 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * to its order is taken sorted (`unordered`), so that two orders of it are
  * one value. A path is as the system resolved it (`systemPathOf`): the
  * browser directory as the settings hold it, and the browser and the
- * location database as an Engine run with `engine` uses them, so that two
- * ways of writing one file are one value, as the default build's file is.
- * The Engine answers with its own; a client
- * computes its own the same way, with the key it holds, and compares the two
- * key by key, so that it tells whether the Engine runs with its settings
- * while the answer names no path, URL or secret. Not the client's settings
+ * location database as an Engine run with `engine` uses them, and with no
+ * `engine` the location database as the settings hold it, so that two ways
+ * of writing one file are one value, as the default build's file is. The
+ * Engine answers with its own; a client computes its own the same way, with
+ * the key it holds, and compares the two key by key, so that it tells
+ * whether the Engine runs with its settings while the answer names no path,
+ * URL or secret. Not the client's settings
  * sent for the Engine to compare: a client has no need to send them,
  * credentials among them, as the proxy's, even to an Engine that has proven
  * it holds the key.
@@ -2105,11 +2116,11 @@ const foldersLookedIn = (path: string): string => {
  * `path`, the `PATH` of the browser's environment, holds of that name
  * (`browserFoundAt`), and otherwise the path it was given; in either case
  * as the Engine launches it (`launchedFile`), so that it launches the file
- * a command compares however a link to its folder is moved meanwhile. A name
- * alone that no folder holds is
- * refused, so that nothing looks it up again: a launch given the bare name
- * would search `PATH` once more, and could run a file put there since, under
- * a digest and a cache's key of the name.
+ * a command compares however a link to its folder is moved meanwhile. A
+ * name alone that no folder holds is refused, so that nothing looks it up
+ * again: a launch given the bare name would search `PATH` once more, and
+ * could run a file put there since, under a digest and a cache's key of the
+ * name.
  */
 export const browserFileOf = (
   named: string,
@@ -2183,7 +2194,10 @@ export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*
  * link to it moved while the Engine runs changes neither; otherwise the
  * browser directory the settings name, or its default (`browserDirectoryOf`).
  */
-export const engineBrowserDirectory = (reads: Pick<Reads, "browser" | "browserDirectory">) =>
-  reads.browser.defaultFile === undefined
-    ? browserDirectoryOf(reads.browserDirectory.value)
-    : Effect.succeed(dirname(reads.browser.defaultFile))
+export const engineBrowserDirectory = Effect.fn("Settings.engineBrowserDirectory")(function*(
+  reads: Pick<Reads, "browser" | "browserDirectory">
+) {
+  return reads.browser.defaultFile === undefined
+    ? yield* browserDirectoryOf(reads.browserDirectory.value)
+    : dirname(reads.browser.defaultFile)
+})
