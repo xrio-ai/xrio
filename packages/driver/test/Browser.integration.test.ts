@@ -389,8 +389,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // Linux, and with it Crashpad's database unless told otherwise. On
         // macOS, Chromium finds the default profile by the user's account,
         // whatever HOME says, and `crashpadHandlersOf` lists only handlers
-        // whose database is in the user data directory, so that a handler
-        // using another fails the case.
+        // whose database is in the user data directory, so that a launch none
+        // of whose handlers uses it fails the case.
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-test-home-" })
         const { connection, userDataDir } = yield* Browser.launch({
           ...options(executablePath ?? ""),
@@ -476,10 +476,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   // `<name>-<time>.ips`. In builds that forward, the report came 1 to 28 s
   // after the crash, so the case looks for one for a minute. It reads the
   // reports' names alone: a crash of any other program whose name starts with
-  // the browser's, in that minute, fails it, a stated limit. It removes
-  // nothing, so a failure leaves the report it found, of a browser the case
-  // launched with no user's data, in ~/Library/Logs/DiagnosticReports, as the
-  // failure's evidence.
+  // the browser's, another launch of the same browser among them, in that
+  // minute, fails it, a stated limit. It removes nothing, so a failure leaves
+  // the report it found in ~/Library/Logs/DiagnosticReports, as the failure's
+  // evidence: one of the browser the case launched, with no user's data, but
+  // for such another program's.
   it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin" || !crashesProcesses)(
     "leaves the system's crash reporter no report of a crashed browser",
     () =>
