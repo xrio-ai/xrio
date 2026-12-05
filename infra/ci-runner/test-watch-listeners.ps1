@@ -29,7 +29,8 @@
 #    beat open, as the sampler's write does;
 # 10. a beat held so that no one may write it until the sampler has ended
 #    ends the sampler, and the check and the stop print its error, the stop
-#    even when its own last reading of the sockets fails;
+#    even when its own last reading of the sockets fails, and each even when
+#    its own query of the processes fails;
 # 11. a sampler that cannot read the start's baseline keeps that error;
 # 12. the start's wait for a sampler that ended before its first beat throws,
 #    printing the error the sampler kept, by the start's own function;
@@ -252,6 +253,19 @@ $result = Invoke-Watched "beat-held" {
   if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "Write-Beat") {
     $script:failures += "beat held: a stop whose reading failed did not print the sampler's error:`n$printed"
   }
+  # A check and a stop whose query of the processes fails, as the sampler's
+  # might have: each must print the sampler's error before it fails.
+  foreach ($step in "check", "stop") {
+    $printed = (& pwsh -NoProfile -NonInteractive -Command {
+        param($Watch, $Step, $Record)
+        function Get-CimInstance { throw "a query that failed" }
+        & $Watch $Step $Record
+      } -args $watch, $step, $record 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -or $printed -notmatch "The sampler's error:" -or $printed -notmatch "Write-Beat" -or
+      $printed -notmatch "a query that failed") {
+      $script:failures += "beat held: a $step whose query of the processes failed did not print the sampler's error:`n$printed"
+    }
+  }
 }
 if ($result.Code -eq 0 -or $result.Printed -notmatch "the sampler had ended before the stop" -or
   $result.Printed -notmatch "The sampler's error:") {
@@ -318,8 +332,13 @@ $result = Invoke-Watched "beat-recovered" {
   } elseif ($sampler.HasExited) {
     $script:failures += "beat recovered: the sampler ended after its write met a hold"
   } else {
-    Start-Sleep -Seconds 3
-    $later = Get-SharedBeat $record
+    # Read until a later beat is whole, for up to 5 s, since a read that
+    # meets the sampler's write finds the beat empty.
+    $deadline = (Get-Date).AddSeconds(5)
+    do {
+      Start-Sleep -Milliseconds 200
+      $later = Get-SharedBeat $record
+    } until (($later -and $later.Count -gt $met.Count) -or (Get-Date) -gt $deadline)
     if (-not $later -or $later.Count -le $met.Count) {
       $script:failures += "beat recovered: the sampler wrote no beat after the one that met a hold"
     }
@@ -329,7 +348,7 @@ if ($result.Code -ne 0) {
   $failures += "beat recovered: the stop failed:`n$($result.Printed)"
 }
 
-# 6. to 8., by the watch's functions, in a scope of their own.
+# 6. to 8., and 12., by the watch's functions, in a scope of their own.
 $functions = & {
   . $watch
   $found = @()
@@ -432,7 +451,7 @@ if ($failures.Count -gt 0) {
   foreach ($failure in $failures) { "::error::$failure" }
   exit 1
 }
-"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading failed, kept the error of a sampler with no baseline, failed a start printing its sampler's error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
+"The watch passed a server on 127.0.0.1, stopped and failed on one on 127.0.0.2 with its parent running or ended, failed with its sampler ended or not sampling, kept sampling while its beat was read, passed its checks while a writer held the beat, failed printing the sampler's error when its beat could not be written, even with the stop's own reading or the check's and the stop's query of the processes failed, kept the error of a sampler with no baseline, threw from the start's wait for a sampler that ended printing its error, wrote a beat held for less than it tries once let go and went on, threw a failed reading, stopped a process only as itself and through its handle, and read the made-up chains of parents"
 # The cases' stops that failed, as they should, leave their exit code in
 # LASTEXITCODE, which the runner's shell would give as the step's.
 exit 0

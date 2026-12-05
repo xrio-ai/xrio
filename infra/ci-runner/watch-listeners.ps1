@@ -60,7 +60,8 @@
 # writes no beat, so that the next check and the stop fail. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
 # fails; the steps after it run none. The error it ended with is kept beside
-# the record, and the check and the stop print it.
+# the record, and the check and the stop print it, even when their own query
+# of the processes then fails.
 #
 # The beat is a file the sampler writes each second and each check reads. On
 # Windows a write to a file another process holds open for reading fails, as
@@ -353,7 +354,17 @@ switch ($Command) {
   }
   "check" {
     $beat = Get-Beat
-    if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
+    # A query of the processes that fails here may have failed the sampler
+    # too, so the error the sampler kept is printed before this one ends the
+    # step. A function's output would be lost with its throw, so each step
+    # prints it itself.
+    try {
+      $sampler = Get-Sampler
+    } catch {
+      Get-SamplerError $samplerErrorFile
+      throw
+    }
+    if (-not $sampler -or -not (Test-Recent $beat)) {
       Get-SamplerError $samplerErrorFile
       "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
       exit 1
@@ -362,7 +373,13 @@ switch ($Command) {
   }
   "stop" {
     $failed = @()
-    $sampler = Get-Sampler
+    # As in the check.
+    try {
+      $sampler = Get-Sampler
+    } catch {
+      Get-SamplerError $samplerErrorFile
+      throw
+    }
     $beat = Get-Beat
     if (-not $sampler -or -not (Stop-SameProcess $sampler.ProcessId $sampler.CreationDate)) {
       $failed += "the sampler had ended before the stop, so the run was not watched to its end"
