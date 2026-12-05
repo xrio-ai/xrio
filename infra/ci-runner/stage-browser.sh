@@ -45,7 +45,7 @@
 # library in place of the stage's (find-browsers.sh). A file an earlier build
 # left in <out-dir> is not staged, and a build that made a pseudo-locale's
 # pack is refused. Each staged font is linked from one shared copy, with the
-# bytes the archive holds. Beside the archive's files goes the test-only
+# bytes the archive holds, read-only. Beside the archive's files goes the test-only
 # native Persona fixture, as built, when the repository includes its source.
 # A build goes under a new name, never over one a job may be using; a stage
 # of these inputs that was not unpacked from an archive is refused, to be
@@ -54,7 +54,9 @@
 # pull request was open, with up to four browser branches staging. Main's
 # release build, which record-main-inputs.sh names, stays however old it is.
 # After retention, shared font files that no stage links are removed, with
-# linking and removal both holding <ci-dir>/fonts.lock.
+# linking and removal both holding <ci-dir>/fonts.lock. A stage, whether
+# retention or a person removes it, is removed with remove-stage.sh, which
+# leaves the shared copies' modes as they are.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -260,6 +262,8 @@ ci=$(cd "$ci" && pwd)
 builds=$ci/builds
 readonly fonts_lock=$ci/fonts.lock
 chmod 755 "$ci" "$builds"
+# What a refusal of a stage of these inputs asks for.
+readonly restage="when no job uses it, remove it with $here/remove-stage.sh $builds/$inputs, and stage again"
 
 # The line a stage's STAGED.txt holds once it was unpacked from the build's
 # archive, which find-browsers.sh looks for, for both variants.
@@ -267,10 +271,10 @@ readonly unpacked='unpacked from its archive, build '
 if [[ -d $builds/$inputs ]]; then
   cat "$builds/$inputs/STAGED.txt"
   grep -qE "^${unpacked}[0-9a-f]{16}\$" "$builds/$inputs/STAGED.txt" ||
-    die "the build staged for these inputs was not unpacked from its archive: remove $builds/$inputs when no job uses it, and stage again"
+    die "the build staged for these inputs was not unpacked from its archive: $restage"
   if [[ -n $entries ]]; then
     grep -qxF 'native tests: runtime skips counted' "$builds/$inputs/STAGED.txt" ||
-      die "the build staged for these inputs has no runtime-skip check: remove $builds/$inputs when no job uses it, and stage again"
+      die "the build staged for these inputs has no runtime-skip check: $restage"
   fi
   # A stage of these inputs counts only with a passing result for every entry
   # of the current list, checked for runtime skips: older stages may have
@@ -281,7 +285,7 @@ if [[ -d $builds/$inputs ]]; then
     while IFS= read -r line; do
       if [[ $line == "native tests $binary $filter: "*" passed, "*" skipped in "*" seconds" ]]; then found=true; fi
     done <"$builds/$inputs/STAGED.txt"
-    $found || die "the build staged for these inputs has no passing result for $binary $filter, which browser/unit_tests.txt lists: remove $builds/$inputs when no job uses it, and stage again"
+    $found || die "the build staged for these inputs has no passing result for $binary $filter, which browser/unit_tests.txt lists: $restage"
   done <<<"$entries"
   echo "A build of these inputs is staged already."
   exit 0
@@ -336,8 +340,10 @@ done <<<"$entries"
 # The fonts take a few hundred MB and change rarely, so each staged build
 # links one copy of each, kept in <ci-dir>/fonts under its checksum, in place
 # of the one unpacked from its archive. The copies are read-only, as a write
-# through one build's link would change every build's font. A Linux font
-# set's files keep their paths below xrio_fonts.
+# through one build's link would change every build's font: each copy this
+# staging links is made so, the one it finds as the one it writes, so that a
+# copy left writable, by an older staging or by hand, is read-only again. A
+# Linux font set's files keep their paths below xrio_fonts.
 link_fonts() (
   local font sha256 part fonts=()
   # A copy this staging writes or reuses has one link until this staging
@@ -360,6 +366,8 @@ link_fonts() (
         { rm -f "$part"; die "could not write $ci/fonts/$sha256"; }
       rm -f "$part"
     fi
+    # Read-only before it is checked, so that no write lands after the check.
+    chmod a=r "$ci/fonts/$sha256" || die "could not make $ci/fonts/$sha256 read-only"
     # The shared copy may be another staging's, or older than the checks on
     # the build: link it only if it is the font it is named after.
     [[ $(sha256sum <"$ci/fonts/$sha256" | cut -d' ' -f1) == "$sha256" ]] ||
@@ -417,7 +425,7 @@ find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n
     staged_variant=$(sed -n 's/^variant //p' "$staged/STAGED.txt" 2>/dev/null || true)
     if [[ ${staged_variant:-release} == "$variant" ]]; then echo "$staged"; fi
   done | tail -n +101 | while read -r old; do
-    [[ ${old##*/} == "$main_inputs" ]] || rm -rf "$old"
+    [[ ${old##*/} == "$main_inputs" ]] || bash "$here/remove-stage.sh" "$old"
   done
 # Retention drops the stages' links first. Under the same lock as linking,
 # one remaining link means only the shared copy's own name refers to it.

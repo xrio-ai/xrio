@@ -12,7 +12,8 @@ unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The checks below leave folders read-only, as a stage's may be.
+trap 'find "$work" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "$work"' EXIT
 mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
 # What packing reads beside browser/: the inputs' hash and the Persona library.
@@ -611,6 +612,9 @@ mkdir -p "$work/ci/builds/old-dcheck-1/xrio_fonts" "$work/ci/builds/old-dcheck-1
 ln "$work/ci/fonts/released" "$work/ci/builds/old-dcheck-1/xrio_fonts/Released.ttf"
 ln "$work/ci/fonts/retained" "$work/ci/builds/old-dcheck-101/xrio_fonts/Retained.ttf"
 ln "$work/ci/fonts/staging" "$work/ci/builds/.staging.fixture/xrio_fonts/Staging.ttf"
+# A folder of a stage that retention removes may be read-only, which removing
+# its entries must get past without making a file writable.
+chmod 555 "$work/ci/builds/old-dcheck-1/xrio_fonts"
 # Adding the font directories must not change which stages are oldest.
 touch -d "@$((1767225600 + 1 * 60))" "$work/ci/builds/old-dcheck-1"
 touch -d "@$((1767225600 + 101 * 60))" "$work/ci/builds/old-dcheck-101"
@@ -711,7 +715,11 @@ grep -qF "staged already" "$work/cached.log"
 # this one, the first cached-build fixture and old-release-4 to -101, and so
 # does main's, the oldest of all.
 rm -rf "${work:?}/ci/builds/$release_inputs"
+# A shared copy found writable, as copies from before the copies were made
+# read-only are, is read-only once this staging links it.
+chmod 664 "$shared_font"
 PATH="$work/stand-ins:$PATH" stage >"$work/release.log"
+[[ $(stat -c %a "$shared_font") == 444 ]] || { echo "Staging linked a shared font copy it found writable, and left it so" >&2; exit 1; }
 grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
 [[ ! -e $work/ci/builds/old-release-2 && ! -e $work/ci/builds/old-release-3 && -e $work/ci/builds/old-release-4 ]] ||
   { echo "Retention did not keep the newest hundred release stages" >&2; exit 1; }
@@ -786,7 +794,37 @@ git -C "$fixture_ignored" checkout -q README.md
 PATH="$work/stand-ins:$PATH" stage >"$work/dependency.log"
 grep -qx "xrio branch of third_party/fixture at $(git -C "$fixture_dependency" rev-parse xrio)" \
   "$work/ci/builds/$dependency_inputs/STAGED.txt" || { echo "STAGED.txt does not name the dependency's branch" >&2; exit 1; }
+# A stage is removed with remove-stage.sh, which makes its folders writable,
+# never its files: the fonts the stage linked keep the shared copies' mode
+# and bytes for the stages that still link them.
+removed=$work/ci/builds/$dcheck_inputs
+nested_font=$work/ci/fonts/$(sha256sum <"$work/Nested.ttf" | cut -d' ' -f1)
+chmod 555 "$removed/xrio_fonts/set-1/usr/share/fonts" "$removed/xrio_fonts"
+links=$(stat -c %h "$shared_font")
+remove_refused() {
+  if bash "$here/remove-stage.sh" "${@:2}" >"$work/remove.log" 2>&1; then
+    echo "remove-stage.sh removed $1" >&2
+    exit 1
+  fi
+  [[ -d $removed && -d $work/ci/fonts && -d $work/ci/builds ]] || { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
+}
+ln -s "$removed" "$work/ci/builds/link-to-stage"
+remove_refused "a link to a stage" "$work/ci/builds/link-to-stage"
+rm "$work/ci/builds/link-to-stage"
+remove_refused "the shared fonts" "$work/ci/fonts"
+remove_refused "the builds folder, as builds/." "$work/ci/builds/."
+remove_refused "a stage beside a folder that is not one" "$removed" "$work/ci/fonts"
+bash "$here/remove-stage.sh" "$removed"
+[[ ! -e $removed ]] || { echo "remove-stage.sh left the stage" >&2; exit 1; }
+for font in "$shared_font" "$nested_font"; do
+  [[ $(stat -c %a "$font") == 444 ]] || { echo "Removing a stage changed the mode of $font" >&2; exit 1; }
+done
+if [[ $(stat -c %h "$shared_font") != $((links - 1)) ]] || ! cmp -s "$shared_font" "$work/Fixture.ttf"; then
+  echo "Removing a stage did more to a shared font copy than drop the stage's link" >&2
+  exit 1
+fi
+echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; a link to a stage, the shared fonts, builds/. and a list with one non-stage refused, removing nothing"
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, and fonts shared between stages"
+echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list and runtime-skip marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"
