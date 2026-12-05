@@ -64,7 +64,7 @@ export const embeddedPackages: ReadonlyArray<EmbeddedPackage> = [
 ]
 
 /** A file of a package's own source tree that holds another project's code, or its own named apart, and its builds embed. */
-export interface EmbeddedWork {
+interface EmbeddedWork {
   /** The project, as the host names it where it says the code's license. */
   readonly name: string
   readonly license: string
@@ -86,7 +86,7 @@ export interface EmbeddedWork {
  * A copyright line of the headers of a package's own code, which a bundler
  * drops with its comments, so that the package's notice keeps it.
  */
-export interface OwnCopyright {
+interface OwnCopyright {
   /** The line, with its holder's years spanning those of every header that names the holder. */
   readonly line: string
   /** The one file whose header holds it, by its path under the tree's root, where it is only that file's. */
@@ -215,7 +215,7 @@ export interface EmbeddedRecord {
 }
 
 /** The record the notices are written from: `embeddedPackages`, `sourceTrees`, and `embedded/` beside this module. */
-export const embeddedRecord: EmbeddedRecord = {
+const embeddedRecord: EmbeddedRecord = {
   packages: embeddedPackages,
   trees: sourceTrees,
   keptFolder: fileURLToPath(new URL("embedded", import.meta.url))
