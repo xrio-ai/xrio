@@ -14,9 +14,11 @@
 # executable loads the framework, as the browser's does.
 #
 # It holds that each part is signed with the options and entitlements
-# Chromium's own files give it, written out here, less library validation,
-# and with no secure timestamp, and that the signed app still loads its
-# framework; that a packaging folder whose entitlements differ from
+# Chromium's own files give it, written out here, as a rehearsal changes
+# them, and with no secure timestamp, and that the signed app loads its
+# framework; that the check of a signature with the Developer ID refuses that
+# app, naming disable-library-validation, the options it lacks, and a part
+# re-signed with get-task-allow; that a packaging folder whose entitlements differ from
 # mac-entitlements.txt, or grant one as anything but true, is refused, so
 # that the record is held to Chromium's files at <src>'s version; and that
 # so is a signing script whose SHA-256 is not the one mac-signing-scripts.txt
@@ -113,24 +115,27 @@ signed=$work/out/Chromium.app
 signed_framework=$signed/Contents/Frameworks/$framework_name.framework
 
 # Each part's options, as codesign lists a signature's flags, and its
-# entitlements, as Chromium's parts.py and entitlements files give them.
-hardened="adhoc,kill,restrict,runtime"
-app_entitlements="com.apple.security.device.audio-input com.apple.security.device.bluetooth com.apple.security.device.camera com.apple.security.device.print com.apple.security.device.usb com.apple.security.personal-information.location com.apple.security.personal-information.photos-library"
-jit=com.apple.security.cs.allow-jit
+# entitlements, as Chromium's parts.py and entitlements files give them and
+# a rehearsal changes them: no `library` or `restrict`, and
+# disable-library-validation on each part with the hardened runtime.
+hardened="adhoc,kill,runtime"
+dlv=com.apple.security.cs.disable-library-validation
+app_entitlements="com.apple.security.cs.disable-library-validation com.apple.security.device.audio-input com.apple.security.device.bluetooth com.apple.security.device.camera com.apple.security.device.print com.apple.security.device.usb com.apple.security.personal-information.location com.apple.security.personal-information.photos-library"
+jit="com.apple.security.cs.allow-jit $dlv"
 expected=(
   "$signed|$hardened|$app_entitlements"
   "$signed_framework|adhoc|"
-  "$signed_framework/Helpers/Chromium Helper.app|$hardened|"
+  "$signed_framework/Helpers/Chromium Helper.app|$hardened|$dlv"
   "$signed_framework/Helpers/Chromium Helper (Renderer).app|$hardened|$jit"
   "$signed_framework/Helpers/Chromium Helper (GPU).app|$hardened|$jit"
-  "$signed_framework/Helpers/Chromium Helper (Alerts).app|$hardened|"
-  "$signed_framework/Helpers/Chromium Helper (Aperitif).app|$hardened|"
+  "$signed_framework/Helpers/Chromium Helper (Alerts).app|$hardened|$dlv"
+  "$signed_framework/Helpers/Chromium Helper (Aperitif).app|$hardened|$dlv"
   "$signed_framework/Helpers/Chromium Helper (Aperitif Renderer).app|$hardened|$jit"
   "$signed_framework/Helpers/Chromium Helper (Aperitif GPU).app|$hardened|$jit"
-  "$signed_framework/Helpers/Chromium Helper (Aperitif Alerts).app|$hardened|"
-  "$signed_framework/Helpers/chrome_crashpad_handler|$hardened|"
-  "$signed_framework/Helpers/app_mode_loader|$hardened|"
-  "$signed_framework/Helpers/web_app_shortcut_copier|$hardened|"
+  "$signed_framework/Helpers/Chromium Helper (Aperitif Alerts).app|$hardened|$dlv"
+  "$signed_framework/Helpers/chrome_crashpad_handler|$hardened|$dlv"
+  "$signed_framework/Helpers/app_mode_loader|$hardened|$dlv"
+  "$signed_framework/Helpers/web_app_shortcut_copier|$hardened|$dlv"
 )
 for library in libaperitif libvk_swiftshader libvulkan libEGL libGLESv2 libffmpeg; do
   expected+=("$signed_framework/Libraries/$library.dylib|adhoc|")
@@ -158,6 +163,34 @@ codesign --verify --deep --strict "$signed" || fail "the signed app does not ver
 "$signed/Contents/MacOS/Chromium" || fail "the signed app does not load its framework"
 [[ ! -e $work/out/notary-submission.json ]] || fail "an ad-hoc signature was submitted to Apple"
 
+# The check of a signature with the Developer ID refuses the rehearsal's app
+# by its parts' names in Chromium's list: what it carries, and the options it
+# lacks; and an app any part
+# of which carries get-task-allow.
+python3 -I "$here/sign-mac-app.py" check ad-hoc "$work/input" "$work/out" >"$work/check.log" 2>&1 || {
+  cat "$work/check.log" >&2
+  fail "check ad-hoc refuses the app sign-mac.sh signed ad hoc"
+}
+developer_id_refuses() { # <what the refusal says> <the case>
+  if python3 -I "$here/sign-mac-app.py" check developer-id "$work/input" "$work/out" >"$work/check.log" 2>&1; then
+    fail "check developer-id passes $2"
+  fi
+  grep -qF -- "$1" "$work/check.log" || {
+    cat "$work/check.log" >&2
+    fail "check developer-id refuses $2 without saying \"$1\""
+  }
+}
+developer_id_refuses "helper-app carries $dlv, which a signature with the Developer ID never does" \
+  "a part that carries disable-library-validation"
+developer_id_refuses "helper-app lacks the options ['library-validation', 'restrict'] Chromium's list gives it" \
+  "a part that lacks options Chromium's list gives it"
+printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+  '<key>com.apple.security.get-task-allow</key><true/></dict></plist>' >"$work/get-task-allow.plist"
+codesign --force --sign - --options kill,runtime --entitlements "$work/get-task-allow.plist" \
+  "$signed_framework/Helpers/app_mode_loader" 2>/dev/null
+developer_id_refuses "app-mode-app carries com.apple.security.get-task-allow, which a signature with the Developer ID never does" \
+  "a part that carries get-task-allow"
+
 # A packaging folder whose entitlements differ from the record is refused.
 refused() { # <what the refusal says> <the case>
   rm -rf "$work/out"
@@ -169,17 +202,34 @@ refused() { # <what the refusal says> <the case>
     fail "Refused without saying \"$1\": $2"
   }
 }
+# Sets the entitlement <key> of the plist <file> to the JSON <value>, or
+# removes it for none; plutil would read the dots in an entitlement's name
+# as a key path.
+entitle() { # <file> <key> <value>
+  python3 -I -c '
+import json, plistlib, sys
+file, key, value = sys.argv[1:]
+with open(file, "rb") as handle:
+    entitlements = plistlib.load(handle)
+if value == "none":
+    del entitlements[key]
+else:
+    entitlements[key] = json.loads(value)
+with open(file, "wb") as handle:
+    plistlib.dump(entitlements, handle)
+' "$@"
+}
 cp "$packaging/app-entitlements.plist" "$work/app-entitlements.plist"
-plutil -insert com.apple.security.get-task-allow -bool true "$packaging/app-entitlements.plist"
+entitle "$packaging/app-entitlements.plist" com.apple.security.get-task-allow true
 refused "app-entitlements.plist grants" "an entitlement the record lacks"
 cp "$work/app-entitlements.plist" "$packaging/app-entitlements.plist"
-plutil -remove com.apple.security.device.camera "$packaging/app-entitlements.plist"
+entitle "$packaging/app-entitlements.plist" com.apple.security.device.camera none
 refused "app-entitlements.plist grants" "an entitlement of the record missing"
 cp "$work/app-entitlements.plist" "$packaging/app-entitlements.plist"
 cp "$packaging/helper-gpu-entitlements.plist" "$work/helper-gpu-entitlements.plist"
-plutil -replace com.apple.security.cs.allow-jit -bool false "$packaging/helper-gpu-entitlements.plist"
+entitle "$packaging/helper-gpu-entitlements.plist" com.apple.security.cs.allow-jit false
 refused "helper-gpu-entitlements.plist grants" "an entitlement granted as false"
-plutil -replace com.apple.security.cs.allow-jit -integer 1 "$packaging/helper-gpu-entitlements.plist"
+entitle "$packaging/helper-gpu-entitlements.plist" com.apple.security.cs.allow-jit 1
 refused "helper-gpu-entitlements.plist grants an entitlement as something other than true" \
   "an entitlement granted as the integer 1, which Python takes as equal to true"
 cp "$work/helper-gpu-entitlements.plist" "$packaging/helper-gpu-entitlements.plist"
@@ -187,4 +237,4 @@ cp "$work/helper-gpu-entitlements.plist" "$packaging/helper-gpu-entitlements.pli
 echo "# changed" >>"$packaging/signing/parts.py"
 refused "parts.py is not the script mac-signing-scripts.txt records" "a changed signing script"
 
-echo "sign-mac.sh ad-hoc: ${#expected[@]} parts signed with Chromium's options less library validation and its entitlements, the app loads its framework, and entitlements other than the record's are refused"
+echo "sign-mac.sh ad-hoc: ${#expected[@]} parts signed as a rehearsal signs them, the app loads its framework, check developer-id refuses it by name, and entitlements or scripts other than the records' are refused"

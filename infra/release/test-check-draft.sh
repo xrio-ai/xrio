@@ -258,7 +258,7 @@ run_json() { # <conclusion> [<head branch>] [<path>] [<event>]
   printf '{"path": "%s", "event": "%s", "head_branch": "%s", "status": "completed", "conclusion": "%s", "head_sha": "%s", "run_started_at": "2026-12-05T00:00:00Z", "updated_at": "2026-12-05T02:00:00Z"}' \
     "${3:-.github/workflows/release.yml}" "${4:-push}" "${2:-$tag}" "$1" "$commit"
 }
-files_job='{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "success"}'
+draft_job='{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "success"}'
 jobs_json() { # <attestation's conclusion> [<draft job's conclusion>] [<total count>]
   printf '{"total_count": %s, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "%s"}]}' \
     "${3:-2}" "${2:-success}" "$1"
@@ -266,7 +266,7 @@ jobs_json() { # <attestation's conclusion> [<draft job's conclusion>] [<total co
 # The jobs of a run that held the job signing the macOS app, which ended <conclusion>.
 macos_jobs_json() { # <conclusion>
   printf '{"total_count": 3, "jobs": [%s, {"name": "the macOS app, signed", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
-    "$files_job" "$1"
+    "$draft_job" "$1"
 }
 
 # The saved releases: <earlier> published, unless R_PUBLISHED is "none", before the tag.
@@ -429,7 +429,7 @@ FAKE_RUN=$(run_json success "$tag" .github/workflows/ci.yml) refused "is not a c
 FAKE_RUN=$(run_json success "$tag" "" workflow_dispatch) refused "is not a completed, passed run" "a run not of a tag's push"
 FAKE_JOBS=$(jobs_json skipped) refused "a run whose attestation was skipped or failed is not published" "a skipped attestation"
 FAKE_JOBS=$(jobs_json success failure) refused "not every job of the run 4242 passed" "a failed job"
-FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$files_job]}" refused "\"an attestation of each archive\" among them" "a run with no attestation job"
+FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$draft_job]}" refused "\"an attestation of each archive\" among them" "a run with no attestation job"
 FAKE_JOBS=$(jobs_json success success 3) refused "not every job of the run 4242 passed" "a run with more jobs than one page lists"
 FAKE_JOBS=$(jobs_json success skipped) refused "not every job of the run 4242 passed" "a skipped job other than the macOS app's"
 FAKE_JOBS=$(macos_jobs_json failure) refused "not every job of the run 4242 passed" "a failed signing of the macOS app"

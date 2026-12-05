@@ -30,7 +30,12 @@ name: Release
 # infra/release/sign-mac.sh; that job alone holds the certificate and the
 # notary key. Before then, a rehearsal signs the app ad hoc and sends
 # nothing to Apple. The draft's macOS archive, its SHA-256 and the list
-# are then those of the signed app.
+# are then those of the signed app. The unsigned archive and the signed app
+# pass between the jobs as the run's artifacts, which, while the repository
+# is public, any signed-in GitHub user can download; the job
+# remove-artifacts deletes both once the jobs that use them have ended,
+# however they ended. A stated limit: they are downloadable for the minutes
+# between each one's upload and that job.
 # test-release-workflow.mjs holds the workflow to these rules.
 on:
   push:
@@ -123,8 +128,9 @@ jobs:
   # for the next one and run every pull request's code. It takes the archive
   # from the run's artifact, checks it against the SHA-256 files gave, and
   # runs nothing of the repository's but sign-mac.sh, the script it runs,
-  # sign-mac-app.py, and the record of entitlements they read; the signing
-  # scripts sign-mac-app.py imports are Chromium's, from the archive. The
+  # sign-mac-app.py, and the records of entitlements and of Chromium's
+  # signing scripts they read; sign-mac-app.py imports those scripts from
+  # the archive only once each matches its record. The
   # certificate and the notary key are named in one step, which runs only
   # while the repository is public; before then, a rehearsal signs ad hoc
   # and sends nothing to Apple. Apple's answer and its log are kept as the
@@ -149,7 +155,14 @@ jobs:
             infra/release/sign-mac.sh
             infra/release/sign-mac-app.py
             infra/release/mac-entitlements.txt
+            infra/release/mac-signing-scripts.txt
+            infra/release/mac-rehearsal-entitlements.plist
           sparse-checkout-cone-mode: false
+      # Chromium's signing scripts need Python 3.11 or later, which the
+      # runner's own python3 is not held to be.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-unsigned
@@ -442,3 +455,32 @@ jobs:
         run: |
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"
+
+  # The macOS archive's two artifacts deleted, once the jobs that upload and
+  # take them have ended, whatever they did, so that neither the unsigned
+  # archive nor the signed app stays downloadable before the release is
+  # checked and published. It runs on a runner GitHub hosts, with no
+  # checkout and no secret, and its token can delete the run's artifacts and
+  # do nothing else. A failed deletion fails the run, so that check-draft.sh
+  # refuses the draft.
+  remove-artifacts:
+    name: the macOS artifacts, deleted
+    needs: [files, macos, draft]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To delete the run's artifacts.
+      actions: write
+    steps:
+      - name: Delete the macOS archive's artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          for name in macos-unsigned macos-signed; do
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id')
+            for id in $ids; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+              echo "Deleted the artifact $name ($id)."
+            done
+          done

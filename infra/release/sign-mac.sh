@@ -14,8 +14,10 @@
 # how.
 #
 # ad-hoc signs with no certificate, as a rehearsal does: it needs no secret
-# and sends nothing anywhere. Each part keeps Chromium's options but library
-# validation, which an ad-hoc signature cannot meet.
+# and sends nothing anywhere. So that the app still launches, each part is
+# signed without Chromium's `library` and `restrict` options, and each part
+# with the hardened runtime also with disable-library-validation, which a
+# signature with the Developer ID never carries.
 #
 # developer-id signs with the Developer ID Application certificate in
 # MACOS_CERTIFICATE_P12, a .p12 file in base64 whose password is

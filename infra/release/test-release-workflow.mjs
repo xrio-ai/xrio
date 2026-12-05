@@ -9,7 +9,8 @@
 //    sign and macos read contents alone; draft writes contents alone, to
 //    make the draft and upload to it; attest holds id-token and attestations
 //    alone, and no other job holds either; upload-list writes contents
-//    alone;
+//    alone; remove-artifacts writes actions alone, and no other job holds
+//    it;
 // 3. attest runs only when the repository is public, after draft, once draft
 //    has passed, whether macos ran or was skipped, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
@@ -27,7 +28,7 @@
 //    certificate and the notary key, each in its env by its own name, which
 //    runs sign-mac.sh developer-id alone; no other step, job or the
 //    workflow names a secret; and of the steps that name the job's token,
-//    the three that call GitHub's API alone do, as GITHUB_TOKEN in their
+//    the four that call GitHub's API alone do, as GITHUB_TOKEN in their
 //    env, never in a command's text or the workflow's or a job's env. The
 //    actions get it through their own inputs, which default to it: no test
 //    of this file can see that, and actions/checkout's
@@ -66,8 +67,9 @@
 // 11. macos, named as check-draft.sh reads it, which lets that job alone be
 //    skipped, runs after files, only when files names a macOS archive, on a
 //    macOS runner GitHub hosts, uses no action but checkout, of sign-mac.sh,
-//    sign-mac-app.py and mac-entitlements.txt alone, and the two that move
-//    artifacts, and runs, in this order, the check of the archive against
+//    sign-mac-app.py and its two records alone, setup-python for the Python
+//    Chromium's signing scripts need, and the two that move artifacts, and
+//    runs, in this order, the check of the archive against
 //    the SHA-256 files gave and its unpacking, one signing step for each
 //    condition, the Developer ID's while the repository is public and the
 //    ad-hoc one otherwise, so that a run signs once, and the step that gives
@@ -82,7 +84,10 @@
 //    their SHA256SUMS, takes the signed app only when files names a macOS
 //    archive, checks it against macos's SHA-256, and puts a macOS archive in
 //    place only from it.
-// Rules 1 to 9, 11 and 12 each fail here when an edit below breaks them,
+// 13. remove-artifacts runs on a runner GitHub hosts, after files, macos
+//    and draft, whatever they did, and runs one step, no action and so no
+//    checkout, which deletes the run's two macOS artifacts.
+// Rules 1 to 9 and 11 to 13 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -230,6 +235,12 @@ const problems = (text) => {
     const held = job.permissions ?? {}
     if ("id-token" in held || "attestations" in held) found.push(`2: ${name} holds id-token or attestations`)
   }
+  if (permissions("remove-artifacts") !== JSON.stringify({ "actions": "write" })) {
+    found.push("2: remove-artifacts holds other permissions than actions: write")
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name !== "remove-artifacts" && "actions" in (job.permissions ?? {})) found.push(`2: ${name} holds actions`)
+  }
 
   // 3. Attest's condition, and what it runs.
   const attest = jobs.attest ?? {}
@@ -299,7 +310,9 @@ const problems = (text) => {
       for (const [key, value] of Object.entries(env)) {
         if (String(value).includes("github.token") && key !== "GITHUB_TOKEN") found.push(`5: the token is in ${key}`)
       }
-      if (env.GITHUB_TOKEN !== undefined) tokenSteps.push(step.run ?? "")
+      if (env.GITHUB_TOKEN !== undefined) {
+        tokenSteps.push(name === "remove-artifacts" ? "remove-artifacts" : step.run ?? "")
+      }
     }
   }
   if (JSON.stringify(workflow.env ?? {}).includes("github.token")) {
@@ -310,9 +323,9 @@ const problems = (text) => {
   )
   if (
     JSON.stringify(callers.toSorted((a, b) => a.localeCompare(b)))
-      !== JSON.stringify(["earlier-list", "upload-draft", "upload-signed-list"])
+      !== JSON.stringify(["earlier-list", "remove-artifacts", "upload-draft", "upload-signed-list"])
   ) {
-    found.push(`5: the token reaches other steps than the three that call GitHub's API: ${callers.join(" | ")}`)
+    found.push(`5: the token reaches other steps than the four that call GitHub's API: ${callers.join(" | ")}`)
   }
 
   // 6. What is gathered, and what is uploaded.
@@ -431,17 +444,23 @@ const problems = (text) => {
   if (
     JSON.stringify(macosUses) !== JSON.stringify([
       "actions/checkout",
+      "actions/setup-python",
       "actions/download-artifact",
       "actions/upload-artifact",
       "actions/upload-artifact"
     ])
   ) {
-    found.push(`11: macos uses other actions than checkout and the artifacts': ${macosUses.join(", ")}`)
+    found.push(`11: macos uses other actions than checkout, setup-python and the artifacts': ${macosUses.join(", ")}`)
+  }
+  const python = macosSteps.find((step) => step.uses?.startsWith("actions/setup-python@"))?.with ?? {}
+  if (JSON.stringify(python) !== JSON.stringify({ "python-version": "3.13" })) {
+    found.push("11: macos does not set up Python 3.13, which Chromium's signing scripts need at 3.11 or later")
   }
   const macosCheckout = macosSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
   if (
     macosCheckout["sparse-checkout"]
       !== "infra/release/sign-mac.sh\ninfra/release/sign-mac-app.py\ninfra/release/mac-entitlements.txt\n"
+        + "infra/release/mac-signing-scripts.txt\ninfra/release/mac-rehearsal-entitlements.plist\n"
     || macosCheckout["sparse-checkout-cone-mode"] !== false || macosCheckout["persist-credentials"] !== false
   ) {
     found.push(
@@ -520,6 +539,26 @@ const problems = (text) => {
     || order.some((index, at) => index === -1 || (at > 0 && index <= order[at - 1]))
   ) {
     found.push("12: draft puts a macOS archive in place other than from the signed app macos gave, checked")
+  }
+
+  // 13. The macOS artifacts deleted.
+  const remove = jobs["remove-artifacts"] ?? {}
+  const removeSteps = remove.steps ?? []
+  if (
+    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "draft"])
+    || remove.if !== "always()"
+  ) {
+    found.push(
+      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos and draft, whatever they did"
+    )
+  }
+  const deletion = removeSteps[0]?.run ?? ""
+  if (
+    removeSteps.length !== 1 || "uses" in removeSteps[0] || "if" in removeSteps[0]
+    || !deletion.startsWith("for name in macos-unsigned macos-signed; do\n")
+    || !deletion.includes("\n    gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"\n")
+  ) {
+    found.push("13: remove-artifacts runs more than one step that deletes the two macOS artifacts")
   }
   return found
 }
@@ -763,8 +802,8 @@ const edits = [
   ["11", "    if: needs.files.outputs.macos != ''\n    runs-on: macos-15", "    runs-on: macos-15"],
   [
     "11",
-    "            infra/release/mac-entitlements.txt\n          sparse-checkout-cone-mode: false\n",
-    "            infra/release/mac-entitlements.txt\n            infra/release/test-sign-mac.sh\n          sparse-checkout-cone-mode: false\n"
+    "            infra/release/mac-rehearsal-entitlements.plist\n          sparse-checkout-cone-mode: false\n",
+    "            infra/release/mac-rehearsal-entitlements.plist\n            infra/release/test-sign-mac.sh\n          sparse-checkout-cone-mode: false\n"
   ],
   [
     "11",
@@ -774,7 +813,34 @@ const edits = [
   [
     "11",
     "      - name: Check the archive against the SHA-256 files gave, and unpack it\n",
-    "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n      - name: Check the archive against the SHA-256 files gave, and unpack it\n"
+    "      - uses: actions/cache@a26af69be951a213d495a4c3e4e4022e16d87065\n      - name: Check the archive against the SHA-256 files gave, and unpack it\n"
+  ],
+  ["11", "          python-version: \"3.13\"\n", "          python-version: \"3.9\"\n"],
+  ["11", "            infra/release/mac-signing-scripts.txt\n", ""],
+  ["11", "            infra/release/mac-rehearsal-entitlements.plist\n", ""],
+  ["2", "      # To delete the run's artifacts.\n      actions: write", "      actions: write\n      contents: read"],
+  [
+    "2",
+    "      # To check out sign-list.mjs while the repository is private.\n      contents: read",
+    "      contents: read\n      actions: write"
+  ],
+  [
+    "5",
+    "      - name: Delete the macOS archive's artifacts\n",
+    "      - name: Delete the macOS archive's artifacts\n        if: always()\n      - name: Also\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n        run: echo\n      - name: Delete it\n"
+  ],
+  ["13", "    needs: [files, macos, draft]\n    if: always()\n", "    needs: [files, macos, draft]\n"],
+  ["13", "    needs: [files, macos, draft]\n    if: always()\n", "    needs: [files, macos]\n    if: always()\n"],
+  [
+    "13",
+    "    if: always()\n    runs-on: ubuntu-24.04",
+    "    if: always()\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
+  ],
+  ["13", "          for name in macos-unsigned macos-signed; do", "          for name in macos-unsigned; do"],
+  [
+    "13",
+    "      - name: Delete the macOS archive's artifacts\n",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Delete the macOS archive's artifacts\n"
   ],
   ["11", "| shasum --algorithm 256 --check --strict\n", "| shasum --algorithm 256 --check --strict || true\n"],
   [
@@ -916,6 +982,6 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its eleven rules, and each of ${edits.length} edits breaks the one it is written to; `
+  `release.yml holds its twelve rules, and each of ${edits.length} edits breaks the one it is written to; `
     + `no other of ${others.length} workflows reaches one of its six secrets, and each of ${slips.length} slips is found\n`
 )

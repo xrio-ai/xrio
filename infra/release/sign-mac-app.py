@@ -3,6 +3,7 @@
 and check every part's signature. sign-mac.sh runs it.
 
     sign-mac-app.py sign IDENTITY INPUT OUTPUT
+    sign-mac-app.py check ad-hoc|developer-id INPUT SIGNED
     sign-mac-app.py staple INPUT SIGNED
 
 INPUT is the folder the build's archive unpacks to: the app, and beside it
@@ -44,18 +45,32 @@ and entitlements the record does not cover. Then:
   rehearsal sends nothing anywhere. Chromium's codesign call asks for one
   whenever the config it is given notarizes, which the config its
   pipeline makes for each distribution always says, whatever --notarize
-  gives. An ad-hoc signature leaves library validation out of each
-  part's options, since it lets a process load only code signed with its
-  own Team ID, which an ad-hoc signature has none of, so that the app
-  would not load its own framework. And Gatekeeper's assessment is left to
-  sign-mac.sh, after the ticket is stapled: before then it refuses every
-  signature;
-- it reads each part's signature back, and refuses one whose options are
-  not the ones Chromium's list gives it, less library validation in an
-  ad-hoc signature; whose entitlements are not exactly those the record
-  gives its file, or any for a part with none; an ad-hoc one with a secure
-  timestamp; and, with a certificate, one not made by a Developer ID
-  Application certificate or without a secure timestamp.
+  gives. An ad-hoc signature, a rehearsal's, signs so that the app still
+  launches and the browser's checks can run on it: it leaves `library` and
+  `restrict` out of each part's options, and adds to each part signed with
+  the hardened runtime the one entitlement of
+  mac-rehearsal-entitlements.plist, disable-library-validation, which only
+  an ad-hoc signature reads. Library validation lets a process load only
+  code signed with its own Team ID, and an ad-hoc signature has none; the
+  hardened runtime applies it whatever the options say; and with
+  `restrict` but no library validation, the loader refuses the path the
+  app loads its framework by. So a rehearsal does not show library
+  validation or `restrict`, which a signature with the Developer ID first
+  meets. And Gatekeeper's assessment is left to sign-mac.sh, after the
+  ticket is stapled: before then it refuses every signature;
+- it checks each part's signature, as check does.
+
+check reads each part's signature in SIGNED back, as sign signed it in the
+mode given, and refuses one whose options are not the ones Chromium's list
+gives it, less `library` and `restrict` in an ad-hoc signature; whose
+entitlements are not exactly those mac-entitlements.txt gives its file, or
+none for a part with none, with disable-library-validation added in an
+ad-hoc signature to each part with the hardened runtime; an ad-hoc one with
+a secure timestamp; and, with the Developer ID, one not made by a Developer
+ID Application certificate or without a secure timestamp. With the
+Developer ID it says by name a part that carries disable-library-validation
+or get-task-allow, which lets another process attach to it, and a part that
+lacks an option Chromium's list gives it.
 
 staple staples the notarization ticket to the app in SIGNED, as signed
 above, and to each app inside it, innermost first, as Chromium's pipeline
@@ -78,6 +93,10 @@ from types import SimpleNamespace
 
 RECORD = Path(__file__).with_name("mac-entitlements.txt")
 SCRIPTS = Path(__file__).with_name("mac-signing-scripts.txt")
+REHEARSAL = Path(__file__).with_name("mac-rehearsal-entitlements.plist")
+DISABLE_LIBRARY_VALIDATION = "com.apple.security.cs.disable-library-validation"
+# What a signature with the Developer ID never carries.
+NEVER = [DISABLE_LIBRARY_VALIDATION, "com.apple.security.get-task-allow"]
 # codesign's name for each of Chromium's option names, as `codesign
 # --display` lists a signature's flags.
 FLAG_NAMES = {"kill": "kill", "library": "library-validation", "restrict": "restrict", "runtime": "runtime"}
@@ -169,18 +188,36 @@ def chromium_of(input_folder, into):
     )
 
 
-def ad_hoc_options(chromium, options):
-    """OPTIONS less library validation, which an ad-hoc signature cannot meet."""
+def rehearsal_options(chromium, options):
+    """OPTIONS less `library` and `restrict`, which an ad-hoc signature's app
+    cannot launch with."""
     if not options:
         return options
-    return options & ~chromium.model.CodeSignOptions.LIBRARY_VALIDATION
+    left_out = chromium.model.CodeSignOptions.LIBRARY_VALIDATION | chromium.model.CodeSignOptions.RESTRICT
+    return options & ~left_out
 
 
-def config_of(chromium, identity):
-    """The config of Chromium's build, as its pipeline signs with it here."""
+def rehearsal_entitlements():
+    """mac-rehearsal-entitlements.plist's one entitlement, read only by an
+    ad-hoc signature."""
+    with open(REHEARSAL, "rb") as file:
+        granted = granted_of(plistlib.load(file), REHEARSAL.name)
+    if granted != {DISABLE_LIBRARY_VALIDATION}:
+        raise Refused(f"{REHEARSAL.name} grants {sorted(granted)}, not {DISABLE_LIBRARY_VALIDATION} alone")
+    return granted
+
+
+def hardened(chromium, options):
+    return bool(options) and bool(options & chromium.model.CodeSignOptions.HARDENED_RUNTIME)
+
+
+def config_of(chromium, identity, scratch):
+    """The config of Chromium's build, as its pipeline signs with it here, an
+    ad-hoc signature writing the entitlements it signs with into SCRATCH."""
     model = chromium.model
     base = chromium.config_factory.get_class()
     ad_hoc = identity == "-"
+    added = rehearsal_entitlements() if ad_hoc else set()
 
     class Timestamping:
         """A view of a config that says whether Chromium's codesign call asks
@@ -201,7 +238,15 @@ def config_of(chromium, identity):
         def codesign(self, config, product, path):
             if ad_hoc:
                 product = copy.copy(product)
-                product.options = ad_hoc_options(chromium, product.options)
+                product.options = rehearsal_options(chromium, product.options)
+                if hardened(chromium, product.options):
+                    granted = set()
+                    if product.entitlements:
+                        with open(Path(path) / product.entitlements, "rb") as file:
+                            granted = granted_of(plistlib.load(file), product.entitlements)
+                    written = Path(tempfile.mkstemp(suffix=".plist", dir=scratch)[1])
+                    written.write_bytes(plistlib.dumps(dict.fromkeys(sorted(granted | added), True)))
+                    product.entitlements = str(written)
             super().codesign(Timestamping(config), product, path)
 
     class Invoker(chromium.invoker.Interface):
@@ -284,24 +329,35 @@ def check_signatures(chromium, config, root, ad_hoc):
     """Each part's signature in ROOT, the folder that holds the signed app,
     refused where it is not what sign signs it with."""
     record = read_record()
+    added = rehearsal_entitlements() if ad_hoc else set()
     products = {**chromium.parts.get_parts(config), "libffmpeg.dylib": media_library(chromium, config)}
     problems = []
     for name, part in products.items():
         details, entitlements = signature_of(root / part.path)
         flags = re.search(r"^CodeDirectory .*\bflags=0x[0-9a-f]+\(([^)]*)\)", details, re.MULTILINE)
         shown = set(flags.group(1).split(",")) - {"none"} if flags else None
-        options = ad_hoc_options(chromium, part.options) if ad_hoc else part.options
+        options = rehearsal_options(chromium, part.options) if ad_hoc else part.options
         flagged = {FLAG_NAMES[option] for option in options.to_comma_delimited_string().split(",")} if options else set()
         if ad_hoc:
             flagged.add("adhoc")
-        if shown != flagged:
-            problems.append(f"{name} is signed with the options {shown}, not {flagged}")
+        if shown is None:
+            problems.append(f"{name}'s signature lists no options")
+        elif shown != flagged:
+            lacking = sorted(flagged - shown)
+            if lacking and not ad_hoc:
+                problems.append(f"{name} lacks the options {lacking} Chromium's list gives it")
+            problems.append(f"{name} is signed with the options {sorted(shown)}, not {sorted(flagged)}")
         expected = record[part.entitlements] if part.entitlements else set()
+        if hardened(chromium, options):
+            expected = expected | added
         try:
             granted = granted_of(entitlements, name)
         except Refused as refusal:
             problems.append(str(refusal))
         else:
+            for never in NEVER:
+                if never in granted and not ad_hoc:
+                    problems.append(f"{name} carries {never}, which a signature with the Developer ID never does")
             if granted != expected:
                 problems.append(f"{name} holds the entitlements {sorted(granted)}, not {sorted(expected)}")
         if not ad_hoc and not re.search(r"^Authority=Developer ID Application: ", details, re.MULTILINE):
@@ -318,7 +374,7 @@ def sign(identity, input_folder, output, scripts):
     if output.exists() or output.is_symlink():
         raise Refused(f"{output} exists already: name a new folder")
     chromium = chromium_of(input_folder, scripts)
-    config = config_of(chromium, identity)
+    config = config_of(chromium, identity, scripts)
     check_entitlements_files(chromium, config, chromium.packaging)
     library = media_library(chromium, config)
     if not (input_folder / library.path).is_file():
@@ -340,10 +396,21 @@ def sign(identity, input_folder, output, scripts):
     check_signatures(chromium, config, output, identity == "-")
 
 
+# The identity of a config that signs nothing, which gives the parts' paths
+# alone: not "-", so that it reads no rehearsal's entitlement.
+NO_IDENTITY = "none"
+
+
+def check(mode, input_folder, signed, scripts):
+    chromium = chromium_of(input_folder, scripts)
+    ad_hoc = mode == "ad-hoc"
+    config = config_of(chromium, "-" if ad_hoc else NO_IDENTITY, scripts)
+    check_signatures(chromium, config, signed, ad_hoc)
+
+
 def staple(input_folder, signed, scripts):
     chromium = chromium_of(input_folder, scripts)
-    # The identity is not used: the config gives the parts' paths alone here.
-    config = config_of(chromium, "-")
+    config = config_of(chromium, NO_IDENTITY, scripts)
     paths = chromium.model.Paths(str(input_folder), str(signed), str(signed))
     chromium.notarize.staple_bundled_parts(chromium.parts.get_parts(config).values(), paths)
 
@@ -355,16 +422,25 @@ def main():
     signing.add_argument("identity")
     signing.add_argument("input", type=Path)
     signing.add_argument("output", type=Path)
+    checking = commands.add_parser("check")
+    checking.add_argument("mode", choices=["ad-hoc", "developer-id"])
+    checking.add_argument("input", type=Path)
+    checking.add_argument("signed", type=Path)
     stapling = commands.add_parser("staple")
     stapling.add_argument("input", type=Path)
     stapling.add_argument("signed", type=Path)
     arguments = parser.parse_args()
     try:
+        # Chromium's pipeline runs its signing in an asyncio.TaskGroup, which Python has from 3.11 on.
+        if sys.version_info < (3, 11):
+            raise Refused(f"Chromium's signing scripts need Python 3.11 or later, and this is {sys.version.split()[0]}")
         with tempfile.TemporaryDirectory(prefix="sign-mac-scripts-") as scripts:
             if arguments.command == "sign":
                 if not re.fullmatch(r"-|[0-9A-F]{40}", arguments.identity):
                     raise Refused(f"{arguments.identity} is neither - nor a certificate's SHA-1 in capitals")
                 sign(arguments.identity, arguments.input.resolve(), arguments.output.absolute(), Path(scripts))
+            elif arguments.command == "check":
+                check(arguments.mode, arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
             else:
                 staple(arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
     except Refused as refusal:
