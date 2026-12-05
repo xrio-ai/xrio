@@ -73,9 +73,10 @@ TEST_F(SessionDecodeHistoryTest, StartsEmptyWhateverTheEmbedderSeeds) {
   // With no history, every supported video is smooth and power efficient.
   SeededContext session;
   xrio::SessionSettings::Attach(
-      session, std::make_unique<xrio::SessionSettings>(
-                   xrio::Persona(), xrio::SessionWindowGeometry(), std::nullopt,
-                   std::nullopt));
+      session,
+      std::make_unique<xrio::SessionSettings>(
+          xrio::AdmittedPersona{xrio::Persona(), xrio::SessionWindowGeometry()},
+          std::nullopt, std::nullopt));
   EXPECT_EQ(PerfInfo(session), std::make_pair(true, true));
 }
 

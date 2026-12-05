@@ -59,11 +59,12 @@ content::VoiceData Voice(std::string name, std::string lang, bool remote) {
 bool ListSessionVoices(const content::BrowserContext* context,
                        bool allow_remote_voices,
                        std::vector<content::VoiceData>& voices) {
-  const auto* settings = context ? SessionSettings::Get(*context) : nullptr;
-  if (!settings || !settings->persona) {
+  const auto* presented =
+      context ? SessionSettings::GetPresentedPersona(*context) : nullptr;
+  if (!presented) {
     return false;
   }
-  for (const auto& voice : settings->persona->speech.voices) {
+  for (const auto& voice : presented->persona.speech.voices) {
     voices.push_back(Voice(voice.name, voice.lang, /*remote=*/false));
   }
   // Chrome drops them twice: its extension engine lists none while the host

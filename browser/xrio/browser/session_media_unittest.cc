@@ -410,7 +410,8 @@ TEST_F(SessionMediaSettingsTest, OnlyWindowsSessionsGetTheSwitches) {
     auto context = std::make_unique<TestBrowserContext>();
     xrio::SessionSettings::Attach(
         *context, std::make_unique<xrio::SessionSettings>(
-                      std::move(persona), xrio::SessionWindowGeometry(),
+                      xrio::AdmittedPersona{std::move(persona),
+                                            xrio::SessionWindowGeometry()},
                       std::nullopt, std::nullopt));
     return context;
   };

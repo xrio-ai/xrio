@@ -71,7 +71,8 @@ std::unique_ptr<TestBrowserContext> CreateSessionContext(std::string id) {
   auto context = std::make_unique<TestBrowserContext>();
   xrio::SessionSettings::Attach(
       *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), xrio::SessionWindowGeometry(),
+                    xrio::AdmittedPersona{std::move(persona),
+                                          xrio::SessionWindowGeometry()},
                     std::nullopt, std::nullopt));
   return context;
 }
@@ -165,9 +166,9 @@ TEST_F(SessionBatteryTest, ASessionWithoutAPersonaReadsTheHostBattery) {
   device::BatteryStatusService::GetInstance()->SetBatteryManagerForTesting(
       std::make_unique<FakeHostBattery>(discharging));
   TestBrowserContext context;
-  xrio::SessionSettings::Attach(
-      context, std::make_unique<xrio::SessionSettings>(
-                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  xrio::SessionSettings::Attach(context,
+                                std::make_unique<xrio::SessionSettings>(
+                                    std::nullopt, std::nullopt, std::nullopt));
   auto page = TestWebContents::Create(&context, SiteInstance::Create(&context));
   NavigationSimulator::NavigateAndCommitFromBrowser(
       page.get(), GURL("https://session.test/"));

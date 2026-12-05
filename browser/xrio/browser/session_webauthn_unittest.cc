@@ -29,7 +29,8 @@ std::unique_ptr<TestBrowserContext> AttachPersona(xrio::Persona persona) {
   auto context = std::make_unique<TestBrowserContext>();
   xrio::SessionSettings::Attach(
       *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), xrio::SessionWindowGeometry(),
+                    xrio::AdmittedPersona{std::move(persona),
+                                          xrio::SessionWindowGeometry()},
                     std::nullopt, std::nullopt));
   return context;
 }
@@ -171,9 +172,9 @@ TEST_F(SessionWebAuthnTest, AContextWithoutAPersonaAnswersAtOnce) {
 // there does, at once.
 TEST_F(SessionWebAuthnTest, ASessionWithoutAPersonaAnswersAtOnce) {
   TestBrowserContext machine;
-  xrio::SessionSettings::Attach(
-      machine, std::make_unique<xrio::SessionSettings>(
-                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  xrio::SessionSettings::Attach(machine,
+                                std::make_unique<xrio::SessionSettings>(
+                                    std::nullopt, std::nullopt, std::nullopt));
   Call call;
   Ask(machine, call);
   EXPECT_TRUE(call.answered);

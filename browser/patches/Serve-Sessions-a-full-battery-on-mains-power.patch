@@ -30,7 +30,7 @@ index 24233ce31ea31f2c46a3c9b67a559444d681a773..6d54d52d2dd2c6b8e0f7d0e1898e2af5
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
-index 68a1a2fc2b49a483735350a5e63e877395cf22c3..f7f5dae25fd2999c9e02e5b3cc1de6c3ae398a04 100644
+index 68a1a2fc2b49a483735350a5e63e877395cf22c3..6c9a0151121adbd60db30452c2e5905c5a54ac61 100644
 --- a/content/browser/browser_interface_binders.cc
 +++ b/content/browser/browser_interface_binders.cc
 @@ -210,6 +210,8 @@
@@ -46,7 +46,7 @@ index 68a1a2fc2b49a483735350a5e63e877395cf22c3..f7f5dae25fd2999c9e02e5b3cc1de6c3
                                  BIBI_BIND_BATTERY_MONITOR_FOR_FENCED_FRAME);
      return;
    }
-+  if (xrio::SessionSettings::PresentsPersona(*host->GetBrowserContext())) {
++  if (xrio::SessionSettings::GetPresentedPersona(*host->GetBrowserContext())) {
 +    xrio::BindSessionBatteryMonitor(std::move(receiver));
 +    return;
 +  }

@@ -348,12 +348,12 @@ const scoped_refptr<base::SequencedTaskRunner>& SessionFontTaskRunner() {
 
 void AddSessionFontServices(const content::BrowserContext& context,
                             service_manager::BinderRegistry& registry) {
-  const SessionSettings* settings = SessionSettings::Get(context);
+  const auto* presented = SessionSettings::GetPresentedPersona(context);
   // A Session without a Persona finds the machine's fonts, as Chrome's do.
-  if (!settings || !settings->fonts()) {
+  if (!presented) {
     return;
   }
-  if (const std::string& font_set = settings->fonts()->linux_font_set();
+  if (const std::string& font_set = presented->fonts()->linux_font_set();
       !font_set.empty()) {
     registry.AddInterface(
         base::BindRepeating(&BindLinuxFontDataService, font_set),
@@ -365,10 +365,10 @@ void AddSessionFontServices(const content::BrowserContext& context,
     return;
   }
   registry.AddInterface(
-      base::BindRepeating(&BindSessionFontDataService, settings->fonts()),
+      base::BindRepeating(&BindSessionFontDataService, presented->fonts()),
       SessionFontTaskRunner());
   registry.AddInterface(
-      base::BindRepeating(&BindSessionFontService, settings->fonts()),
+      base::BindRepeating(&BindSessionFontService, presented->fonts()),
       SessionFontTaskRunner());
 }
 

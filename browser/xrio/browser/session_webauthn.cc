@@ -25,11 +25,11 @@ const void* const kFirstCapabilitiesCallKey = &kFirstCapabilitiesCallKey;
 // Whether the Session presents Windows or Linux; nullopt for a BrowserContext
 // that presents no Persona. Admission refuses every other system.
 std::optional<bool> PresentsWindows(const content::BrowserContext& context) {
-  const SessionSettings* settings = SessionSettings::Get(context);
-  if (!settings || !settings->persona) {
+  const auto* presented = SessionSettings::GetPresentedPersona(context);
+  if (!presented) {
     return std::nullopt;
   }
-  const std::string& name = settings->persona->operating_system.name;
+  const std::string& name = presented->persona.operating_system.name;
   if (name == "windows") {
     return true;
   }
