@@ -636,7 +636,9 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         writeFileSync(join(folder, "key"), "x")
         writeFileSync(join(inner, "page"), "x")
         icacls(join(folder, "key"), "/grant", "*S-1-5-11:(R)")
-        assert.include(yield* AccessList.folderProblem(folder), "takes entries from the folder above it")
+        // Made under the user's temporary folder, it names only this user, the system and the administrators, with no
+        // OWNER RIGHTS entry.
+        assert.include(yield* AccessList.folderProblem(folder), "no OWNER RIGHTS entry keeps it out")
         yield* AccessList.makePrivate(folder)
         assert.isUndefined(yield* AccessList.folderProblem(folder, { within: false }))
         assert.isUndefined(yield* AccessList.privacyProblem(join(inner, "page")))
