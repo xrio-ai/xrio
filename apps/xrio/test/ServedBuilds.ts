@@ -65,11 +65,17 @@ input.on("data", (chunk) => {
 
 /** How a test's archive differs from a build's. */
 interface ArchiveOptions {
+  /**
+   * Laid out as a macOS build's archive: the stand-in browser as the app
+   * bundle's executable, `macExecutable`, in place of `chrome`, with the
+   * Persona library beside the bundle, at the archive's top.
+   */
+  readonly macOS?: boolean
   /** The stand-in browser's mode: 0o755 by default. */
   readonly mode?: number
   /** The stand-in's own script, in place of one that says its version and starts. */
   readonly script?: string
-  /** Makes `chrome` a symbolic link to this path, in place of the stand-in browser. */
+  /** Makes the executable a symbolic link to this path, in place of the stand-in browser. */
   readonly link?: string
   /** Adds `locales`, a folder of mode 0555 holding a file, whose entries its user may not remove. */
   readonly readOnlyFolder?: boolean
@@ -81,10 +87,14 @@ interface ArchiveOptions {
   readonly library?: ((entry: EntryJson) => EntryJson) | "empty" | "none"
 }
 
+/** A macOS build's app bundle, at the top of its archive, and its executable inside it. */
+export const [macBundle, macExecutable] = ["Chromium.app", "Chromium.app/Contents/MacOS/Chromium"]
+
 /**
  * A build's archive, as `tar` makes it: `chrome` at its top, the stand-in
- * browser of `version`, beside a file of its resources and, unless `options`
- * says otherwise, its Persona library for `version` in `personas`.
+ * browser of `version`, or, for macOS, the app bundle that holds it
+ * (`ArchiveOptions.macOS`), beside a file of its resources and, unless
+ * `options` says otherwise, its Persona library for `version` in `personas`.
  */
 export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
   Effect.gen(function*() {
@@ -94,14 +104,17 @@ export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
       ? yield* fileSystem.makeTempDirectoryScoped()
       : dirname(yield* executableOfBuildCarrying((entry) => carried(forVersion(version)(entry))))
     if (carried === "empty") yield* fileSystem.makeDirectory(`${folder}/personas`)
-    const top = ["chrome", "resources.pak", ...(carried === "none" ? [] : ["personas"])]
+    const macOS = options.macOS === true
+    const executable = `${folder}/${macOS ? macExecutable : "chrome"}`
+    if (macOS) yield* fileSystem.makeDirectory(dirname(executable), { recursive: true })
+    const top = [macOS ? macBundle : "chrome", "resources.pak", ...(carried === "none" ? [] : ["personas"])]
     if (options.link === undefined) {
-      yield* fileSystem.writeFileString(`${folder}/chrome`, options.script ?? browserScript(version), {
+      yield* fileSystem.writeFileString(executable, options.script ?? browserScript(version), {
         mode: options.mode ?? 0o755
       })
-      yield* fileSystem.chmod(`${folder}/chrome`, options.mode ?? 0o755)
+      yield* fileSystem.chmod(executable, options.mode ?? 0o755)
     } else {
-      yield* fileSystem.symlink(options.link, `${folder}/chrome`)
+      yield* fileSystem.symlink(options.link, executable)
     }
     yield* fileSystem.writeFileString(`${folder}/resources.pak`, "x".repeat(4_096))
     if (options.readOnlyFolder !== true) {
