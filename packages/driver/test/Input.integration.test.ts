@@ -76,18 +76,61 @@ const pageClock = (world: IsolatedWorld.IsolatedWorld) =>
     Effect.map((now) => Option.getOrElse(Option.filter(now, (time) => typeof time === "number"), () => Number.NaN))
   )
 
+/** What a scrolling page's timing log gave of one scroll, on the page's clock, as the test server's `framesAndNotches` says. */
+interface ScrollTimes {
+  /** When the browser made each notch the page's timed box took during the scroll. */
+  readonly notches: ReadonlyArray<number>
+  /** When each of the page's frames ran, from before the scroll to after its answer. */
+  readonly frames: ReadonlyArray<number>
+  /** When the scroll had answered. */
+  readonly answered: number
+}
+
+/**
+ * Which of a scroll's two outcomes `notched`, the lines the timed box logged
+ * of the scroll's notches, shows by `times`: `whole`, as many notches as
+ * `whole` has lines, and those lines; or `unseen`, fewer notches, at least
+ * one, and as many of `whole`'s first lines, with no frame of the page's for
+ * at least half a second after the last notch, starting before the scroll
+ * answered. `Input.scroll` waits that long for the page's next frame after
+ * each notch and, with none, ends the scroll there without an error.
+ * Anything else, a stop after a notch whose frame came in time among it, is
+ * `refused`.
+ */
+const scrollOutcome = (
+  notched: ReadonlyArray<string>,
+  whole: ReadonlyArray<string>,
+  { answered, frames, notches }: ScrollTimes
+): "whole" | "unseen" | "refused" => {
+  const are = (expected: ReadonlyArray<string>) =>
+    notched.length === expected.length && notched.every((line, index) => line === expected[index])
+  if (notches.length === whole.length) return are(whole) ? "whole" : "refused"
+  const lastNotch = notches.at(-1)
+  if (lastNotch === undefined || notches.length > whole.length || !are(whole.slice(0, notches.length))) {
+    return "refused"
+  }
+  // The last notch and every frame after it, in order: a stretch with no frame is two of them in a row.
+  const after = [lastNotch, ...frames.filter((time) => time > lastNotch)]
+  const stalled = after.some((time, index) => {
+    const next = after[index + 1]
+    return time < answered && next !== undefined && next - time >= 500
+  })
+  return stalled ? "unseen" : "refused"
+}
+
+/** A page's frames for `scrollOutcome`'s own case: one every 16 ms from 0 to `until`, then none until `resumed`. */
+const drawn = (until: number, resumed: number) => [
+  ...Array.from({ length: Math.floor(until / 16) + 1 }, (_, index) => index * 16),
+  resumed
+]
+
 /**
  * Runs `scrolling`, a scroll over a scrolling page's timed box, then gives
  * the lines the page logged from its start, read two frames on, as
  * `twoFrames` says, and `wholeOrUnseen`, which holds the lines of the box's
- * notches to exactly one of the scroll's two outcomes: `whole`, every notch
- * the box takes, as many notches as lines; or as many of its first lines as
- * notches came, fewer, with no frame of the page's for at least half a
- * second after the last, starting before the scroll answered. `Input.scroll`
- * waits that long for the page's next frame after each notch and, with none,
- * ends the scroll there without an error. A stop after a notch whose frame
- * came in time fails, as any other count does. The page times its frames and
- * notches as the test server's `framesAndNotches` says.
+ * notches to one of the scroll's two outcomes, as `scrollOutcome` tells
+ * them, and gives which. The page times its frames and notches as the test
+ * server's `framesAndNotches` says.
  */
 const timedScroll = Effect.fn("timedScroll")(
   function*<E, R>(page: Page.Page, world: IsolatedWorld.IsolatedWorld, scrolling: Effect.Effect<void, E, R>) {
@@ -100,22 +143,22 @@ const timedScroll = Effect.fn("timedScroll")(
     const timing = (/<pre id="timing"[^>]*>([^<]*)<\/pre>/.exec(yield* Page.content(page))?.[1] ?? "").split("\n")
     const times = (kind: string) =>
       timing.filter((line) => line.startsWith(`${kind} `)).map((line) => Number(line.slice(kind.length + 1)))
-    const notches = times("notch").filter((time) => time > from && time < to)
+    const scrollTimes: ScrollTimes = {
+      notches: times("notch").filter((time) => time > from && time < to),
+      frames: times("frame"),
+      answered: to
+    }
     const wholeOrUnseen = (notched: ReadonlyArray<string>, whole: ReadonlyArray<string>) => {
-      const lastNotch = notches.at(-1) ?? from
-      // The last notch and every frame after it, in order: a stretch with no frame is two of them in a row.
-      const after = [lastNotch, ...times("frame").filter((time) => time > lastNotch)]
-      const told = `${notched.join(",")}; ${notches.length} notches, from ${Math.round(lastNotch)} to ${
-        Math.round(to)
-      } ms the frames ${after.slice(1).map(Math.round).join(",")}`
-      if (notches.length === whole.length) return assert.deepStrictEqual(notched, whole, told)
-      assert.isAbove(notches.length, 0, told)
-      assert.isBelow(notches.length, whole.length, told)
-      assert.deepStrictEqual(notched, whole.slice(0, notches.length), told)
-      const unseen = after.some((time, index) =>
-        time < to && index + 1 < after.length && (after[index + 1] ?? time) - time >= 500
+      const outcome = scrollOutcome(notched, whole, scrollTimes)
+      const lastNotch = scrollTimes.notches.at(-1) ?? from
+      assert.notStrictEqual(
+        outcome,
+        "refused",
+        `${notched.join(",")}; ${scrollTimes.notches.length} notches, from ${Math.round(lastNotch)} to ${
+          Math.round(to)
+        } ms the frames ${scrollTimes.frames.filter((time) => time > lastNotch).map(Math.round).join(",")}`
       )
-      assert.isTrue(unseen, told)
+      return outcome
     }
     return { lines, wholeOrUnseen }
   }
@@ -902,7 +945,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // command has returned: so the lines are read two frames on. When the page is too slow to answer the scroll's
         // read of whether the box is in view, the scroll leaves it where the wheel took it, as `Input.scroll` says: then
         // the inner box stays out of view. Either way the wheel's lines, any bring-back and their order are exact; the
-        // wheel's two notches, or fewer where the page drew no frame in time after one, as `timedScroll` says; the
+        // wheel's two notches, or fewer where the page drew no frame in time after one, as `scrollOutcome` says; the
         // bring-back itself is held by the case of an element the wheel left out of view.
         const { lines, wholeOrUnseen } = yield* timedScroll(page, world, scroll("#inner", 0, 500))
         const outer = lines.filter((line) => line.startsWith("scrolled outer "))
@@ -990,7 +1033,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // order: the page's viewport, when the browser chose it before the page's handler put the box in, or the box
         // itself, when after. The wheel keeps to the box the first notch moved: after the viewport, one notch at most
         // reaches the swapped box; after the swapped box, it goes to its end, a notch at a time, or as far as a notch
-        // after which the page drew no frame in time, as `timedScroll` says, and the page does not move. The next case
+        // after which the page drew no frame in time, as `scrollOutcome` says, and the page does not move. The next case
         // takes the second order every time.
         const swapped = yield* timedScroll(page, world, scroll("#swapping", 0, 600))
         const swapLines = pageAndSwapped(swapped.lines)
@@ -1130,6 +1173,68 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
       })
   )
 
+  it.effect(
+    "tells a scroll's two outcomes apart by the page's frames, and refuses anything else",
+    () =>
+      Effect.sync(() => {
+        const whole = ["scrolled box 120 0", "scrolled box 240 0", "scrolled box 360 0"]
+        // Every notch, with every line.
+        assert.strictEqual(
+          scrollOutcome(whole, whole, { notches: [100, 200, 300], frames: drawn(400, 416), answered: 400 }),
+          "whole"
+        )
+        // Fewer notches, with as many first lines, and no frame for 500 ms after the last, from before the answer.
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 1), whole, { notches: [100], frames: drawn(112, 612), answered: 700 }),
+          "unseen"
+        )
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 2), whole, { notches: [100, 200], frames: drawn(208, 708), answered: 800 }),
+          "unseen"
+        )
+        // A frame 499 ms on, a stop whose frames all came in time, and a stretch that began only after the answer.
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 1), whole, { notches: [100], frames: drawn(112, 611), answered: 700 }),
+          "refused"
+        )
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 1), whole, { notches: [100], frames: drawn(800, 816), answered: 700 }),
+          "refused"
+        )
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 1), whole, { notches: [100], frames: drawn(704, 1300), answered: 700 }),
+          "refused"
+        )
+        // Lines that are not the first ones, or not those of every notch.
+        assert.strictEqual(
+          scrollOutcome(whole.slice(1, 2), whole, { notches: [100], frames: drawn(112, 612), answered: 700 }),
+          "refused"
+        )
+        assert.strictEqual(
+          scrollOutcome(["scrolled box 120 0", "scrolled box 360 0", "scrolled box 240 0"], whole, {
+            notches: [100, 200, 300],
+            frames: drawn(400, 416),
+            answered: 400
+          }),
+          "refused"
+        )
+        // Any other count: more lines than notches, fewer, no notch at all, and more notches than lines.
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 2), whole, { notches: [100], frames: drawn(112, 612), answered: 700 }),
+          "refused"
+        )
+        assert.strictEqual(
+          scrollOutcome(whole.slice(0, 1), whole, { notches: [100, 200], frames: drawn(208, 708), answered: 800 }),
+          "refused"
+        )
+        assert.strictEqual(scrollOutcome([], whole, { notches: [], frames: drawn(0, 600), answered: 700 }), "refused")
+        assert.strictEqual(
+          scrollOutcome(whole, whole, { notches: [100, 200, 300, 350], frames: drawn(400, 416), answered: 400 }),
+          "refused"
+        )
+      })
+  )
+
   it.effect.skipIf(executablePath === undefined)(
     "keeps the wheel to a box the page put under the pointer before its first notch, to the box's end",
     () =>
@@ -1157,7 +1262,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         }).pipe(Effect.asVoid, Effect.orDie)
         const { lines, wholeOrUnseen } = yield* timedScroll(page, world, scroll(600, swap))
         // Each notch on the box, read a frame after it, to its end, or as far as a notch after which the page drew no
-        // frame in time, as `timedScroll` says; and the page still.
+        // frame in time, as `scrollOutcome` says; and the page still.
         wholeOrUnseen(pageAndSwapped(lines), [
           "scrolled swapped 120 0",
           "scrolled swapped 240 0",
