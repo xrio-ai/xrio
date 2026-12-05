@@ -370,36 +370,70 @@ const sessionsFolder = "Xrio Sessions"
 const regularProfile = "Default"
 
 /**
- * The files Chromium has stored for shares, each in a folder of its own, in
- * the regular profile's directory and in each Session's, by their path in
- * `userDataDir`, with each Session's directory named `<Session>` and each
- * share's folder `<share>`. A Session's directory that is gone, or that a
- * closed Session left an empty file in place of, holds none.
+ * The entries of `directory`, none for a directory that is gone or that is
+ * a file, as a closed Session leaves in place of its directory.
  */
-const storedShares = Effect.fn("PhoneHome.storedShares")(function*(userDataDir: string) {
+const entriesOf = Effect.fn("PhoneHome.entriesOf")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const listed = (directory: string) =>
-    fileSystem.readDirectory(directory).pipe(
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
-        () => Effect.succeed([])
-      )
+  return yield* fileSystem.readDirectory(directory).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
+      () => Effect.succeed([])
     )
+  )
+})
+
+/**
+ * The files Chromium has stored for shares, each in a folder of its own, in
+ * the regular profile's directory and in each entry of `sessionsFolder`, by
+ * their path in `userDataDir`, with each share's folder named `<share>`, and
+ * the directory of the Session whose BrowserContext id is `session`, when
+ * given, named `<Session>`; any other keeps its name, a directory a closed
+ * Session's was moved aside to, `<id>.<n>`, among them. A Session's
+ * directory that is gone, or that a closed Session left an empty file in
+ * place of, holds none.
+ */
+const storedShares = Effect.fn("PhoneHome.storedShares")(function*(userDataDir: string, session?: string) {
   const storedIn = Effect.fn("PhoneHome.storedIn")(function*(directory: string, named: string) {
-    const shares = yield* listed(`${directory}/${webShareFolder}`)
-    const files = yield* Effect.forEach(shares, (folder) => listed(`${directory}/${webShareFolder}/${folder}`))
+    const shares = yield* entriesOf(`${directory}/${webShareFolder}`)
+    const files = yield* Effect.forEach(shares, (folder) => entriesOf(`${directory}/${webShareFolder}/${folder}`))
     return files.flat().map((file) => `${named}/${webShareFolder}/<share>/${file}`)
   })
-  const sessions = yield* listed(`${userDataDir}/${sessionsFolder}`)
   const inSessions = yield* Effect.forEach(
-    sessions,
-    (session) => storedIn(`${userDataDir}/${sessionsFolder}/${session}`, `${sessionsFolder}/<Session>`)
+    yield* entriesOf(`${userDataDir}/${sessionsFolder}`),
+    (entry) =>
+      storedIn(
+        `${userDataDir}/${sessionsFolder}/${entry}`,
+        `${sessionsFolder}/${entry === session ? "<Session>" : entry}`
+      )
   )
   return [...(yield* storedIn(`${userDataDir}/${regularProfile}`, regularProfile)), ...inSessions.flat()].toSorted()
 })
 
-/** Whether a path that `storedShares` gives is in a Session's directory. */
-const inASession = (stored: string) => stored.startsWith(`${sessionsFolder}/`)
+/**
+ * Whether every closed Session's directory in `userDataDir` has been
+ * removed, which the browser finishes after it answers the close: each
+ * Session's own entry in `sessionsFolder`, named by its BrowserContext's id
+ * alone, is the empty file a closed Session leaves, and then nothing any
+ * Session's share stored is left in that folder. Read in that order, since
+ * the browser moves a closed Session's directory aside, as `<id>.<n>`, until
+ * the empty file is in place of it, and only then removes what it moved:
+ * once every such file is there, nothing is moved again, and what is left is
+ * what is still to go.
+ */
+const sessionsRemoved = Effect.fn("PhoneHome.sessionsRemoved")(function*(userDataDir: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = `${userDataDir}/${sessionsFolder}`
+  const own = (yield* entriesOf(folder)).filter((entry) => !entry.includes("."))
+  // Between the move and the file, a Session's entry is briefly missing.
+  const kinds = yield* Effect.forEach(own, (entry) =>
+    fileSystem.stat(`${folder}/${entry}`).pipe(
+      Effect.map((info) => info.type),
+      Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed("missing"))
+    ))
+  if (kinds.some((kind) => kind !== "File")) return false
+  return !(yield* storedShares(userDataDir)).some((stored) => stored.startsWith(`${sessionsFolder}/`))
+})
 
 /**
  * Where `storedShares` must find the shared file, in each browser. Where
@@ -432,7 +466,9 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * `prompted` and `started`, waits for the embedded PDF's viewer to reply,
  * makes `componentCalls`, shares a file, and downloads the executable,
  * returning how each call, the share and the download ended, and what the
- * share stored in the browser's `userDataDir`, as `storedShares` reads it.
+ * share stored in the browser's `userDataDir`, as `storedShares` reads it,
+ * with the directory of `ownSession`, the BrowserContext id of the Session
+ * `page` is in, if any.
  * In the regular profile the download completes, through Chrome's download
  * protection, which checks it as it completes; in a Session, Chromium's
  * headless browser cancels the save prompt it shows every off-the-record
@@ -444,7 +480,8 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   url: string,
   requests: ReadonlyArray<EchoRequest>,
   session: string,
-  userDataDir: string
+  userDataDir: string,
+  ownSession?: string
 ) {
   const isSubmitted = submitted(requests, session)
   for (const [form, fields] of Object.entries(forms)) {
@@ -468,7 +505,7 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
   const components = yield* askComponents(page)
   const shared = yield* share(connection, page)
-  const stored = yield* storedShares(userDataDir)
+  const stored = yield* storedShares(userDataDir, ownSession)
   const download = yield* downloadEnd(page, evaluate(page, `document.getElementById("download").click()`))
   yield* until(downloaded(requests, session), "the executable's download")
   return { ...discovered, prompted, started, pdfText, components, shared, stored, download }
@@ -537,7 +574,7 @@ const httpsScheme = 2
  * in memory whether or not it reports them.
  */
 const httpsNavigations = Effect.fn("PhoneHome.httpsNavigations")(function*(connection: Connection.Connection) {
-  const counted = Effect.fn("PhoneHome.countedHttps")(function*(name: string) {
+  const counted = Effect.fn("PhoneHome.counted")(function*(name: string) {
     return (yield* histogramBuckets(connection, name))
       .filter((bucket) => bucket.low <= httpsScheme && httpsScheme < bucket.high)
       .reduce((sum, bucket) => sum + bucket.count, 0)
@@ -579,14 +616,15 @@ interface Control {
  * NetLog, trusting the echo server's certificate by `pin`. Runs `use` in a
  * scope of its own, watches the browser, then closes that scope, and with it
  * any Session `use` made, as the Engine closes a Session before its browser,
- * then closes the browser and reads its NetLog, which Chromium completes as
- * it exits. Returns what `use` returned, what the NetLog names, the readings
- * of its processes' sockets, as `machine` reads them (what they found and
- * why any failed): those that listen off the loopback, and on macOS those
- * connected to a host off it, each taken every 250 milliseconds from when it
- * first answers until it is asked to close, what Chromium still stores for
- * shares once `use`'s scope has closed, as `storedShares` reads it, its
- * HTTPS navigations as `httpsNavigations` counts them, and its exit code.
+ * waits for `sessionsRemoved`, then closes the browser and reads its NetLog,
+ * which Chromium completes as it exits. Returns what `use` returned, what
+ * the NetLog names, the readings of its processes' sockets, as `machine`
+ * reads them (what they found and why any failed): those that listen off
+ * the loopback, and on macOS those connected to a host off it, each taken
+ * every 250 milliseconds from when it first answers until its Sessions have
+ * closed and been removed, right before it is asked to close; what Chromium
+ * still stores for shares then, as `storedShares` reads it; its HTTPS
+ * navigations as `httpsNavigations` counts them; and its exit code.
  * With `XRIO_NETLOG_DIR`, the NetLog is written there, as `<name>.json`, so
  * that it is kept whatever happens.
  */
@@ -616,13 +654,11 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     if (typeof control.watch === "function") {
       yield* readUntil(control.watch({ listening: listening.seen, connected: connecting.seen }))
     } else yield* Effect.sleep(control.watch ?? watchedFor)
+    yield* Scope.close(useScope, Exit.void)
+    yield* readUntil(sessionsRemoved(browser.userDataDir))
+    const sharesLeft = yield* storedShares(browser.userDataDir)
     const listened = yield* listening.stop
     const connected = yield* connecting.stop
-    yield* Scope.close(useScope, Exit.void)
-    // A closed Session's directory is removed as its BrowserContext goes,
-    // which the browser finishes after it answers the close.
-    yield* readUntil(Effect.map(storedShares(browser.userDataDir), (stored) => !stored.some(inASession)))
-    const sharesLeft = yield* storedShares(browser.userDataDir)
     const navigated = yield* httpsNavigations(browser.connection)
     yield* browser.connection.send("Browser.close").pipe(Effect.ignore)
     const exitCode = yield* browser.exitCode.pipe(Effect.timeout("15 seconds"))
@@ -760,7 +796,8 @@ layer(
                 sessionUrl,
                 echo.requests,
                 "session",
-                started.userDataDir
+                started.userDataDir,
+                context.id
               )
               return { ...used, failed: yield* failLoads(Page.open(context), sessionFailing) }
             })),
