@@ -76,6 +76,8 @@ interface Calls {
   closed: Array<bigint>
   freed: Array<bigint>
   statted: Array<string>
+  /** The handle of each read of a file's bytes, and how many bytes it asked for. */
+  readFrom: Array<{ readonly handle: bigint; readonly length: number }>
 }
 
 const handle = 0x44n
@@ -94,7 +96,9 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
  * `acl`, with each step replaceable: whether a plain open and an open with
  * backup semantics give a handle, the status of the read, the descriptor's
  * flags, whether the owner is there, whether reading its length throws, how
- * `lstat` ends, and whether a list is given at all.
+ * `lstat` ends, whether a list is given at all, and the file's bytes, which
+ * each read gives at most 7 of, as a read of a file may give fewer than it
+ * asks for, and whether a read of them fails.
  */
 const standIns = (
   calls: Calls,
@@ -111,9 +115,12 @@ const standIns = (
     readonly lengthThrows?: boolean
     readonly lstat?: Error
     readonly listPointer?: false
+    readonly contents?: Buffer
+    readonly readFails?: boolean
   } = {}
 ): EntrySecurity.SecurityFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
+  let at = 0
   return {
     kernel: {
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
@@ -133,6 +140,16 @@ const standIns = (
         if (steps.information === false) return 0
         information.writeUInt32LE(steps.attributes ?? 0x20, 0)
         information.writeUInt32LE(steps.links ?? 1, 40)
+        return 1
+      },
+      ReadFile: (given, buffer, length, read, overlapped) => {
+        calls.readFrom.push({ handle: given, length })
+        assert.strictEqual(overlapped, 0n)
+        if (steps.readFails === true) return 0
+        const bytes = (steps.contents ?? Buffer.alloc(0)).subarray(at, at + Math.min(length, 7))
+        bytes.copy(buffer)
+        at += bytes.byteLength
+        read.writeUInt32LE(bytes.byteLength, 0)
         return 1
       }
     },
@@ -169,7 +186,7 @@ const standIns = (
   }
 }
 
-const newCalls = (): Calls => ({ opened: [], read: [], closed: [], freed: [], statted: [] })
+const newCalls = (): Calls => ({ opened: [], read: [], closed: [], freed: [], statted: [], readFrom: [] })
 
 /** The entries `privateEntries` are, as this module gives them. */
 const privateList = [
@@ -239,6 +256,53 @@ describe("EntrySecurity.entryWith", () => {
       assert.strictEqual(failed.path, "C:\\state\\b")
       assert.strictEqual(failed.reason, "this user may not read its access list")
       assert.deepStrictEqual(calls.read, [])
+      assert.deepStrictEqual(calls.closed, [handle])
+    }))
+
+  it.effect("reads a file's bytes from the one handle whose owner and list it reads, where they are asked for", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const contents = Buffer.from("{\"version\":\"156.0.8078.95\",\"executable\":\"chrome\"}")
+      const found = yield* EntrySecurity.entryWith(standIns(calls, undefined, { contents }), "C:\\b\\current.json", 64)
+      assert.deepStrictEqual(found?.contents, contents)
+      assert.deepStrictEqual(found?.list.entries, privateList)
+      // One open, which also reads data, and every read of bytes from that handle, the list read from it too.
+      assert.deepStrictEqual(calls.opened.map((open) => open.access), [0x00020000 | 0x80 | 0x1])
+      assert.deepStrictEqual(calls.read, [{ objectType: 1, information: 0x1 | 0x4 }])
+      assert.isTrue(calls.readFrom.every((read) => read.handle === handle))
+      assert.deepStrictEqual(calls.closed, [handle])
+      // Not asked for, no data is read and the handle asks for none.
+      const unasked = newCalls()
+      const without = yield* EntrySecurity.entryWith(standIns(unasked, undefined, { contents }), "C:\\b\\current.json")
+      assert.isUndefined(without?.contents)
+      assert.deepStrictEqual(unasked.opened.map((open) => open.access), [0x00020000 | 0x80])
+      assert.deepStrictEqual(unasked.readFrom, [])
+    }))
+
+  it.effect("reads one byte past the limit and no further, and no bytes of a folder or a link, failing where a read fails", () =>
+    Effect.gen(function*() {
+      const long = yield* EntrySecurity.entryWith(
+        standIns(newCalls(), undefined, { contents: Buffer.alloc(40, 1) }),
+        "C:\\x",
+        20
+      )
+      assert.strictEqual(long?.contents?.byteLength, 21)
+      for (const attributes of [0x10, 0x20 | 0x400, 0x10 | 0x400]) {
+        const calls = newCalls()
+        const steps = { attributes, plain: attributes !== 0x10, contents: Buffer.from("x") }
+        const found = yield* EntrySecurity.entryWith(standIns(calls, undefined, steps), "C:\\x", 20)
+        assert.isUndefined(found?.contents, String(attributes))
+        assert.deepStrictEqual(calls.readFrom, [], String(attributes))
+      }
+      const calls = newCalls()
+      const failed = yield* Effect.flip(
+        EntrySecurity.entryWith(
+          standIns(calls, undefined, { contents: Buffer.from("x"), readFails: true }),
+          "C:\\x",
+          20
+        )
+      )
+      assert.strictEqual(failed.reason, "its contents could not be read")
       assert.deepStrictEqual(calls.closed, [handle])
     }))
 

@@ -19,6 +19,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -3623,25 +3624,33 @@ const icacls = (...args: Array<string>) =>
   })
 
 describe.runIf(process.platform === "win32")("the browser directory's own files on Windows", () => {
-  it.effect("refuses a default file that is a link to a file outside, or has a list of its own, before reading it", () =>
+  it.effect("refuses a default file that is a link, to a file outside or to the very file that was there, or has a list of its own", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const directory = win32.join(parent, "browsers")
       yield* Storage.openStateDirectory(directory, { refuseShared: true })
       const file = win32.join(directory, defaultFile)
+      const asLink = `${file} cannot be read: it is a link`
       // A file outside the browser directory, which is no default file: read, it would be refused as naming no build.
       const outside = win32.join(parent, "outside.json")
       writeFileSync(outside, "not a default file")
       symlinkSync(outside, file, "file")
       const linked = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
-      assert.include(linked.message, `${file} within it is a link or a junction`)
+      assert.include(linked.message, asLink)
       assert.notInclude(linked.message, "does not name a build")
-      // Through the reader alone, a link at the name is refused as well, before it is opened.
-      const read = yield* Effect.flip(OwnFiles.readOwn(file))
-      assert.strictEqual(read.message, "it is a link")
+      assert.strictEqual((yield* Effect.flip(OwnFiles.readOwn(file))).message, "it is a link")
       rmSync(file)
-      // A default file of its own name, which Users may read by a grant of its own.
+      // The very default file that was there, made in place, moved aside within the folder, and a link to it at its
+      // name: the same file, reached through a link, is refused as one.
+      writeFileSync(file, JSON.stringify({ version: library, executable: "chrome" }))
+      const aside = win32.join(directory, "aside.json")
+      renameSync(file, aside)
+      symlinkSync(aside, file, "file")
+      assert.include((yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))).message, asLink)
+      rmSync(file)
+      rmSync(aside)
+      // A default file of its own name, which Users may read by a grant of its own, judged by the list read with it.
       writeFileSync(file, JSON.stringify({ version: library, executable: "chrome" }))
       icacls(file, "/grant", "*S-1-5-32-545:(R)")
       const granted = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))

@@ -113,27 +113,27 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
     }))
 
   it.effect.skipIf(process.platform !== "win32")(
-    "refuses, on Windows, a file another entry was put in the place of between its read and its open",
+    "reads a file on Windows through one handle that also gives its list, and refuses a folder or a long file from it",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const folder = yield* fileSystem.makeTempDirectoryScoped()
         const file = joinedAsWritten(folder, "current.json")
+        assert.deepStrictEqual(yield* OwnFiles.readOwnFile(file), Option.none())
         yield* fileSystem.writeFileString(file, "{}")
-        const other = joinedAsWritten(folder, "other.json")
-        yield* fileSystem.writeFileString(other, "[]")
-        const opening = yield* Deferred.make<void>()
-        const { promise: released, resolve: release } = Promise.withResolvers<void>()
-        files.heldOpen = { path: file, reached: () => Deferred.doneUnsafe(opening, Exit.void), released }
-        const reading = yield* Effect.forkChild(Effect.flip(OwnFiles.readOwn(file)))
-        yield* Deferred.await(opening)
-        // Read as itself already, the entry at the name is now another file, put in its place by a rename.
-        yield* fileSystem.rename(other, file)
-        release()
-        const refused = yield* Fiber.join(reading)
-        assert.strictEqual(refused.message, "another entry was put in its place as it was opened")
-        // Left as it is, the file read again is taken.
-        assert.deepStrictEqual(yield* OwnFiles.readOwn(file), Option.some("[]"))
+        const own = yield* OwnFiles.readOwnFile(file)
+        assert.strictEqual(Option.getOrUndefined(own)?.text, "{}")
+        assert.strictEqual(Option.getOrUndefined(own)?.entry?.kind, "File")
+        assert.isDefined(Option.getOrUndefined(own)?.entry?.list.entries)
+        const inside = joinedAsWritten(folder, "inside")
+        yield* fileSystem.makeDirectory(inside)
+        assert.strictEqual((yield* Effect.flip(OwnFiles.readOwnFile(inside))).message, "it is not a regular file")
+        const long = joinedAsWritten(folder, "long.json")
+        yield* fileSystem.writeFileString(long, "x".repeat(64 * 1024 + 1))
+        assert.strictEqual(
+          (yield* Effect.flip(OwnFiles.readOwnFile(long))).message,
+          `it is longer than ${64 * 1024} bytes`
+        )
       })
   )
 

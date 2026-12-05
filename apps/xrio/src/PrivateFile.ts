@@ -106,10 +106,13 @@ export const accessProblem = (
  * path, from a handle on the entry at `file` itself, a link there read as
  * itself and not followed (`AccessList.read`): a caller checks that the
  * entry is still the one it read, and only an account that may change the
- * folder can put another in its place meanwhile, which in a private folder
- * is this one: one `xrio` made is private from the call that made it, and
- * one that was there before was used only if it was private already, with
- * all it held.
+ * folder can put another in its place meanwhile. In a state directory or
+ * a browser directory that is this one: one `xrio` made is private from the
+ * call that made it; one that was there before is opened only if it is
+ * private already with all it holds, as `Storage.openStateDirectory` walks
+ * it; and a look, as `xrio serve` takes before it starts an Engine, judges
+ * the folder's own list and the folder it is in, and then this file's own
+ * list as it is read.
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined

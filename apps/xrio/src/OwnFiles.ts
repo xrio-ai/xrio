@@ -7,10 +7,11 @@
  * (`whileLocked`); and the scratch files a command writes there before it
  * puts them in place (`scratchName`, `writeSynced`).
  */
+import { AccessList, SystemErrors } from "@xrio-dev/engine"
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { type FileHandle, lstat, open } from "node:fs/promises"
+import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
 import { codeOf } from "./PrivateFile.ts"
 
@@ -25,65 +26,65 @@ const ownFileLimit = 64 * 1024
 /** Why a call failed, in words. */
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
+/** One of `xrio`'s own small files as `readOwnFile` reads it. */
+export interface OwnFile {
+  /** Its text. */
+  readonly text: string
+  /**
+   * On Windows, what the file is, its kind, names, owner and access list,
+   * read from the very handle its text came from (`AccessList.readFile`), so
+   * that a caller judges the list of the file whose text it uses; none
+   * elsewhere, where the system's modes are judged by the file's folder.
+   */
+  readonly entry: AccessList.Read | undefined
+}
+
 /**
- * On Windows, the entry at `file` read as itself, a link or a junction not
- * followed (Node's `lstat`), before it is opened: none where nothing is
- * there; refused where it is a link or a junction, since Windows has no
- * `O_NOFOLLOW` and its open would follow one. Elsewhere nothing is read
- * before the open, which `O_NOFOLLOW` keeps from going through a link.
+ * On Windows, `file` read through one handle on the entry at its name,
+ * opened as itself, so that a link or a junction there is never followed:
+ * its kind, names, owner, access list and bytes, up to one past
+ * `ownFileLimit`, all come from that handle (`AccessList.readFile`). None
+ * where nothing is there, as only "no such entry" says; a link or a
+ * junction, anything but a regular file, or a file past the limit is
+ * refused, with why.
  */
-const entryBefore = Effect.fn("OwnFiles.entryBefore")(function*(file: string) {
-  if (process.platform !== "win32") return Option.some(undefined)
-  const found = yield* Effect.tryPromise({
-    try: () =>
-      lstat(file, { bigint: true }).then(
-        Option.some,
-        (error: unknown) => codeOf(error) === "ENOENT" ? Option.none() : Promise.reject(error)
-      ),
-    catch: (error) => problem(reasonOf(error))
-  })
-  if (Option.isSome(found) && found.value.isSymbolicLink()) return yield* problem("it is a link")
-  return found
+const readOnWindows = Effect.fn("OwnFiles.readOnWindows")(function*(file: string) {
+  const read = yield* AccessList.readFile(file, ownFileLimit).pipe(Effect.mapError((error) => problem(error.reason)))
+  if (read === undefined) return Option.none<OwnFile>()
+  if (read.reparsePoint) return yield* problem("it is a link")
+  const { contents, ...entry } = read
+  if (contents === undefined) return yield* problem("it is not a regular file")
+  if (contents.byteLength > ownFileLimit) return yield* problem(`it is longer than ${ownFileLimit} bytes`)
+  return Option.some<OwnFile>({ text: contents.toString("utf8"), entry })
 })
 
 /**
- * The text of `file`, one of the small files `xrio` writes beside what it
- * installs (a default file, a build's record, the location database's
- * record, a lock), or none where there is none. It is opened without
- * waiting and not through a link, and read only once the open file shows it
- * is a regular one of `ownFileLimit` bytes at most, so that a named pipe, a
+ * `file`, one of the small files `xrio` writes beside what it installs (a
+ * default file, a build's record, the location database's record, a lock),
+ * with its text, or none where there is none. It is opened without waiting
+ * and not through a link, and read only once the open file shows it is a
+ * regular one of `ownFileLimit` bytes at most, so that a named pipe, a
  * device, a link or a long file in its place, as another account could make
  * in a folder open to it, or its user by mistake, holds up no command: it is
- * refused, with why. On Windows, which has no `O_NOFOLLOW`, a link or a
- * junction at its name is refused before the open (`entryBefore`), and the
- * open file must be the entry read then, by its volume and file index, so
- * that a link put in its place between the two is refused too. Every read of
- * such a file goes through it.
+ * refused, with why. On Windows, which has no `O_NOFOLLOW`, it is read
+ * through one handle on the entry itself, which also gives what the file is
+ * (`readOnWindows`). Every read of such a file goes through it.
  */
-export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
-  const before = yield* entryBefore(file)
-  if (Option.isNone(before)) return Option.none<string>()
-  // Undefined where the system has no such flag, as on Windows, which has neither.
+export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: string) {
+  if (process.platform === "win32") return yield* readOnWindows(file)
   const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
   const opened = yield* Effect.tryPromise({
     try: () =>
       open(file, flags).then(
         Option.some,
-        (error: unknown) => codeOf(error) === "ENOENT" ? Option.none() : Promise.reject(error)
+        (error: unknown) => SystemErrors.isMissing(error) ? Option.none() : Promise.reject(error)
       ),
     catch: (error) => problem(codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
   })
-  if (Option.isNone(opened)) return Option.none<string>()
+  if (Option.isNone(opened)) return Option.none<OwnFile>()
   const handle = opened.value
   return yield* Effect.gen(function*() {
-    const info = yield* Effect.tryPromise({
-      try: () => handle.stat({ bigint: true }),
-      catch: (error) => problem(reasonOf(error))
-    })
-    const read = before.value
-    if (read !== undefined && (info.dev !== read.dev || info.ino !== read.ino)) {
-      return yield* problem("another entry was put in its place as it was opened")
-    }
+    const info = yield* Effect.tryPromise({ try: () => handle.stat(), catch: (error) => problem(reasonOf(error)) })
     if (!info.isFile()) return yield* problem("it is not a regular file")
     // One byte past the limit, so that a file grown since its size was read is refused too.
     const buffer = Buffer.alloc(ownFileLimit + 1)
@@ -91,12 +92,15 @@ export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
       try: () => handle.read(buffer, 0, buffer.length, 0),
       catch: (error) => problem(reasonOf(error))
     })
-    if (info.size > BigInt(ownFileLimit) || bytesRead > ownFileLimit) {
+    if (info.size > ownFileLimit || bytesRead > ownFileLimit) {
       return yield* problem(`it is longer than ${ownFileLimit} bytes`)
     }
-    return Option.some(buffer.subarray(0, bytesRead).toString("utf8"))
+    return Option.some<OwnFile>({ text: buffer.subarray(0, bytesRead).toString("utf8"), entry: undefined })
   }).pipe(Effect.ensuring(Effect.ignore(Effect.tryPromise(() => handle.close()))))
 })
+
+/** The text of `file`, as `readOwnFile` reads it, for a caller that judges nothing more of it. */
+export const readOwn = (file: string) => Effect.map(readOwnFile(file), Option.map((own) => own.text))
 
 /**
  * A name for a file or folder of one command's own, `.<what>-<token>`,

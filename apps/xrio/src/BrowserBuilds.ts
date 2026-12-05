@@ -240,8 +240,9 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
  * only it can run, which this release's update then replaces as it would a
  * missing one. Refused when the folder is not this user's own, or when what
  * it names cannot be used, with what to do; on Windows, also when the
- * default file is not one the private folder may hold, judged before
- * anything of it is read (`AccessList.heldEntryProblem`).
+ * default file is not one the private folder may hold, judged by the list
+ * read with its text, from one handle, before anything of the text is used
+ * (`OwnFiles.readOwnFile`, `AccessList.heldReadProblem`).
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -254,18 +255,20 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   if (Option.isNone(folder)) return Option.none()
   const file = joinedAsWritten(folder.value, name)
   const repair = "remove it, or name the browser xrio runs with --browser, XRIO_BROWSER_PATH or browser in xrio.yaml"
-  if (process.platform === "win32") {
-    // Judged as the walk judges an entry within the private browser directory before anything of it is read.
-    const held = yield* AccessList.heldEntryProblem(file).pipe(
+  const own = yield* OwnFiles.readOwnFile(file).pipe(
+    Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}; ${repair}`))
+  )
+  if (Option.isNone(own)) return Option.none()
+  const entry = own.value.entry
+  if (entry !== undefined) {
+    // On Windows, the list that came with the text, judged as the walk judges an entry within the private browser
+    // directory, before anything of the text is used.
+    const held = yield* AccessList.heldReadProblem(file, entry).pipe(
       Effect.mapError((error) => problem(`${file} cannot be read: ${error.reason}; ${repair}`))
     )
     if (held !== undefined) return yield* problem(`The browser directory ${folder.value} cannot be used: ${held}`)
   }
-  const text = yield* OwnFiles.readOwn(file).pipe(
-    Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}; ${repair}`))
-  )
-  if (Option.isNone(text)) return Option.none()
-  const found = yield* decodeCurrent(text.value).pipe(
+  const found = yield* decodeCurrent(own.value.text).pipe(
     Effect.mapError(() => problem(`${file} does not name a build xrio installed: ${repair}`))
   )
   const build = joinedAsWritten(folder.value, found.folder ?? found.version)

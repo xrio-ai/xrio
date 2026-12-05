@@ -54,6 +54,11 @@ export interface Found {
   readonly owner: string
   /** Its access list. */
   readonly list: List
+  /**
+   * Its bytes, read from the same handle where they were asked for (`entryWith`'s `limit`) and it is a regular file
+   * that is no link or junction, up to one byte past that limit; none otherwise.
+   */
+  readonly contents?: Buffer
 }
 
 // What `node:ffi` takes for the functions below, in their C order, by the library that holds them. A handle or a
@@ -62,7 +67,8 @@ const kernelSignatures = {
   CreateFileW: { arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"], return: "pointer" },
   CloseHandle: { arguments: ["pointer"], return: "int32" },
   LocalFree: { arguments: ["pointer"], return: "pointer" },
-  GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" }
+  GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" },
+  ReadFile: { arguments: ["pointer", "buffer", "uint32", "buffer", "uint64"], return: "int32" }
 } as const
 const securitySignatures = {
   GetSecurityInfo: {
@@ -79,7 +85,11 @@ const securitySignatures = {
  * from one that is not there; a test gives stand-ins for them.
  */
 export interface SecurityFunctions {
-  /** From `kernel32.dll`: open an entry, read its attributes and names, close a handle, and free what was given. */
+  /**
+   * From `kernel32.dll`: open an entry, read its attributes and names, read a
+   * file's bytes from where the handle stands, close a handle, and free what
+   * was given.
+   */
   readonly kernel: {
     readonly CreateFileW: (
       path: Buffer,
@@ -93,6 +103,7 @@ export interface SecurityFunctions {
     readonly CloseHandle: (handle: bigint) => number
     readonly LocalFree: (memory: bigint) => bigint
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
+    readonly ReadFile: (handle: bigint, buffer: Buffer, length: number, read: Buffer, overlapped: bigint) => number
   }
   /** From `advapi32.dll`: read an open entry's owner and list, its descriptor's flags, and an identifier's length. */
   readonly security: {
@@ -129,6 +140,7 @@ export const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.off
 
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `accctrl.h`.
 const READ_CONTROL = 0x00020000
+const FILE_READ_DATA = 0x1
 const FILE_READ_ATTRIBUTES = 0x80
 const FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
 const OPEN_EXISTING = 3
@@ -215,13 +227,36 @@ const missing = (functions: SecurityFunctions, path: string) =>
  * it is there and could not be opened, plainly or with backup semantics, to
  * read its owner and list. Windows' own error is not read: the opens leave it
  * for `GetLastError`, which `node:ffi` does not keep from the runtime's own
- * calls between, and reading the entry's security by its name, which gives
- * its error as its result, read on a hosted runner the security of a file
- * whose list was denied to this user, as its elevated process may, so it
- * gives no error to tell for an entry neither open reaches.
+ * calls between. Reading the entry's security by its name, which gives its
+ * error as its result, was tried: on a hosted runner it read the security of
+ * a file whose list was denied to this user, as the runner's elevated
+ * process reaches such a file, so no case of an entry neither open reaches
+ * could be made there, and the read was dropped.
  */
 const unopened = "it is there, but it could not be opened to read its owner and access list, plainly or with backup "
   + "semantics"
+
+/**
+ * The bytes of the file open as `handle`, read through `kernel` from where
+ * the handle stands, its start for a handle just opened, up to one byte past
+ * `limit`, so that a longer file is known to be one; `"unread"` where a read
+ * fails. Each read goes into a buffer of its own, as `node:ffi` gives a
+ * buffer's own start to the call.
+ */
+const contentsOf = (kernel: SecurityFunctions["kernel"], handle: bigint, limit: number): Buffer | "unread" => {
+  const chunks: Array<Buffer> = []
+  let total = 0
+  const count = Buffer.alloc(4)
+  while (total <= limit) {
+    const chunk = Buffer.alloc(limit + 1 - total)
+    if (kernel.ReadFile(handle, chunk, chunk.byteLength, count, 0n) === 0) return "unread"
+    const read = count.readUInt32LE(0)
+    if (read === 0) break
+    chunks.push(chunk.subarray(0, read))
+    total += read
+  }
+  return Buffer.concat(chunks)
+}
 
 /**
  * What the entry at `path`, absolute, is, read through `functions` from one
@@ -236,12 +271,19 @@ const unopened = "it is there, but it could not be opened to read its owner and 
  * with backup semantics, which for an account whose backup privilege is
  * enabled, as an administrator's elevated process may have, reads its list
  * whatever it says. A file that opens only so is refused, as one whose list
- * this user may not read. `undefined` where nothing is there: an entry
+ * this user may not read. Where `limit` is given, the handle also reads
+ * data, and a regular file's bytes come from it (`contentsOf`), so that what
+ * is judged of the entry and what is read of it are one file's. `undefined`
+ * where nothing is there: an entry
  * that could not be opened and that the system says is not there
  * (`missing`); one that could not be opened and is still there, or of which
  * that cannot be read, is refused.
  */
-export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(functions: SecurityFunctions, path: string) {
+export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
+  functions: SecurityFunctions,
+  path: string,
+  limit?: number
+) {
   const read = yield* Effect.try({
     try: (): { readonly found: Found } | { readonly failure: string } | undefined => {
       const { kernel, security, toBuffer } = functions
@@ -249,7 +291,7 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(function
       const open = (backup: boolean) =>
         kernel.CreateFileW(
           name,
-          READ_CONTROL | FILE_READ_ATTRIBUTES,
+          READ_CONTROL | FILE_READ_ATTRIBUTES | (limit === undefined ? 0 : FILE_READ_DATA),
           FILE_SHARE_ALL,
           0n,
           OPEN_EXISTING,
@@ -268,6 +310,11 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(function
         const attributes = information.readUInt32LE(ATTRIBUTES_AT)
         const kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 ? "File" : "Folder"
         if (kind === "File" && backup !== undefined) return { failure: "this user may not read its access list" }
+        const reparsePoint = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
+        const contents = limit === undefined || kind !== "File" || reparsePoint
+          ? undefined
+          : contentsOf(kernel, handle, limit)
+        if (contents === "unread") return { failure: "its contents could not be read" }
         const owner = Buffer.alloc(8)
         const dacl = Buffer.alloc(8)
         const descriptor = Buffer.alloc(8)
@@ -305,10 +352,11 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(function
           return {
             found: {
               kind,
-              reparsePoint: (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0,
+              reparsePoint,
               links: information.readUInt32LE(LINKS_AT),
               owner: ownerSid,
-              list: { entries, protected: (flags & SE_DACL_PROTECTED) !== 0 }
+              list: { entries, protected: (flags & SE_DACL_PROTECTED) !== 0 },
+              ...(contents === undefined ? {} : { contents })
             }
           }
         } finally {
@@ -355,12 +403,13 @@ export const functionsOf = Effect.fn("EntrySecurity.functionsOf")(function*(
 let opened: SecurityFunctions | undefined
 
 /**
- * What the entry at `path`, absolute, is, or `undefined` where nothing is
+ * What the entry at `path`, absolute, is, with a regular file's bytes up
+ * to one past `limit` where it is given, or `undefined` where nothing is
  * there (`entryWith`), through `node:ffi`, which this Node must have
  * (`functionsOf`).
  */
-export const entryOf = Effect.fn("EntrySecurity.entryOf")(function*(path: string) {
+export const entryOf = Effect.fn("EntrySecurity.entryOf")(function*(path: string, limit?: number) {
   const functions = opened ?? (yield* functionsOf(path, NodeFfi.load(), process.versions.node))
   opened = functions
-  return yield* entryWith(functions, path)
+  return yield* entryWith(functions, path, limit)
 })

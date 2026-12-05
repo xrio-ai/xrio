@@ -603,6 +603,26 @@ export const readEntry = Effect.fn("AccessList.readEntry")(function*(path: strin
   return found === undefined ? undefined : { ...found, list: fromWindows(found.list) } satisfies Read
 })
 
+/** What the file at `path` is, as `readEntry` gives it, with its bytes, read from the same handle. */
+export interface ReadFile extends Read {
+  /** Its bytes, up to one past the limit asked for; none where it is no regular file, or a link or a junction. */
+  readonly contents: Buffer | undefined
+}
+
+/**
+ * What the entry at `path` is, as `readEntry` gives it, and, where it is a
+ * regular file that is no link or junction, its bytes up to one past
+ * `limit`, all from one handle on the entry itself (`EntrySecurity.entryOf`),
+ * so that the list judged is the list of the file whose bytes are used, and
+ * nothing at `path` is ever followed; `undefined` where nothing is there.
+ */
+export const readFile = Effect.fn("AccessList.readFile")(function*(path: string, limit: number) {
+  const found = yield* EntrySecurity.entryOf(path, limit).pipe(Effect.mapError(unreadable))
+  if (found === undefined) return undefined
+  const { contents, ...entry } = found
+  return { ...entry, list: fromWindows(found.list), contents } satisfies ReadFile
+})
+
 /** The access list of the file or folder at `path` (`readEntry`), or a failure where nothing is there. */
 export const read = Effect.fn("AccessList.read")(function*(path: string) {
   const found = yield* readEntry(path)
@@ -686,23 +706,32 @@ const heldProblem = Effect.fn("AccessList.heldProblem")(function*(
   passing: (depth: number, kind: EntryKind) => ReadonlyArray<Entry>,
   identifier: string
 ) {
-  const within = `${path} within it`
   const found = yield* readEntry(path).pipe(
     Effect.map((entry) => ({ entry })),
-    Effect.catch((error) => Effect.succeed({ failure: `${within}: ${error.reason}` }))
+    Effect.catch((error) => Effect.succeed({ failure: `${path} within it: ${error.reason}` }))
   )
   if ("failure" in found) return found.failure
-  const { entry } = found
-  if (entry === undefined) return undefined
+  return found.entry === undefined
+    ? undefined
+    : readProblem(path, found.entry, passing(depth, found.entry.kind), identifier)
+})
+
+/**
+ * Why `entry`, the entry at `path` as read, within a private folder that
+ * passes it `passed`, is not one that folder may hold, or `undefined` when
+ * it is (`heldProblem`).
+ */
+const readProblem = (path: string, entry: Read, passed: ReadonlyArray<Entry>, identifier: string) => {
+  const within = `${path} within it`
   if (entry.reparsePoint) return `${within} is a link or a junction, which may lead outside it: remove it`
   if (entry.kind === "File" && entry.links > 1) {
     return `${within} is also a file of another name, a hard link, whose access list the other name shares: remove `
       + "one of its names"
   }
-  const problem = entryProblem(entry.list, passing(depth, entry.kind), identifier)
+  const problem = entryProblem(entry.list, passed, identifier)
   return problem === undefined ? undefined : `${within}: ${problem}: check what it holds, then remove it, or let it `
     + "take its access list from the folder alone, and run again"
-})
+}
 
 /**
  * Why an entry within the folder at `folder`, at any depth, is not one a
@@ -766,25 +795,28 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(f
 })
 
 /**
- * Why the entry at `path`, held in a private folder, as the browser
- * directory's default file, is not one that folder may hold, or `undefined`
- * when it is, or when nothing is there: judged as the walk judges an entry
- * within it, one folder down (`heldProblem`): no link or junction, one name,
- * and a list exactly what the folder passes on to an entry of its kind.
+ * Why `entry`, the entry at `path` as read, as the browser directory's
+ * default file with its bytes (`readFile`), is not one the private folder it
+ * is in may hold, or `undefined` when it is: judged as the walk judges an
+ * entry within it, one folder down: no link or junction, one name, and a
+ * list exactly what the folder passes on to an entry of its kind. What is
+ * judged is the entry given, not the name read again.
  */
-export const heldEntryProblem = Effect.fn("AccessList.heldEntryProblem")(function*(path: string) {
+export const heldReadProblem = Effect.fn("AccessList.heldReadProblem")(function*(path: string, entry: Read) {
   const passing = passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
-  return yield* heldProblem(path, 1, passing, yield* user)
+  return readProblem(path, entry, passing(1, entry.kind), yield* user)
 })
 
 /**
  * Why the folder at `folder`, held in a private folder, as a build's folder
  * in the browser directory, is not private as all such a folder holds must
  * be, or `undefined` when it is: read as an entry within the folder it is
- * in (`heldEntryProblem`), and then what it holds (`problemWithin`).
+ * in, one folder down (`heldProblem`), and then what it holds
+ * (`problemWithin`).
  */
 export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  return (yield* heldEntryProblem(folder)) ?? (yield* problemWithin(folder))
+  const passing = passedAtDepth((yield* read(win32.dirname(folder))).entries ?? [])
+  return (yield* heldProblem(folder, 1, passing, yield* user)) ?? (yield* problemWithin(folder))
 })
 
 /**
