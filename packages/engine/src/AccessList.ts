@@ -351,8 +351,10 @@ export const passOnProblem = (list: AccessList, user: string): string | undefine
 /**
  * Why `list`, a folder's own, is not in the one form in which a folder
  * `xrio` opens is private to `user`, a security identifier, or `undefined`
- * when it is:
+ * when it is. The first reason found is given, and a right another account
+ * has, which `problemOf` names, comes first. The form:
  *
+ * - private to this user itself (`problemOf`);
  * - protected, so that a grant made later on the folder above reaches
  *   neither the folder nor what it holds;
  * - holding no entry that denies, whoever it names: which groups this user
@@ -360,14 +362,14 @@ export const passOnProblem = (list: AccessList, user: string): string | undefine
  *   what the Engine makes in the folder;
  * - granting to no one but this user, the system, the administrators and
  *   OWNER RIGHTS;
- * - private to this user itself (`problemOf`), and making what is made in
- *   it so (`passOnProblem`).
+ * - making what is made in it private (`passOnProblem`).
  *
  * An entry within a folder still takes its list from the folder, and is
  * judged by `problemOf` as it stands.
  */
 export const folderListProblem = (list: AccessList, user: string): string | undefined => {
-  if (list.entries === undefined) return problemOf(list, user)
+  const own = problemOf(list, user)
+  if (own !== undefined || list.entries === undefined) return own
   if (!list.protected) {
     return "it takes entries from the folder above it, so a grant made there later would reach it and all it holds"
   }
@@ -381,7 +383,7 @@ export const folderListProblem = (list: AccessList, user: string): string | unde
     return `its access list names ${[...others].map(named).join(", ")}, where a private folder's names only this `
       + "user, the system, the administrators and OWNER RIGHTS"
   }
-  return problemOf(list, user) ?? passOnProblem(list, user)
+  return passOnProblem(list, user)
 }
 
 /** How many of a program's last lines of output `runProgram` keeps for its failure. */
@@ -699,7 +701,8 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
   const grants = new Set<string>()
   const denies = new Set<string>()
   for (const entry of (yield* read(folder)).entries ?? []) {
-    const trustee = identifierOf(entry.trustee)
+    // This user by its identifier, where a list writes it as `LA`, the alias of the machine's administrator account.
+    const trustee = namesUser(entry.trustee, identifier) ? identifier : identifierOf(entry.trustee)
     if (entry.type.endsWith("D")) denies.add(trustee)
     else if (!mayBeNamed(trustee, identifier)) grants.add(trustee)
   }
