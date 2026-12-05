@@ -94,8 +94,9 @@ export type PageReading =
 
 /**
  * A search engine that Search can query: how its results page's URL is
- * built, in which Mode the page is fetched, how the page is read, and how a
- * link the page wraps is unwrapped.
+ * built, which page it is asked from, in which Mode the page is fetched,
+ * with which actions, how the page is read, and how a link the page wraps is
+ * unwrapped.
  *
  * The parts are kept apart, rather than one call that searches, so that each
  * is a pure function a test can hold to a hand-written page, and the Fetch,

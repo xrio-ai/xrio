@@ -63,12 +63,6 @@ export interface SearcherSettings {
   readonly backend?: SearchBackendName | undefined
 }
 
-/** The browser a Searcher's results pages are fetched in, as the Session Pool found it. */
-export interface SearchBrowser {
-  /** Whether it is Xrio Browser, the one browser that arrives from a page as a link on it does. */
-  readonly xrioBrowser: boolean
-}
-
 /** How to run a Search. */
 export interface SearchOptions {
   /** The request's id, a new one if not given: in `meta`, and on every log line and span of its pages' Fetches. */
@@ -313,6 +307,12 @@ const costOf = (error: FetchError | UnreadableResultsPage): ReadonlyArray<FetchC
 const endedBlocked = (exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>) =>
   Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag === "Blocked")
 
+/** `url`, which a backend gave as what `what` says, as an http or https URL, or the Engine's own error. */
+const httpUrlOf = (url: URL, what: string) =>
+  Schema.decodeEffect(HttpUrl)(url.href).pipe(
+    Effect.mapError(() => new Internal({ message: `The backend ${what} that is not http or https` }))
+  )
+
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
@@ -329,7 +329,7 @@ const timedOut = (time: SearchTime) =>
 export const make = Effect.fn("Searcher.make")(function*(
   fetch: FetchPage,
   settings: SearcherSettings = {},
-  browser: SearchBrowser = { xrioBrowser: false }
+  browser: Pick<SessionPool["Service"], "xrioBrowser"> = { xrioBrowser: false }
 ) {
   const stoppedPages = yield* Effect.scope
 
@@ -339,9 +339,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * Fetch's response, or the error its Fetch or its reading ended with. The
    * Fetch's cost goes into the run's `spent`, whether it answers or fails,
    * when its error gives one. A page the backend reads as one that did not
-   * answer the query asked is
-   * given as such whatever its Verdict, so that it is asked for once more;
-   * any other page whose Verdict is not `ok` is no results page.
+   * answer the query asked is given as such whatever its Verdict, so that it
+   * is asked for once more; any other page whose Verdict is not `ok` is no
+   * results page.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
@@ -456,19 +456,13 @@ export const make = Effect.fn("Searcher.make")(function*(
     wanted: number,
     run: SearchRun
   ) {
-    const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
-      Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
-    )
+    const url = yield* httpUrlOf(backend.pageUrl(query), "built a results page URL")
     // In Xrio Browser, the one browser that arrives from a page as a link on
     // it does, from the page the backend asks the results page from; in any
     // other, from no page, since the Fetcher refuses a referer such a browser
     // would send as no link does.
     const referer = browser.xrioBrowser && backend.referer !== undefined
-      ? yield* Schema.decodeEffect(HttpUrl)(backend.referer(query).href).pipe(
-        Effect.mapError(() =>
-          new Internal({ message: "The backend named a page to arrive from that is not http or https" })
-        )
-      )
+      ? yield* httpUrlOf(backend.referer(query), "named a page to arrive from")
       : null
     const actions = backend.pageActions?.(wanted) ?? []
     const first = yield* fetchPage(backend, query, url, referer, actions, run)

@@ -24,6 +24,7 @@ import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetche
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
+import type { SessionPool } from "../src/SessionPool.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
@@ -36,7 +37,7 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 const searcherOver = (
   fetch: Searcher.FetchPage,
   settings?: Searcher.SearcherSettings,
-  browser?: Searcher.SearchBrowser
+  browser?: Pick<SessionPool["Service"], "xrioBrowser">
 ) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
     Effect.flatMap(Searcher.make(fetch, settings, browser), (searcher) => searcher.search(request, options))
@@ -88,7 +89,7 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
 const searcherAnswering = (
   answer: (page: number, asked: number) => Answer,
   settings?: Searcher.SearcherSettings,
-  browser?: Searcher.SearchBrowser
+  browser?: Pick<SessionPool["Service"], "xrioBrowser">
 ) => {
   const requests: Array<FetchRequest> = []
   const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
