@@ -161,7 +161,11 @@ in_image_reading 'sha256sum -c --quiet -' "$work/fonts" > "$work/fonts-checked" 
 
 # Each installed package whose copyright file is missing or empty, or names
 # a license text under /usr/share/common-licenses that is, one line each;
-# and the shell's failure if dpkg lists no package.
+# and the shell's failure if dpkg lists no package. Two of Ubuntu's files
+# name a text by a name base-files does not give it, and each is read under
+# the one it does: gpgv's names "the GPL license, version 2.0" GPL-2.0, which
+# is GPL-2; gzip's names its GNU Free Documentation License, version 1.3,
+# GFDL-3, which is GFDL-1.3.
 # shellcheck disable=SC2016 # expanded in the container
 in_image 'set -eu
 packages="$(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n")"
@@ -173,8 +177,13 @@ echo "$packages" | while read -r status name; do
     echo "$name: $copyright is missing or empty"
     continue
   fi
-  for text in $(grep -o "/usr/share/common-licenses/[A-Za-z0-9.+-]*[A-Za-z0-9+]" "$copyright" | sort -u); do
-    [ -s "$text" ] || echo "$name: $copyright names $text, which is missing or empty"
+  for named in $(grep -o "/usr/share/common-licenses/[A-Za-z0-9.+-]*[A-Za-z0-9+]" "$copyright" | sort -u); do
+    case "${name%%:*} $named" in
+      "gpgv /usr/share/common-licenses/GPL-2.0") text=/usr/share/common-licenses/GPL-2 ;;
+      "gzip /usr/share/common-licenses/GFDL-3") text=/usr/share/common-licenses/GFDL-1.3 ;;
+      *) text=$named ;;
+    esac
+    [ -s "$text" ] || echo "$name: $copyright names $named, and $text is missing or empty"
   done
 done' > "$work/copyrights" || fail "dpkg lists no package"
 [[ ! -s $work/copyrights ]] || fail "a package's license text is missing: $(first_lines "$work/copyrights")"
