@@ -86,6 +86,7 @@ jobs:
       - run: bash infra/release/test-sign-mac.sh
       - run: bash infra/release/test-sign-mac-scripts.sh
       - run: bash infra/release/test-sign-mac-modes.sh
+      - run: bash infra/release/test-check-mac-archive.sh
       - run: bash infra/release/test-gather-release.sh
       - run: bash infra/release/test-release-files.sh
       - run: bash infra/release/test-earlier-list.sh
