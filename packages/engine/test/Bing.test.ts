@@ -43,6 +43,13 @@ describe("The Bing backend", () => {
     assert.strictEqual(regional.searchParams.get("mkt"), "pt-BR")
   })
 
+  it("asks its first results page from its start page, and each later one from the page before", () => {
+    const language = Schema.decodeSync(SearchLanguage)("en")
+    assert.strictEqual(bing.referer?.({ query: "night trains", page: 0, language }).href, "https://www.bing.com/")
+    const third = { query: "night trains", page: 2, country: Schema.decodeSync(CountryCode)("US"), language }
+    assert.strictEqual(bing.referer?.(third).href, bing.pageUrl({ ...third, page: 1 }).href)
+  })
+
   it("reads each part of a result, and whether a next page follows", () => {
     const read = reading({
       next: true,
