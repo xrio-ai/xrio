@@ -638,24 +638,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         yield* Page.navigate(page, `${server.origin}/tall`, { maxWait })
         const { viewport } = viewportOf(yield* Page.content(page))
         // The two steps the browser takes to draw a whole page, a view of one
-        // pixel by one and then the page's own, sent one after the other's
-        // answer, which the renderer gives once it has the view of one pixel:
-        // a frame of the page's then runs at that size before the second
-        // step reaches it, as it does between the browser's own two on a
-        // loaded machine.
+        // pixel by one and then the page's own, with a frame of the page's
+        // between them, as on a loaded machine: the second is sent once the
+        // page has drawn its first frame at one pixel, which a promise in
+        // `world`, made before the first step, waits for.
+        const world = yield* IsolatedWorld.make(page)
+        const twoFrames = world.evaluate(
+          "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        )
         const steps = 3
         for (let step = 0; step < steps; step++) {
+          yield* world.evaluate(
+            "globalThis.atOnePixel = new Promise((done) => { const frame = () => innerWidth === 1 ? done() : requestAnimationFrame(frame); requestAnimationFrame(frame) }), 0"
+          )
           yield* page.send("Emulation.setDeviceMetricsOverride", {
             width: 1,
             height: 1,
             deviceScaleFactor: 0,
             mobile: false
           })
+          yield* world.evaluate("globalThis.atOnePixel")
           yield* page.send("Emulation.clearDeviceMetricsOverride", {})
+          // The `resize` at the page's own size comes with its next frame, so
+          // each draw is whole before the next begins.
+          yield* twoFrames
         }
-        // The page's last `resize` comes with its next frame; the second is margin.
-        const world = yield* IsolatedWorld.make(page)
-        yield* world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         assert.deepStrictEqual(drawsOf(viewportOf(yield* Page.content(page)).changes, viewport), {
           draws: steps,
           second: steps
