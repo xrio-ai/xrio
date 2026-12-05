@@ -151,6 +151,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: infra/ci-runner/test-watch-listeners.ps1 "$env:RUNNER_TEMP\watch-test"
+      - name: Check the run-as script's refusals
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: infra/ci-runner/test-run-as-account.ps1
 
   others:
     name: Windows, the CLI's, the contract's and the SDKs' tests

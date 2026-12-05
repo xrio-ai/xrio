@@ -16,7 +16,13 @@
 #   not redirected.
 # - -FolderFrom names a variable that holds a folder of the account's own,
 #   given to the program as its temporary and profile folders.
-# - -Keep names a variable passed on to the program, once for each.
+# - -Keep names a variable passed on to the program, once for each; never
+#   the account's own password variable, in any case of letters, as Windows
+#   reads a variable's name.
+#
+# A line it cannot run as it means to, it refuses before anything starts,
+# with status 2 and one line that says why; test-run-as-account.ps1 holds
+# each refusal.
 #
 # The program gets the system's own variables, the PATH and those -Keep
 # names, and nothing else of the caller's environment, the account's own
@@ -35,8 +41,15 @@
 # on as it is, but for a word written -name:value, which it splits in two.
 $ErrorActionPreference = 'Stop'
 
+# Refuses the line, before anything starts, with one line on the error
+# stream that says why, which PowerShell's own error view could wrap or cut.
+function Exit-Refused([string]$Reason) {
+  [Console]::Error.WriteLine("run-as-account.ps1: $Reason")
+  exit 2
+}
+
 $words = [System.Collections.Generic.Queue[string]]::new([string[]]$args)
-if ($words.Count -eq 0) { throw 'usage: run-as-account.ps1 <account variable> [<option>]... <program> [<argument>...]' }
+if ($words.Count -eq 0) { Exit-Refused 'usage: run-as-account.ps1 <account variable> [<option>]... <program> [<argument>...]' }
 $accountVariable = $words.Dequeue()
 $passInput = $false
 $folderVariable = $null
@@ -44,7 +57,7 @@ $kept = [System.Collections.Generic.List[string]]::new()
 # The variable's name that follows the option just read.
 function Read-Name([string]$option) {
   $null = $words.Dequeue()
-  if ($words.Count -eq 0) { throw "run-as-account.ps1: $option names no variable" }
+  if ($words.Count -eq 0) { Exit-Refused "$option names no variable" }
   $words.Dequeue()
 }
 :options while ($words.Count -gt 0) {
@@ -55,19 +68,24 @@ function Read-Name([string]$option) {
     default { break options }
   }
 }
-if ($words.Count -eq 0) { throw 'run-as-account.ps1: no program to run' }
+# Another account's password may be kept, as when the program starts
+# processes as that account; this account's own may not.
+foreach ($variable in $kept) {
+  if ($variable -ieq "${accountVariable}_PASSWORD") { Exit-Refused "-Keep $variable would pass on the account's own password" }
+}
+if ($words.Count -eq 0) { Exit-Refused 'no program to run' }
 $program = $words.Dequeue()
 
 $account = [Environment]::GetEnvironmentVariable($accountVariable)
 if ([string]::IsNullOrEmpty($account) -or -not $account.Contains('\')) {
-  throw "run-as-account.ps1: $accountVariable names no account as <machine>\<name>"
+  Exit-Refused "$accountVariable names no account as <machine>\<name>"
 }
 $password = [Environment]::GetEnvironmentVariable("${accountVariable}_PASSWORD")
-if ([string]::IsNullOrEmpty($password)) { throw "run-as-account.ps1: ${accountVariable}_PASSWORD holds no password" }
+if ([string]::IsNullOrEmpty($password)) { Exit-Refused "${accountVariable}_PASSWORD holds no password" }
 $folder = $null
 if ($null -ne $folderVariable) {
   $folder = [Environment]::GetEnvironmentVariable($folderVariable)
-  if ([string]::IsNullOrEmpty($folder)) { throw "run-as-account.ps1: $folderVariable holds no folder" }
+  if ([string]::IsNullOrEmpty($folder)) { Exit-Refused "$folderVariable holds no folder" }
 }
 
 $domain, $name = $account.Split([char]'\', 2)
