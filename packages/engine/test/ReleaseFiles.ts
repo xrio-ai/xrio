@@ -53,8 +53,11 @@ export const universalArm64 = (() => {
   return header
 })()
 
-/** The app bundle at the top of a macOS build's archive, and its executable, as the packing tool names them. */
-export const [macBundle, macExecutable] = ["Chromium.app", "Chromium.app/Contents/MacOS/Chromium"]
+/** The app bundle at the top of a macOS build's archive, as the packing tool names it. */
+const macBundle = "Chromium.app"
+
+/** The app bundle's executable, which the list gives as a macOS build's. */
+export const macExecutable = `${macBundle}/Contents/MacOS/Chromium`
 
 /** How a test's archive differs from one the packing tool makes. */
 export interface Contents {
