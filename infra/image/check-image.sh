@@ -18,18 +18,23 @@
 #     for byte, so that its words have one place;
 #   - the xrio package, and start.sh, the image's entry point, which this
 #     repository holds under the package's license: in the package's folder,
-#     its LICENSE and NOTICE, as this checkout's apps/xrio holds them, byte
-#     for byte, and THIRD_PARTY_NOTICES.txt, which the package's build
-#     writes, not empty;
+#     each license and notice file of the packed package given, the one the
+#     image was built from, byte for byte, as that package holds it: its
+#     LICENSE and NOTICE, THIRD_PARTY_NOTICES.txt, which gives the license of
+#     each npm package it bundles, the location database's credit, and
+#     cmaps/LICENSE, Adobe's, for pdf.js's character maps;
 #   - the browser: its credits, which it shows at chrome://credits, in its
-#     resources.pak, as browser-credits.mjs, beside this script, finds them;
+#     resources.pak, with a component's license, as BrowserCredits.ts, beside
+#     this script, finds them;
 #     and its fonts, in its xrio_fonts folder, each file this checkout's
 #     browser/fonts/sources.txt names, the fonts' licenses among them, with
 #     the SHA-256 that file gives;
 #   - each Ubuntu package installed, the base image's and those the
 #     Dockerfile installs, the fonts the libraries bring among them: its
 #     /usr/share/doc/<package>/copyright, which the base image keeps when it
-#     leaves out the rest of a package's documents;
+#     leaves out the rest of a package's documents, not empty, and each
+#     license text under /usr/share/common-licenses that file names, not
+#     empty;
 # - xrio serve, on 0.0.0.0 as the image sets it, refuses to start without a
 #   server's key, in a container whose core size limit is 1 byte, so that
 #   the key alone can stop it;
@@ -44,7 +49,7 @@
 # by that ID on every exit the shell sees, as is the folder it copies files
 # out of the image to.
 #
-# usage: check-image.sh <image>
+# usage: check-image.sh <image> <packed xrio package>
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -52,12 +57,12 @@ unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 readonly here root
-(($# == 1)) || {
-  echo "usage: check-image.sh <image>" >&2
+(($# == 2)) || {
+  echo "usage: check-image.sh <image> <packed xrio package>" >&2
   exit 2
 }
-image=$1
-readonly image prefix="xrio-image-check-$$"
+image=$1 packed=$2
+readonly image packed prefix="xrio-image-check-$$"
 
 containers=()
 work="$(mktemp -d)"
@@ -111,17 +116,17 @@ in_image 'for tool in prlimit tar Xvfb tini node xrio; do
   command -v "$tool" > /dev/null || { echo "$tool is not on PATH"; exit 1; }
 done' || fail "a tool is missing"
 
-# The license texts, in the order of the list above. Each check's output
-# goes to a file of its own, whose first lines a failure gives.
+# The license texts, in the order of the list above. A check whose command
+# says why it failed gives the first lines of that.
 first_lines() {
   head -n 3 -- "$1"
 }
 
-# Fails unless the image holds the file $1 and it is this checkout's $2,
-# byte for byte.
-holds_from_checkout() {
+# Fails unless the image holds the file $1 and it is the file $2, byte for
+# byte, which $3 names.
+holds() {
   in_image "cat -- '$1'" > "$work/copy" 2> /dev/null || fail "the image has no $1"
-  cmp -s -- "$work/copy" "$root/$2" || fail "$1 is not $2 as this checkout holds it"
+  cmp -s -- "$work/copy" "$2" || fail "$1 is not $3"
 }
 
 node_license="$(sed -n 's/^ARG NODE_LICENSE_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$here/Dockerfile")"
@@ -129,14 +134,23 @@ node_license="$(sed -n 's/^ARG NODE_LICENSE_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$h
 in_image "echo '$node_license  /licenses/node/LICENSE' | sha256sum -c --quiet -" > "$work/node" 2>&1 ||
   fail "/licenses/node/LICENSE is missing, or is not the file NODE_LICENSE_SHA256 pins: $(first_lines "$work/node")"
 
-holds_from_checkout /licenses/LOCATION_DATABASE_NOTICE.txt apps/xrio/LOCATION_DATABASE_NOTICE.txt
+holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" \
+  "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
+# The packed package's license and notice files, at any depth, which hold
+# at least those every build of it has.
+mkdir "$work/packed"
+tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
+for required in LICENSE NOTICE THIRD_PARTY_NOTICES.txt; do
+  [[ -f $work/packed/package/$required ]] || fail "$packed holds no package/$required, as the xrio package does"
+done
+mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
 package=/opt/xrio/lib/node_modules/xrio-dev
-holds_from_checkout "$package/LICENSE" apps/xrio/LICENSE
-holds_from_checkout "$package/NOTICE" apps/xrio/NOTICE
-in_image "[ -s $package/THIRD_PARTY_NOTICES.txt ]" || fail "the image has no $package/THIRD_PARTY_NOTICES.txt, or it is empty"
+for notice in "${notices[@]#./}"; do
+  holds "$package/$notice" "$work/packed/package/$notice" "package/$notice of $packed"
+done
 
-in_image_reading 'node --input-type=module - /opt/xrio/browser/resources.pak' "$here/browser-credits.mjs" > "$work/credits" 2>&1 ||
+in_image_reading 'node --input-type=module-typescript - /opt/xrio/browser/resources.pak' "$here/BrowserCredits.ts" > "$work/credits" 2>&1 ||
   fail "the browser's credits are missing: $(first_lines "$work/credits")"
 
 # Each file of xrio_fonts that sources.txt names, as `<SHA-256>  <path>`.
@@ -145,17 +159,25 @@ awk '!/^#/ && NF { print $2 "  /opt/xrio/browser/xrio_fonts/" $1 }' "$root/brows
 in_image_reading 'sha256sum -c --quiet -' "$work/fonts" > "$work/fonts-checked" 2>&1 ||
   fail "the browser's fonts are not each file browser/fonts/sources.txt names: $(first_lines "$work/fonts-checked")"
 
-# Each installed package, by name, with no copyright file; and the shell's
-# failure if dpkg lists none.
+# Each installed package whose copyright file is missing or empty, or names
+# a license text under /usr/share/common-licenses that is, one line each;
+# and the shell's failure if dpkg lists no package.
 # shellcheck disable=SC2016 # expanded in the container
 in_image 'set -eu
 packages="$(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n")"
 [ -n "$packages" ]
 echo "$packages" | while read -r status name; do
-  [ "$status" != ii ] || [ -f "/usr/share/doc/${name%%:*}/copyright" ] || echo "$name"
+  [ "$status" = ii ] || continue
+  copyright="/usr/share/doc/${name%%:*}/copyright"
+  if [ ! -s "$copyright" ]; then
+    echo "$name: $copyright is missing or empty"
+    continue
+  fi
+  for text in $(grep -o "/usr/share/common-licenses/[A-Za-z0-9.+-]*[A-Za-z0-9+]" "$copyright" | sort -u); do
+    [ -s "$text" ] || echo "$name: $copyright names $text, which is missing or empty"
+  done
 done' > "$work/copyrights" || fail "dpkg lists no package"
-[[ ! -s $work/copyrights ]] ||
-  fail "no /usr/share/doc/<package>/copyright for: $(tr '\n' ' ' < "$work/copyrights")"
+[[ ! -s $work/copyrights ]] || fail "a package's license text is missing: $(first_lines "$work/copyrights")"
 
 # A server's key, given to a container from the environment alone, as the
 # Engine reads it, so that no process list shows it.
