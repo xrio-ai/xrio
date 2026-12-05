@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * What the xrio image's Dockerfile and seccomp profile hold, read from their
- * text, without Docker, so that `pnpm check` holds them in CI before a pull
- * request can merge; `infra/image/check-image.sh` checks a built image with
- * Docker.
+ * What the xrio image's Dockerfile, seccomp profile and AppArmor profile
+ * hold, read from their text, without Docker, so that `pnpm check` holds them
+ * in CI before a pull request can merge; `infra/image/check-image.sh` checks
+ * a built image with Docker.
  *
  * - The profile users run is CI's, byte for byte, the one the browser's
  *   tests pass under, and its last rule allows `clone` and `unshare`
  *   whatever their flags, the user namespaces the browser's sandbox needs.
+ * - The AppArmor profile, for a host whose AppArmor makes Docker's own
+ *   profile deny user namespaces, is Docker's own, renamed, with one rule
+ *   added, `userns,`, and nothing else.
  * - The image runs as a user named by a number other than root's, so that a
  *   runtime can tell it is not root.
  * - The image sets none of the settings that would be the same in every
@@ -29,6 +32,7 @@
  * fails here.
  */
 import { Schema } from "effect"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
@@ -84,6 +88,42 @@ const stagesOf = (text: string) => {
 const Profile = Schema.fromJsonString(
   Schema.Struct({ defaultAction: Schema.String, syscalls: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })
 )
+
+/**
+ * The SHA-256 of Docker's own AppArmor profile for containers as Docker
+ * 29.1.3, whose seccomp profile seccomp.json is, writes it for a profile
+ * named `xrio-image`: the template of `moby/profiles/apparmor` v0.1.0, which
+ * moby/moby vendors at `docker-v29.1.3`, executed by Go's `text/template` as
+ * that package's `InstallDefault` executes it on a host that has AppArmor's
+ * `tunables/global` and `abstractions/base`, for a daemon that runs
+ * unconfined. Docker 26.1.5's template is the same text.
+ */
+const dockerAppArmorProfileSha256 = "e0abc5510a5a8e192838eb5543cde8b49f5a572df2d30ae4e56301342ed15974"
+
+/** The rule the image's AppArmor profile adds to Docker's, `userns,`, after a comment of its own that says why. */
+const addedAppArmorRule = /^ {2}# [^\n]*\n {2}userns,\n/gmu
+
+/**
+ * Why `text` is not the image's AppArmor profile: comments alone up to its
+ * first empty line, then Docker's profile as Docker writes it, with the one
+ * rule `userns,` added, and nothing else.
+ */
+const appArmorProblems = (text: string): ReadonlyArray<string> => {
+  const end = text.indexOf("\n\n")
+  const header = end < 0 ? [] : text.slice(0, end).split("\n")
+  const profile = end < 0 ? text : text.slice(end + 1)
+  const added = [...profile.matchAll(addedAppArmorRule)].length
+  const docker = createHash("sha256").update(profile.replaceAll(addedAppArmorRule, "")).digest("hex")
+  return [
+    ...(header.length > 0 && header.every((line) => /^#(?: |$)/u.test(line) && !/^#\s*include\b/u.test(line))
+      ? []
+      : ["its first lines, up to its first empty line, are not comments alone"]),
+    ...(added === 1 ? [] : [`it adds the rule userns ${added} times, not once`]),
+    ...(docker === dockerAppArmorProfileSha256
+      ? []
+      : ["without the added rule, it is not Docker's profile as Docker 29.1.3 writes it for xrio-image"])
+  ]
+}
 
 /** Whether `instruction` writes `UBUNTU_SNAPSHOT` into apt's configuration, as its first command. */
 const setsSnapshot = (instruction: string) =>
@@ -199,6 +239,25 @@ describe("The image's seccomp profile", () => {
     assert.deepStrictEqual(last?.["names"], ["clone", "unshare"])
     assert.strictEqual(last?.["action"], "SCMP_ACT_ALLOW")
     assert.deepStrictEqual(Object.keys(last ?? {}).toSorted(), ["action", "comment", "names"])
+  })
+})
+
+describe("The image's AppArmor profile", () => {
+  const profile = read("infra/image/xrio-image.apparmor")
+
+  it("is Docker's own, renamed xrio-image, with the one rule userns added and nothing else", () => {
+    assert.deepStrictEqual(appArmorProblems(profile), [])
+  })
+
+  it("refuses a copy with another rule, without userns, or with a rule before its first empty line", () => {
+    const rule = "  userns,\n"
+    assert.isNotEmpty(appArmorProblems(profile.replace(rule, `${rule}  ptrace,\n`)), "another rule")
+    assert.isNotEmpty(appArmorProblems(profile.replace(rule, `${rule}${rule}`)), "userns twice")
+    assert.isNotEmpty(appArmorProblems(profile.replace(addedAppArmorRule, "")), "no userns")
+    assert.isNotEmpty(appArmorProblems(profile.replace(rule, "  userns create,\n")), "another form of the rule")
+    assert.isNotEmpty(appArmorProblems(profile.replace(/peer=xrio-image,\n\}/u, "peer=docker-default,\n}")), "a peer")
+    assert.isNotEmpty(appArmorProblems(`capability sys_admin,\n${profile}`), "a rule in the header")
+    assert.isNotEmpty(appArmorProblems(`#include <abstractions/nameservice>\n${profile}`), "an include in the header")
   })
 })
 

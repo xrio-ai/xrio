@@ -8,7 +8,10 @@
 # The browser runs with its sandbox on, which needs user namespaces: the
 # container runs under seccomp.json, beside this file, which allows them.
 # Without it, Docker's default profile refuses them, and the browser does not
-# start: the image never turns the sandbox off.
+# start: the image never turns the sandbox off. Where the host's AppArmor
+# makes Docker's own AppArmor profile refuse them too, the container also runs
+# under xrio-image.apparmor, beside this file, which the host's administrator
+# loads.
 
 # Ubuntu 24.04, the release CI's runner image runs the browser's tests on,
 # pinned by digest. Move it with UBUNTU_SNAPSHOT.

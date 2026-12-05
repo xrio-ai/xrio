@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# Docker's AppArmor profile for containers, docker-default, as Docker 29.1.3
+# writes it from its template on a host that has AppArmor's tunables/global
+# and abstractions/base, for a Docker daemon that runs unconfined; renamed
+# xrio-image, with one rule added, userns, which lets the container's
+# processes create user namespaces, as the browser's sandbox does.
+#
+# A container needs it only where the host's AppArmor makes docker-default
+# deny creating a user namespace: the kernel's log shows apparmor="DENIED"
+# operation="userns_create" profile="docker-default", and the browser does
+# not start. There the host's administrator loads this profile, with
+# apparmor_parser -r, or as a file in /etc/apparmor.d to keep it across
+# restarts, and the container runs with --security-opt apparmor=xrio-image,
+# beside seccomp.json.
+#
+# This is a relaxation of docker-default, and the same one seccomp.json makes
+# of Docker's seccomp profile: any process in the container may create user
+# namespaces, not only the browser.
+
+
+#include <tunables/global>
+
+
+profile xrio-image flags=(attach_disconnected,mediate_deleted) {
+
+  #include <abstractions/base>
+
+
+  network,
+  capability,
+  file,
+  umount,
+  # Added: the browser's sandbox creates user namespaces.
+  userns,
+  # Host (privileged) processes may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes (for "docker stop").
+  signal (receive) peer=runc,
+  # crun may send signals to container processes (for "docker stop" when used with crun OCI runtime).
+  signal (receive) peer=crun,
+  # dockerd may send signals to container processes (for "docker kill").
+  signal (receive) peer=unconfined,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer=xrio-image,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny mount,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # suppress ptrace denials when using 'docker ps' or using 'ps' inside a container
+  ptrace (trace,read,tracedby,readby) peer=xrio-image,
+}
