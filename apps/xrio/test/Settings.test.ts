@@ -375,8 +375,9 @@ describe("the JSON Schema of xrio.yaml", () => {
     const description = properties["locationDatabase"]?.description ?? ""
     assert.include(
       description,
-      "a MaxMind DB file with city records: by default the one this release was tested with, which xrio browser "
-        + "install and update fetch to xrio/dbip-city-lite.mmdb"
+      "a MaxMind DB file with city records: by default the one xrio browser install fetches, which this release was "
+        + "tested with, or the one xrio browser update fetches for a newer build it installs, at "
+        + "xrio/dbip-city-lite.mmdb"
     )
     assert.include(description, "on Windows; or any other of your own, under its own terms; a relative path")
   })

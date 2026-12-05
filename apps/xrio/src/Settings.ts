@@ -733,12 +733,14 @@ const flaggedSettings = {
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,
-      // The command a user of the installed `xrio` runs for the database comes first, then a file of their own.
-      description: "The location database, a MaxMind DB file with city records: by default the one this release was "
-        + "tested with, which xrio browser install and update fetch to xrio/dbip-city-lite.mmdb in ~/Library/Caches "
-        + "on macOS and in XDG_CACHE_HOME or ~/.cache on Linux, and to xrio\\Cache\\dbip-city-lite.mmdb in "
-        + "LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows; or any other of your own, under "
-        + "its own terms"
+      // What fetches the default comes first, since a user of the installed package has no checkout and no script of
+      // the repository's to fetch one with, then a file of their own. `install` fetches the database this release
+      // pins; `update`, that of the build it makes the default, which may be newer (`LocationDatabaseStep`).
+      description: "The location database, a MaxMind DB file with city records: by default the one xrio browser "
+        + "install fetches, which this release was tested with, or the one xrio browser update fetches for a newer "
+        + "build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or "
+        + "~/.cache on Linux, and at xrio\\Cache\\dbip-city-lite.mmdb in LOCALAPPDATA, or in AppData\\Local in the "
+        + "profile's folder, on Windows; or any other of your own, under its own terms"
         + relativePathClause
     },
     fromFolders(

@@ -44,9 +44,9 @@ import { pressed, quietTerminal, scriptedTerminal, typed, xrio } from "./Xrio.ts
 const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
 // What `xrio` tells a user with no location database to do, which no cut of the line may take away.
-const locationDatabaseAdvice = "No location database. xrio browser install fetches the one this release was tested "
-  + "with, where no setting names one; or name a MaxMind DB file with city records of your own with "
-  + "--location-database."
+const locationDatabaseAdvice = "No location database. Where no setting names one, xrio browser install fetches the "
+  + "one this release was tested with, from the release list --release-list names; or name a MaxMind DB file with "
+  + "city records of your own with --location-database."
 
 // Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
 const headedStarts = process.platform !== "linux" || await Effect.runPromise(
@@ -2492,8 +2492,8 @@ describe("xrio fetch's messages of what it was given", () => {
       assert.include(
         help.stdout,
         "--location-database string             The location database, a MaxMind DB file with city records: by "
-          + "default the one this release was tested with, which xrio browser install and update fetch to "
-          + "xrio/dbip-city-lite.mmdb"
+          + "default the one xrio browser install fetches, which this release was tested with, or the one xrio "
+          + "browser update fetches for a newer build it installs, at xrio/dbip-city-lite.mmdb"
       )
       assert.include(help.stdout, "on Windows; or any other of your own, under its own terms; a relative path")
     }))
