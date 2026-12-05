@@ -16,15 +16,53 @@ where that license's text is: in the file itself, in the LICENSE of the
 folder listed, in another file the entry names, or in a part of this file
 below the list.
 
-- apps/xrio/scripts/embedded/: license texts kept for the xrio package's
-  notices, of code that npm packages embed; each folder's LICENSE is the
-  text itself. Two are of npm packages, each in a folder named by the
-  package and its version: core-js's, Copyright 2013-2025 Denis Pushkarev
-  and 2025-2026 CoreJS Company, and tldts-core's, Copyright 2017 Thomas
-  Parisot and 2018 Rémi Berson; MIT. One is Brotli's, whose decoder pdf.js
-  embeds, in pdfjs-dist@6.5.438/brotli/, named by the package that embeds
-  it and its version: Copyright 2009, 2010, 2013-2016 by the Brotli Authors;
-  MIT.
+- apps/xrio/scripts/embedded/: license texts and notices kept for the xrio
+  package's notices. Three are of code that npm packages embed, each
+  folder's LICENSE the text itself. Two are of npm packages, each in a
+  folder named by the package and its version: core-js's, Copyright
+  2013-2025 Denis Pushkarev and 2025-2026 CoreJS Company, and tldts-core's,
+  Copyright 2017 Thomas Parisot and 2018 Rémi Berson; MIT. One is Brotli's,
+  whose decoder pdf.js embeds, in pdfjs-dist@6.5.438/brotli/, named by the
+  package that embeds it and its version: Copyright 2009, 2010, 2013-2016
+  by the Brotli Authors; MIT. The rest are in adapted/, the next entry.
+- apps/xrio/scripts/embedded/adapted/: the notices of code that npm packages
+  the xrio package bundles say they adapted from other projects, each in a
+  folder named by the project, as that project gives its notice; the
+  license's text is in the file unless the line says otherwise:
+  - arc90-readability/NOTICE: Arc90's readability.js; Copyright 2010 Arc90
+    Inc; Apache-2.0, whose text is in adapted/shumway/LICENSE.
+  - async-limiter/LICENSE: Copyright 2017 Samuel Reed; MIT.
+  - fast-content-type-parse/LICENSE: Copyright 2023-present The Fastify
+    team; MIT.
+  - fast-querystring/LICENSE: Copyright 2022 Yagiz Nizipli; MIT.
+  - fastify-cookie/LICENSE: Copyright 2017-present The Fastify team; MIT.
+  - he/LICENSE-MIT.txt: Copyright Mathias Bynens; MIT.
+  - isaac.js/NOTICE: Copyright 2012 Yves-Marie K. Rinquin; MIT.
+  - isaacCSPRNG/NOTICE: isaacCSPRNG, a derivative work, copyright 2018
+    William P. McMeans; BSD-3-Clause.
+  - jpgjs/LICENSE: Copyright 2011 notmasteryet; Apache-2.0, whose text is in
+    adapted/shumway/LICENSE.
+  - kubernetes-types/NOTICE: declarations from kubernetes-types 1.30.0,
+    whose notice names no holder; Apache-2.0, whose text is in
+    adapted/shumway/LICENSE.
+  - mime/LICENSE: Copyright 2023 Robert Kieffer; MIT.
+  - node/LICENSE: the part of Node.js's license on its own code; Copyright
+    Node.js contributors; MIT.
+  - open-in-browser/LICENSE: Rob Wu's open-in-browser, whose notice names no
+    holder; MPL-2.0, whose text is at the address the notice gives.
+  - proposal-math-sum/LICENSE: Copyright 2024 Kevin Gibbons; MIT.
+  - secure-json-parse/LICENSE: Copyright 2019 The Fastify Team, and 2019
+    Sideway Inc and project contributors; BSD-3-Clause.
+  - shumway/LICENSE: Shumway's license, which names no holder; Apache-2.0.
+  - sizzle/LICENSE.txt: Copyright JS Foundation and other contributors;
+    MIT.
+  - snap.svg/NOTICE: Copyright 2013 Adobe Systems Incorporated; Apache-2.0,
+    whose text is in adapted/shumway/LICENSE.
+  - utf8_check/NOTICE: Markus Kuhn's utf8_check.c, whose header names its
+    author and no holder; MIT, of the licenses the page its header names
+    offers; the file holds that page's text, and the MIT License's text is
+    in adapted/mime/LICENSE.
+  - xregexp/LICENSE: Copyright 2007-present Steven Levithan; MIT.
 - browser/fonts/debian-13-gnome.fonts.conf: fontconfig's configuration, with
   the lines that name other font and cache folders left out; Copyright 2001,
   2003 Keith Packard; HPND-sell-variant; its text in the file.
