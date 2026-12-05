@@ -1855,32 +1855,32 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
 
 /**
  * Every setting `reads` holds but the state directory, by its key in
- * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser is
- * the executable an Engine run with `engine` launches (`browserFileOf`),
+ * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser
+ * is the executable an Engine run with `engine` launches (`browserFileOf`),
  * rather than the name it was given, which another `PATH` finds elsewhere,
- * and `null` with no `engine`; but where no setting names it, the build this
- * release runs by default, by the path of the file that names it
+ * and `null` with no `engine`; but where no setting names it, the build
+ * this release runs by default, by the path of the file that names it
  * (`BrowserBuilds.currentName`) in the browser directory as the system
  * resolves it (`BrowserBuilds.Default.defaultFile`), whichever build that
  * is: so that once `xrio browser update` or `autoUpdate` has made another
- * build the default, which the next Engine that starts runs, a command still
- * uses the Engine that runs the build before it, as the settings it was
- * started with are the command's, while two browser directories' defaults
- * stay two however each is written. So a command whose browser no setting
- * names and an Engine started with a setting naming the default build's
- * executable, or the other way about, run with other settings, though they
- * run one file: one names the default, whichever build it is, and the other
- * a file. Each value is a number, a boolean, `null` when
- * unset, or, for a value that is or holds text, as a path, a URL, a list or a
- * secret, its digest keyed with `key`, the key file's
+ * build the default, which the next Engine that starts runs, a command
+ * still uses the Engine that runs the build before it, as the settings it
+ * was started with are the command's, while two browser directories'
+ * defaults stay two however each is written. So a command whose browser no
+ * setting names and an Engine started with a setting naming the default
+ * build's executable, or the other way about, run with other settings,
+ * though they run one file: one names the default, whichever build it is,
+ * and the other a file. Each value is a number, a boolean, `null` when
+ * unset, or, for a value that is or holds text, as a path, a URL, a list or
+ * a secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
  * to its order is taken sorted (`unordered`), so that two orders of it are
  * one value. The Engine answers with its own; a client computes its own the
  * same way, with the key it holds, and compares the two key by key, so that
  * it tells whether the Engine runs with its settings while the answer names
  * no path, URL or secret. Not the client's settings sent for the Engine to
- * compare: a client has no need to send them, credentials among them, as the
- * proxy's, even to an Engine that has proven it holds the key.
+ * compare: a client has no need to send them, credentials among them, as
+ * the proxy's, even to an Engine that has proven it holds the key.
  */
 export const comparable = (
   reads: Reads,

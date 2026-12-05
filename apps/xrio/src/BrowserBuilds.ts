@@ -173,13 +173,13 @@ const readRecord = Effect.fn("BrowserBuilds.readRecord")(function*(folder: strin
  * this one by default, if any: what tells it apart (`Installed`), its
  * executable's path, as the system resolves it, the path of the default
  * file that names it, in the directory as the system resolves it, and
- * whether its folder is this user's alone (`isOwnPrivateFolder`). Its build's identifier and its
- * archive's SHA-256 are known only where its folder's record says the same
- * build as the default file, so that a default file naming one build and
- * the folder of another is never taken for either. None when the folder is
- * missing or names no build for this release. Refused when the folder is
- * not this user's own, or when what it names cannot be used, with what to
- * do.
+ * whether its folder is this user's alone (`isOwnPrivateFolder`). Its
+ * build's identifier and its archive's SHA-256 are known only where its
+ * folder's record says the same build as the default file, so that a
+ * default file naming one build and the folder of another is never taken
+ * for either. None when the folder is missing or names no build for this
+ * release. Refused when the folder is not this user's own, or when what it
+ * names cannot be used, with what to do.
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -642,8 +642,9 @@ const startTimeout = Duration.seconds(30)
  *   already, a name of its own beside it, and this release's default file
  *   (`currentName`) names it, its build's identifier and its archive's
  *   SHA-256 (`pointTo`), each by a rename, then `options.madeDefault` runs,
- *   all as one step a stop does not cut. The default of a release that runs other builds, or of one on
- *   another platform, is left as it is. So an install that fails or is
+ *   all as one step a stop does not cut. The default of a release that runs
+ *   other builds, or of one on another platform, is left as it is. So an
+ *   install that fails or is
  *   stopped leaves `xrio` running the old build or the new one whole, never
  *   part of one. A loss of power soon after can still leave the build's own
  *   files unwritten, as `tar` does not sync them.

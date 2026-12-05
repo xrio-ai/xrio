@@ -52,11 +52,13 @@ const record = Effect.fn("AutoUpdate.record")(function*(stateDirectory: string, 
  * (`recordName`), or none where it has made none, or where its record
  * cannot be read (`OwnFiles.readOwn`) or is not one.
  */
-export const lastInstall = (stateDirectory: string): Effect.Effect<Option.Option<AutoUpdateInstall>> =>
-  OwnFiles.readOwn(joinedAsWritten(stateDirectory, recordName)).pipe(
-    Effect.map(Option.flatMap(decodeRecord)),
-    Effect.orElseSucceed(() => Option.none())
-  )
+export const lastInstall = Effect.fn("AutoUpdate.lastInstall")(
+  function*(stateDirectory: string) {
+    const text = yield* OwnFiles.readOwn(joinedAsWritten(stateDirectory, recordName))
+    return Option.flatMap(text, decodeRecord)
+  },
+  Effect.orElseSucceed(() => Option.none<AutoUpdateInstall>())
+)
 
 /** The list's download of a build handed to install cannot be used, and why. */
 class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallable", {

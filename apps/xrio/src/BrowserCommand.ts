@@ -491,9 +491,9 @@ const install = Command.make("install", { config: configFlag, settings: settings
  * another build is made the default, as `xrio browser update` or
  * `autoUpdate` makes one, while it runs, which still runs the build before;
  * what a running Engine runs is `xrio status`'s to say. The path is written
- * as it resolved, with nothing cut from it: it is
- * the command's whole answer, the caller's own setting asked for, and a
- * file's name may hold what reads as a URL's query or user info, as
+ * as it resolved, with nothing cut from it: it is the command's whole
+ * answer, the caller's own setting asked for, and a file's name may hold
+ * what reads as a URL's query or user info, as
  * `/opt/chrome:stable?beta/chrome`, which a cut would turn into another
  * file's. With `--json` it is JSON's text of it (`jsonLine`), and otherwise
  * one line with its backslashes doubled and its control and format

@@ -196,20 +196,19 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * command exits 0. A second line says which browser it runs, what its
  * release check has found, and the last install `autoUpdate` made on the
  * state directory, where it gives one, as it says of itself
- * (`GET /v1/engine`), asked
- * with the key on a new connection after the proof, a stated limit, or that
- * it did not say, with no such answer in time, which leaves the exit code 0;
- * or, for an Engine older than its state directory's database, which answers
- * with `engine_outdated`, the error's own words on standard error, saying
- * what to do, and the command exits with that error's code.
- * With none, it says so and exits with `engineNotRunning`. One that holds
- * the state directory but is not found running is waited for up to 10 s, as
- * one still starting, and then ends the command with `engineUnavailable`;
- * so do a wait in which no look could tell whether an Engine holds the
- * state directory, a file of the Engine's it cannot use, and, at once, an Engine
- * in server mode on one address off loopback, whose record names no
- * loopback URL, which it sends nothing. It writes nothing in the state
- * directory.
+ * (`GET /v1/engine`), asked with the key on a new connection after the proof, a
+ * stated limit, or that it did not say, with no such answer in time, which
+ * leaves the exit code 0; or, for an Engine older than its state
+ * directory's database, which answers with `engine_outdated`, the error's
+ * own words on standard error, saying what to do, and the command exits
+ * with that error's code. With none, it says so and exits with
+ * `engineNotRunning`. One that holds the state directory but is not found
+ * running is waited for up to 10 s, as one still starting, and then ends
+ * the command with `engineUnavailable`; so do a wait in which no look could
+ * tell whether an Engine holds the state directory, a file of the Engine's
+ * it cannot use, and, at once, an Engine in server mode on one address off
+ * loopback, whose record names no loopback URL, which it sends nothing. It
+ * writes nothing in the state directory.
  */
 export const statusCommand = Command.make("status", engineFlags, (input) =>
   Effect.gen(function*() {
