@@ -882,14 +882,19 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           )
         surrogate("make")
         try {
-          const listed = readdirSync(parent).find((name) => name !== "a")
+          const listed = readdirSync(parent).find((name) => name !== "a") ?? ""
           assert.include(listed, "\uFFFD")
-          const refused = yield* Effect.flip(AccessList.requirePrivate(parent))
-          assert.strictEqual(
-            refused.reason,
-            `${join(parent, listed ?? "")} within it has a name that holds U+FFFD, which stands for what could not be `
-              + "read whole, so its own name is not known: rename it"
-          )
+          const why =
+            `${join(parent, listed)} within it has a name that holds U+FFFD, which stands for what could not be `
+            + "read whole, so its own name is not known: rename it"
+          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+          // A sibling of the very name readdir gave, U+FFFD written as itself, which Users may read: refused by the
+          // name alike, before either list is read.
+          writeFileSync(join(parent, listed), "x")
+          icacls(join(parent, listed), "/grant", "*S-1-5-32-545:(R)")
+          assert.deepStrictEqual(readdirSync(parent).filter((name) => name === listed).length, 2)
+          assert.include((yield* Effect.flip(AccessList.requirePrivate(parent))).reason, why)
+          rmSync(join(parent, listed))
         } finally {
           surrogate("remove")
         }
