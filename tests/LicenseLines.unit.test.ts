@@ -173,6 +173,51 @@ const namedIn = (paths: ReadonlySet<string>, file: string): boolean => {
 }
 
 /**
+ * The folder of the notices kept for code that the `xrio` package's bundled
+ * packages adapted from other projects. Its entry in `NOTICE` lists each file
+ * it holds, each with its own holder and license, so a file added there
+ * without its line would leave `NOTICE` saying less than the folder holds,
+ * though the folder's entry names it.
+ */
+const adaptedNoticesFolder = "apps/xrio/scripts/embedded/adapted/"
+
+/**
+ * The paths that the indented lines of `entry`'s item in the list of
+ * `NOTICE`, whose text is `text`, name: each line of the item, up to the
+ * next line that is not indented, that starts with `  - ` and gives a path,
+ * from `entry`, before a colon.
+ */
+const indentedPaths = (text: string, entry: string): ReadonlyArray<string> => {
+  const lines = text.split("\n")
+  const start = lines.findIndex((line) => line.startsWith(`- ${entry}:`))
+  if (start === -1) return []
+  const after = lines.slice(start + 1)
+  const end = after.findIndex((line) => !line.startsWith(" "))
+  return (end === -1 ? after : after.slice(0, end)).flatMap((line) => /^ {2}- ([^\s:]+):/.exec(line)?.[1] ?? [])
+}
+
+/**
+ * What the list of `adaptedNoticesFolder` in the `NOTICE` of the checkout at
+ * `folder` lacks: each file Git tracks in that folder that no indented line
+ * of the folder's entry names, by its path from the folder, in Git's order;
+ * then each path such a line names that Git does not track there.
+ */
+const adaptedNoticeFaults = (folder: string): Array<string> => {
+  const files = trackedFiles(folder)
+  const kept = files.filter((file) => file.startsWith(adaptedNoticesFolder))
+    .map((file) => file.slice(adaptedNoticesFolder.length))
+  const listed = files.includes("NOTICE")
+    ? indentedPaths(readFileSync(join(folder, "NOTICE"), "utf8"), adaptedNoticesFolder)
+    : []
+  return kept.filter((file) => !listed.includes(file))
+    .map((file) => `${adaptedNoticesFolder}${file}: kept, but NOTICE's entry for its folder has no line for it`)
+    .concat(
+      listed.filter((path) => !kept.includes(path))
+        .map((path) => `NOTICE: its entry for ${adaptedNoticesFolder} names ${path}, which is not in the repository`)
+    )
+}
+
+/**
  * The browser patches among `tracked`, by their paths from the root: each
  * `.patch` file under `browser/patches/`, and each file a `series` there
  * names, whatever its name, since `import.sh` applies every file its series
@@ -445,6 +490,39 @@ describe("license lines", () => {
       "tests/reference/detectors/copied/LICENSE: copied from another project, but NOTICE names neither it nor a folder that holds it",
       "tests/reference/detectors/copied/lib.js: copied from another project, but NOTICE names neither it nor a folder that holds it",
       "third/LICENSE: the license text of another project's, but NOTICE names neither it nor a folder that holds it"
+    ])
+  })
+
+  it.skipIf(skipsOutsideCheckout(root))(
+    "of the kept notices of adapted code are each listed under their folder's entry in NOTICE",
+    () => {
+      assert.deepStrictEqual(adaptedNoticeFaults(root), [])
+    }
+  )
+
+  it("of the kept notices of adapted code fail on a file with no line, and on a line with no file", () => {
+    const tracked = {
+      [`${adaptedNoticesFolder}listed/LICENSE`]: "MIT License\n",
+      [`${adaptedNoticesFolder}unlisted/NOTICE`]: "A notice no line names\n",
+      [`${adaptedNoticesFolder}elsewhere/LICENSE`]: "Named only under another entry\n",
+      "NOTICE": [
+        "Material from other projects:",
+        "",
+        `- ${adaptedNoticesFolder}: the kept notices, each listed below,`,
+        "  with the entry's text going on before its list:",
+        "  - listed/LICENSE: a listed file; MIT.",
+        "  - gone/LICENSE: a line whose file is not in the repository; MIT.",
+        "- another/: another entry, whose list the check does not read:",
+        "  - elsewhere/LICENSE: a line under the wrong entry; MIT.",
+        "",
+        "  - unlisted/NOTICE: a line after the list has ended; MIT."
+      ].join("\n")
+    }
+    const untracked = { [`${adaptedNoticesFolder}untracked/LICENSE`]: "Not in the repository\n" }
+    assert.deepStrictEqual(withCheckout(tracked, untracked, adaptedNoticeFaults), [
+      `${adaptedNoticesFolder}elsewhere/LICENSE: kept, but NOTICE's entry for its folder has no line for it`,
+      `${adaptedNoticesFolder}unlisted/NOTICE: kept, but NOTICE's entry for its folder has no line for it`,
+      `NOTICE: its entry for ${adaptedNoticesFolder} names gone/LICENSE, which is not in the repository`
     ])
   })
 })
