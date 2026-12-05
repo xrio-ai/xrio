@@ -73,6 +73,16 @@ const packOf = (resources: ReadonlyArray<Buffer>, aliases: ReadonlyArray<number>
   return Buffer.concat([header, table, aliasTable, ...resources])
 }
 
+/** The offset `pack`'s table gives its entry `index`, where that entry's data starts. */
+const offsetIn = (pack: Buffer, index: number) => pack.readUInt32LE(12 + index * 6 + 2)
+
+/** A copy of `from`, changed by `write`. */
+const changed = (from: Buffer, write: (bytes: Buffer) => void) => {
+  const broken = Buffer.from(from)
+  write(broken)
+  return broken
+}
+
 const others = [
   stored("<!doctype html><title>New Tab</title>", "plain"),
   stored("{\"a\": 1}", "brotli"),
@@ -140,7 +150,7 @@ describe("creditsProblem", () => {
       const table = Buffer.alloc((count + 1) * 6)
       for (const [index, offset] of offsets.entries()) table.writeUInt32LE(offset, index * 6 + 2)
       const aliasTable = Buffer.alloc(named.length * 4)
-      for (const [index, entry] of named.entries()) aliasTable.writeUInt16LE(entry, index * 4 + 2)
+      for (const [index, target] of named.entries()) aliasTable.writeUInt16LE(target, index * 4 + 2)
       const problem = creditsProblem(Buffer.concat([header, table, aliasTable, data]))
       assert.isTrue(problem === undefined || typeof problem === "string")
     }
@@ -195,13 +205,6 @@ describe("creditsProblem", () => {
   it("refuses each pack Chromium's loader refuses, and one whose offsets lie inside its header or its tables", () => {
     const pack = packOf([...others, stored(credits, "brotli")])
     const pageThenOne = packOf([...others, stored(credits, "brotli"), stored("last", "plain")])
-    const end = (resources: Buffer, index: number) => resources.readUInt32LE(12 + index * 6 + 2)
-    /** A copy of `from`, changed by `write`. */
-    const changed = (from: Buffer, write: (bytes: Buffer) => void) => {
-      const broken = Buffer.from(from)
-      write(broken)
-      return broken
-    }
     /** The pack with the offset of its entry `index` set to `offset`; the entry past the last marks the end. */
     const withOffset = (index: number, offset: number) =>
       changed(pack, (bytes) => bytes.writeUInt32LE(offset, 12 + index * 6 + 2))
@@ -221,10 +224,10 @@ describe("creditsProblem", () => {
       [withOffset(0, 0), "the offset of its entry 0 lies outside its data"],
       [withOffset(0, 12), "the offset of its entry 0 lies outside its data"],
       // A resource that starts past where the next one does, every offset inside the data.
-      [withOffset(1, end(pack, 2) + 1), "its entry 2 starts before its entry 1"],
+      [withOffset(1, offsetIn(pack, 2) + 1), "its entry 2 starts before its entry 1"],
       // Cut right after the page, so that only the end of the resource after it lies outside.
       [
-        pageThenOne.subarray(0, end(pageThenOne, others.length + 1)),
+        pageThenOne.subarray(0, offsetIn(pageThenOne, others.length + 1)),
         `the offset of its entry ${others.length + 2} lies outside its data`
       ],
       // An alias of the entry past the last, which marks the end and is no resource, and one past that.
