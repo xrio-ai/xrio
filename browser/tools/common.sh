@@ -401,12 +401,16 @@ copy_xrio() {
 # The shared input identity used by build records and CI. A variant changes
 # settings, but the release identity remains byte-for-byte compatible with CI.
 # A Windows build's identity also covers args/win.gn; a Linux build's is as it
-# was before builds had a target system.
+# was before builds had a target system. A variant optimized with a profile
+# also covers the list of the profiles it takes, which build.sh holds it to.
 browser_input_hash() (
   set -o pipefail
   local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
+  if grep -Eq '^[[:space:]]*chrome_pgo_phase[[:space:]]*=[[:space:]]*2[[:space:]]*(#.*)?$' "args/$variant.gn"; then
+    files+=(optimization_profiles.txt)
+  fi
   if [[ $target_os == win ]]; then files+=(args/win.gn); fi
   # read cannot distinguish an I/O error from EOF. Finish reading the series
   # with a checked status before interpreting any of its entries.

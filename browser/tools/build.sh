@@ -22,7 +22,10 @@
 # with patches on its own xrio branch. Our own code, browser/xrio, is copied
 # into the checkout first, so a build always compiles the code next to these
 # tools. A build of chrome or of the native tests also installs the fonts
-# Sessions present (fetch-fonts.sh), but for Windows.
+# Sessions present (fetch-fonts.sh), but for Windows. A variant optimized with
+# a profile, as release is, first fetches the profiles its settings take into
+# the checkout and refuses any that is not the one browser/optimization_profiles.txt
+# lists (fetch-profiles.sh).
 # --gen-only writes the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
@@ -172,10 +175,33 @@ mkdir -p "$src/$out"
   done
 } >"$src/$out/args.gn"
 
+# Whether the settings give NAME the value VALUE, a regular expression.
+setting() {
+  grep -Eq "^[[:space:]]*$1[[:space:]]*=[[:space:]]*$2[[:space:]]*(#.*)?$" "$src/$out/args.gn"
+}
+# A build optimized with a profile takes Chromium's, unless pgo_data_path
+# names one the builder made, and V8's for its builtins, which follows
+# chrome_pgo_phase unless it is turned off: each fetched and checked against
+# the list before gn reads it (fetch-profiles.sh).
+profiles=()
+if setting chrome_pgo_phase 2; then
+  setting pgo_data_path '"[^"]+"' || profiles+=(chromium)
+  setting v8_enable_builtins_optimization false || profiles+=(v8)
+fi
+if ((${#profiles[@]} > 0)); then
+  "$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" "${profiles[@]}"
+fi
+
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
+# Chromium optimizes an official build with its profile by default, so a
+# variant that took one without saying so would take it unchecked.
+phase=$(cd "$src" && gn args "$out" --list=chrome_pgo_phase --short)
+if [[ $phase == "chrome_pgo_phase = 2" ]] && ! setting chrome_pgo_phase 2; then
+  die "the build is optimized with a profile its settings do not name: set chrome_pgo_phase in browser/args"
+fi
 echo "Settings that differ from Chromium's defaults:"
 (cd "$src" && gn args "$out" --list --short --overrides-only)
 if $gen_only; then

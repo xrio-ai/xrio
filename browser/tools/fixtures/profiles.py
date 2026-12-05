@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Puts stand-ins for the two scripts that fetch the optimization profiles
+into a fixture checkout, with the files that name Chromium's profiles, and
+writes a copy of browser/ a list that names what they fetch:
+
+    python3 profiles.py SRC BROWSER
+
+Chromium's tools/update_pgo_profiles.py, given --target and update, writes the
+profile chrome/build/<target>.pgo.txt names into chrome/build/pgo_profiles/,
+and V8's tools/builtins-pgo/download_profiles.py, given download, writes
+x64.profile into v8/tools/builtins-pgo/profiles/: as the real scripts do, each
+writes nothing where its file exists. Each appends its target, or v8, to the
+file XRIO_TEST_PROFILE_FETCHES names, when it names one, and writes nothing
+when XRIO_TEST_FETCH_NOTHING is set. A profile's content is "profile for
+<target>", and Chromium's name gives its SHA-1 as Chromium's names do. The
+tests of build.sh and of fetch-profiles.sh use them."""
+
+import hashlib
+import pathlib
+import sys
+
+TARGETS = ("linux", "mac-arm", "win64")
+
+UPDATE_PGO_PROFILES = '''\
+import os
+import pathlib
+import sys
+
+src = pathlib.Path(__file__).resolve().parents[1]
+target = next(a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--target="))
+assert "update" in sys.argv[1:]
+name = (src / "chrome" / "build" / f"{target}.pgo.txt").read_text().strip()
+profile = src / "chrome" / "build" / "pgo_profiles" / name
+if os.environ.get("XRIO_TEST_PROFILE_FETCHES"):
+    with open(os.environ["XRIO_TEST_PROFILE_FETCHES"], "a") as fetches:
+        fetches.write(target + "\\n")
+if not profile.exists() and not os.environ.get("XRIO_TEST_FETCH_NOTHING"):
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(f"profile for {target}\\n")
+'''
+
+DOWNLOAD_PROFILES = '''\
+import os
+import pathlib
+import sys
+
+assert sys.argv[1] == "download" and "--check-v8-revision" in sys.argv
+profile = pathlib.Path(__file__).resolve().parent / "profiles" / "x64.profile"
+if os.environ.get("XRIO_TEST_PROFILE_FETCHES"):
+    with open(os.environ["XRIO_TEST_PROFILE_FETCHES"], "a") as fetches:
+        fetches.write("v8\\n")
+if not profile.exists() and not os.environ.get("XRIO_TEST_FETCH_NOTHING"):
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text("profile for v8\\n")
+'''
+
+
+def content(target):
+    """What the stand-in writes as TARGET's profile."""
+    return f"profile for {target}\n".encode()
+
+
+def name(target):
+    """Chromium's name for TARGET's profile: its SHA-1, then one more hash."""
+    sha1 = hashlib.sha1(content(target)).hexdigest()
+    return f"chrome-{target}-1-{sha1}-{'0' * 40}.profdata"
+
+
+def line(target, file):
+    """The list's line for TARGET's profile, named FILE."""
+    data = content(target)
+    return f"{target} {file} {len(data)} {hashlib.sha256(data).hexdigest()}\n"
+
+
+def main(src, browser):
+    src, browser = pathlib.Path(src), pathlib.Path(browser)
+    tools = src / "tools"
+    tools.mkdir(parents=True, exist_ok=True)
+    (tools / "update_pgo_profiles.py").write_text(UPDATE_PGO_PROFILES)
+    v8_tools = src / "v8" / "tools" / "builtins-pgo"
+    v8_tools.mkdir(parents=True, exist_ok=True)
+    (v8_tools / "download_profiles.py").write_text(DOWNLOAD_PROFILES)
+    build = src / "chrome" / "build"
+    build.mkdir(parents=True, exist_ok=True)
+    for target in TARGETS:
+        (build / f"{target}.pgo.txt").write_text(name(target) + "\n")
+    version = (browser / "chromium_version.txt").read_text().strip()
+    lines = [f"version {version}\n"] + [line(target, name(target)) for target in TARGETS] + [line("v8", "x64.profile")]
+    (browser / "optimization_profiles.txt").write_text("".join(lines))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

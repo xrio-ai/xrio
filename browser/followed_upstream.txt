@@ -154,3 +154,9 @@ third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb
 . chrome/installer/mac/signing/commands.py f637e1636b86657a8e294a89ad0c18186f90fcc7 browser/tools/pack.py
 . chrome/installer/mac/signing/pipeline.py 7aa84e2e9d94466bef37655f80b203815b96e470 browser/tools/pack.py
 . chrome/tools/build/mac/clean_up_old_versions.py 904f663874ad7f0cbe97a96f24c3a9f5e23beec8 browser/tools/pack.py
+. chrome/build/linux.pgo.txt 7baf5cd08ec64e16096f59dec74cdb5a56d89af5 browser/optimization_profiles.txt
+. chrome/build/mac-arm.pgo.txt 7048a6d95c3ae72948ce55c68c0bc4c8958a46b5 browser/optimization_profiles.txt
+. chrome/build/win64.pgo.txt a796de963938ba1406bc55697e66836456d53b61 browser/optimization_profiles.txt
+. tools/update_pgo_profiles.py 0439949fcbdea77f2dd09cf2b2a5b057943d0af8 browser/tools/fetch-profiles.sh
+. build/config/compiler/pgo/BUILD.gn d874f9b960a89fb431293048da0a5957c13e12c8 browser/tools/fetch-profiles.sh
+v8 tools/builtins-pgo/download_profiles.py 6b860e552099ef931a5e1435e8b5f5ce40f09e8f browser/tools/fetch-profiles.sh

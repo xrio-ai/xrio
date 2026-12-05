@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The profiles a release build is optimized with, by name, size and SHA-256:
+# Chromium's for each system Xrio Browser is released for, and V8's for its
+# builtins. tools/fetch-profiles.sh fetches each by Chromium's own scripts when
+# a build asks for one, and refuses a build whose profile is missing or differs
+# from its line here. Chromium names its profiles in chrome/build/*.pgo.txt by
+# a SHA-1 and checks none when it fetches one, and names V8's by V8's version
+# alone, so these lines are what holds a build to the exact files. No profile
+# is kept in this repository or in an archive of ours: a build fetches its own.
+#
+# The first line names the Chromium version the list is written for, and a
+# build of another version is refused until the list is written again for it.
+# Then one line for each profile:
+#
+#   <target> <file> <size> <sha256>
+#
+# <target> is the name tools/update_pgo_profiles.py gives a system's profile,
+# or v8 for V8's builtins profile; <file> is the profile's name, as its
+# chrome/build/<target>.pgo.txt gives it, or as V8's download writes it.
+version 156.0.8078.80
+linux chrome-linux-8078-1793210039-62bae382472c97d577036ce69edaa0bb1093a186-2bf76a0407535d2fe700f41a1ec47590d03948c0.profdata 333491936 10a8cfb789e4bddac1d65ba04314403b912d339111187abf0eb3be00dcac6b32
+mac-arm chrome-mac-arm-8078-1793210039-70a79c5304368db0122ec98c91db5c4c6851ed9a-2bf76a0407535d2fe700f41a1ec47590d03948c0.profdata 315515160 1acb662d07e224d2c38f2f8cb80b63c06b5b4c927ec90b79adde5843a26c5b88
+win64 chrome-win64-8078-1793181116-168d1f9712e3cd8f41b0065b66266772cb8067d5-d790dcb79631a25968d3346c27061e9d400a51af.profdata 509133856 68f76ec1028762258f202689eec8f2dd7de8046d07950d6d4e64ea6b2d970e8d
+v8 x64.profile 5258460 dee60b6c63ef4bfe4f2f0c0b0a1bf3edcab97a2b0297fcdcf7d5023c72cdc780

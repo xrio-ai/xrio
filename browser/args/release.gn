@@ -1,11 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The optimized build. Chromium turns DCHECKs, its internal consistency
-# checks, on for every build that is not official, so they are turned off
-# explicitly: they slow the browser down and crash it on any broken
-# assumption, which Chrome itself never does.
-#
-# Not yet an official build (ThinLTO and CFI, which make the build longer),
-# and without profile-guided optimization until its licensing question is
-# answered (common.gn). Releases will switch to an official build.
-dcheck_always_on = false
+# The build Xrio Browser releases: Chromium's official build, as Google
+# Chrome is built. It links with ThinLTO and checks virtual and indirect calls
+# with control-flow integrity, so that a call through a corrupted pointer stops
+# the process. It also turns off DCHECKs, Chromium's internal consistency
+# checks, which slow the browser down and crash it on any broken assumption,
+# as Chrome itself never does.
+is_official_build = true
+
+# Optimized with Chromium's own profile for its system, as Chrome is, and V8's
+# builtins with V8's profile, which follows this setting (v8/gni/v8.gni). The
+# profile decides which functions are inlined, and so how much stack each
+# call takes: without it, how deep a page's JavaScript can recurse, or how
+# deeply nested a script V8 can parse, differs from Chrome's, which any page
+# can read. tools/build.sh fetches both by Chromium's own scripts, and
+# refuses a build whose profile is missing or is not the one
+# optimization_profiles.txt lists; tools/pack.py refuses an archive that holds
+# one. This is Chromium's default for an official build, set here so that it
+# is read where the build is described.
+chrome_pgo_phase = 2

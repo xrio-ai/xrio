@@ -75,6 +75,19 @@ class BrowserInputsTest(unittest.TestCase):
         self.assertEqual(self.hash().stdout, before)
         self.assertNotEqual(self.hash("release", "win").stdout, windows)
 
+    def test_a_variant_optimized_with_a_profile_adds_the_list_of_profiles_alone(self):
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.97\n")
+        release, dcheck = self.hash().stdout, self.hash("dcheck").stdout
+        (self.browser / "args/release.gn").write_text("dcheck_always_on = false\nchrome_pgo_phase = 2\n")
+        optimized = self.hash().stdout
+        self.assertRegex(optimized, r"^[0-9a-f]{16}\n$")
+        self.assertNotEqual(optimized, release)
+        self.assertEqual(optimized, self.expected_hash())
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.98\n")
+        self.assertNotEqual(self.hash().stdout, optimized)
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, dcheck)
+
     def test_refuses_a_target_system_other_than_windows(self):
         result = self.hash("release", "mac")
         self.assertEqual(result.returncode, 2)
@@ -167,6 +180,8 @@ class BrowserInputsTest(unittest.TestCase):
         """The identity, computed apart from the shell: every input's checksum
         and path, in the order the inputs apply."""
         files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt"]
+        if "chrome_pgo_phase = 2\n" in (self.browser / f"args/{variant}.gn").read_text():
+            files.append("optimization_profiles.txt")
         def series(directory):
             lines = (self.browser / directory / "series").read_text().splitlines()
             return [f"{directory}/{line}" for line in lines if line and not line.startswith("#")]
