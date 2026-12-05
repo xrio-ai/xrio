@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { AccessList } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, PlatformError } from "effect"
+import { Effect, FileSystem, Option, PlatformError, Result } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 
@@ -149,7 +149,9 @@ export type Found =
  * where its mode says nothing of who may read it, its access list is read
  * after its bytes, by its path, and the entry is read again after that, so
  * that the list judged is the one of the file read. One that is not the
- * entry first read was replaced as it was read. Node's own `open`,
+ * entry first read was replaced as it was read. Where the list cannot be
+ * read, the entry is read again too: one gone meanwhile gives nothing, one
+ * replaced gives `Replaced`, and the failure stands only for the file read. Node's own `open`,
  * since Effect's has no flag for not waiting. A read that is interrupted, as
  * by a caller's timeout, ends at once: it waits neither for an open still
  * under way, whose handle is closed when it comes, nor for the handle's
@@ -178,13 +180,17 @@ export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: n
               }),
             max
           )
-          // Read by its path, so the entry is read again after it to show that the list is that of the file read.
-          const windows = yield* windowsAccess(file)
-          if (windows !== undefined) {
+          // Read by its path, so the entry is read again after it to show that the list is that of the file read,
+          // or, where the list could not be read, whether the file read is still there: one removed meanwhile, as a
+          // stopping Engine removes its record, gives no file, by the read's NotFound.
+          const listed = yield* Effect.result(windowsAccess(file))
+          const windows = Result.isSuccess(listed) ? listed.success : undefined
+          if (windows !== undefined || Result.isFailure(listed)) {
             const after = yield* fileSystem.lstat(file)
             if (!sameEntry(info, { dev: after.dev, ino: Option.getOrUndefined(after.ino) })) {
               return { kind: "Replaced" } satisfies Found
             }
+            if (Result.isFailure(listed)) return yield* listed.failure
           }
           return {
             kind: "File",

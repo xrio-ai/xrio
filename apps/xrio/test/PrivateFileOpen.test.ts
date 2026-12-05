@@ -5,6 +5,7 @@ import { Storage } from "@xrio-dev/engine"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
+import { existsSync, rmSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 import { vi } from "vitest"
@@ -41,6 +42,8 @@ const opens = vi.hoisted(() => {
     openHold: undefined as Promise<void> | undefined,
     /** While set, each handle's `close` waits for it before the handle's own. */
     closeHold: undefined as Promise<void> | undefined,
+    /** While set, called with each path opened once its handle is given, before the read goes on. */
+    afterOpen: undefined as ((path: string) => void) | undefined,
     /** The opens begun, the handles they gave, the handles closed, and the opens that failed. */
     begun: 0,
     opened: 0,
@@ -126,6 +129,7 @@ vi.mock("node:fs/promises", async (original) => {
         opens.changed()
         throw cause
       })
+      opens.afterOpen?.(String(args[0]))
       return opens.counted(handle)
     }
   }
@@ -223,6 +227,29 @@ describe("PrivateFile.read, interrupted", () => {
       yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+})
+
+describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, of a file removed once opened", () => {
+  it.live(
+    "gives no file where the file goes before its access list is read, as a stopping Engine's record does",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* openedStateDirectory
+        const file = join(directory, EngineRecord.recordFileName)
+        yield* Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.writeFileString(file, "{}"))
+        // Removed once the read has its handle, which Node opens letting others remove the file: the bytes are read
+        // through the handle, and the list, by the path, finds nothing there.
+        opens.afterOpen = (path) => {
+          if (path === file) rmSync(file)
+        }
+        yield* Effect.addFinalizer(() => Effect.sync(() => (opens.afterOpen = undefined)))
+        opens.reset()
+        assert.isUndefined(yield* PrivateFile.read(file, 1_024))
+        assert.isFalse(existsSync(file))
+        yield* settle()
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
 })
 
 describe("Finder.findOrStart, on a file system slow to open", () => {

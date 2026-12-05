@@ -472,7 +472,8 @@ export const ownerProblemOf = (owner: string, user: string): string | undefined 
  * words (`folderListProblem`).
  */
 const privateForm = "a private folder's access list gives this user every right, on the folder and passed on to all it "
-  + "holds; passes on to all it holds an OWNER RIGHTS entry that allows reading the list alone; may give the system "
+  + "holds; holds an OWNER RIGHTS entry that allows reading the list alone, for the folder itself and passed on to "
+  + "all it holds; may give the system "
   + "and the administrators any right; names no other account; holds no entry that denies; and takes nothing from the "
   + "folder above it"
 

@@ -521,6 +521,23 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "opens a state directory through a . among the parts not made yet, and through a .., as Windows reads each",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        // Written out, since path.join would read the . and the .. itself.
+        const throughDot = yield* Storage.openStateDirectory(`${parent}\\new\\.\\state`)
+        assert.strictEqual(throughDot, join(parent, "new", "state"))
+        yield* AccessList.requirePrivate(throughDot)
+        // Windows reads a .. by the path's text, before it looks up any entry, so up from a folder not made yet.
+        const throughUp = yield* Storage.openStateDirectory(`${parent}\\gone\\..\\other`)
+        assert.strictEqual(throughUp, join(parent, "other"))
+        assert.deepStrictEqual(readdirSync(parent).toSorted(), ["new", "other"])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    15_000
+  )
+
+  it.effect.runIf(onWindows)(
     "opens the default folder for builds and the location database's default folder, each private, neither in the other",
     () =>
       Effect.gen(function*() {

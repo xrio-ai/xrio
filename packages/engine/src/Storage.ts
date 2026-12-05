@@ -1827,10 +1827,14 @@ const notUtf8 = Symbol("not UTF-8")
 /**
  * The longest part of `path` that exists, as written and as the system
  * resolves it (`realPathOf`), and the parts after it, as written, which do
- * not exist yet. A `..` among those is refused: it would lead back to a
- * folder that exists, perhaps another, once a folder had been made, and the
- * path can be written without it. Only a missing entry counts as missing; any
- * other failure of the system's is the path's refusal.
+ * not exist yet, but for a `.`, which the system reads as the folder it is
+ * in, and which is dropped. A `..` among those is refused: it would lead
+ * back to a folder that exists, perhaps another, once a folder had been
+ * made, and the path can be written without it. Windows reads an ordinary
+ * path's `..` by the path's text before it looks up any entry, so there
+ * `new\..` reaches the folder above whether `new` exists or not, and is
+ * never among the parts still missing. Only a missing entry counts as
+ * missing; any other failure of the system's is the path's refusal.
  */
 const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   const paths = yield* Path.Path
@@ -1838,7 +1842,9 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   let resolved = yield* realPathOf(reached)
   const missing: Array<string> = []
   while (resolved === undefined && paths.dirname(reached) !== reached) {
-    missing.unshift(paths.basename(reached))
+    const name = paths.basename(reached)
+    // A `.` names the folder it is in, as the system reads it, and so no part of its own.
+    if (name !== ".") missing.unshift(name)
     reached = paths.dirname(reached)
     resolved = yield* realPathOf(reached)
   }
@@ -1948,16 +1954,17 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  *   what is not private and what a private folder's list is, and left as it
  *   is.
  *
- * A path any part of which, as the system resolves it, ends in a period or
- * a space is refused by that part's name before any list or owner is read,
- * since Windows reads such a name by an ordinary path as another
- * (`refuseAnotherName`). The owners are read through `node:ffi`, so on
- * Windows a Node without it is refused, naming the release needed. Any account may open a file by its
- * full path through a folder it cannot list, and what a folder not yet
- * private holds may already have been read, as Linux refuses a key file
- * others may read. No folder above the one the state directory is in is
- * read: one of those that another account owns or may change could put the
- * whole path in another place.
+ * A path any part of which, as the system resolves it, ends in a period or a
+ * space is refused by that part's name before any list or owner is read, and
+ * so is one with a part still missing that ends so, as written, before
+ * anything is made, since Windows reads such a name by an ordinary path as
+ * another (`refuseAnotherName`). The owners are read through `node:ffi`, so
+ * on Windows a Node without it is refused, naming the release needed. Any
+ * account may open a file by its full path through a folder it cannot list,
+ * and what a folder not yet private holds may already have been read, as
+ * Linux refuses a key file others may read. No folder above the one the
+ * state directory is in is read: one of those that another account owns or
+ * may change could put the whole path in another place.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
@@ -2048,14 +2055,15 @@ const anotherName = (path: string, part: string) =>
   })
 
 /**
- * `openStateDirectory` on Windows. The folder it is in must be owned by
- * this user, the system or the administrators, and let no other account
- * add, rename or delete what it holds (`refuseSharedParent`), or the folder
- * is refused before anything is made or changed, and so is a path any
- * part of which, as the system resolves it or, for a part still missing,
- * as written, ends in a period or a space, by that part's name, before any
- * list or owner is read (`refuseAnotherName`). Each missing part of the path is made, from the
- * top down, private in the call that makes it
+ * `openStateDirectory` on Windows. The folder it is in must be owned by this
+ * user, the system or the administrators, and let no other account add,
+ * rename or delete what it holds (`refuseSharedParent`), or the folder is
+ * refused before anything is made or changed, and so is a path any part of
+ * which, as the system resolves it, ends in a period or a space, by that
+ * part's name, before any list or owner is read (`refuseAnotherName`), and
+ * one with a part still missing that ends so, as written, by its name,
+ * before anything is made (`anotherName`). Each missing part of the path is
+ * made, from the top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
  * one that was there before. A part that is a link or a junction to nothing
@@ -2063,8 +2071,8 @@ const anotherName = (path: string, part: string) =>
  * only where it is private already, with all it holds
  * (`AccessList.requirePrivate`), and owned by this user, the system or the
  * administrators (`checkOwnFolder`); otherwise it is refused and left as it
- * is. `refuseShared` asks nothing more here: a folder not private is
- * refused whether it is asked or not.
+ * is. `refuseShared` asks nothing more here: a folder not private is refused
+ * whether it is asked or not.
  */
 const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   directory: string,

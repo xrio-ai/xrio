@@ -72,14 +72,16 @@ export const refusalOf = (version: string, range: Option.Option<string>): Option
 
 /**
  * Ends `xrio` with `unsupportedNode` before it does anything else, saying
- * why on standard error as its other messages are written, when the running
- * Node is outside the declared range and `XRIO_SKIP_NODE_CHECK` is not true;
- * and on Windows when it has no `node:ffi`, through which the state
- * directory's owner and its folder's are read, whatever that variable says
- * (`FolderOwner.withoutFfi`): most commands open or find the state
- * directory, which fails without it, and one rule for every command is
- * plainer than a list. The range cannot say so, since a manifest's `engines`
- * names no system.
+ * why on standard error as its other messages are written: on Windows when
+ * the running Node has no `node:ffi`, through which the state directory's
+ * owner and its folder's are read, whatever `XRIO_SKIP_NODE_CHECK` says
+ * (`FolderOwner.withoutFfi`); and then when the running Node is outside the
+ * declared range and that variable is not true. The first comes first, so
+ * that no refusal offers a way on, a release in the range or the variable,
+ * that ends at another. Most commands open or find the state directory,
+ * which fails without `node:ffi` on Windows, and one rule for every command
+ * is plainer than a list. The range cannot say so, since a manifest's
+ * `engines` names no system.
  * It runs once, as `xrio` starts: an Engine `xrio` starts is an `xrio serve`
  * of its own, which runs it in its own process, and no request runs it. A
  * value of the variable that is no boolean skips nothing, and the refusal
@@ -87,11 +89,12 @@ export const refusalOf = (version: string, range: Option.Option<string>): Option
  */
 export const checkNodeRelease = Effect.fn("NodeRelease.check")(function*() {
   const version = yield* NodeVersion
+  // First, so that no refusal offers a way on, a release in the range or the variable, that ends at this one.
+  const host = yield* FfiHost
+  if (host.windows && !FolderOwner.hasFfi(host.load())) {
+    return yield* endWith(`${FolderOwner.withoutFfi(version)}.`, unsupportedNode)
+  }
   const refusal = refusalOf(version, declaredRange)
   const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))
-  if (Option.isSome(refusal) && !skipped) return yield* endWith(refusal.value, unsupportedNode)
-  const host = yield* FfiHost
-  return yield* host.windows && !FolderOwner.hasFfi(host.load())
-    ? endWith(`${FolderOwner.withoutFfi(version)}.`, unsupportedNode)
-    : Effect.void
+  return yield* Option.isSome(refusal) && !skipped ? endWith(refusal.value, unsupportedNode) : Effect.void
 })

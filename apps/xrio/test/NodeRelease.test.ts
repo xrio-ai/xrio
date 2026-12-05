@@ -97,17 +97,20 @@ describe("the Node release xrio starts on", () => {
   it.effect("ends every command on Windows on a Node without node:ffi, naming the release it needs, whatever XRIO_SKIP_NODE_CHECK says", () =>
     Effect.gen(function*() {
       const withoutFfi = { windows: true, load: () => undefined }
-      for (const args of [["--version"], ["status"], ["serve"]]) {
-        for (const env of [{}, { [skipVariable]: "true" }]) {
-          const ran = yield* xrio(args, { nodeVersion: "24.22.1", ffiHost: withoutFfi, env })
-          assert.strictEqual(ran.code, unsupportedNode, args.join(" "))
-          assert.strictEqual(ran.stdout, "")
-          assert.strictEqual(
-            ran.stderr,
-            "xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node 24.22.1: it reads who owns the state "
-              + "directory, the browser directory and the folders they are in through Node's node:ffi, which this Node "
-              + "does not have, since an owner may change a folder's access list whatever the list says.\n"
-          )
+      // A release inside the range, and one outside it, whose own refusal would offer a way on that ends here.
+      for (const release of ["24.22.1", "24.22.0"]) {
+        for (const args of [["--version"], ["status"], ["serve"]]) {
+          for (const env of [{}, { [skipVariable]: "true" }]) {
+            const ran = yield* xrio(args, { nodeVersion: release, ffiHost: withoutFfi, env })
+            assert.strictEqual(ran.code, unsupportedNode, `${release} ${args.join(" ")}`)
+            assert.strictEqual(ran.stdout, "")
+            assert.strictEqual(
+              ran.stderr,
+              `xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node ${release}: it reads who owns the `
+                + "state directory, the browser directory and the folders they are in through Node's node:ffi, which "
+                + "this Node does not have, since an owner may change a folder's access list whatever the list says.\n"
+            )
+          }
         }
       }
       // A module with no dlopen is no node:ffi the owner read can use.
