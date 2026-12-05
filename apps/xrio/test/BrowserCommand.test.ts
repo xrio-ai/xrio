@@ -1283,7 +1283,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
         {
           version: older,
           archive: yield* archiveOf(older),
-          database: { packed: databaseOf(buildEpoch - day).packed, file: "older.mmdb.gz" }
+          database: { packed: databaseOf(buildEpoch - day).packed, buildEpoch: buildEpoch - day, file: "older.mmdb.gz" }
         },
         { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
       ])

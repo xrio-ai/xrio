@@ -463,7 +463,11 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         {
           version: older,
           archive: yield* archiveOf(older),
-          database: { packed: databaseOf(buildEpoch - 24 * 60 * 60).packed, file: "older.mmdb.gz" }
+          database: {
+            packed: databaseOf(buildEpoch - 24 * 60 * 60).packed,
+            buildEpoch: buildEpoch - 24 * 60 * 60,
+            file: "older.mmdb.gz"
+          }
         },
         { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
       ])
