@@ -31,7 +31,7 @@ fail() {
 
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
-ln -s "$here/check-draft.sh" "$here/github-api.sh" "$work/repo/infra/release/"
+ln -s "$here/check-draft.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
 # in place of the keys a release trusts.
@@ -47,22 +47,9 @@ main([key.success])
 EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
-# mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names
-# it, as when temporary storage is full: sort once it has read its input,
-# and awk only where it reads the saved releases, as the check's lookup of the
-# newest published release does. Each is resolved before PATH holds the
-# stand-ins.
-for tool in mv sort awk; do
-  when=":"
-  [[ $tool != sort ]] || when="cat >/dev/null"
-  only=true
-  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
-  [[ $tool != awk ]] || only='[[ ${!#} == */saved ]]'
-  # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]] && %s; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
-    "$tool" "$only" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
-done
-chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort" "$work/bin/awk"
+chmod +x "$work/bin/curl" "$work/bin/gh"
+# mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names it.
+bash "$here/fixtures/stand-ins.sh" "$work/bin" mv sort awk
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -420,7 +407,7 @@ refused "gives $archive other executable than the list's writer reads from the f
 signed_list "$tag" none
 refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
 # The lookup of that release failing stops the check, rather than taking the list as a first release's.
-FAKE_TOOL_FAILS="awk" refused "the newest published release in $work/saved cannot be read" \
+FAKE_TOOL_FAILS=awk FAKE_TOOL_FAILS_ON='*/saved' refused "the newest published release in $work/saved cannot be read" \
   "a list of its build alone, with the lookup of the release published before failing"
 signed_list "$tag"
 rm "$work/earlier-list.json"
@@ -447,7 +434,32 @@ FAKE_RELEASES=$(R_DRAFT=none releases | sed 's/"release-list.json","updated_at":
   save
 FAKE_RELEASES=$(releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
   refused "$earlier, the newest published release, has no release-list.json" "a newest published release without its list"
+# Nor is one written on a newest published release with two files of that
+# name, as earlier-list.sh refuses one.
+two_lists() { # <releases JSON>
+  node -e '
+    const releases = JSON.parse(process.argv[1])
+    for (const release of releases) if (release.tag_name === process.argv[2]) release.assets.push({ ...release.assets[0], id: 501 })
+    console.log(JSON.stringify(releases))
+  ' "$1" "$earlier"
+}
+FAKE_RELEASES=$(two_lists "$(R_DRAFT=none releases)") save
+FAKE_RELEASES=$(two_lists "$(releases)") \
+  refused "$earlier, the newest published release, has no release-list.json" "a newest published release with two lists"
+# A release that is no draft and has no time published is no published
+# release's, so with no other published, a list of its build alone passes.
+untimed() { # <releases JSON>
+  node -e '
+    const releases = JSON.parse(process.argv[1])
+    for (const release of releases) if (release.tag_name === process.argv[2]) release.published_at = null
+    console.log(JSON.stringify(releases))
+  ' "$1" "$earlier"
+}
+FAKE_RELEASES=$(untimed "$(R_DRAFT=none releases)") save
+signed_list "$tag" none
+FAKE_RELEASES=$(untimed "$(releases)") passes "a release with no time published as the only one not a draft"
 save
+signed_list "$tag"
 
 # 7: read again at the end, from one answer.
 signed_list "$tag"
