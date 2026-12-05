@@ -3246,6 +3246,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
       const take = (
         input: {
           readonly pinned?: LocationDatabaseStep.Pinned
+          readonly installed?: LocationDatabaseStep.Build
           readonly own?: string
           readonly release?: typeof release | Effect.Effect<never, LocationDatabaseStep.ReleaseListNotRead>
         } = {}
@@ -3259,6 +3260,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
           platform,
           namedBrowser: undefined,
           pinned: input.pinned,
+          installed: input.installed,
           release: input.release ?? release
         })
       // The user's own file: nothing is read.
@@ -3278,9 +3280,24 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
         { _tag: "Skipped", why: { _tag: "Replaced", version: library } }
       )
       assert.strictEqual(reads, 1)
+      // A step for the build the caller installed where another is the default, as another install made it
+      // meanwhile, by its identifier or by its version: nothing is read or fetched.
+      for (const installed of [{ version: library, build: rebuiltBuild }, { version: later, build: pinnedBuild }]) {
+        assert.deepStrictEqual(yield* take({ installed }), {
+          _tag: "Skipped",
+          why: { _tag: "Moved", version: library }
+        })
+      }
+      assert.strictEqual(reads, 1)
+      // For the build the caller installed, where it is the default: as new by the list's build time, read for it.
+      assert.deepStrictEqual(
+        yield* take({ installed: { version: library, build: pinnedBuild } }),
+        { _tag: "AsNew", file, version: library, buildEpoch }
+      )
+      assert.strictEqual(reads, 2)
       // With no pin, as new by the list's build time, which is read for it.
       assert.deepStrictEqual(yield* take(), { _tag: "AsNew", file, version: library, buildEpoch })
-      assert.strictEqual(reads, 2)
+      assert.strictEqual(reads, 3)
       assert.deepStrictEqual(
         yield* take({ pinned: { ...pinned, database: undefined } }),
         { _tag: "Skipped", why: { _tag: "NotPinned", version: library } }
@@ -3391,6 +3408,11 @@ const skipLines: {
     why: { _tag: "Replaced", version: later },
     line: `xrio: The location database was not fetched: another xrio browser install or update made Xrio Browser `
       + `${later} the default meanwhile, which is not the build this release pins\n`
+  },
+  Moved: {
+    why: { _tag: "Moved", version: later },
+    line: `xrio: The location database was not fetched: another install made Xrio Browser ${later} the default `
+      + "meanwhile, in place of the build this update installed\n"
   }
 }
 

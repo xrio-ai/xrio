@@ -166,6 +166,8 @@ interface ServedDatabase {
   readonly entry?: unknown
   /** Run as the database is asked for, before the server answers. */
   readonly asked?: () => void
+  /** Sends the file's first half and then nothing, holding the answer open. */
+  readonly stalls?: boolean
 }
 
 /** The file a served database is at, beside the list. */
@@ -229,7 +231,12 @@ export const releases = (builds: ReadonlyArray<Served>, signed: (text: string) =
         if (database !== undefined) {
           database.asked?.()
           res.writeHead(200, { "content-type": "application/gzip" })
-          res.end(database.sent ?? database.packed)
+          const body = database.sent ?? database.packed
+          if (database.stalls === true) {
+            res.write(body.subarray(0, Math.floor(body.length / 2)))
+            return
+          }
+          res.end(body)
           return
         }
         const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)

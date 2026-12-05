@@ -370,7 +370,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const { annotations, layer, logged } = warnings()
       return Effect.gen(function*() {
         const { directory } = yield* withDefault(older)
-        // What the server sends is the list's file with one bit changed: its length, and not its SHA-256.
+        // What the server sends is of the length the list gives, with another SHA-256: one bit is changed.
         const { packed } = databaseOf()
         const altered = Buffer.from(packed)
         altered[altered.length - 1] = (altered.at(-1) ?? 0) ^ 1
@@ -446,6 +446,92 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.strictEqual(logged.length, 1)
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
+
+  it.effect("fetches no location database where another install made another build the default meanwhile", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const fileSystem = yield* FileSystem.FileSystem
+      // The default file as it names the older build, which another install writes again.
+      const olderDefault = yield* fileSystem.readFileString(`${directory}/${defaultName}`)
+      // The list gives each build a database of its own.
+      const { asked, list } = yield* releases([
+        {
+          version: older,
+          archive: yield* archiveOf(older),
+          database: { packed: databaseOf(buildEpoch - 24 * 60 * 60).packed, file: "older.mmdb.gz" }
+        },
+        { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
+      ])
+      // Once the install has made its build the default, another makes the older one the default again, before the
+      // database's step reads which build is.
+      const meanwhile: FileSystem.FileSystem = {
+        ...fileSystem,
+        rename: (from, to) =>
+          to.endsWith(`/${defaultName}`)
+            ? Effect.andThen(fileSystem.rename(from, to), fileSystem.writeFileString(to, olderDefault))
+            : fileSystem.rename(from, to)
+      }
+      const file = yield* databaseFolder
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
+        Effect.provideService(FileSystem.FileSystem, meanwhile)
+      )
+      assert.strictEqual(yield* autoUpdateIn(options, yield* stateFolder)(yield* updateOf(list, library)), library)
+      assert.include(asked, `/${library}.tar.gz`)
+      // Neither build's database: the older build's is that other install's to fetch.
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".mmdb.gz")), [])
+      assert.isFalse(yield* fileSystem.exists(file))
+      assert.strictEqual(
+        logged[1],
+        `autoUpdate fetched no location database: another install made Xrio Browser ${older} the default meanwhile, `
+          + "in place of the build this update installed"
+      )
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.live(
+    "says so where a close stops the database's step, naming the command that fetches it, the build installed",
+    () => {
+      const { annotations, layer, logged } = warnings()
+      return Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const fileSystem = yield* FileSystem.FileSystem
+        // The database's answer is held open once asked for, so that the close comes while the step downloads it.
+        const databaseAsked = yield* Deferred.make<void>()
+        const { list } = yield* releases([{
+          version: library,
+          archive: yield* archiveOf(library),
+          database: {
+            packed: databaseOf().packed,
+            stalls: true,
+            asked: () => Effect.runSync(Deferred.succeed(databaseAsked, undefined))
+          }
+        }])
+        const file = yield* databaseFolder
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+        const state = yield* stateFolder
+        const installing = yield* Effect.forkChild(
+          Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state))
+        )
+        yield* Deferred.await(databaseAsked)
+        // As the release check's close interrupts the install it handed.
+        yield* Fiber.interrupt(installing)
+        // The build is installed and the default; the database is not there.
+        assert.strictEqual(
+          Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+          library
+        )
+        assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
+        assert.isFalse(yield* fileSystem.exists(file))
+        assert.deepStrictEqual(logged.slice(1), [
+          `autoUpdate was stopped before it said what it did of the location database of Xrio Browser ${library}'s `
+          + "release: xrio browser update fetches it where the one there is not as new"
+        ])
+        assert.strictEqual(annotations[1]?.["version"], library)
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
 
   it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()

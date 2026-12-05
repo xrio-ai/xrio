@@ -4,10 +4,10 @@
  * take once the browser's step has ended, and which `autoUpdate` takes after
  * it installs a build: where no setting names the database, it fetches the
  * one the release list gives the build this release runs by default, unless
- * the one in the setting's default place is as new
- * (`LocationDatabaseFetch`). It says nothing itself: it gives what it did
- * (`Step`), which each caller puts into its own lines and outcome, with the
- * words they share for why it fetched nothing (`whySkipped`).
+ * the one in the setting's default place is as new (`LocationDatabaseFetch`).
+ * It says nothing itself: it gives what it did (`Step`), which each caller
+ * puts into its own lines and outcome, with the words they share for why it
+ * fetched nothing (`whySkipped`).
  */
 import { ReleaseList, SessionPool } from "@xrio-dev/engine"
 import { Effect, Match, Option, Result, Schema } from "effect"
@@ -52,6 +52,9 @@ export interface Release {
  * - `Replaced`: the caller took the step for the build this release pins,
  *   and the default is another, of `version`, as another command made it
  *   meanwhile, whose database is that command's to fetch.
+ * - `Moved`: the caller took the step for the build it installed, and the
+ *   default is another, of `version`, as another install made it meanwhile,
+ *   whose database is that install's to fetch.
  */
 export type Skip =
   | { readonly _tag: "OwnFile" }
@@ -61,6 +64,7 @@ export type Skip =
   | { readonly _tag: "UnknownIdentifier"; readonly version: string }
   | { readonly _tag: "NotPinned"; readonly version: string }
   | { readonly _tag: "Replaced"; readonly version: string }
+  | { readonly _tag: "Moved"; readonly version: string }
 
 /**
  * What the step did, for the database at `file`, the setting's default place:
@@ -87,10 +91,14 @@ interface Done<Tag extends "Fetched" | "AsNew"> {
   readonly buildEpoch: number
 }
 
-/** The build this release pins, by its version and the identifier of this platform's build, with the pin's database. */
-export interface Pinned {
+/** A build installed, by its version and the identifier of this platform's build. */
+export interface Build {
   readonly version: string
   readonly build: string
+}
+
+/** The build this release pins (`Build`), with the pin's database. */
+export interface Pinned extends Build {
   /** The database the pin names for it, none where the pin names none. */
   readonly database: PinnedBuild.PinnedDatabase | undefined
 }
@@ -120,7 +128,9 @@ export const whySkipped = (
     NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`,
     Replaced: ({ version }) =>
       `another xrio browser install or update made Xrio Browser ${version} the default meanwhile, which is not the `
-      + "build this release pins"
+      + "build this release pins",
+    Moved: ({ version }) =>
+      `another install made Xrio Browser ${version} the default meanwhile, in place of the build this update installed`
   })
 
 const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
@@ -145,6 +155,10 @@ const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
  * that a database as new needs no list, a pin that names no database skips
  * the step, and the list's must be the pin's
  * (`PinnedBuild.isPinnedDatabase`) before anything of it is downloaded.
+ * `installed` is the build the caller installed and made the default, given
+ * where the step is taken for it alone: where the default, as the step reads
+ * it first, is another, it fetches nothing (`Moved`), so that the database
+ * fetched is never another build's than the one the caller made the default.
  * `release` is read only where the step needs the list, at most once; its
  * failure is the step's.
  *
@@ -158,6 +172,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   readonly platform: string
   readonly namedBrowser: string | undefined
   readonly pinned?: Pinned | undefined
+  readonly installed?: Build | undefined
   readonly release: Effect.Effect<Release, ReleaseListNotRead, R>
 }) {
   const { setting } = input
@@ -176,6 +191,11 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   if (Result.isFailure(now)) return skipped({ _tag: "BuildsUnreadable", message: now.failure.message })
   if (found === undefined) return skipped({ _tag: "NoBuild" })
   const { build, version } = found
+  const { installed } = input
+  // Another install made another build the default meanwhile: the step is for the build the caller installed alone.
+  if (installed !== undefined && (installed.version !== version || installed.build !== build)) {
+    return skipped({ _tag: "Moved", version })
+  }
   if (build === undefined) return skipped({ _tag: "UnknownIdentifier", version })
   const failed = (why: string): Step => ({ _tag: "Failed", file, why })
   const done = <Tag extends "Fetched" | "AsNew">(_tag: Tag, buildEpoch: number): Done<Tag> => ({
