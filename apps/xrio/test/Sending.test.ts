@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Batcher, Crawler, JobQueue, Jobs, Storage } from "@xrio-dev/engine"
 import { crawlWebhooks } from "@xrio-dev/engine/test/CrawlWebhooks"
-import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, Layer, Redacted, Schema, Stream, Tracer } from "effect"
 import { HttpServer } from "effect/http"
 import { createConnection, type Socket } from "node:net"
 import { BatchRequest, type FetchResponse } from "xrio-contract"
@@ -13,6 +13,12 @@ import * as RawHttp from "./RawHttp.ts"
 import { key } from "./RestClient.ts"
 
 const loopback = "127.0.0.1"
+
+/** Waits until `holds` does, looking every 10 ms, with no bound but the case's own limit. */
+const waitUntil = (holds: () => boolean) =>
+  Effect.gen(function*() {
+    while (!holds()) yield* Effect.sleep("10 millis")
+  })
 
 /** A page's result of `markdown`, as a Fetch that loaded it returns it. */
 const loadedAs = (url: string, markdown: string): FetchResponse => ({
@@ -111,9 +117,7 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
         })
       )
       // A paused socket still takes what the system holds for it, up to its buffer, and counts it.
-      const started = Effect.gen(function*() {
-        while (socket.bytesRead === 0) yield* Effect.sleep("10 millis")
-      })
+      const started = waitUntil(() => socket.bytesRead > 0)
       return { socket, drain, started }
     }),
     ({ socket }) => Effect.sync(() => socket.destroy())
@@ -770,9 +774,29 @@ layer(serving({ atOnce: 2, stallMs: 3_000 }, countedPages), { excludeTestService
   }
 )
 
+/**
+ * Each read's wait for a place to send in, as the spans of
+ * `RestApi.holdPlaceForSend` that this tracer, given to the listener, records:
+ * a span is open while its read waits for its place, and ends once the read
+ * has it, or no longer waits for it.
+ */
+const placeWaits: Array<Tracer.Span> = []
+const watchingPlaceWaits = Tracer.make({
+  span: (options) => {
+    const span = Tracer.nativeTracer.span(options)
+    if (options.name === "RestApi.holdPlaceForSend") placeWaits.push(span)
+    return span
+  }
+})
+
 // A stall time far past the case's own limit, so that the one place is freed by the drain alone, after the gone
-// client has gone, however slow the machine.
-layer(serving({ atOnce: 1, stallMs: 600_000 }, countedPages), { excludeTestServices: true, timeout: 60_000 })(
+// client's wait has ended, however slow the machine.
+layer(
+  serving({ atOnce: 1, stallMs: 600_000 }, countedPages).pipe(
+    Layer.provide(Layer.succeed(Tracer.Tracer, watchingPlaceWaits))
+  ),
+  { excludeTestServices: true, timeout: 60_000 }
+)(
   "Sending to a client gone while it waits",
   (it) => {
     it.effect("reads nothing for a client that goes while its read waits for a place", () =>
@@ -784,12 +808,18 @@ layer(serving({ atOnce: 1, stallMs: 600_000 }, countedPages), { excludeTestServi
         // The stalled read holds the one place, and was counted.
         yield* stall.started
         const readsBefore = partsRead
-        // A client that asks for a part and goes while it waits behind the stalled one.
+        const waitsBefore = placeWaits.length
+        // A client that asks for a part, and goes once its read waits behind the stalled one.
         const gone = createConnection({ host: loopback, port })
         gone.on("error", () => {})
         gone.write(requestOf(small))
-        yield* Effect.sleep("500 millis")
+        yield* waitUntil(() => placeWaits.length > waitsBefore)
+        const wait = placeWaits[waitsBefore]
+        assert.isDefined(wait, "a wait for a place began")
         gone.destroy()
+        // Its wait ends, interrupted, while the stalled read still holds the place.
+        yield* waitUntil(() => wait.status._tag === "Ended")
+        assert.isTrue(wait.status._tag === "Ended" && Exit.hasInterrupts(wait.status.exit))
         // Once the stalled send is read to its end, the place is free. Places are given in the order asked, so a
         // read asked for now would wait behind the gone client's, were that still waiting: once it is answered, the
         // gone client's read would have run before it.
