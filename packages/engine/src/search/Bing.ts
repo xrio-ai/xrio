@@ -33,6 +33,21 @@ const resultsPageUrl = ({ country, language, page, query }: PageQuery): URL => {
   return url
 }
 
+/** The engine's start page, where a person types a query. */
+const startPageUrl = "https://www.bing.com/"
+
+/**
+ * Where the results page for `query` is asked from: the first from the
+ * engine's start page, as a query typed there asks for it, and each later
+ * one from the page before, as its pager's link does. A first page asked
+ * from no page was, as measured, redirected on every query, marked
+ * `rdr=1`, and most such pages held results for a shortened query or
+ * another query altogether, while the same request from the start page
+ * was not redirected and answered; a later page's arrival was not measured.
+ */
+const refererOf = (query: PageQuery): URL =>
+  query.page === 0 ? new URL(startPageUrl) : resultsPageUrl({ ...query, page: query.page - 1 })
+
 /**
  * What the engine writes before the base64url of a destination in its
  * redirect link's `u` parameter.
@@ -157,6 +172,7 @@ export const bing: SearchBackend & { readonly name: "bing" } = {
   name: "bing",
   mode: "headless",
   pageUrl: resultsPageUrl,
+  referer: refererOf,
   read: readHtmlWith(readDocument),
   unwrap
 }

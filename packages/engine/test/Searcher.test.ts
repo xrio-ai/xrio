@@ -33,9 +33,13 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
  * page's Fetch stopped at the end of the Search's time finishes stopping, so
  * that a test can hold it as a plain value.
  */
-const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSettings) => ({
+const searcherOver = (
+  fetch: Searcher.FetchPage,
+  settings?: Searcher.SearcherSettings,
+  browser?: Searcher.SearchBrowser
+) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
-    Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
+    Effect.flatMap(Searcher.make(fetch, settings, browser), (searcher) => searcher.search(request, options))
 })
 
 /** `count` results, numbered from `from`, each on a page of its own on a domain reserved for examples. */
@@ -78,12 +82,13 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
 /**
  * A Searcher whose Fetch answers each results page with `answer` of its
  * page, from 0, and of how many times it was asked for before, written as
- * the Bing backend's pages are, and keeps the requests and options it was
- * given.
+ * the Bing backend's pages are, in `browser`, and keeps the requests and
+ * options it was given.
  */
 const searcherAnswering = (
   answer: (page: number, asked: number) => Answer,
-  settings?: Searcher.SearcherSettings
+  settings?: Searcher.SearcherSettings,
+  browser?: Searcher.SearchBrowser
 ) => {
   const requests: Array<FetchRequest> = []
   const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
@@ -96,7 +101,7 @@ const searcherAnswering = (
     return Effect.succeed(
       answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
     )
-  }, settings)
+  }, settings, browser)
   return { options, requests, searcher }
 }
 
@@ -340,6 +345,30 @@ describe("Searcher", () => {
       const url = new URL(request?.url ?? "")
       assert.strictEqual(url.searchParams.get("cc"), "FR")
       assert.strictEqual(url.searchParams.get("setlang"), "fr")
+    }))
+
+  it.effect("arrives in Xrio Browser from the page the backend asks each results page from, the page fetched once more too", () =>
+    Effect.gen(function*() {
+      const xrioBrowser = { xrioBrowser: true }
+      const { requests, searcher } = searcherAnswering(
+        (page, asked) => ({ results: results(10, page * 10 + 1), next: true, redirected: page === 0 && asked === 0 }),
+        {},
+        xrioBrowser
+      )
+      yield* searcher.search(search({ limit: 20 }))
+      // The first page from the engine's start page, asked once more after it did not answer; the second from the first.
+      assert.deepStrictEqual(requests.map((request) => request.referer), [
+        "https://www.bing.com/",
+        "https://www.bing.com/",
+        requests[0]?.url
+      ])
+      // A backend that names no such page is asked from none, in Xrio Browser too.
+      const duckDuckGo: Array<FetchRequest> = []
+      yield* searcherOver((request) => {
+        duckDuckGo.push(request)
+        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+      }, {}, xrioBrowser).search(search({ backend: "duckduckgo" }))
+      assert.deepStrictEqual(duckDuckGo.map((request) => request.referer), [null])
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
