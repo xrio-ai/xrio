@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -535,6 +536,35 @@ describe("the Engine's private files", () => {
         assert.deepStrictEqual(readdirSync(parent).toSorted(), ["new", "other"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     15_000
+  )
+
+  it.effect.runIf(onWindows)(
+    "takes a file made in a state directory, and refuses by name a database moved in from another folder, before it is opened",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        // Made in place, a file takes exactly the list the folder passes on.
+        writeFileSync(join(directory, "notes"), "x")
+        yield* Storage.openStateDirectory(directory)
+        // Made in a folder that passes on a deny of reading to this user, then moved in on the same volume, it keeps
+        // the entries it took there, marked inherited: the Engine could not read it.
+        const identifier = yield* AccessList.user
+        const elsewhere = join(parent, "elsewhere")
+        mkdirSync(elsewhere)
+        // Passed on to the files made in it alone, so that the folder itself stays readable and is removed after.
+        icacls(elsewhere, "/deny", `*${identifier}:(OI)(IO)(RD)`)
+        const made = join(elsewhere, Storage.databaseFile)
+        writeFileSync(made, "")
+        const database = join(directory, Storage.databaseFile)
+        renameSync(made, database)
+        // The open of the state directory, before SQLite opens the database.
+        const refused = yield* Effect.flip(Layer.build(Storage.layer(directory)))
+        assert.strictEqual(refused._tag, "StorageUnavailable")
+        if (refused._tag !== "StorageUnavailable") return
+        assert.strictEqual(refused.path, directory)
+        assert.include(refused.reason, `${database} within it: its access list holds an entry that denies`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
   it.effect.runIf(onWindows)(

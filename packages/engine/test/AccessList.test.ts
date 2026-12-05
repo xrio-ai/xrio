@@ -30,10 +30,35 @@ const parsed = (text: string) => {
 describe("AccessList.parse", () => {
   it("reads the lists a hosted Windows runner gave, its folders' and its files'", () => {
     const folder = parsed(`D:PAI(A;OICI;RC;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;${user})`)
+    const passedOnWhole = { objectInherit: true, containerInherit: true, noPropagate: false }
     assert.deepStrictEqual(folder.entries, [
-      { type: "A", inheritOnly: false, inherited: false, passedOnWhole: true, rights: 0x20000, trustee: "OW" },
-      { type: "A", inheritOnly: false, inherited: false, passedOnWhole: true, rights: 0x1f01ff, trustee: "SY" },
-      { type: "A", inheritOnly: false, inherited: false, passedOnWhole: true, rights: 0x1f01ff, trustee: user }
+      {
+        type: "A",
+        inheritOnly: false,
+        inherited: false,
+        passedOnWhole: true,
+        ...passedOnWhole,
+        rights: 0x20000,
+        trustee: "OW"
+      },
+      {
+        type: "A",
+        inheritOnly: false,
+        inherited: false,
+        passedOnWhole: true,
+        ...passedOnWhole,
+        rights: 0x1f01ff,
+        trustee: "SY"
+      },
+      {
+        type: "A",
+        inheritOnly: false,
+        inherited: false,
+        passedOnWhole: true,
+        ...passedOnWhole,
+        rights: 0x1f01ff,
+        trustee: user
+      }
     ])
     // A drive's root, whose folder rights `icacls` writes by the directory service's names, `LC` and `DC`.
     const root = parsed(
@@ -170,6 +195,9 @@ describe("AccessList.parse, for every list", () => {
           inheritOnly: entry.flags.includes("IO"),
           inherited: entry.flags.includes("ID"),
           passedOnWhole: entry.flags.includes("OI") && entry.flags.includes("CI") && !entry.flags.includes("NP"),
+          objectInherit: entry.flags.includes("OI"),
+          containerInherit: entry.flags.includes("CI"),
+          noPropagate: entry.flags.includes("NP"),
           rights: maskOf(entry.rights),
           trustee: entry.trustee
         })),
@@ -577,24 +605,72 @@ describe("AccessList.refusalOf", () => {
   })
 })
 
+/** What a folder of `text`'s list passes on to an entry of `kind`, as a list writes it. */
+const passed = (text: string, kind: AccessList.EntryKind) => AccessList.passedOn(parsed(text).entries ?? [], kind)
+
+describe("AccessList.passedOn", () => {
+  it("gives a file and a folder made in a private folder its entries, the folder's passed on again", () => {
+    const own = AccessList.privateList(user)
+    assert.deepStrictEqual(passed(own, "File"), parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`).entries)
+    assert.deepStrictEqual(
+      passed(own, "Folder"),
+      parsed(`D:AI(A;OICIID;FA;;;${user})(A;OICIID;FA;;;SY)(A;OICIID;RC;;;OW)`).entries
+    )
+  })
+
+  it("gives generic rights as what they stand for where they hold, and passes them on as written", () => {
+    assert.deepStrictEqual(passed("D:P(A;OICIIO;GA;;;BA)", "File"), parsed("D:AI(A;ID;FA;;;BA)").entries)
+    assert.deepStrictEqual(
+      passed("D:P(A;OICIIO;GA;;;BA)", "Folder"),
+      parsed("D:AI(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)").entries
+    )
+  })
+
+  it("passes on to files alone, through a folder, and no further where an entry says so", () => {
+    assert.deepStrictEqual(passed("D:P(A;OI;FR;;;BA)", "Folder"), parsed("D:AI(A;OIIOID;FR;;;BA)").entries)
+    assert.deepStrictEqual(passed("D:P(A;CI;FR;;;BA)", "File"), [])
+    assert.deepStrictEqual(passed("D:P(A;OICINP;FR;;;BA)", "Folder"), parsed("D:AI(A;ID;FR;;;BA)").entries)
+    assert.deepStrictEqual(passed("D:P(A;OINP;FR;;;BA)", "Folder"), [])
+    assert.deepStrictEqual(passed("D:P(A;;FA;;;BA)", "File"), [])
+  })
+})
+
 describe("AccessList.entryProblem", () => {
-  it("takes an entry whose list is all the private folder it is in passes on", () => {
-    assert.isUndefined(AccessList.entryProblem(parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`), user))
+  const own = parsed(AccessList.privateList(user)).entries ?? []
+  const toFile = AccessList.passedOn(own, "File")
+
+  it("takes an entry whose list is exactly what the private folder it is in passes on", () => {
+    const file = parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
+    assert.isUndefined(AccessList.entryProblem(file, toFile, user))
     const folder = parsed(`D:AI(A;OICIID;FA;;;${user})(A;OICIID;FA;;;SY)(A;OICIID;RC;;;OW)`)
-    assert.isUndefined(AccessList.entryProblem(folder, user))
+    assert.isUndefined(AccessList.entryProblem(folder, AccessList.passedOn(own, "Folder"), user))
   })
 
   it("refuses an entry with an entry of its own, though it names this user alone, or that takes nothing from its folder", () => {
-    const own = parsed(`D:AI(A;;FR;;;${user})(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
-    assert.include(AccessList.entryProblem(own, user), "holds an entry of its own")
+    const ownEntry = parsed(`D:AI(A;;FR;;;${user})(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
+    assert.include(AccessList.entryProblem(ownEntry, toFile, user), "holds an entry of its own")
     const kept = parsed(`D:PAI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
-    assert.include(AccessList.entryProblem(kept, user), "takes nothing from the folder it is in")
+    assert.include(AccessList.entryProblem(kept, toFile, user), "takes nothing from the folder it is in")
+  })
+
+  it("refuses an inherited list the folder did not pass on, as a file moved in from another folder keeps", () => {
+    const denying = parsed(`D:AI(D;ID;FR;;;${user})(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
+    assert.include(AccessList.entryProblem(denying, toFile, user), "an entry that denies")
+    const otherAccounts = parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;RC;;;OW)`)
+    assert.include(AccessList.entryProblem(otherAccounts, toFile, user), "S-1-5-32-544")
+    const lacking = parsed(`D:AI(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
+    assert.include(
+      AccessList.entryProblem(lacking, toFile, user),
+      `not the entries the folder passes on to it for ${user}`
+    )
+    const lessRight = parsed(`D:AI(A;ID;FR;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
+    assert.include(AccessList.entryProblem(lessRight, toFile, user), "as one taken from another folder may")
   })
 
   it("refuses an entry its folder's list would leave private, where it grants another account a right", () => {
     const reading = parsed(`D:AI(A;ID;FR;;;BU)(A;ID;FA;;;${user})(A;ID;RC;;;OW)`)
-    assert.include(AccessList.entryProblem(reading, user), "S-1-5-32-545 (Users)")
-    assert.include(AccessList.entryProblem({ entries: undefined, protected: false }, user), "no access list")
+    assert.include(AccessList.entryProblem(reading, toFile, user), "S-1-5-32-545 (Users)")
+    assert.include(AccessList.entryProblem({ entries: undefined, protected: false }, toFile, user), "no access list")
   })
 })
 

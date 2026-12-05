@@ -138,24 +138,24 @@ export type Found =
   }
 
 /**
- * What is at `file`, read as a private file of the Engine's is read: nothing,
- * when there is no entry; the kind of an entry that is not a regular file,
- * which is neither followed nor read; or the file's bytes, up to one past
- * `max`, with its permissions and owner. The entry's own kind is read first,
- * not that of what a link there names; then the file is opened with no link
- * followed and without waiting, so that a pipe or a device put in its place
- * meanwhile neither holds the open nor is read, and its kind, its
- * permissions and its bytes are read through that one handle. On Windows,
- * where its mode says nothing of who may read it, its access list is read
- * after its bytes, by its path, and the entry is read again after that, so
- * that the list judged is the one of the file read. One that is not the
- * entry first read was replaced as it was read. Where the list cannot be
+ * What is at `file`, read as a private file of the Engine's is read:
+ * nothing, when there is no entry; the kind of an entry that is not a
+ * regular file, which is neither followed nor read; or the file's bytes, up
+ * to one past `max`, with its permissions and owner. The entry's own kind is
+ * read first, not that of what a link there names; then the file is opened
+ * with no link followed and without waiting, so that a pipe or a device put
+ * in its place meanwhile neither holds the open nor is read, and its kind,
+ * its permissions and its bytes are read through that one handle. On
+ * Windows, where its mode says nothing of who may read it, its access list
+ * is read after its bytes, by its path, and the entry is read again after
+ * that, so that the list judged is the one of the file read. One that is not
+ * the entry first read was replaced as it was read. Where the list cannot be
  * read, the entry is read again too: one gone meanwhile gives nothing, one
- * replaced gives `Replaced`, and the failure stands only for the file read. Node's own `open`,
- * since Effect's has no flag for not waiting. A read that is interrupted, as
- * by a caller's timeout, ends at once: it waits neither for an open still
- * under way, whose handle is closed when it comes, nor for the handle's
- * close (`openFile`).
+ * replaced gives `Replaced`, and the failure stands only for the file read.
+ * Node's own `open`, since Effect's has no flag for not waiting. A read that
+ * is interrupted, as by a caller's timeout, ends at once: it waits neither
+ * for an open still under way, whose handle is closed when it comes, nor for
+ * the handle's close (`openFile`).
  */
 export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: number) {
   const fileSystem = yield* FileSystem.FileSystem

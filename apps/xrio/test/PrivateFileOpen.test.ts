@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
+import { AccessList, Storage } from "@xrio-dev/engine"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
+import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
@@ -246,6 +247,34 @@ describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, of a 
         opens.reset()
         assert.isUndefined(yield* PrivateFile.read(file, 1_024))
         assert.isFalse(existsSync(file))
+        yield* settle()
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    10_000
+  )
+
+  it.live(
+    "fails where the list of the file read cannot be read and the file is still there, giving the list's failure",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* openedStateDirectory
+        const file = join(directory, EngineRecord.recordFileName)
+        yield* Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.writeFileString(file, "{}"))
+        const identifier = yield* AccessList.user
+        // Once the read has its handle, reading the file's list is denied to this user and to its owner, which may
+        // otherwise always read it, so that cacls fails while the file stays as it was.
+        opens.afterOpen = (path) => {
+          if (path !== file) return
+          execFileSync(
+            join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"),
+            [file, "/deny", `*${identifier}:(RC)`, "*S-1-3-4:(RC)"],
+            { windowsHide: true, stdio: "ignore" }
+          )
+        }
+        yield* Effect.addFinalizer(() => Effect.sync(() => (opens.afterOpen = undefined)))
+        opens.reset()
+        const failed = yield* Effect.flip(PrivateFile.read(file, 1_024))
+        assert.include(failed.message, "PrivateFile.windowsAccess")
+        assert.isTrue(existsSync(file))
         yield* settle()
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
