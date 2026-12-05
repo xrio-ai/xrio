@@ -19,6 +19,23 @@ const run = Effect.fn("Command.run")(function*(command: string, args: ReadonlyAr
   return { stdout, stderr, exitCode: Number(exitCode) }
 }, Effect.scoped)
 
+/**
+ * Runs `command` as `run` does, and gives what it printed to its output and
+ * to its error output, and its exit code, failing unless it exited with one
+ * of `accepted`.
+ */
+export const outcome = Effect.fn("Command.outcome")(
+  function*(command: string, args: ReadonlyArray<string>, accepted: ReadonlyArray<number>) {
+    const result = yield* run(command, args)
+    if (!accepted.includes(result.exitCode)) {
+      return yield* new CommandError({
+        message: `${command} ${args.join(" ")} exited with ${result.exitCode}: ${result.stderr.trim()}`
+      })
+    }
+    return result
+  }
+)
+
 /** Runs `command` as `run` does, and gives what it printed, failing unless it exited with one of `accepted`, 0 by default. */
 export const output = Effect.fn("Command.output")(
   function*(command: string, args: ReadonlyArray<string>, accepted: ReadonlyArray<number> = [0]) {

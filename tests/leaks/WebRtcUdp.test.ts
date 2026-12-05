@@ -38,7 +38,7 @@ import {
   type Started
 } from "./Fixtures.ts"
 import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
-import { asFindings, poll } from "./Poll.ts"
+import { asFindings, scopedPolling } from "./Poll.ts"
 import { described } from "./Sockets.ts"
 import { serveSocks5Exit } from "./Socks5Exit.ts"
 import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } from "./Stun.ts"
@@ -127,7 +127,6 @@ const fieldsOf = (candidate: string) => {
   }
 }
 
-/** The name the test looks up itself, so that the machine's witnesses are seen to read a lookup. */
 /** What both cases stand up: the machine's witnesses, after their controls, the STUN server, both exits and a Relay. */
 const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
   const machine = yield* machineHere()
@@ -146,8 +145,9 @@ const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
  * Runs `use` with a browser started as the Engine starts it, in a scope of
  * its own, under `machine`'s watch from before it starts until it has
  * exited, and its sockets that listen off the loopback or are connected to
- * a host off it read every 250 milliseconds while it runs: fails on any of
- * them, or on anything the watch saw but the test's own control lookup.
+ * a host off it read every 250 milliseconds from its start until it has
+ * exited (`scopedPolling`): fails on any of them, any reading that failed,
+ * or anything the watch saw but the test's own control lookup.
  */
 const runWatched = Effect.fn("WebRtcUdp.runWatched")(function*<A, E, R>(
   machine: Machine,
@@ -155,17 +155,15 @@ const runWatched = Effect.fn("WebRtcUdp.runWatched")(function*<A, E, R>(
   use: (started: Started) => Effect.Effect<A, E, R>
 ) {
   const watch = yield* machine.watch
-  const { used, sockets } = yield* Effect.scoped(Effect.gen(function*() {
-    const started = yield* startAsTheEngine({ pin })
-    const listening = yield* poll(machine.listening(started.pid))
-    const connecting = yield* poll(machine.connected(started.pid))
-    const result = yield* use(started)
-    return {
-      used: result,
-      sockets: { listened: asFindings(yield* listening.stop), connected: asFindings(yield* connecting.stop) }
-    }
-  }))
-  assert.deepStrictEqual(sockets, { listened: [], connected: [] }, "The browser's sockets reached off the loopback")
+  const { used, readings } = yield* scopedPolling((pollAcross) =>
+    Effect.gen(function*() {
+      const started = yield* startAsTheEngine({ pin })
+      yield* pollAcross(machine.listening(started.pid))
+      yield* pollAcross(machine.connected(started.pid))
+      return yield* use(started)
+    })
+  )
+  assert.deepStrictEqual(readings.map(asFindings), [[], []], "The browser's sockets reached off the loopback")
   assert.deepStrictEqual(yield* watch.stop([controlName]), machine.quiet, "The machine's witnesses saw the browser")
   return used
 })

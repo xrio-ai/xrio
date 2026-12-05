@@ -22,7 +22,7 @@ import {
   typed
 } from "./Fixtures.ts"
 import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere, type WitnessError } from "./Machine.ts"
-import { asFindings, poll } from "./Poll.ts"
+import { asFindings, type PollAcross, scopedPolling } from "./Poll.ts"
 import { described } from "./Sockets.ts"
 
 /** The names pages use, each resolved by the exit alone, from its table. */
@@ -189,24 +189,17 @@ const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLoca
 type Route = { readonly _tag: "ProxySource"; readonly exitPort: number } | { readonly _tag: "Direct" }
 
 /**
- * Runs the leak page in one Session of a browser started as the Engine starts
- * it, or as `control` says, on `route`: through the exit as a Proxy Source,
- * made as the Engine makes a Session there, with a Windows Persona where the
- * browser presents Personas and otherwise with none, or on the Direct route.
- * Types into the page's spell-checked field and starts a presentation first.
- * Returns what WebRTC gathered, the browser's UDP sockets off the loopback
- * while the page's peer connection was open, as `machine` reads them, how
- * Chromium handled the page's prefetch, and its sockets that listened off the
- * loopback or were connected to a host off it at any reading while it ran. A control's evidence is waited for
- * before the peer closes.
+ * What `visit` does in the browser, with `pollAcross` to poll its sockets
+ * through its scope's close: all but the readings of those sockets.
  */
-const visit = Effect.fn("Leaks.visit")(
+const visitPage = Effect.fn("Leaks.visitPage")(
   function*(
     machine: Machine,
     session: string,
     route: Route,
     echo: { readonly port: number; readonly pin: string },
-    control: Control = asTheEngine
+    pollAcross: PollAcross,
+    control: Control
   ) {
     // For a control that shows local addresses, Chromium's hiding of them turned off.
     const settings: Browser.RequestSettings = control.hideLocalIps ? Browser.requestSettings : {
@@ -219,9 +212,10 @@ const visit = Effect.fn("Leaks.visit")(
       settings
     })
     // Its sockets that listen off the loopback, and those connected to a
-    // host off it, read every 250 milliseconds while it runs.
-    const listening = yield* poll(machine.listening(pid))
-    const connecting = yield* poll(machine.connected(pid))
+    // host off it, read every 250 milliseconds from its start until it has
+    // exited.
+    yield* pollAcross(machine.listening(pid))
+    yield* pollAcross(machine.connected(pid))
     const relay = yield* Relay.Relay
     const { proxyServer } = yield* relay.open(
       route._tag === "Direct"
@@ -298,15 +292,37 @@ const visit = Effect.fn("Leaks.visit")(
         until: "load"
       })
     }
-    return {
-      ...reading,
-      udp,
-      prefetches,
-      listened: asFindings(yield* listening.stop),
-      connected: asFindings(yield* connecting.stop)
-    }
-  },
-  Effect.scoped
+    return { ...reading, udp, prefetches }
+  }
+)
+
+/**
+ * Runs the leak page in one Session of a browser started as the Engine starts
+ * it, or as `control` says, on `route`: through the exit as a Proxy Source,
+ * made as the Engine makes a Session there, with a Windows Persona where the
+ * browser presents Personas and otherwise with none, or on the Direct route.
+ * Types into the page's spell-checked field and starts a presentation first.
+ * Returns what WebRTC gathered, the browser's UDP sockets off the loopback
+ * while the page's peer connection was open, as `machine` reads them, how
+ * Chromium handled the page's prefetch, and its sockets that listened off the
+ * loopback or were connected to a host off it at any reading from its start
+ * until it had exited (`scopedPolling`). A control's evidence is waited for
+ * before the peer closes.
+ */
+const visit = Effect.fn("Leaks.visit")(
+  function*(
+    machine: Machine,
+    session: string,
+    route: Route,
+    echo: { readonly port: number; readonly pin: string },
+    control: Control = asTheEngine
+  ) {
+    const { used, readings } = yield* scopedPolling((pollAcross) =>
+      visitPage(machine, session, route, echo, pollAcross, control)
+    )
+    const [listened = [], connected = []] = readings.map(asFindings)
+    return { ...used, listened, connected }
+  }
 )
 
 /** Whether a prefetch status is final. */

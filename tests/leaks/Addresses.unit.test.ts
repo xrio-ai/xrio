@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { addressesIn, withAddressesShown } from "./Addresses.ts"
+import { addressesIn, canonicalAddress, withAddressesShown } from "./Addresses.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Group = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
@@ -66,7 +66,10 @@ describe("withAddressesShown", () => {
       candidate("::ffff:192.168.1.20"),
       candidate("::ffff:203.0.113.20"),
       candidate("::ffff:203.0.113.21"),
-      candidate("2001:db8:5::21")
+      candidate("2001:db8:5::21"),
+      candidate("::ffff:cb00:7114"),
+      candidate("2001:db8:5:0:0:0:0:20"),
+      candidate("2001:0db8:0005::0020")
     ].join("\n")
     assert.deepStrictEqual(withAddressesShown(sdp, own).split("\n"), [
       candidate("<local network>"),
@@ -74,7 +77,10 @@ describe("withAddressesShown", () => {
       candidate("<local network>"),
       candidate("<local network>"),
       candidate("::ffff:203.0.113.21"),
-      candidate("2001:db8:5::21")
+      candidate("2001:db8:5::21"),
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("<local network>")
     ])
   })
 
@@ -83,5 +89,17 @@ describe("withAddressesShown", () => {
       withAddressesShown(candidate(`10.${second}.${third}.${fourth}`), new Set()),
       candidate("<local network>")
     )
+  })
+})
+
+describe("canonicalAddress", () => {
+  it("writes each spelling of one address alike", () => {
+    for (const spelling of ["203.0.113.20", "::ffff:203.0.113.20", "::ffff:cb00:7114", "0:0:0:0:0:ffff:cb00:7114"]) {
+      assert.strictEqual(canonicalAddress(spelling), "203.0.113.20", spelling)
+    }
+    for (const spelling of ["2001:db8:5::20", "2001:db8:5:0:0:0:0:20", "2001:0DB8:0005::0020", "2001:db8:5::20%en0"]) {
+      assert.strictEqual(canonicalAddress(spelling), "2001:db8:5::20", spelling)
+    }
+    assert.strictEqual(canonicalAddress("not an address"), "not an address")
   })
 })

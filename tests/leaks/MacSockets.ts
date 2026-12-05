@@ -2,7 +2,7 @@
 import { Effect } from "effect"
 import { isIPv6 } from "node:net"
 import { basename } from "node:path"
-import { output } from "./Command.ts"
+import { CommandError, outcome, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 import {
   type Endpoint,
@@ -212,11 +212,27 @@ export const macProcessesOfType = Effect.fn("MacSockets.macProcessesOfType")(fun
   return processesOfTypeIn(yield* output("ps", ["-axo", "pid=,ppid=,command="]), root, type)
 })
 
+/**
+ * What `lsof` listed, from what it printed and its exit code: with 1 and
+ * nothing on its error output, no socket, as when every process asked of
+ * has exited; with 1 and something there, it could not read what it was
+ * asked, which fails, so that a reading it could not take is not one that
+ * found nothing.
+ */
+export const lsofListing = (
+  ran: { readonly stdout: string; readonly stderr: string; readonly exitCode: number }
+): Effect.Effect<string, CommandError> =>
+  ran.exitCode === 1 && ran.stderr.trim() !== ""
+    ? Effect.fail(new CommandError({ message: `lsof could not list the sockets: ${ran.stderr.trim()}` }))
+    : Effect.succeed(ran.stdout)
+
 /** The TCP and UDP sockets of the processes `pids`, from `lsof`, none for none. */
 export const socketsOf = Effect.fn("MacSockets.socketsOf")(function*(pids: ReadonlyArray<number>) {
   if (pids.length === 0) return []
   return openSockets(
-    yield* output("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+    yield* lsofListing(
+      yield* outcome("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+    )
   )
 })
 

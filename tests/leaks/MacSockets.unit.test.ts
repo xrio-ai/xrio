@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import {
   browserProcesses,
   connectedAmong,
@@ -8,6 +8,7 @@ import {
   listedMemberships,
   listedProcesses,
   listeningAmong,
+  lsofListing,
   openSockets,
   processesOfTypeIn,
   udpOffLoopback
@@ -292,4 +293,19 @@ describe("udpOffLoopback", () => {
       }
     ])
   })
+})
+
+describe("lsofListing", () => {
+  it.effect("reads an exit of 1 with nothing on the error output as no socket, and one with something there as a failure", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* lsofListing({ stdout: "", stderr: "", exitCode: 1 }), "")
+      assert.strictEqual(
+        yield* lsofListing({ stdout: "p1\n", stderr: "lsof: WARNING: can't stat()\n", exitCode: 0 }),
+        "p1\n"
+      )
+      const failure = yield* Effect.flip(
+        lsofListing({ stdout: "", stderr: "lsof: can't read kernel memory\n", exitCode: 1 })
+      )
+      assert.include(failure.message, "lsof could not list the sockets: lsof: can't read kernel memory")
+    }))
 })

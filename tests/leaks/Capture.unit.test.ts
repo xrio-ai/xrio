@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, Schema } from "effect"
 import { shownAddress } from "./Addresses.ts"
 import {
+  askedCounts,
   type CapturedPacket,
   capturedPacket,
   catchUp,
@@ -320,5 +321,22 @@ describe("catchUp", () => {
       const failure = yield* Effect.flip(catchUp(scripted([[10, counts(5, 10)]]), Duration.millis(300)))
       assert.instanceOf(failure, CommandError)
       assert.include(failure instanceof CommandError ? failure.message : "", "read 5 of the 10 packets")
+    }))
+})
+
+describe("askedCounts", () => {
+  it.live("gives the report that comes after it asks, within the time given", () =>
+    Effect.gen(function*() {
+      const reports: Array<Counts> = [counts(1, 1)]
+      const ask = Effect.sleep("10 millis").pipe(Effect.andThen(Effect.sync(() => reports.push(counts(2, 2)))))
+      assert.deepStrictEqual(yield* askedCounts(ask, reports, Duration.millis(500)), counts(2, 2))
+    }))
+
+  it.live("fails where the signal's own command outlasts the time given, though a report came meanwhile", () =>
+    Effect.gen(function*() {
+      const reports: Array<Counts> = [counts(1, 1)]
+      const ask = Effect.sync(() => reports.push(counts(2, 2))).pipe(Effect.andThen(Effect.sleep("400 millis")))
+      const failure = yield* Effect.flip(askedCounts(ask, reports, Duration.millis(200)))
+      assert.instanceOf(failure, CommandError)
     }))
 })

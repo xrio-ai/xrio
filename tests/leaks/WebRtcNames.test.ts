@@ -30,7 +30,7 @@ import {
 } from "./Fixtures.ts"
 import { serveIceLitePeer, serveTurnServer } from "./IceServers.ts"
 import { machineHere, machineRunsHere } from "./Machine.ts"
-import { asFindings, poll } from "./Poll.ts"
+import { asFindings, scopedPolling } from "./Poll.ts"
 import { answered, question } from "./resolver.ts"
 
 /** The names the page gives its peer connections, which the exit reaches from its table. */
@@ -199,85 +199,86 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
         const watch = yield* machine.watch
         // The browser in a scope of its own, so that the machine is watched
         // until it has closed its Sessions and exited.
-        const sockets = yield* Effect.scoped(Effect.gen(function*() {
-          const { connection, pid } = yield* startAsTheEngine({ pin: echo.pin })
-          // Its sockets that listen off the loopback, and those connected to a
-          // host off it, read every 250 milliseconds while it runs.
-          const listening = yield* poll(machine.listening(pid))
-          const connecting = yield* poll(machine.connected(pid))
-          const { proxyServer } = yield* relay.open({
-            _tag: "ProxySource",
-            url: `http://user-session-names:secret@127.0.0.1:${exit.port}`
-          })
-          const context = yield* BrowserContext.make(connection, { proxyServer })
-          const networkServiceBefore = yield* machine.processesOfType(pid, networkService)
-          assert.lengthOf(networkServiceBefore, 1, "The browser runs no network service process of its own")
+        const { readings } = yield* scopedPolling((pollAcross) =>
+          Effect.gen(function*() {
+            const { connection, pid } = yield* startAsTheEngine({ pin: echo.pin })
+            // Its sockets that listen off the loopback, and those connected to a
+            // host off it, read every 250 milliseconds from its start until it
+            // has exited.
+            yield* pollAcross(machine.listening(pid))
+            yield* pollAcross(machine.connected(pid))
+            const { proxyServer } = yield* relay.open({
+              _tag: "ProxySource",
+              url: `http://user-session-names:secret@127.0.0.1:${exit.port}`
+            })
+            const context = yield* BrowserContext.make(connection, { proxyServer })
+            const networkServiceBefore = yield* machine.processesOfType(pid, networkService)
+            assert.lengthOf(networkServiceBefore, 1, "The browser runs no network service process of its own")
 
-          // A page closed while its name request is open: the network service
-          // drops the request with the frame's P2P socket manager, which closes
-          // the Relay's request to the name resolver, well before the Relay's
-          // own time limit of 30 s. The same network service process must still
-          // run at the end: Chromium replaces one that crashed with another.
-          yield* Effect.scoped(Effect.gen(function*() {
-            const closing = yield* Page.open(context)
-            yield* evaluate(closing, answerOffer(icePeerOffer(names.pendingPeer, peer.port)))
+            // A page closed while its name request is open: the network service
+            // drops the request with the frame's P2P socket manager, which closes
+            // the Relay's request to the name resolver, well before the Relay's
+            // own time limit of 30 s. The same network service process must still
+            // run at the end: Chromium replaces one that crashed with another.
+            yield* Effect.scoped(Effect.gen(function*() {
+              const closing = yield* Page.open(context)
+              yield* evaluate(closing, answerOffer(icePeerOffer(names.pendingPeer, peer.port)))
+              yield* until(
+                () => resolver.asked.includes(names.pendingPeer),
+                "the name resolver asked for the pending peer"
+              )
+            }))
             yield* until(
-              () => resolver.asked.includes(names.pendingPeer),
-              "the name resolver asked for the pending peer"
+              () => resolver.dropped.includes(names.pendingPeer),
+              "the browser dropped the pending peer's name request"
             )
-          }))
-          yield* until(
-            () => resolver.dropped.includes(names.pendingPeer),
-            "the browser dropped the pending peer's name request"
-          )
 
-          const page = yield* Page.open(context)
+            const page = yield* Page.open(context)
 
-          // A passive TCP candidate by name: looked up through the proxy, then
-          // connected to by its name, through the proxy.
-          const states = yield* Schema.decodeUnknownEffect(Strings)(
-            yield* evaluate(page, connectToIcePeer(icePeerOffer(names.tcpPeer, peer.port)))
-          )
-          assert.include(states, "connected", `The TCP peer by name did not connect: ${JSON.stringify(states)}`)
-          assert.isAbove(peer.answered.requests, 0, "The TCP peer answered no binding request")
-          assert.include(
-            targets,
-            `${names.tcpPeer}:${peer.port}`,
-            "The TCP peer was not reached by name through the exit"
-          )
+            // A passive TCP candidate by name: looked up through the proxy, then
+            // connected to by its name, through the proxy.
+            const states = yield* Schema.decodeUnknownEffect(Strings)(
+              yield* evaluate(page, connectToIcePeer(icePeerOffer(names.tcpPeer, peer.port)))
+            )
+            assert.include(states, "connected", `The TCP peer by name did not connect: ${JSON.stringify(states)}`)
+            assert.isAbove(peer.answered.requests, 0, "The TCP peer answered no binding request")
+            assert.include(
+              targets,
+              `${names.tcpPeer}:${peer.port}`,
+              "The TCP peer was not reached by name through the exit"
+            )
 
-          // A candidate by name through a TURN server, itself by name: the
-          // server reached by name, with no lookup, and the candidate's name
-          // looked up through the proxy, for the permission the server grants.
-          const gathered = yield* Schema.decodeUnknownEffect(Strings)(
-            yield* evaluate(page, reachThroughTurn(`turn:${names.turn}:${turn.port}?transport=tcp`, names.relayedPeer))
-          )
-          assert.isTrue(
-            gathered.some((candidate) => candidate.includes(" typ relay ")),
-            `No relay candidate was gathered: ${withAddressesShown(JSON.stringify(gathered))}`
-          )
-          assert.isAbove(turn.seen.allocations, 0, "The TURN server granted no allocation")
-          assert.include(
-            targets,
-            `${names.turn}:${turn.port}`,
-            "The TURN server was not reached by name through the exit"
-          )
-          assert.deepInclude(turn.seen.permissions, { address: peerAddress, port: 9999 })
+            // A candidate by name through a TURN server, itself by name: the
+            // server reached by name, with no lookup, and the candidate's name
+            // looked up through the proxy, for the permission the server grants.
+            const gathered = yield* Schema.decodeUnknownEffect(Strings)(
+              yield* evaluate(
+                page,
+                reachThroughTurn(`turn:${names.turn}:${turn.port}?transport=tcp`, names.relayedPeer)
+              )
+            )
+            assert.isTrue(
+              gathered.some((candidate) => candidate.includes(" typ relay ")),
+              `No relay candidate was gathered: ${withAddressesShown(JSON.stringify(gathered))}`
+            )
+            assert.isAbove(turn.seen.allocations, 0, "The TURN server granted no allocation")
+            assert.include(
+              targets,
+              `${names.turn}:${turn.port}`,
+              "The TURN server was not reached by name through the exit"
+            )
+            assert.deepInclude(turn.seen.permissions, { address: peerAddress, port: 9999 })
 
-          // Only the user's name resolver was asked, for the peers alone, never the machine.
-          assert.sameMembers([...new Set(resolver.asked)], [names.pendingPeer, names.tcpPeer, names.relayedPeer])
-          assert.deepStrictEqual(
-            yield* machine.processesOfType(pid, networkService),
-            networkServiceBefore,
-            "The network service process changed: the one that ran the closed page's request crashed"
-          )
-          return { listened: asFindings(yield* listening.stop), connected: asFindings(yield* connecting.stop) }
-        }))
-        assert.deepStrictEqual(
-          sockets,
-          { listened: [], connected: [] },
-          "The browser's sockets reached off the loopback"
+            // Only the user's name resolver was asked, for the peers alone, never the machine.
+            assert.sameMembers([...new Set(resolver.asked)], [names.pendingPeer, names.tcpPeer, names.relayedPeer])
+            assert.deepStrictEqual(
+              yield* machine.processesOfType(pid, networkService),
+              networkServiceBefore,
+              "The network service process changed: the one that ran the closed page's request crashed"
+            )
+          })
         )
+        assert.deepStrictEqual(readings.map(asFindings), [[], []], "The browser's sockets reached off the loopback")
         // The machine looked up none of the names, sent nothing, and joined
         // no group, from before the browser started until it had exited, but
         // for the test's own control lookup.

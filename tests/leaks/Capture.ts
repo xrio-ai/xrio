@@ -178,6 +178,29 @@ export const reportedCounts = (message: string): Counts | undefined => {
 /** How long `stop` waits for tcpdump's counts, and for it to read every packet its filter took before the stop. */
 const countsBound = Duration.seconds(5)
 
+/**
+ * Asks for tcpdump's counts by `ask`, which signals it, and gives the
+ * newest of `reports`, which grows as tcpdump writes them, once one more
+ * has come: all within `within`, the signal's command among it, so that
+ * no count that came after the time given is taken.
+ */
+export const askedCounts = Effect.fn("Capture.askedCounts")(function*<E, R>(
+  ask: Effect.Effect<unknown, E, R>,
+  reports: ReadonlyArray<Counts>,
+  within: Duration.Duration
+) {
+  const reported = reports.length
+  const answered = yield* ask.pipe(
+    Effect.andThen(Effect.sleep("50 millis").pipe(Effect.repeat({ until: () => reports.length > reported }))),
+    Effect.timeoutOption(within)
+  )
+  const counts = reports.at(-1)
+  if (answered._tag === "None" || counts === undefined || reports.length <= reported) {
+    return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(within)}` })
+  }
+  return counts
+})
+
 /** How long `catchUp` waits between two asks while tcpdump has not caught up. */
 const askInterval = Duration.millis(100)
 
@@ -303,19 +326,8 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   // counts are asked of: the same process for the capture's life.
   const tcpdump = (yield* output("pgrep", ["-P", String(handle.pid), "-x", "tcpdump"])).trim()
   /** Asks tcpdump for its counts, and gives them once it has written them, within `within`. */
-  const askCounts = Effect.fn("Capture.askCounts")(function*(within: Duration.Duration) {
-    const reported = reports.length
-    yield* output("sudo", ["-n", "kill", "-INFO", tcpdump])
-    const answered = yield* Effect.sleep("50 millis").pipe(
-      Effect.repeat({ until: () => reports.length > reported }),
-      Effect.timeoutOption(within)
-    )
-    const counts = reports.at(-1)
-    if (answered._tag === "None" || counts === undefined) {
-      return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(within)}` })
-    }
-    return counts
-  })
+  const askCounts = (within: Duration.Duration) =>
+    askedCounts(output("sudo", ["-n", "kill", "-INFO", tcpdump]), reports, within)
   const read = Effect.fn("Capture.read")(function*(accepted: ReadonlyArray<number>) {
     return (yield* output("tcpdump", ["-r", file, "-n", "-k", "NPD"], accepted)).split("\n")
       .flatMap((text) => capturedPacket(text) ?? [])

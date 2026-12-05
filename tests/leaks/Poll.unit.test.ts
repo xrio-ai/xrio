@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { TestClock } from "effect/testing"
-import { asFindings, poll } from "./Poll.ts"
+import { asFindings, poll, scopedPolling } from "./Poll.ts"
 
 describe("poll", () => {
   it.effect("keeps a reading that failed apart from what was found, so it is no control's evidence", () =>
@@ -44,4 +44,27 @@ describe("asFindings", () => {
   it("gives what was found as it is", () => {
     assert.deepStrictEqual(asFindings({ found: ["0.0.0.0:5353"], failed: [] }), ["0.0.0.0:5353"])
   })
+})
+
+describe("scopedPolling", () => {
+  it.live("keeps reading while the scope of what it runs closes, and gives those readings", () =>
+    Effect.gen(function*() {
+      let closing = false
+      const { used, readings } = yield* scopedPolling((pollAcross) =>
+        Effect.gen(function*() {
+          // A resource that takes a while to close, as a browser does.
+          yield* Effect.acquireRelease(
+            Effect.void,
+            () =>
+              Effect.sync(() => {
+                closing = true
+              }).pipe(Effect.andThen(Effect.sleep("600 millis")))
+          )
+          yield* pollAcross(Effect.sync(() => closing ? ["read while it closed"] : []))
+          return "used"
+        })
+      )
+      assert.strictEqual(used, "used")
+      assert.deepStrictEqual(readings, [{ found: ["read while it closed"], failed: [] }])
+    }))
 })

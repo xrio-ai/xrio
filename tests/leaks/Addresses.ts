@@ -50,27 +50,45 @@ ownNetwork.addSubnet("fc00::", 7, "ipv6")
 ownNetwork.addSubnet("fe80::", 10, "ipv6")
 
 /**
+ * `address` in one spelling for each address: IPv6 in its shortest form,
+ * as a URL writes it, and an IPv4 address written as IPv6, in dotted or in
+ * hexadecimal groups, as the IPv4 address in it. Its zone, after `%`, is
+ * left out. Anything that is no address is given back in lower case.
+ */
+export const canonicalAddress = (address: string): string => {
+  const bare = address.replace(/%.*$/, "").toLowerCase()
+  if (!isIPv6(bare)) return bare
+  const shortest = new URL(`http://[${bare}]`).hostname.slice(1, -1)
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(shortest)?.[1]
+  if (dotted !== undefined) return dotted
+  const groups = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(shortest)
+  if (groups === null) return shortest
+  const [high, low] = [Number.parseInt(groups[1] ?? "0", 16), Number.parseInt(groups[2] ?? "0", 16)]
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".")
+}
+
+/**
  * The addresses of this machine's interfaces but its loopback's, whatever
- * their scope: a global address of the machine's names it as much as a
- * private one does.
+ * their scope, each as `canonicalAddress` writes it: a global address of the
+ * machine's names it as much as a private one does.
  */
 const interfaceAddresses = (): ReadonlySet<string> =>
   new Set(
     Object.values(networkInterfaces()).flatMap((entries) =>
-      (entries ?? []).filter((entry) => !entry.internal).map((entry) => entry.address.toLowerCase().replace(/%.*$/, ""))
+      (entries ?? []).filter((entry) => !entry.internal).map((entry) => canonicalAddress(entry.address))
     )
   )
 
 /**
  * `address` for a failure's message or a log line: one of the machine's own
- * network or of `own`, by default its interfaces' addresses, as `<local
- * network>`. An IPv4 address written as IPv6, as `::ffff:192.168.1.20`, is
- * judged by the IPv4 address in it.
+ * network, or one of `own`, by default its interfaces' addresses, as `<local
+ * network>`. Each is compared as `canonicalAddress` writes it, so that no
+ * other spelling of the same address, an IPv4 address written as IPv6
+ * among them, is shown.
  */
 export const shownAddress = (address: string, own: ReadonlySet<string> = interfaceAddresses()) => {
-  const bare = address.replace(/%.*$/, "").toLowerCase()
-  const judged = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare)?.[1] ?? bare
-  if (own.has(bare) || own.has(judged)) return "<local network>"
+  const judged = canonicalAddress(address)
+  if ([...own].some((each) => canonicalAddress(each) === judged)) return "<local network>"
   try {
     return ownNetwork.check(judged, isIPv6(judged) ? "ipv6" : "ipv4") ? "<local network>" : address
   } catch {
