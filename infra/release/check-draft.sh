@@ -54,13 +54,23 @@
 # It runs from a checkout of the repository with its packages installed
 # (pnpm install), for the list's and the libraries' checks; it needs curl,
 # node, sha256sum, tar and gh, which verifies the attestations with the
-# token from GITHUB_TOKEN, given to it as GH_TOKEN, which gh takes first. The token must be able to push to the repository:
-# GitHub lists draft releases only to those who can, so with any other token
-# save would pass while another tag's draft waits, and check would find no
-# draft. Each command reads that first, from the repository's permissions as
-# GitHub gives them for the token, and refuses a token that cannot push. It
-# talks to GitHub's REST API through github-api.sh, which keeps the token out
-# of curl's arguments; nothing printed holds it.
+# token from GITHUB_TOKEN, given to it as GH_TOKEN, which gh takes first.
+#
+# The token must be able to push to the repository: GitHub lists draft
+# releases only to those who can, so with any other token save would pass
+# while another tag's draft waits, and check would find no draft. So each
+# command first asks GitHub for what it guards, the release notes of a tag
+# (POST .../releases/generate-notes), which a fine-grained token gets only
+# with the repository's Contents permission to write, and refuses a token
+# GitHub answers 403 or 404. GitHub saves those notes nowhere and makes no
+# tag for them, so the question makes nothing. A stated limit: for a classic
+# token, GitHub's documentation does not say what that question needs. The
+# case it would miss, a classic token of an account that can read the
+# repository and not push to it, cannot publish a release, and the release
+# run itself refuses while another tag's draft waits.
+#
+# It talks to GitHub's REST API through github-api.sh, which keeps the token
+# out of curl's arguments; nothing printed holds it.
 set -euo pipefail
 
 die() {
@@ -109,13 +119,28 @@ identity() {
   '
 }
 
+# The name of the tag whose release notes needs_push asks for. Whether a tag
+# of that name exists does not matter: GitHub writes notes for an existing
+# tag, and for a new one from the default branch, and makes nothing.
+notes_tag=check-draft-push-probe
+
 # Refuses a token that cannot push to <owner/name>, to which GitHub lists no
-# draft release, by the repository's permissions as GitHub gives them for
-# the token; <work> holds the answer.
+# draft release: it asks for the release notes of notes_tag, which a
+# fine-grained token gets only with the repository's Contents permission to
+# write, and takes 403 or 404 for a token that cannot. <work> holds the
+# answers.
 needs_push() { # <owner/name> <work>
+  local status
   github --fail-with-body --output "$2/repository.json" "$api/repos/$1" || die "$1 cannot be read with GITHUB_TOKEN"
-  json 'return value.permissions?.push === true ? "" : undefined' <"$2/repository.json" >/dev/null ||
-    die "GITHUB_TOKEN cannot push to $1, and GitHub lists draft releases only to those who can: use a token that can"
+  json 'return typeof value.default_branch === "string" ? JSON.stringify({ tag_name: args[0], target_commitish: value.default_branch }) : undefined' \
+    "$notes_tag" <"$2/repository.json" >"$2/notes-request.json" || die "$1 gives no default branch"
+  status=$(github --output "$2/notes.json" --write-out '%{http_code}' -X POST --data-binary "@$2/notes-request.json" \
+    "$api/repos/$1/releases/generate-notes") || die "GitHub cannot be asked whether GITHUB_TOKEN can push to $1"
+  case $status in
+    200) ;;
+    403 | 404) die "GITHUB_TOKEN cannot push to $1, and GitHub lists draft releases only to those who can: use a token that can" ;;
+    *) die "GitHub answered $status when asked whether GITHUB_TOKEN can push to $1" ;;
+  esac
 }
 
 if [[ ${1-} == save ]]; then
@@ -304,7 +329,8 @@ cmp -s "$work/kept" "$work/checked" ||
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
 tag_on_run "at the end"
 
-# gh takes GH_TOKEN before GITHUB_TOKEN and before its stored login, so a
-# read-only GH_TOKEN left in the shell would publish nothing: the command
-# names the credential it publishes with.
-echo "Every check passed. Publish the draft now, with nothing else first, and GH_TOKEN set to a token that can write the repository's releases: GH_TOKEN=... gh release edit $tag -R $repository --draft=false"
+# gh takes GH_TOKEN, then GITHUB_TOKEN, before its stored login, so a
+# read-only token left in the shell would publish nothing: the command clears
+# both and publishes with gh's stored login, and asks for no token on the
+# command line, where a shell's history would keep it.
+echo "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false"

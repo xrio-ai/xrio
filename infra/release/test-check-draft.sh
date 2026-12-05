@@ -292,7 +292,7 @@ passes() { # <the case>
     cat "$work/stderr" >&2
     fail "Refused: $1"
   }
-  grep -qF "Every check passed. Publish the draft now, with nothing else first, and GH_TOKEN set to a token that can write the repository's releases: GH_TOKEN=... gh release edit $tag -R o/r --draft=false" \
+  grep -qF "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
     "$work/stdout" || fail "Passed without saying how to publish: $1"
 }
 refused() { # <what the refusal says> <the case>
@@ -338,17 +338,21 @@ for tool in mv sort; do
   [[ ! -e $work/saved ]] || fail "A save with a $tool that failed wrote its file"
 done
 # A token that cannot push, to which GitHub lists no draft, so that the
-# releases read as if none waited, is refused before they are read; the
-# permissions false, or not given.
-for push in false none; do
-  if FAKE_PUSH=$push FAKE_RELEASES=$(R_DRAFT=none releases) save; then
-    fail "The save went on with a token that cannot push ($push)"
+# releases read as if none waited, is refused before they are read: GitHub
+# answers its request for a tag's release notes 403 or 404.
+for status in 403 404; do
+  if FAKE_NOTES_STATUS=$status FAKE_RELEASES=$(R_DRAFT=none releases) save; then
+    fail "The save went on with a token that cannot push ($status)"
   fi
   grep -qF "GITHUB_TOKEN cannot push to o/r, and GitHub lists draft releases only to those who can" "$work/stderr" ||
-    fail "The save's refusal of a token that cannot push is not said ($push)"
-  [[ ! -e $work/saved ]] || fail "The save refused a token that cannot push and wrote its file all the same ($push)"
-  [[ $(grep -c '^https://' "$work/log/calls") -eq 1 ]] || fail "The save read more than whether its token can push ($push)"
+    fail "The save's refusal of a token that cannot push is not said ($status)"
+  [[ ! -e $work/saved ]] || fail "The save refused a token that cannot push and wrote its file all the same ($status)"
+  [[ $(grep -c '^https://' "$work/log/calls") -eq 2 ]] || fail "The save read more than whether its token can push ($status)"
 done
+# Any other answer is no answer to whether the token can push.
+if FAKE_NOTES_STATUS=500 save; then fail "The save went on when GitHub answered 500"; fi
+grep -qF "GitHub answered 500 when asked whether GITHUB_TOKEN can push to o/r" "$work/stderr" ||
+  fail "The save's refusal of a 500 is not said"
 : >"$work/other"
 if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" save o/r "$work/other" 2>"$work/stderr"; then
   fail "The save wrote over a file"
@@ -370,7 +374,12 @@ tr '\n' ' ' <"$work/log/gh" |
   fail "The releases were not read once at the start and once at the end"
 grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
 [[ -f $work/folder/release-list.json && -f $work/folder/$archive ]] || fail "The draft's files were not left in the folder"
-grep -qx 'https://api.example/repos/o/r' "$work/log/calls" || fail "The check did not read whether its token can push"
+grep -qx 'https://api.example/repos/o/r/releases/generate-notes' "$work/log/calls" ||
+  fail "The check did not ask whether its token can push"
+node -e '
+  const request = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+  if (JSON.stringify(request) !== JSON.stringify({ tag_name: "check-draft-push-probe", target_commitish: "main" })) process.exit(1)
+' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
 # A GH_TOKEN of the caller's own, which gh takes before GITHUB_TOKEN, is not
 # the one the attestations are verified with.
@@ -379,11 +388,11 @@ token_kept "a GH_TOKEN left in the caller's shell"
 
 # A token that cannot push, to which GitHub lists no draft, is refused before
 # anything else is read, with that reason rather than a draft not found.
-for push in false none; do
-  FAKE_PUSH=$push FAKE_RELEASES=$(R_DRAFT=none releases) refused \
+for status in 403 404; do
+  FAKE_NOTES_STATUS=$status FAKE_RELEASES=$(R_DRAFT=none releases) refused \
     "GITHUB_TOKEN cannot push to o/r, and GitHub lists draft releases only to those who can" \
-    "a check with a token that cannot push ($push)"
-  [[ $(grep -c '^https://' "$work/log/calls") -eq 1 ]] || fail "The check read more than whether its token can push ($push)"
+    "a check with a token that cannot push ($status)"
+  [[ $(grep -c '^https://' "$work/log/calls") -eq 2 ]] || fail "The check read more than whether its token can push ($status)"
 done
 # The first release: none published before it, and a list of its build alone.
 R_PUBLISHED=none save

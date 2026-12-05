@@ -5,9 +5,11 @@
 # scripts make and records each: its arguments in $FAKE_LOG/calls, one per
 # line, and what it read from its standard input in $FAKE_LOG/input, each
 # call's after a line "--". Nothing reaches the network. It answers from:
-# - FAKE_PUSH, whether the token can push to the repository o/r, as its
-#   permissions give it: true by default, false, or none for an answer that
-#   gives no permissions;
+# - FAKE_NOTES_STATUS, the status of a request for a release's notes, as
+#   GitHub answers a token that can push, 200 by default, or one that
+#   cannot, 403 or 404; curl prints it for --write-out '%{http_code}', and
+#   the repository o/r gives main as its default branch; the request, read
+#   from the file --data-binary names, is kept in $FAKE_LOG/notes-request.json;
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
 #   FAKE_RELEASES_LATER, when set, the first page once a draft is made or a
@@ -55,12 +57,14 @@ set -euo pipefail
 method=GET
 body=
 output=
+write_out=
 for ((i = 1; i <= $#; i++)); do
   j=$((i + 1))
   case ${!i} in
     -X) method=${!j} ;;
     --data-binary) body=${!j} ;;
     --output) output=${!j} ;;
+    --write-out) write_out=${!j} ;;
   esac
 done
 url=${!#}
@@ -82,11 +86,18 @@ pages_fail=${FAKE_PAGES_FAIL:-}
 [[ $pages_fail != later ]] || pages_fail=$drafted
 case "$method $url" in
   "GET https://api.example/repos/o/r")
-    if [[ ${FAKE_PUSH:-true} == none ]]; then
-      echo '{"full_name": "o/r"}' | answer
+    echo '{"full_name": "o/r", "default_branch": "main"}' | answer
+    ;;
+  "POST https://api.example/repos/o/r/releases/generate-notes")
+    status=${FAKE_NOTES_STATUS:-200}
+    # The request as sent, from the file --data-binary names.
+    [[ $body != @* ]] || cp -- "${body#@}" "$FAKE_LOG/notes-request.json"
+    if [[ $status == 200 ]]; then
+      echo '{"name": "notes", "body": "The notes."}' | answer
     else
-      printf '{"full_name": "o/r", "permissions": {"admin": false, "push": %s, "pull": true}}\n' "${FAKE_PUSH:-true}" | answer
+      echo '{"message": "Resource not accessible by personal access token"}' | answer
     fi
+    [[ $write_out != '%{http_code}' ]] || printf '%s' "$status"
     ;;
   "GET "*/releases\?per_page=100\&page=*)
     if [[ -n $pages_fail ]]; then
