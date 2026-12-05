@@ -255,7 +255,8 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
 
 # 7: each archive's library, loaded as this checkout's Engine loads it.
 for archive in "${archives[@]}"; do
-  unpacked=$(mktemp -d -p "$work")
+  # A template, which every mktemp takes, where -p is not in every one.
+  unpacked=$(mktemp -d "$work/library.XXXXXX")
   # A path with a colon before its first slash, as a relative <folder>
   # named draft-05:00 gives, is a host's archive to GNU tar: from ./ on, no
   # colon comes before a slash.

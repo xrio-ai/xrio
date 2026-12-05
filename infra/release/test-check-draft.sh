@@ -14,6 +14,9 @@ set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repository=$(cd "$here/../.." && pwd)
+# The names of a release's files, as check-draft.sh allows them.
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -53,6 +56,24 @@ cp "$here/fixtures/gh.sh" "$work/bin/gh"
 chmod +x "$work/bin/curl" "$work/bin/gh"
 # mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names it.
 bash "$here/fixtures/stand-ins.sh" "$work/bin" mv sort awk
+# mktemp as one without -p or --tmpdir, which not every mktemp has, for every
+# case, so that the check makes its temporary files with the forms every
+# mktemp takes; any other call runs the system's, resolved here, before
+# $work/bin is on PATH.
+real_mktemp=$(command -v mktemp) || fail "no mktemp on PATH"
+[[ $real_mktemp == /* && $real_mktemp != "$work/bin"/* ]] || fail "mktemp resolves to $real_mktemp"
+# shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
+printf '#!/usr/bin/env bash
+for argument in "$@"; do
+  if [[ $argument =~ ^-[A-Za-z]*p || $argument == --tmpdir* ]]; then
+    echo "mktemp: illegal option -- p" >&2
+    exit 1
+  fi
+done
+exec %q "$@"
+' \
+  "$real_mktemp" >"$work/bin/mktemp"
+chmod +x "$work/bin/mktemp"
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -93,7 +114,12 @@ draft_files() { # [<library>] [<schema>]
     const carried = change === "none" ? undefined : changed(change)
     files.archiveIn(folder, archive, { version, carried, personaSchema: Number(personaSchema) })
     if (process.env.ALSO_ARM64 !== undefined) {
-      files.archiveIn(folder, arm64, { version, carried: changed(process.env.ALSO_ARM64), machine: files.arm64 })
+      files.archiveIn(folder, arm64, {
+        version,
+        carried: changed(process.env.ALSO_ARM64),
+        machine: files.arm64,
+        personaSchema: Number(personaSchema)
+      })
     }
     files.databaseIn(folder, database)
   ' "$work/draft" "$archive" "$arm64" "$database" "$repository" "${1:-}" "${2:-$schema}"
@@ -150,14 +176,15 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
   node -e '
     const { createHash } = require("node:crypto")
     const fs = require("node:fs")
-    const [folder, database, at, on, change, earlierFile, schema] = process.argv.slice(1)
+    const [folder, database, at, on, change, earlierFile, schema, archiveName] = process.argv.slice(1)
     const base = "https://github.com/o/r/releases/download/" + at + "/"
     const file = (name) => {
       const bytes = fs.readFileSync(folder + "/" + name)
       return { url: base + name, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length }
     }
     const downloads = Object.fromEntries(fs.readdirSync(folder).flatMap((name) => {
-      const platform = /^xrio-browser-[0-9.]+-([a-z0-9]+-[a-z0-9]+)\.tar\.xz$/u.exec(name)?.[1]
+      // The name of an archive as check-draft.sh allows it, its platform the second capture.
+      const platform = new RegExp(archiveName, "u").exec(name)?.[2]
       const record = { ...file(name), executable: "chrome", build: "0123456789abcdef", personaSchema: Number(schema) }
       return platform === undefined ? [] : [[platform, record]]
     }))
@@ -169,7 +196,7 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
     const list = { ...earlier, issuedAt: 1764900000000, builds: [newest, ...earlier.builds] }
     new Function("list", change)(list)
     console.log(JSON.stringify(list))
-  ' "$work/draft" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" "$schema" >"$work/text"
+  ' "$work/draft" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" "$schema" "$archive_name" >"$work/text"
   # The writer's text, as the run uploads it beside the signed list.
   head -c -1 "$work/text" >"$work/draft/release-list.unsigned.json"
   sign "$work/draft/release-list.json" "${3:-signed}" <"$work/draft/release-list.unsigned.json"

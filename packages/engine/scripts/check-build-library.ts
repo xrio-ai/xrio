@@ -28,7 +28,7 @@ import { Console, Effect, FileSystem, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { join } from "node:path"
 import { buildFileName, buildLibraryName } from "../src/Files.ts"
-import { BuildVersion, PersonaSchema } from "../src/ReleaseList.ts"
+import { BuildFile } from "../src/ReleaseList.ts"
 import { libraryIn, runnableBuilds } from "../src/SessionPool.ts"
 
 /** An archive's library cannot be loaded as the Engine loads it, and why. */
@@ -38,9 +38,12 @@ class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("Bui
 
 const problem = (message: string) => new BuildLibraryProblem({ message })
 
-const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ version: BuildVersion })))
+// Each field of the build file apart, so that a refusal names the one the file lacks.
+const decodeVersion = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ version: BuildFile.fields.version }))
+)
 const decodePersonaSchema = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ personaSchema: PersonaSchema }))
+  Schema.fromJsonString(Schema.Struct({ personaSchema: BuildFile.fields.personaSchema }))
 )
 
 const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: string }) {
@@ -48,7 +51,7 @@ const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: s
   const text = yield* (yield* FileSystem.FileSystem).readFileString(file).pipe(
     Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}`))
   )
-  const { version } = yield* decodeBuildFile(text).pipe(
+  const { version } = yield* decodeVersion(text).pipe(
     Effect.mapError((error) => problem(`${file} gives no build version: ${error.message}`))
   )
   const { personaSchema: reads } = yield* runnableBuilds().pipe(

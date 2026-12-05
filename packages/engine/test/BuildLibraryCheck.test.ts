@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The command that loads an unpacked archive's own Persona library as the
 // Engine loads it (scripts/check-build-library.ts), on libraries made to be
-// refused. PackedLibrary.test.ts runs it on the library pack.py writes.
+// refused. PackedLibrary.test.ts runs it on the library pack.py writes. The
+// command's two refusals of this Engine's own library, unreadable or in no
+// one Persona schema, have no test: they are reached only when the checkout's
+// own library is broken, which every test that starts a Session fails on, and
+// a test of them would need a second way to name the Engine's library.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option } from "effect"
