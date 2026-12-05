@@ -427,7 +427,11 @@ describe("writeThirdPartyNotices", () => {
       assert.isDefined(tree, "pdf.js's source tree is not named")
       const external = `${tree.root}./external/`
       /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources` under `sourceRoot`, with `files`. */
-      const embedding = (version: string, sources: ReadonlyArray<string>, files: Files = {}, sourceRoot?: string) => ({
+      const embedding = (
+        version: string,
+        sources: ReadonlyArray<string>,
+        { files = {}, sourceRoot }: { readonly files?: Files; readonly sourceRoot?: string } = {}
+      ) => ({
         files: stored(tree.host, version, "Apache-2.0", {
           LICENSE: "Apache\n",
           "wasm/LICENSE_PDFJS_QCMS": "MIT License, as pdf.js.qcms gives it\n",
@@ -452,12 +456,9 @@ describe("writeThirdPartyNotices", () => {
       // no slash, each source keeping the slash after it, as the source map
       // format reads to the same files.
       const namespace = tree.root.slice(0, -1)
-      const rooted = embedding(
-        tree.hostVersion,
-        workerSources.map((source) => source.slice(namespace.length)),
-        {},
-        namespace
-      )
+      const rooted = embedding(tree.hostVersion, workerSources.map((source) => source.slice(namespace.length)), {
+        sourceRoot: namespace
+      })
       const rootedNotices = yield* notices(rooted.files, rooted.modules)
       assert.strictEqual(rootedNotices.result._tag, "Success")
       assert.strictEqual(rootedNotices.text, text)
@@ -549,7 +550,9 @@ describe("writeThirdPartyNotices", () => {
         )
       }
       // A license text the host ships with no text in it.
-      const blank = embedding(tree.hostVersion, [`${external}qcms/qcms.js`], { "wasm/LICENSE_PDFJS_QCMS": " \n\t\n" })
+      const blank = embedding(tree.hostVersion, [`${external}qcms/qcms.js`], {
+        files: { "wasm/LICENSE_PDFJS_QCMS": " \n\t\n" }
+      })
       const blankFailed = yield* failure(blank.files, blank.modules)
       assert.include(blankFailed?.message, `the license text of ${qcms}, `)
       assert.include(blankFailed?.message, "/wasm/LICENSE_PDFJS_QCMS, holds no text")
@@ -622,14 +625,17 @@ describe("writeThirdPartyNotices", () => {
     Effect.gen(function*() {
       const work = "work, embedded in outer 1.0.0 as vendor/work.js"
       // Its own code and the named file, under a root that ends in no slash,
-      // as the source map format joins them, and through `..`.
-      const resolved = yield* notices(
-        outerMapped("webpack://outer/src", ["main.js", "../vendor/work.js"]),
-        outerModules,
-        { record: outerRecord("MIT") }
-      )
-      assert.strictEqual(resolved.result._tag, "Success")
-      assert.deepStrictEqual(listedIn(resolved.text), ["outer 1.0.0", work])
+      // as the source map format joins them, and through `..`; and under the
+      // same root with a query or a fragment after it, which names no file.
+      for (const sourceRoot of ["webpack://outer/src", "webpack://outer/src?build=1", "webpack://outer/src#top"]) {
+        const resolved = yield* notices(
+          outerMapped(sourceRoot, ["main.js", "../vendor/work.js"]),
+          outerModules,
+          { record: outerRecord("MIT") }
+        )
+        assert.strictEqual(resolved.result._tag, "Success", sourceRoot)
+        assert.deepStrictEqual(listedIn(resolved.text), ["outer 1.0.0", work], sourceRoot)
+      }
       // A source whose `..` leaves the folder of its own code, or a package's
       // folder, for a file the tree does not name; and one whose query names
       // the host's own package, which names no file.
@@ -648,6 +654,17 @@ describe("writeThirdPartyNotices", () => {
         record: outerRecord("MIT")
       })
       assert.include(unreadable?.message, "names webpack://[x/a.js, which cannot be read as a URL")
+      // A file URL with a host, which names no file on a system without
+      // network paths, and on Windows a network path in no package.
+      const remote = yield* failure(outerMapped(undefined, ["file://elsewhere/src/a.js"]), outerModules, {
+        record: outerRecord("MIT")
+      })
+      assert.include(
+        remote?.message,
+        process.platform === "win32"
+          ? "names file://elsewhere/src/a.js, which is in no package"
+          : "names file://elsewhere/src/a.js, which resolves to file://elsewhere/src/a.js, which names no file on this machine"
+      )
     }))
 
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
@@ -964,16 +981,17 @@ describe("sourceLocationOf and placeInTree", () => {
   )
 
   it.prop(
-    "resolves a source the same under a root with or without its last slash",
-    [Segments, RootForm, SomeSegments, Segments, FileName],
-    ([folder, form, root, inside, file]) => {
+    "resolves a source the same under a root with or without its last slash, and with a query or a fragment after it",
+    [Segments, RootForm, SomeSegments, Segments, FileName, Suffix],
+    ([folder, form, root, inside, file, suffix]) => {
       const folderUrl = pathToFileURL(resolve("/", ...folder))
       const sourceRoot = rootOf(form, root)
       const source = [...inside, file].join("/")
-      assert.strictEqual(
-        resolvedHref(folderUrl, `${sourceRoot}/`, source),
-        resolvedHref(folderUrl, sourceRoot, source)
-      )
+      const plain = resolvedHref(folderUrl, sourceRoot, source)
+      assert.notStrictEqual(plain, "Unreadable")
+      for (const variant of [`${sourceRoot}/`, `${sourceRoot}${suffix}`, `${sourceRoot}/${suffix}`]) {
+        assert.strictEqual(resolvedHref(folderUrl, variant, source), plain, variant)
+      }
     }
   )
 

@@ -627,24 +627,35 @@ export type SourceLocation =
   | { readonly _tag: "Url"; readonly resolved: URL }
   | { readonly _tag: "Unreadable" }
 
-/** `reference` with a `/` after it where it ends in none, so that what is resolved under it stays inside it. */
-const asFolder = (reference: string): string => reference.endsWith("/") ? reference : `${reference}/`
+/**
+ * `url` with a `/` at the end of its path where it ends in none, so that what
+ * is resolved under it stays inside it. The `/` goes on the path, not the
+ * text, which may end in a query or a fragment.
+ */
+const asFolder = (url: URL): URL => {
+  const folder = new URL(url)
+  if (!folder.pathname.endsWith("/")) folder.pathname = `${folder.pathname}/`
+  return folder
+}
 
 /**
- * The URL a map's source names, as the URL rules resolve it, the way a source
- * map's readers do: the source is a reference resolved against its map's
- * `sourceRoot`, read as a folder, which is itself resolved against the folder
- * of the map, `folder`. So a source or a root that is a URL, as a bundler's
- * own scheme (`webpack://`) or where a package's sources are published, is
- * read as one, and one given by a path names a `file:` URL under the map's
- * folder, `.` and `..` segments included either way. The query and the
- * fragment are dropped, since they name no file. A root that ends in no `/` is
- * read as the folder it names, and an empty one is the map's folder.
+ * The URL a map's source names, as WHATWG's URL standard resolves it: the
+ * source is a reference resolved against its map's `sourceRoot`, read as a
+ * folder, which is itself resolved against the folder of the map, `folder`.
+ * So a source or a root that is a URL, as a bundler's own scheme
+ * (`webpack://`) or where a package's sources are published, is read as one,
+ * and one given by a path names a `file:` URL under the map's folder, `.` and
+ * `..` segments included either way. The query and the fragment are dropped,
+ * since they name no file. A root whose path ends in no `/` is read as the
+ * folder it names, and an empty one is the map's folder. Readers that join
+ * the root to the source as text, as `source-map-js` does, differ only for a
+ * source that starts with `/` under a root with a path of its own, which the
+ * standard reads from the top of the root's host.
  */
 export const sourceLocationOf = (folder: URL, sourceRoot: string, source: string): SourceLocation => {
-  const mapFolder = asFolder(folder.href)
-  const root = sourceRoot === "" ? mapFolder : URL.parse(asFolder(sourceRoot), mapFolder)?.href
-  const resolved = root === undefined ? null : URL.parse(source, root)
+  const mapFolder = asFolder(folder)
+  const root = sourceRoot === "" ? mapFolder : URL.parse(sourceRoot, mapFolder.href)
+  const resolved = root === null ? null : URL.parse(source, asFolder(root).href)
   if (resolved === null) return { _tag: "Unreadable" }
   resolved.search = ""
   resolved.hash = ""
@@ -722,7 +733,8 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
   const tree = record.trees.find((candidate) => candidate.host === host.name && candidate.hostVersion === host.version)
   for (const source of sources) {
     if (source === null) continue
-    // The source as the map gives it, with the root it is resolved against.
+    // A failure names the source as the map writes it, since the URL it
+    // resolves to may be nowhere a reader can look.
     const named = root === "" ? source : `${source} under its sourceRoot ${root}`
     const problem = (why: string) =>
       new NoticesProblem({ message: `the source map of ${module} names ${named}, ${why}` })
