@@ -735,7 +735,7 @@ const flaggedSettings = {
       anchor: anchoredPath,
       // What fetches the default comes first, since a user of the installed package has no checkout and no script of
       // the repository's to fetch one with, then a file of their own. `install` fetches the database this release
-      // pins; `update`, that of the build it makes the default, which may be newer (`LocationDatabaseStep`).
+      // pins; `update`, that of the build it leaves as the default, which may be newer (`LocationDatabaseStep`).
       description: "The location database, a MaxMind DB file with city records: by default the one xrio browser "
         + "install fetches, which this release was tested with, or the one xrio browser update fetches for a newer "
         + "build it installs, at xrio/dbip-city-lite.mmdb in ~/Library/Caches on macOS and in XDG_CACHE_HOME or "

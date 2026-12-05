@@ -125,17 +125,19 @@ export const startProblem = (
       // release was tested with, where no setting names one (`LocationDatabaseStep`), from the release list, which no
       // setting names by default; then `update`, for a user whose update installed a newer build and whose
       // database step failed, since `install` would put the pinned build back in place of that newer one; then a
-      // file of their own.
+      // file of their own. `update` is named only where no setting names the browser: with one, an update that
+      // installs nothing takes no database for it (`LocationDatabaseStep`'s `NamedBrowser`), and `install`, whose
+      // step fetches the pinned build's whatever browser a setting names, costs nothing, since that browser runs.
       // The path and the system's reason come last, with no colon before the path. The line's first `word:` starts
       // the cut of a URL's secrets in `xrio`'s output, and a `#` or a `?` after it then cuts the rest of the line:
       // so a path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
-      // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: the
+      // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: either
       // command fetches to the setting's default place, and a file of the user's own is named by the flag.
       return "No location database. Where no setting names one, xrio browser install fetches the one this release "
-        + "was tested with, from the release list --release-list names; after an xrio browser update that installed "
-        + "a newer build, run xrio browser update again instead, since install would put back the build this "
-        + "release pins. Or name a MaxMind DB file with city records of your own with --location-database. Its path "
-        + `is ${error.path}, where the system said: ${error.reason}`
+        + "was tested with, from the release list --release-list names; where no setting names the browser either, "
+        + "and an xrio browser update installed a newer build, run xrio browser update again with that list instead, "
+        + "since install would put back the build this release pins. Or name a MaxMind DB file with city records of "
+        + `your own with --location-database. Its path is ${error.path}, where the system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads.allow)
     case "InvalidWebhookAllowEntry":
