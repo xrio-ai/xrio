@@ -170,13 +170,14 @@ export interface Installed {
  * Whether `folder` is this user's alone: a folder this user owns, where the
  * system gives owners, that no other user may enter, as an install makes
  * each build's. On Windows, which keeps no mode, it and each entry within it
- * must take its access list from the browser directory alone, as a folder an
- * install makes there does (`AccessList.heldFolderProblem`): there any
- * account may open a file by its full path through a folder it cannot list,
- * so each of the build's files is only as private as its own list. Its permissions are read now: while they hold, no other account
- * can put or change anything in it, so a build there is trusted as this
- * user left it. What was done to it while they did not hold, as when its
- * user opened it to others and closed it again, is not known.
+ * must hold exactly the access list the browser directory passes on to it,
+ * as a folder an install makes there does (`AccessList.heldFolderProblem`):
+ * there any account may open a file by its full path through a folder it
+ * cannot list, so each of the build's files is only as private as its own
+ * list. Its permissions are read now: while they hold, no other account can
+ * put or change anything in it, so a build there is trusted as this user
+ * left it. What was done to it while they did not hold, as when its user
+ * opened it to others and closed it again, is not known.
  */
 const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(function*(folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
