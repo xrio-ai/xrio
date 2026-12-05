@@ -29,6 +29,7 @@ import {
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineRunning, engineUnavailable } from "../src/ExitCode.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { settingValue } from "../src/SettingsDigest.ts"
 import * as FinderProcess from "./FinderProcess.ts"
 import { inContainer, ownAddress } from "./Isolation.ts"
 import { answerTo, connection, connectRequest, exchange } from "./RawHttp.ts"
@@ -250,6 +251,50 @@ const serverKind = 2
 
 /** An Engine's start ended because its port was in use: that port. */
 class PortTaken extends Schema.TaggedError<PortTaken>()("PortTaken", { port: Schema.Number }) {}
+
+/**
+ * An Engine a client starts with the browser named by a link of a name of
+ * its own, `xrio-named-browser`, in a folder of its own: by that name alone,
+ * which only `PATH`'s first folder then holds, or by the link's path. The
+ * Engine starts, gives in `GET /v1/engine` the settings the client makes
+ * its own, and both hold the digest of the file it launched: on macOS the
+ * build's own, since a Chromium build there loads its framework from beside
+ * the path it was started by, so that through a link outside its app it
+ * finds none and ends; elsewhere the link, by its name, in its folder as
+ * the system resolves it, since a program can read the name it was started
+ * by, as a snap's does.
+ */
+const startedThroughLink = (namedBy: "name" | "path") =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const where = yield* places
+    const { stateDirectory } = where
+    const startedFile = yield* endsStartedEngines(where)
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const link = join(folder, "xrio-named-browser")
+    yield* fileSystem.symlink(executablePath ?? "", link)
+    const ran = yield* runToEnd(
+      where,
+      FinderProcess.path,
+      [stateDirectory, startedFile, "--browser", namedBy === "name" ? "xrio-named-browser" : link],
+      { PATH: `${folder}${delimiter}${process.env["PATH"] ?? ""}` }
+    )
+    const found = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int, settings: EngineSettings }))
+    )(ran.stdout.trim())
+    const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
+    const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
+    assert.deepStrictEqual(
+      Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data.settings,
+      found.settings
+    )
+    const launched = process.platform === "darwin"
+      ? yield* fileSystem.realPath(executablePath ?? "")
+      : join(yield* fileSystem.realPath(folder), "xrio-named-browser")
+    assert.deepStrictEqual(found.settings.values["browser"], settingValue(Redacted.make(key), "browser", launched))
+    const stopped = yield* runToEnd(where, main, ["stop"])
+    assert.strictEqual(stopped.code, 0, stopped.stderr)
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 
 describe.skipIf(executablePath === undefined)("xrio serve", () => {
   it.live("listens on 127.0.0.1, answers its health with the key alone, keeps the key out of its logs, and stops on SIGTERM", () =>
@@ -767,45 +812,14 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  // On Linux, where a link to the browser runs it by the link's name, and on macOS by a script, since a Chromium build
-  // there starts only by its path inside its bundle: through a link elsewhere it finds no framework beside it.
   it.live(
     "gives in GET /v1/engine the browser a client names alone as the executable PATH finds, as the client makes its own",
-    () =>
-      Effect.gen(function*() {
-        const fileSystem = yield* FileSystem.FileSystem
-        const where = yield* places
-        const { stateDirectory } = where
-        const startedFile = yield* endsStartedEngines(where)
-        // The browser by a name of its own, which only PATH's first folder holds.
-        const folder = yield* fileSystem.makeTempDirectoryScoped()
-        const named = join(folder, "xrio-named-browser")
-        if (process.platform === "darwin") {
-          const quoted = `'${(executablePath ?? "").replaceAll("'", "'\\''")}'`
-          yield* fileSystem.writeFileString(named, `#!/bin/sh\nexec ${quoted} "$@"\n`)
-          yield* fileSystem.chmod(named, 0o755)
-        } else {
-          yield* fileSystem.symlink(executablePath ?? "", named)
-        }
-        const ran = yield* runToEnd(
-          where,
-          FinderProcess.path,
-          [stateDirectory, startedFile, "--browser", "xrio-named-browser"],
-          { PATH: `${folder}${delimiter}${process.env["PATH"] ?? ""}` }
-        )
-        const found = Schema.decodeUnknownSync(
-          Schema.fromJsonString(Schema.Struct({ url: Schema.String, pid: Schema.Int, settings: EngineSettings }))
-        )(ran.stdout.trim())
-        const key = readFileSync(join(stateDirectory, KeyFile.fileName), "utf8").trim()
-        const described = yield* get(found.url, "/v1/engine", `Bearer ${key}`)
-        // The client's map holds the executable's digest; an Engine that gave the name would give another.
-        assert.deepStrictEqual(
-          Schema.decodeUnknownSync(EngineDescriptionResponse)(described.body).data.settings,
-          found.settings
-        )
-        const stopped = yield* runToEnd(where, main, ["stop"])
-        assert.strictEqual(stopped.code, 0, stopped.stderr)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    () => startedThroughLink("name")
+  )
+
+  it.live(
+    "starts the browser a client names by a link's path, and gives in GET /v1/engine the file it launched",
+    () => startedThroughLink("path")
   )
 
   it.live(
