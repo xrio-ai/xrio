@@ -66,11 +66,11 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 // ls-files -s .github/workflows`). A file changed, made executable, added or
 // removed fails the test until its line here changes in the same pull request.
 const expectedEntries = new Map([
-  ["ci.yml", "100644 eed0b8f194a50d9a40df7c6641b1b11231f5d105"],
+  ["ci.yml", "100644 ac871f58cab24f22aa357ba335fd5d2960123164"],
   ["image.yml", "100644 178acd787aba76696cfccf27efad06e6551717f1"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release-list.yml", "100644 2f5f2f6bf5eeefceeb6f80f553204c57a40d24bd"],
-  ["release.yml", "100644 2f15f3a2341dc94c82a4fff16805d17d8b5e2151"],
+  ["release.yml", "100644 68e3a14a97fcfb497342b42e270f10e1ba3e4acf"],
   ["windows.yml", "100644 1c9fce70b16cf94232217cfb4d24f17d0aea001f"]
 ])
 // The longest the job may run, in minutes.

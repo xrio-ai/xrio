@@ -10,7 +10,8 @@
 //    make the draft and upload to it; attest holds id-token and attestations
 //    alone, and no other job holds either; upload-list writes contents
 //    alone;
-// 3. attest runs only when the repository is public, after draft, and runs
+// 3. attest runs only when the repository is public, after draft, once draft
+//    has passed, whether macos ran or was skipped, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
 //    writes SHA256SUMS from draft's output and the attesting action; while
 //    the repository is private, draft says why no attestation is made;
@@ -39,7 +40,8 @@
 // 7. one release run at a time, whatever its tag, and none in progress
 //    cancelled. GitHub keeps one run waiting in a group: a newer one replaces
 //    it, which then made no draft, so its tag is pushed again;
-// 8. sign runs after draft on a runner GitHub hosts, uses no action but
+// 8. sign runs after draft, once draft has passed, whether macos ran or was
+//    skipped, on a runner GitHub hosts, uses no action but
 //    checkout, of sign-list.mjs alone, and the two that move artifacts, and
 //    signs only once the list's text checks against the SHA-256 draft gave:
 //    with the release's key while the repository is public, and otherwise
@@ -49,7 +51,8 @@
 // 9. the list's text goes from draft to sign as the artifact
 //    release-list-text, with its SHA-256 as draft's output list, and the
 //    signed list from sign to upload-list as release-list-signed; upload-list
-//    runs after both on a runner GitHub hosts and gives the signed list
+//    runs after both, once both have passed, whether macos ran or was
+//    skipped, on a runner GitHub hosts and gives the signed list
 //    through upload-signed-list.sh, with that SHA-256, to the draft the job
 //    draft made, named by the id upload-draft.sh printed, draft's output
 //    draft;
@@ -114,6 +117,11 @@ const macosSecrets = [
 const developerIdRun = "bash infra/release/sign-mac.sh developer-id \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
 const adHocRun = "bash infra/release/sign-mac.sh ad-hoc \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
 const hasMacos = "needs.files.outputs.macos != ''"
+// The conditions of the jobs after draft, which run past a skipped macos.
+const afterDraft = "!cancelled() && needs.draft.result == 'success'"
+const attestCondition = `\${{ ${afterDraft} && ${isPublic} }}`
+const signCondition = `\${{ ${afterDraft} }}`
+const uploadListCondition = `\${{ ${afterDraft} && needs.sign.result == 'success' }}`
 const draftCondition =
   "${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}"
 
@@ -225,7 +233,9 @@ const problems = (text) => {
 
   // 3. Attest's condition, and what it runs.
   const attest = jobs.attest ?? {}
-  if (attest.if !== isPublic) found.push("3: attest runs other than when the repository is public")
+  if (attest.if !== attestCondition) {
+    found.push("3: attest runs other than when the repository is public and draft passed, macos skipped or not")
+  }
   if (attest.needs !== "draft") found.push("3: attest does not wait for draft")
   const attestSteps = attest.steps ?? []
   const attestUses = attestSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
@@ -331,7 +341,9 @@ const problems = (text) => {
   const sign = jobs.sign ?? {}
   const signSteps = sign.steps ?? []
   if (!hosted(sign)) found.push("8: sign runs on another runner than one GitHub hosts")
-  if (sign.needs !== "draft") found.push("8: sign does not wait for draft")
+  if (sign.needs !== "draft" || sign.if !== signCondition) {
+    found.push("8: sign does not wait for draft, or does not run once draft passed, macos skipped or not")
+  }
   const signUses = signSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
   if (
     JSON.stringify(signUses)
@@ -397,6 +409,7 @@ const problems = (text) => {
   const uploadRun = (uploadList.steps ?? []).filter((step) => (step.run ?? "").includes("upload-signed-list.sh"))
   if (
     !hosted(uploadList) || JSON.stringify(uploadList.needs) !== JSON.stringify(["draft", "sign"])
+    || uploadList.if !== uploadListCondition
     || artifact(uploadList, "download", "release-list-signed").length !== 1 || uploadRun.length !== 1
     || uploadRun[0].env?.SHA256 !== "${{ needs.draft.outputs.list }}"
     || uploadRun[0].env?.DRAFT !== "${{ needs.draft.outputs.draft }}"
@@ -573,7 +586,13 @@ const edits = [
     "      # To upload the signed list to the draft release.\n      contents: write",
     "      contents: write\n      id-token: write"
   ],
-  ["3", `    needs: draft\n    if: ${isPublic}`, "    needs: draft\n    if: always()"],
+  ["3", `    needs: draft\n    if: ${attestCondition}`, "    needs: draft\n    if: always()"],
+  ["3", `    needs: draft\n    if: ${attestCondition}`, `    needs: draft\n    if: ${isPublic}`],
+  ["3", " && needs.draft.result == 'success' && github.event", " && github.event"],
+  ["8", `    needs: draft\n    if: ${signCondition}\n`, "    needs: draft\n"],
+  ["8", `    needs: draft\n    if: ${signCondition}\n`, "    needs: draft\n    if: ${{ always() }}\n"],
+  ["9", `    if: ${uploadListCondition}\n`, ""],
+  ["9", " && needs.sign.result == 'success' }}", " }}"],
   ["3", "    name: an attestation of each archive\n    needs: draft\n", "    name: an attestation of each archive\n"],
   [
     "3",
@@ -633,8 +652,8 @@ const edits = [
   ["6", "\"$(<\"$RUNNER_TEMP/earlier\")\" \\", "\"\" \\"],
   [
     "8",
-    "    needs: draft\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs",
-    "    needs: draft\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs"
+    "    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs",
+    "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs"
   ],
   [
     "8",
@@ -698,8 +717,8 @@ const edits = [
   ],
   [
     "9",
-    "    needs: [draft, sign]\n    runs-on: ubuntu-24.04",
-    "    needs: [draft, sign]\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
+    "needs.sign.result == 'success' }}\n    runs-on: ubuntu-24.04",
+    "needs.sign.result == 'success' }}\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
   ],
   [
     "2",

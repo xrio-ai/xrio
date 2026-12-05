@@ -16,10 +16,12 @@
 # It holds that each part is signed with the options and entitlements
 # Chromium's own files give it, written out here, less library validation,
 # and with no secure timestamp, and that the signed app still loads its
-# framework; and that a packaging
-# folder whose entitlements differ from mac-entitlements.txt is refused, so
-# that the record is held to Chromium's files at <src>'s version. It signs
-# ad hoc alone: no certificate, keychain or network is used.
+# framework; that a packaging folder whose entitlements differ from
+# mac-entitlements.txt, or grant one as anything but true, is refused, so
+# that the record is held to Chromium's files at <src>'s version; and that
+# so is a signing script whose SHA-256 is not the one mac-signing-scripts.txt
+# records, which holds that record to <src>'s scripts too. It signs ad hoc
+# alone: no certificate, keychain or network is used.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -174,7 +176,15 @@ cp "$work/app-entitlements.plist" "$packaging/app-entitlements.plist"
 plutil -remove com.apple.security.device.camera "$packaging/app-entitlements.plist"
 refused "app-entitlements.plist grants" "an entitlement of the record missing"
 cp "$work/app-entitlements.plist" "$packaging/app-entitlements.plist"
+cp "$packaging/helper-gpu-entitlements.plist" "$work/helper-gpu-entitlements.plist"
 plutil -replace com.apple.security.cs.allow-jit -bool false "$packaging/helper-gpu-entitlements.plist"
 refused "helper-gpu-entitlements.plist grants" "an entitlement granted as false"
+plutil -replace com.apple.security.cs.allow-jit -integer 1 "$packaging/helper-gpu-entitlements.plist"
+refused "helper-gpu-entitlements.plist grants an entitlement as something other than true" \
+  "an entitlement granted as the integer 1, which Python takes as equal to true"
+cp "$work/helper-gpu-entitlements.plist" "$packaging/helper-gpu-entitlements.plist"
+# A signing script other than Chromium's, at <src>'s version, is refused.
+echo "# changed" >>"$packaging/signing/parts.py"
+refused "parts.py is not the script mac-signing-scripts.txt records" "a changed signing script"
 
 echo "sign-mac.sh ad-hoc: ${#expected[@]} parts signed with Chromium's options less library validation and its entitlements, the app loads its framework, and entitlements other than the record's are refused"

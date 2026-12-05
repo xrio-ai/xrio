@@ -26,16 +26,24 @@
 # the answer, at most 90 minutes. Apple's answer goes to
 # <out>/notary-submission.json and Apple's log of the submission to
 # <out>/notary-log.json, whatever the answer, and it fails unless the answer
-# is Accepted and the log was fetched. Then it staples the ticket to the app and each app inside it,
-# and checks the app as a Mac that downloaded it would: the ticket with
-# `xcrun stapler validate`, Gatekeeper's verdict with `spctl --assess`, and
-# every signature with `codesign --verify --deep --strict`.
+# is Accepted and the log was fetched. Then it staples the ticket to the app
+# and each app inside it, and checks the app as a Mac that downloaded it
+# would: the ticket with `xcrun stapler validate`, Gatekeeper's verdict with
+# `spctl --assess`, and every signature with `codesign --verify --deep
+# --strict`.
 #
-# The .p12 file and the key's .p8 file are written to a folder of mode 700
-# made for the run; that folder and the keychain are removed on every exit.
-# Neither file's text is printed. security takes the .p12 file's password as
-# an argument alone, so it is in that command's argument list while it runs,
-# on a runner GitHub hosts for that job alone.
+# What the secrets reach: in either mode it removes the five from its
+# environment first, developer-id once it has taken them into variables of
+# its own shell, so that no program it starts, sign-mac-app.py and
+# Chromium's scripts among them, is given one. The .p12
+# file is written to a folder of mode 700 made for the run, imported with its
+# private key marked as not extractable, and removed at once; the key's .p8
+# file is written there only once the app is signed, for notarytool, and
+# removed once Apple's answer and log are read, before stapling. That
+# folder and the keychain are removed on every exit, and neither file's text
+# is printed. security takes the .p12 file's password as an argument alone,
+# and notarytool the key's ID and its issuer's, so each is in that command's
+# argument list while it runs, on a runner GitHub hosts for that job alone.
 #
 # It runs under the bash macOS ships, 3.2, as under a newer one.
 set -euo pipefail
@@ -60,7 +68,13 @@ if [[ $mode == developer-id ]]; then
   for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID; do
     [[ -n ${!name:-} ]] || die "$name is not set: developer-id signs with the certificate and the notary key it names"
   done
+  certificate=$MACOS_CERTIFICATE_P12
+  certificate_password=$MACOS_CERTIFICATE_PASSWORD
+  notary_key=$NOTARY_API_KEY
+  notary_key_id=$NOTARY_API_KEY_ID
+  notary_issuer=$NOTARY_API_ISSUER_ID
 fi
+unset MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID
 
 # A field of the JSON file <file>'s top object, empty when it has none.
 field() { # <file> <name>
@@ -89,9 +103,8 @@ cleanup() {
 }
 trap cleanup EXIT
 chmod 700 "$secrets"
-printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode >"$secrets/certificate.p12" ||
+printf '%s' "$certificate" | base64 --decode >"$secrets/certificate.p12" ||
   die "MACOS_CERTIFICATE_P12 is not base64"
-printf '%s\n' "$NOTARY_API_KEY" >"$secrets/notary-key.p8"
 
 # The keychain's own password, made for the run and never kept.
 password=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
@@ -100,8 +113,9 @@ security create-keychain -p "$password" "$keychain"
 # GitHub hosts.
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-security import "$secrets/certificate.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" \
+security import "$secrets/certificate.p12" -k "$keychain" -f pkcs12 -x -P "$certificate_password" \
   -T /usr/bin/codesign >/dev/null
+rm -f "$secrets/certificate.p12"
 # So that codesign may use the key without a prompt no one would answer.
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
 # codesign finds an identity only in a keychain on the search list.
@@ -125,7 +139,8 @@ app=${apps[0]}
 
 zip=$secrets/notarize.zip
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
-key=(--key "$secrets/notary-key.p8" --key-id "$NOTARY_API_KEY_ID" --issuer "$NOTARY_API_ISSUER_ID")
+printf '%s\n' "$notary_key" >"$secrets/notary-key.p8"
+key=(--key "$secrets/notary-key.p8" --key-id "$notary_key_id" --issuer "$notary_issuer")
 submitted=0
 xcrun notarytool submit "$zip" "${key[@]}" --wait --timeout 90m --output-format json \
   >"$out/notary-submission.json" || submitted=$?
@@ -135,6 +150,7 @@ status=$(field "$out/notary-submission.json" status)
 [[ $id =~ ^[0-9a-f-]{36}$ ]] || die "Apple's notary service gave the submission id '$id', not a UUID"
 logged=0
 xcrun notarytool log "$id" "${key[@]}" "$out/notary-log.json" || logged=$?
+rm -f "$secrets/notary-key.p8"
 [[ $status == Accepted ]] ||
   die "Apple's notary service answered '$status' to submission $id (notarytool exited $submitted): see notary-log.json"
 ((logged == 0)) || die "Apple's log of submission $id could not be fetched (notarytool exited $logged)"

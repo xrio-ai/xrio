@@ -8,9 +8,23 @@ and check every part's signature. sign-mac.sh runs it.
 INPUT is the folder the build's archive unpacks to: the app, and beside it
 the packaging folder the build writes for it, `<product> Packaging`, which
 holds Chromium's signing scripts, chrome/installer/mac/signing/ as the build
-configured them, and the entitlements files they sign with. They are
-imported from there, so that the parts, their options and their order are
-those of the Chromium version the app was built from.
+configured them, and the entitlements files they sign with. The parts, their
+options and their order are those scripts', so those of the Chromium version
+the app was built from.
+
+The archive is data to this script, never code: sign-mac.sh runs it while the
+signing keychain is unlocked, and code the archive carried could otherwise
+sign anything with it. So each script is held to the SHA-256 that
+mac-signing-scripts.txt records for it at the Chromium version Xrio Browser
+is built from, and copied, from the bytes that were checked, into a folder
+of this run's that alone is put on Python's path; any other file in the
+scripts' folder refuses the run. The one script the build writes,
+build_props_config.py, which gives the product's name, version and bundle
+identifier and three of the build's settings, is not read at all: the
+module it would be is defined here, from the app's own Info.plist and from
+the settings Xrio Browser's builds have. A Chromium update that changes a
+script refuses the release until the record is read again, as one that
+changes an entitlement does.
 
 sign signs the app with IDENTITY, the SHA-1 of a certificate in a keychain
 codesign searches, or `-` for an ad-hoc signature, and moves it into
@@ -51,16 +65,19 @@ does after notarizing.
 import argparse
 import asyncio
 import copy
+import hashlib
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 RECORD = Path(__file__).with_name("mac-entitlements.txt")
+SCRIPTS = Path(__file__).with_name("mac-signing-scripts.txt")
 # codesign's name for each of Chromium's option names, as `codesign
 # --display` lists a signature's flags.
 FLAG_NAMES = {"kill": "kill", "library": "library-validation", "restrict": "restrict", "runtime": "runtime"}
@@ -70,17 +87,85 @@ class Refused(Exception):
     pass
 
 
-def chromium_of(input_folder):
-    """Chromium's signing modules, imported from INPUT's packaging folder."""
-    found = [entry for entry in input_folder.iterdir() if entry.is_dir() and entry.name.endswith(" Packaging")]
-    if len(found) != 1:
-        raise Refused(f"{input_folder} holds {len(found)} folders named '<product> Packaging', not one")
-    sys.path.insert(0, str(found[0]))
+def one_of(folder, suffix, what):
+    """The one entry of FOLDER whose name ends with SUFFIX, a folder."""
+    found = [entry for entry in folder.iterdir() if entry.name.endswith(suffix)]
+    if len(found) != 1 or not found[0].is_dir() or found[0].is_symlink():
+        raise Refused(f"{folder} holds {len(found)} entries named {what}, not one folder")
+    return found[0]
+
+
+def recorded_scripts():
+    """mac-signing-scripts.txt, as each script's SHA-256 by its name."""
+    recorded = {}
+    for number, line in enumerate(SCRIPTS.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or not re.fullmatch(r"[a-z_]+\.py", fields[1]):
+            raise Refused(f"{SCRIPTS.name}:{number} is not a SHA-256 and a script's name")
+        recorded[fields[1]] = fields[0]
+    return recorded
+
+
+def checked_copy(packaging, into):
+    """Copies Chromium's signing scripts from PACKAGING's signing/ into INTO's,
+    each from the bytes held to its recorded SHA-256."""
+    scripts = packaging / "signing"
+    recorded = recorded_scripts()
+    found = {entry.name for entry in scripts.iterdir()} - {"build_props_config.py"}
+    if found != set(recorded):
+        raise Refused(
+            f"{scripts} holds {sorted(found - set(recorded))} beyond the scripts {SCRIPTS.name} records, "
+            f"and lacks {sorted(set(recorded) - found)}"
+        )
+    (into / "signing").mkdir()
+    for name, sha256 in sorted(recorded.items()):
+        if (scripts / name).is_symlink() or not (scripts / name).is_file():
+            raise Refused(f"{scripts / name} is not a file")
+        text = (scripts / name).read_bytes()
+        if hashlib.sha256(text).hexdigest() != sha256:
+            raise Refused(f"{scripts / name} is not the script {SCRIPTS.name} records: its SHA-256 differs")
+        (into / "signing" / name).write_bytes(text)
+
+
+def chromium_of(input_folder, into):
+    """Chromium's signing modules, imported from the checked copy of INPUT's
+    scripts made in INTO, with the build's config defined from INPUT's app."""
+    packaging = one_of(input_folder, " Packaging", "'<product> Packaging'")
+    app = one_of(input_folder, ".app", "'<product>.app'")
+    with open(app / "Contents" / "Info.plist", "rb") as file:
+        info = plistlib.load(file)
+    app_version, app_bundle = info.get("CFBundleShortVersionString"), info.get("CFBundleIdentifier")
+    if not isinstance(app_version, str) or not isinstance(app_bundle, str):
+        raise Refused(f"{app.name}'s Info.plist gives no version and bundle identifier")
+    checked_copy(packaging, into)
+    sys.path.insert(0, str(into))
+    from signing import config
+
+    class BuildPropsCodeSignConfig(config.CodeSignConfig):
+        """What build_props_config.py gives, for a build of Xrio Browser: not
+        Google Chrome's, with no updater, and with ANGLE as libraries, as
+        the GN arguments in browser/args leave them."""
+
+        @staticmethod
+        def is_chrome_branded():
+            return False
+
+        enable_updater = False
+        use_static_angle = False
+        app_product = product = app.name.removesuffix(".app")
+        version = app_version
+        base_bundle_id = app_bundle
+
+    built = types.ModuleType("signing.build_props_config")
+    built.BuildPropsCodeSignConfig = BuildPropsCodeSignConfig
+    sys.modules["signing.build_props_config"] = built
     from signing import config_factory, invoker, model, notarize, parts, pipeline, signing
 
     return SimpleNamespace(
         config_factory=config_factory, invoker=invoker, model=model, notarize=notarize, parts=parts,
-        pipeline=pipeline, signing=signing, packaging=found[0],
+        pipeline=pipeline, signing=signing, packaging=packaging,
     )
 
 
@@ -161,6 +246,14 @@ def read_record():
     return granted
 
 
+def granted_of(entitlements, where):
+    """The entitlements ENTITLEMENTS grants, refused where one is granted as
+    anything but true: a plist's integer 1 equals True in Python."""
+    if not all(value is True for value in entitlements.values()):
+        raise Refused(f"{where} grants an entitlement as something other than true: {entitlements}")
+    return set(entitlements)
+
+
 def check_entitlements_files(chromium, config, packaging):
     """Refuses when the entitlements files the parts name differ from the record."""
     record = read_record()
@@ -171,10 +264,9 @@ def check_entitlements_files(chromium, config, packaging):
         )
     for name in sorted(named):
         with open(packaging / name, "rb") as file:
-            granted = plistlib.load(file)
-        expected = dict.fromkeys(record[name], True)
-        if granted != expected:
-            raise Refused(f"{name} grants {granted}, not {expected} as {RECORD.name} records")
+            granted = granted_of(plistlib.load(file), name)
+        if granted != record[name]:
+            raise Refused(f"{name} grants {sorted(granted)}, not {sorted(record[name])} as {RECORD.name} records")
 
 
 def signature_of(path):
@@ -199,14 +291,19 @@ def check_signatures(chromium, config, root, ad_hoc):
         flags = re.search(r"^CodeDirectory .*\bflags=0x[0-9a-f]+\(([^)]*)\)", details, re.MULTILINE)
         shown = set(flags.group(1).split(",")) - {"none"} if flags else None
         options = ad_hoc_options(chromium, part.options) if ad_hoc else part.options
-        expected = {FLAG_NAMES[option] for option in options.to_comma_delimited_string().split(",")} if options else set()
+        flagged = {FLAG_NAMES[option] for option in options.to_comma_delimited_string().split(",")} if options else set()
         if ad_hoc:
-            expected.add("adhoc")
-        if shown != expected:
-            problems.append(f"{name} is signed with the options {shown}, not {expected}")
-        granted = dict.fromkeys(record[part.entitlements], True) if part.entitlements else {}
-        if entitlements != granted:
-            problems.append(f"{name} holds the entitlements {entitlements}, not {granted}")
+            flagged.add("adhoc")
+        if shown != flagged:
+            problems.append(f"{name} is signed with the options {shown}, not {flagged}")
+        expected = record[part.entitlements] if part.entitlements else set()
+        try:
+            granted = granted_of(entitlements, name)
+        except Refused as refusal:
+            problems.append(str(refusal))
+        else:
+            if granted != expected:
+                problems.append(f"{name} holds the entitlements {sorted(granted)}, not {sorted(expected)}")
         if not ad_hoc and not re.search(r"^Authority=Developer ID Application: ", details, re.MULTILINE):
             problems.append(f"{name} is not signed by a Developer ID Application certificate")
         timestamped = re.search(r"^Timestamp=", details, re.MULTILINE) is not None
@@ -217,10 +314,10 @@ def check_signatures(chromium, config, root, ad_hoc):
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")
 
 
-def sign(identity, input_folder, output):
+def sign(identity, input_folder, output, scripts):
     if output.exists() or output.is_symlink():
         raise Refused(f"{output} exists already: name a new folder")
-    chromium = chromium_of(input_folder)
+    chromium = chromium_of(input_folder, scripts)
     config = config_of(chromium, identity)
     check_entitlements_files(chromium, config, chromium.packaging)
     library = media_library(chromium, config)
@@ -243,8 +340,8 @@ def sign(identity, input_folder, output):
     check_signatures(chromium, config, output, identity == "-")
 
 
-def staple(input_folder, signed):
-    chromium = chromium_of(input_folder)
+def staple(input_folder, signed, scripts):
+    chromium = chromium_of(input_folder, scripts)
     # The identity is not used: the config gives the parts' paths alone here.
     config = config_of(chromium, "-")
     paths = chromium.model.Paths(str(input_folder), str(signed), str(signed))
@@ -263,12 +360,13 @@ def main():
     stapling.add_argument("signed", type=Path)
     arguments = parser.parse_args()
     try:
-        if arguments.command == "sign":
-            if not re.fullmatch(r"-|[0-9A-F]{40}", arguments.identity):
-                raise Refused(f"{arguments.identity} is neither - nor a certificate's SHA-1 in capitals")
-            sign(arguments.identity, arguments.input.resolve(), arguments.output.absolute())
-        else:
-            staple(arguments.input.resolve(), arguments.signed.resolve())
+        with tempfile.TemporaryDirectory(prefix="sign-mac-scripts-") as scripts:
+            if arguments.command == "sign":
+                if not re.fullmatch(r"-|[0-9A-F]{40}", arguments.identity):
+                    raise Refused(f"{arguments.identity} is neither - nor a certificate's SHA-1 in capitals")
+                sign(arguments.identity, arguments.input.resolve(), arguments.output.absolute(), Path(scripts))
+            else:
+                staple(arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
     except Refused as refusal:
         print(f"sign-mac-app.py: {refusal}", file=sys.stderr)
         sys.exit(1)

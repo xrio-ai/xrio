@@ -31,11 +31,23 @@ identity=0123456789ABCDEF0123456789ABCDEF01234567
 
 mkdir "$work/script" "$work/bin" "$work/input"
 cp "$here/sign-mac.sh" "$work/script/"
-# sign-mac-app.py: sign makes the signed app in its output folder.
+# sign-mac-app.py: sign makes the signed app in its output folder. It fails
+# when it is given a secret in its environment, or when the certificate's or
+# the notary key's file is on disk while it runs, in the folder beside the
+# keychain the script made, since it runs Chromium's scripts.
 cat >"$work/script/sign-mac-app.py" <<'EOF'
-import os, sys
-with open(os.path.join(os.environ["FAKE_LOG"], "calls"), "a") as log:
+import os, re, sys
+log_path = os.path.join(os.environ["FAKE_LOG"], "calls")
+with open(log_path, "a") as log:
     log.write("sign-mac-app.py " + " ".join(sys.argv[1:]) + "\n")
+names = ["MACOS_CERTIFICATE_P12", "MACOS_CERTIFICATE_PASSWORD", "NOTARY_API_KEY", "NOTARY_API_KEY_ID", "NOTARY_API_ISSUER_ID"]
+given = [name for name in names if name in os.environ]
+if given:
+    sys.exit("sign-mac-app.py was given " + ", ".join(given))
+made = re.search(r"^security create-keychain -p \S+ (.*)/signing\.keychain-db$", open(log_path).read(), re.MULTILINE)
+for name in ["certificate.p12", "notary-key.p8"]:
+    if made and os.path.exists(os.path.join(made.group(1), name)):
+        sys.exit("sign-mac-app.py ran beside " + name)
 if sys.argv[1] == "sign":
     os.makedirs(os.path.join(sys.argv[4], "Chromium.app", "Contents"))
 EOF
@@ -162,7 +174,7 @@ passes "ad hoc, with no secret set" MACOS_CERTIFICATE_P12= MACOS_CERTIFICATE_PAS
 passes "accepted" developer-id
 cleaned "accepted"
 called "accepted" "security read the certificate"
-called "accepted" "security import [^ ]*/certificate\.p12 -k [^ ]*/signing\.keychain-db -f pkcs12 -P $certificate_password -T /usr/bin/codesign"
+called "accepted" "security import [^ ]*/certificate\.p12 -k [^ ]*/signing\.keychain-db -f pkcs12 -x -P $certificate_password -T /usr/bin/codesign"
 called "accepted" "security list-keychains -d user -s [^ ]*/signing\.keychain-db /Users/runner/Library/Keychains/login\.keychain-db"
 called "accepted" "sign-mac-app.py sign $identity $work/input $work/out"
 called "accepted" "ditto -c -k --sequesterRsrc --keepParent $work/out/Chromium\.app [^ ]*/notarize\.zip"

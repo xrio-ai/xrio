@@ -329,11 +329,15 @@ jobs:
   # to sign runs nothing of the repository's. The attestation says which
   # workflow and commit uploaded the archives; they were built and packed
   # before the run. A failed attestation fails the run while the release is
-  # still a draft, so that it is not published.
+  # still a draft, so that it is not published. This job, sign and
+  # upload-list each name the jobs they wait for in their condition: GitHub
+  # skips a job by default when any job before it in the chain was skipped,
+  # so with no macOS archive the skipped job macos would otherwise skip them
+  # too, though draft passed.
   attest:
     name: an attestation of each archive
     needs: draft
-    if: github.event.repository.visibility == 'public'
+    if: ${{ !cancelled() && needs.draft.result == 'success' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -363,6 +367,7 @@ jobs:
   sign:
     name: the release list, signed
     needs: draft
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -413,6 +418,7 @@ jobs:
   upload-list:
     name: the signed list, uploaded to the draft release
     needs: [draft, sign]
+    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
