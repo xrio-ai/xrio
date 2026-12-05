@@ -1726,9 +1726,11 @@ describe.runIf(process.platform === "win32")("Relay users on Windows", () => {
       }
     }))
 
-  // The account a Windows test job makes to stand in for another user.
+  // The account a Windows test job makes to stand in for another user. Once
+  // one is named, the case fails rather than is skipped when it cannot run as
+  // it, so that a job whose account is broken does not pass on fewer cases.
   const other = otherWindowsAccount
-  it.live.runIf(other !== undefined && canRunAs(other))(
+  it.live.runIf(other !== undefined)(
     "closes a connection of another account's process unread, with no answer",
     () =>
       Effect.gen(function*() {
