@@ -57,6 +57,20 @@ const logged = (page: Page.Page) =>
   )
 
 /**
+ * Once the page has drawn two more frames, waited on in `world`, which sends
+ * the page no event: a scroll a command started, as the one that brings an
+ * element back into view, fires its event with the next frame, after the
+ * command has returned, and before that frame's callbacks; the second frame
+ * is margin.
+ */
+const twoFrames = (world: IsolatedWorld.IsolatedWorld) =>
+  world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+/** The lines of the scrolling page's own scroll and of its swapped box, of `lines` it logged. */
+const pageAndSwapped = (lines: ReadonlyArray<string>) =>
+  lines.filter((line) => line.startsWith("scrolled page ") || line.startsWith("scrolled swapped "))
+
+/**
  * What the input page has noted of the pointer, one line per event: a
  * press's pressure, and a move's or a wheel's distance from the viewport's
  * origin to the screen's, with a wheel's distances, its own and its legacy
@@ -833,14 +847,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.isUndefined(yield* last("outer"))
         // With the inner box at its end, the first box under the pointer that can still scroll is the outer one, which
         // the wheel takes to its end and no further. That leaves the inner box out of view, so the scroll brings it
-        // back, and the outer box goes back to 0, whose line the page logs at its next frame, before this read or
-        // after it, as the machine's pace has it.
+        // back, and the outer box goes back to 0, a scroll whose event the page logs at its next frame, after the
+        // command has returned: so the lines are read two frames on, the end, the bring-back and their order.
         yield* scroll("#inner", 0, 500)
-        const outer = (yield* logged(page)).filter((line) => line.startsWith("scrolled outer "))
-        assert.include(outer, "scrolled outer 200 0")
-        for (const line of outer) {
-          assert.include(["scrolled outer 120 0", "scrolled outer 200 0", "scrolled outer 0 0"], line)
-        }
+        yield* twoFrames(world)
+        assert.deepStrictEqual((yield* logged(page)).filter((line) => line.startsWith("scrolled outer ")), [
+          "scrolled outer 120 0",
+          "scrolled outer 200 0",
+          "scrolled outer 0 0"
+        ])
+        // And the inner box is in the outer one's view again.
+        assert.deepStrictEqual(
+          yield* world.evaluate(`(() => {
+            const inner = document.getElementById("inner").getBoundingClientRect()
+            const outer = document.getElementById("outer").getBoundingClientRect()
+            return inner.bottom > outer.top && inner.top < outer.bottom
+          })()`),
+          Option.some(true)
+        )
         // A box whose scroll goes no further stops at its end too, and once there, moves nothing more.
         yield* scroll("#contained", 0, 500)
         assert.strictEqual(yield* last("contained"), "scrolled contained 50 0")
@@ -883,13 +907,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           })
         const last = (box: string) =>
           logged(page).pipe(Effect.map((lines) => lines.findLast((line) => line.startsWith(`scrolled ${box} `))))
-        // Where a box ends up once the page has drawn two more frames: a scroll a command started, as the one that
-        // brings an element back into view, fires its event with the next frame, after the command has returned, and
-        // before that frame's callbacks; the second frame is margin.
-        const lastDrawn = (box: string) =>
-          world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))").pipe(
-            Effect.andThen(last(box))
-          )
+        // Where a box ends up once the page has drawn two more frames, as `twoFrames` says.
+        const lastDrawn = (box: string) => twoFrames(world).pipe(Effect.andThen(last(box)))
         // Its content shrinks to 120 pixels of room at the first notch, so the second finds it at its end.
         yield* scroll("#shrinking", 0, 480)
         assert.strictEqual(yield* last("shrinking"), "scrolled shrinking 120 0")
@@ -925,9 +944,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // takes the second order every time.
         const beforeSwap = (yield* logged(page)).length
         yield* scroll("#swapping", 0, 600)
-        const swapLines = (yield* logged(page)).slice(beforeSwap).filter((line) =>
-          line.startsWith("scrolled page ") || line.startsWith("scrolled swapped ")
-        )
+        const swapLines = pageAndSwapped((yield* logged(page)).slice(beforeSwap))
         if (swapLines[0]?.startsWith("scrolled swapped ") === true) {
           assert.deepStrictEqual(swapLines.filter((line) => line.startsWith("scrolled page ")), [], swapLines.join(","))
           assert.strictEqual(yield* last("swapped"), "scrolled swapped 600 0", swapLines.join(","))
@@ -1068,26 +1085,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* Page.navigate(page, `${server.origin}/input-scrolling-more`, { maxWait })
         const world = yield* IsolatedWorld.make(page)
         const hand = yield* instant(page)
-        const scroll = (y: number) =>
+        const scroll = (y: number, dispatching?: Effect.Effect<void>) =>
           Input.scroll(hand, world, {
             x: Input.ScrollDistance.make(0),
             y: Input.ScrollDistance.make(y),
             notch: Input.WheelNotch.make(120),
             over: { selector: "#swapping" }
-          })
+          }, dispatching)
         // The block in view, by a scroll of nothing, and its page's scroll logged, two frames on.
         yield* scroll(0)
-        yield* world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-        // The page's own handler puts the box in at a wheel event of its own, before the first notch: the second
-        // order of the case above, which a run there takes only when the browser chooses the first notch's box late.
-        yield* page.send("Runtime.evaluate", {
+        yield* twoFrames(world)
+        // The page's own handler puts the box in at a wheel event of its own, once the scroll has read the boxes under
+        // the pointer and just before its first notch: the second order of the case above, which a run there takes
+        // only when the browser chooses the first notch's box late. The box is one the scroll did not see at its start.
+        const swap = page.send("Runtime.evaluate", {
           expression: `document.getElementById("swapping").dispatchEvent(new WheelEvent("wheel")), 1`
-        })
+        }).pipe(Effect.asVoid, Effect.orDie)
         const before = (yield* logged(page)).length
-        yield* scroll(600)
-        const lines = (yield* logged(page)).slice(before).filter((line) =>
-          line.startsWith("scrolled page ") || line.startsWith("scrolled swapped ")
-        )
+        yield* scroll(600, swap)
+        const lines = pageAndSwapped((yield* logged(page)).slice(before))
         // Each notch on the box, read a frame after it, to its end, and the page still.
         assert.deepStrictEqual(lines, [
           "scrolled swapped 120 0",
