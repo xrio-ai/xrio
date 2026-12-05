@@ -376,8 +376,7 @@ describe("check-image.sh", () => {
     for (const license of commonLicenses) put(`image/root/usr/share/common-licenses/${license}`, `${license}'s text.\n`)
     put("image/root/var/lib/dpkg/listed", listed)
 
-    copyFileSync(join(checkout, "infra/image/start.sh"), pathOf("image/root/usr/local/bin/xrio-start"))
-    chmodSync(pathOf("image/root/usr/local/bin/xrio-start"), 0o755)
+    put("image/root/usr/local/bin/xrio-start", readFileSync(join(checkout, "infra/image/start.sh")), 0o755)
     xrio(refusesWithoutKey, serves)
     // The container's hard core size limit, which the stand-in gives: 0 cannot be raised to 1 byte.
     program("usr/bin/prlimit", `[ "\${XRIO_FIXTURE_CORE:-}" != 0 ]`)
@@ -509,7 +508,8 @@ describe("check-image.sh", () => {
     {
       name: "an entry point that ends at a hard core size limit of 0 without saying how to start it",
       breaks: () => program("usr/local/bin/xrio-start", `prlimit --core=1:1 || exit 1\nexec xrio "$@"`),
-      says: () => "the image at a hard core size limit of 0 ended with 1, without asking for --ulimit core=1: "
+      // It wrote nothing, so the line ends at the colon.
+      says: () => "the image at a hard core size limit of 0 ended with 1, without asking for --ulimit core=1:"
     },
     {
       name: "an Engine that ends with a server's key",
