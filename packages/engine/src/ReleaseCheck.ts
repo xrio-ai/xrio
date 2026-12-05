@@ -689,7 +689,7 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   const [row, kept] = looked.value
   if (row === undefined || Option.isNone(kept)) return
   const listUrl = new URL(list)
-  const found = ReleaseList.foundIn(kept.value.list, listUrl, platform)
+  const found = ReleaseList.foundIn(kept.value.list, listUrl, platform, browser.runnable.personaSchema)
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
   if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)) return
   const claim = row.checked_at
@@ -711,7 +711,7 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   // From a new look, since turns ran beside the install and may have told of a later list; where it fails,
   // nothing new is told, and the next turn tells it.
   const now = yield* VerifiedLists.newest(list).pipe(
-    Effect.map((keptNow) => foundOf(keptNow, list, platform)),
+    Effect.map((keptNow) => foundOf(keptNow, list, platform, browser.runnable.personaSchema)),
     Effect.orElseSucceed(() => undefined)
   )
   yield* warnOf(now, browser, carried)

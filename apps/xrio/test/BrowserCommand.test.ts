@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
-import { type EntryJson, executableOfBuildCarrying, forVersion, libraryInto } from "@xrio-dev/engine/test/BuildFolder"
+import { type EntryJson, forVersion, libraryInto } from "@xrio-dev/engine/test/BuildFolder"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"

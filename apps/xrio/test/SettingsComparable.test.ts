@@ -366,7 +366,7 @@ describe("engineVariables", () => {
 
 /** The builds this release runs here, as the default build's file is named for them. */
 const releaseRuns = await Effect.runPromise(
-  SessionPool.runnableBuilds(process.platform).pipe(Effect.provide(NodeServices.layer))
+  SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
 /**

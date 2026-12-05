@@ -947,8 +947,8 @@ const flaggedSettings = {
       + "release trusts, where it runs the build xrio browser install or update made the default: true or false, "
       + "false by default; it needs the release check on. The Engine and its Sessions keep the build they run, and "
       + "xrio runs the new one from the next Engine that starts. An Engine xrio fetch runs in its own process installs "
-      + "nothing; nor does any Engine where Sessions present Personas, as on Linux, since a release runs only the "
-      + "build its Persona library is for there"
+      + "nothing. Where Sessions present Personas, as on Linux, it installs only a build whose own Persona library "
+      + "this release can use, which it loads before anything is installed"
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
