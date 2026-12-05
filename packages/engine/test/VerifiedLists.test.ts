@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, it, layer } from "@effect/vitest"
 import {
   Clock,
   Context,
@@ -659,16 +659,80 @@ const inboxAs = (keys: ReadonlyArray<TestKey>) =>
 const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
 
-describe("VerifiedLists properties", () => {
+const SchemaRows = Schema.Array(
+  Schema.Struct({ type: Schema.String, name: Schema.String, sql: Schema.NullOr(Schema.String) })
+)
+
+/**
+ * Every table, index and trigger of the database, as SQLite records them, and
+ * every row of each table but SQLite's own.
+ */
+const contentsOf = Effect.gen(function*() {
+  const { sql } = yield* Storage.Storage
+  const schema = yield* sql`SELECT type, name, sql FROM sqlite_schema ORDER BY type, name`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(SchemaRows))
+  )
+  const tables = schema.filter(({ type, name }) => type === "table" && !name.startsWith("sqlite_"))
+  const rows = yield* Effect.forEach(tables, ({ name }) => sql.unsafe(`SELECT * FROM "${name}"`))
+  return { schema, rows: Object.fromEntries(tables.map(({ name }, at) => [name, rows[at]])) }
+})
+
+/**
+ * The property's two Engines on one state directory, each with its
+ * connection, opened once for the case: opening a Storage makes its state
+ * directory and database and runs the migrations, which on a slow file
+ * system took most of each run's time. `opening` is what the database held
+ * as it was opened, which each run starts from again (`startedAfresh`).
+ */
+class PropertyEngines extends Context.Service<PropertyEngines, {
+  readonly ours: Layer.Layer<Storage.Storage>
+  readonly theirs: Layer.Layer<Storage.Storage>
+  readonly opening: Effect.Success<typeof contentsOf>
+}>()("test/VerifiedListsPropertyEngines") {
+  static readonly layer = Layer.effect(
+    PropertyEngines,
+    Effect.gen(function*() {
+      const [ours, theirs] = yield* twoEngines
+      const opening = yield* contentsOf.pipe(Effect.provide(ours))
+      // A new Storage keeps no list.
+      assert.deepStrictEqual(opening.rows["release_lists"], [])
+      return { ours, theirs, opening }
+    })
+  ).pipe(Layer.provide(NodeServices.layer))
+}
+
+/**
+ * Brings the property's database back to what it held as it was opened,
+ * before each run, and reads it back through each connection: so each run
+ * starts as on a new state directory, whatever the runs before it wrote. A
+ * run that failed may have left its refusing triggers, and fast-check runs
+ * smaller cases after it to shrink it. Reading back every table and the
+ * schema keeps anything else a run writes from reaching the next unseen.
+ */
+const startedAfresh = Effect.gen(function*() {
+  const { ours, theirs, opening } = yield* PropertyEngines
+  yield* Effect.flatMap(Storage.Storage, ({ sql }) =>
+    Effect.all([
+      sql`DROP TRIGGER IF EXISTS held_insert`,
+      sql`DROP TRIGGER IF EXISTS held_update`,
+      sql`DELETE FROM release_lists`
+    ], { discard: true })).pipe(Effect.provide(ours))
+  for (const storage of [ours, theirs]) {
+    assert.deepStrictEqual(yield* contentsOf.pipe(Effect.provide(storage)), opening)
+  }
+})
+
+layer(PropertyEngines.layer, { excludeTestServices: true })("VerifiedLists properties", (it) => {
   // On the live clock, by which Storage waits for the lock, but for a step that waits behind the other Engine's
   // lock, which runs on `tellingLocks`.
-  it.live.prop(
+  it.effect.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
     ([steps]) =>
       Effect.gen(function*() {
+        yield* startedAfresh
         // Two Engines on one state directory, each with its connection.
-        const [ours, theirs] = yield* twoEngines
+        const { ours, theirs } = yield* PropertyEngines
         const live = yield* Clock.Clock
         // What each release has gone by, and the texts refused for it.
         const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
@@ -789,7 +853,7 @@ describe("VerifiedLists properties", () => {
           }
           index += 1 + during.length
         }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }),
     { arbitrary: { runs: 60 } }
   )
 })
