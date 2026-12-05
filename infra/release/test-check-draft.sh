@@ -344,15 +344,22 @@ for status in 403 404; do
   if FAKE_NOTES_STATUS=$status FAKE_RELEASES=$(R_DRAFT=none releases) save; then
     fail "The save went on with a token that cannot push ($status)"
   fi
-  grep -qF "GITHUB_TOKEN cannot push to o/r, and GitHub lists draft releases only to those who can" "$work/stderr" ||
-    fail "The save's refusal of a token that cannot push is not said ($status)"
+  grep -qF "GitHub answered $status (Resource not accessible by personal access token) to a request it grants only a token that can push to o/r" \
+    "$work/stderr" || fail "The save's refusal of a token that cannot push is not said, with GitHub's reason ($status)"
   [[ ! -e $work/saved ]] || fail "The save refused a token that cannot push and wrote its file all the same ($status)"
   [[ $(grep -c '^https://' "$work/log/calls") -eq 2 ]] || fail "The save read more than whether its token can push ($status)"
 done
-# Any other answer is no answer to whether the token can push.
+# Any other answer is no answer to whether the token can push; nor is no
+# answer, nor a repository that gives no branch to ask on.
 if FAKE_NOTES_STATUS=500 save; then fail "The save went on when GitHub answered 500"; fi
-grep -qF "GitHub answered 500 when asked whether GITHUB_TOKEN can push to o/r" "$work/stderr" ||
+grep -qF "GitHub answered 500 (no message) when asked whether GITHUB_TOKEN can push to o/r" "$work/stderr" ||
   fail "The save's refusal of a 500 is not said"
+if FAKE_NOTES_STATUS=fail save; then fail "The save went on when GitHub could not be asked"; fi
+grep -qF "GitHub cannot be asked whether GITHUB_TOKEN can push to o/r" "$work/stderr" ||
+  fail "The save's refusal when GitHub cannot be asked is not said"
+if FAKE_NO_DEFAULT_BRANCH=1 save; then fail "The save went on with no default branch to ask on"; fi
+grep -qF "o/r gives no default branch" "$work/stderr" || fail "The save's refusal of no default branch is not said"
+[[ $(grep -c '^https://' "$work/log/calls") -eq 1 ]] || fail "The notes were asked for with no default branch"
 : >"$work/other"
 if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" save o/r "$work/other" 2>"$work/stderr"; then
   fail "The save wrote over a file"
@@ -390,7 +397,7 @@ token_kept "a GH_TOKEN left in the caller's shell"
 # anything else is read, with that reason rather than a draft not found.
 for status in 403 404; do
   FAKE_NOTES_STATUS=$status FAKE_RELEASES=$(R_DRAFT=none releases) refused \
-    "GITHUB_TOKEN cannot push to o/r, and GitHub lists draft releases only to those who can" \
+    "GitHub answered $status (Resource not accessible by personal access token) to a request it grants only a token that can push to o/r" \
     "a check with a token that cannot push ($status)"
   [[ $(grep -c '^https://' "$work/log/calls") -eq 2 ]] || fail "The check read more than whether its token can push ($status)"
 done

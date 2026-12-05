@@ -7,8 +7,10 @@
 # call's after a line "--". Nothing reaches the network. It answers from:
 # - FAKE_NOTES_STATUS, the status of a request for a release's notes, as
 #   GitHub answers a token that can push, 200 by default, or one that
-#   cannot, 403 or 404; curl prints it for --write-out '%{http_code}', and
-#   the repository o/r gives main as its default branch; the request, read
+#   cannot, 403 or 404, with its message, a 5xx with a text that is no
+#   JSON, or "fail" for curl failing to connect; curl prints it for
+#   --write-out '%{http_code}'; the repository o/r gives main as its default
+#   branch, or none with FAKE_NO_DEFAULT_BRANCH set; the request, read
 #   from the file --data-binary names, is kept in $FAKE_LOG/notes-request.json;
 # - FAKE_RELEASES, the first page of releases, [] by default, or from
 #   FAKE_RELEASES_DIR, whose page-<n>.json is page n, [] where there is none;
@@ -86,17 +88,25 @@ pages_fail=${FAKE_PAGES_FAIL:-}
 [[ $pages_fail != later ]] || pages_fail=$drafted
 case "$method $url" in
   "GET https://api.example/repos/o/r")
-    echo '{"full_name": "o/r", "default_branch": "main"}' | answer
+    if [[ -n ${FAKE_NO_DEFAULT_BRANCH:-} ]]; then
+      echo '{"full_name": "o/r"}' | answer
+    else
+      echo '{"full_name": "o/r", "default_branch": "main"}' | answer
+    fi
     ;;
   "POST https://api.example/repos/o/r/releases/generate-notes")
     status=${FAKE_NOTES_STATUS:-200}
     # The request as sent, from the file --data-binary names.
     [[ $body != @* ]] || cp -- "${body#@}" "$FAKE_LOG/notes-request.json"
-    if [[ $status == 200 ]]; then
-      echo '{"name": "notes", "body": "The notes."}' | answer
-    else
-      echo '{"message": "Resource not accessible by personal access token"}' | answer
-    fi
+    case $status in
+      200) echo '{"name": "notes", "body": "The notes."}' | answer ;;
+      fail)
+        echo "curl: (7) Failed to connect to api.example port 443" >&2
+        exit 7
+        ;;
+      5*) echo 'Server Error' | answer ;;
+      *) echo '{"message": "Resource not accessible by personal access token"}' | answer ;;
+    esac
     [[ $write_out != '%{http_code}' ]] || printf '%s' "$status"
     ;;
   "GET "*/releases\?per_page=100\&page=*)

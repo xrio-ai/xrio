@@ -127,19 +127,24 @@ notes_tag=check-draft-push-probe
 # Refuses a token that cannot push to <owner/name>, to which GitHub lists no
 # draft release: it asks for the release notes of notes_tag, which a
 # fine-grained token gets only with the repository's Contents permission to
-# write, and takes 403 or 404 for a token that cannot. <work> holds the
-# answers.
+# write. GitHub answers 403 or 404 to a token that cannot, and 403 too when a
+# rate limit is hit, so a refusal gives the status and GitHub's own message
+# rather than naming one cause. <work> holds the answers.
 needs_push() { # <owner/name> <work>
-  local status
+  local status reason
   github --fail-with-body --output "$2/repository.json" "$api/repos/$1" || die "$1 cannot be read with GITHUB_TOKEN"
   json 'return typeof value.default_branch === "string" ? JSON.stringify({ tag_name: args[0], target_commitish: value.default_branch }) : undefined' \
     "$notes_tag" <"$2/repository.json" >"$2/notes-request.json" || die "$1 gives no default branch"
   status=$(github --output "$2/notes.json" --write-out '%{http_code}' -X POST --data-binary "@$2/notes-request.json" \
     "$api/repos/$1/releases/generate-notes") || die "GitHub cannot be asked whether GITHUB_TOKEN can push to $1"
+  [[ $status != 200 ]] || return 0
+  reason=$(json 'return typeof value.message === "string" ? value.message : undefined' <"$2/notes.json" 2>/dev/null) ||
+    reason="no message"
   case $status in
-    200) ;;
-    403 | 404) die "GITHUB_TOKEN cannot push to $1, and GitHub lists draft releases only to those who can: use a token that can" ;;
-    *) die "GitHub answered $status when asked whether GITHUB_TOKEN can push to $1" ;;
+    403 | 404)
+      die "GitHub answered $status ($reason) to a request it grants only a token that can push to $1: GITHUB_TOKEN cannot push to it, and GitHub lists draft releases only to those who can, or a rate limit was hit"
+      ;;
+    *) die "GitHub answered $status ($reason) when asked whether GITHUB_TOKEN can push to $1" ;;
   esac
 }
 
