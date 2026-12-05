@@ -209,8 +209,12 @@ case $1 in
     in_image "\${args[@]}"
     ;;
   rm)
-    [[ $2 == -f ]] || refuse "a call it does not know: $*"
+    (($# >= 3)) && [[ $2 == -f ]] || refuse "a call it does not know: $*"
     shift 2
+    for id; do
+      [[ $id != -* ]] || refuse "an option it does not know: $id"
+      made "$id"
+    done
     for id; do "$XRIO_FIXTURE_RM" -f -- "$containers/$id".*; done
     ;;
   *)
@@ -369,8 +373,9 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "xrio-check-image-"))
     packs = true
-    // The stand-in writes the prepared root into the image's shell commands as it is.
-    assert.match(root(), /^[\w/-]+$/)
+    // The stand-in writes the prepared root into the image's shell commands as it is, in a quoted string
+    // and in a grep pattern, where a period matches itself among other characters.
+    assert.match(root(), /^[\w./-]+$/)
     for (const path of copied) {
       mkdirSync(dirname(pathOf("tree", path)), { recursive: true })
       copyFileSync(join(checkout, path), pathOf("tree", path))
@@ -439,6 +444,18 @@ describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
     assert.strictEqual(ran.stdout.split("\n").at(-2), `check-image.sh: ${imageName} passed`)
     const creates = calls().split("\n").filter((call) => call.startsWith("docker create "))
     assert.isAbove(creates.length, 0)
+    // The image as its users start it: without a server's key, at 1 byte; with one, at a hard limit of 0; and with
+    // one and no limit, so that the Engine's own limit of 1 byte shows the image lowers an unlimited one.
+    assert.deepStrictEqual(
+      creates.filter((create) => !create.includes(" --entrypoint ")).map((create) =>
+        create.split(" --tmpfs /tmp:size=256m ")[1]
+      ),
+      [
+        `--ulimit core=1 ${imageName}`,
+        `--env XRIO_API_KEY --ulimit core=0 ${imageName}`,
+        `--env XRIO_API_KEY --ulimit core=-1 ${imageName}`
+      ]
+    )
     for (const create of creates) {
       assert.include(
         create,
