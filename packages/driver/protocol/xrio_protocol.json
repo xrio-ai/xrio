@@ -14,11 +14,11 @@
       "commands": [
         {
           "name": "createSessionContext",
-          "description": "Creates a BrowserContext for one Session, with its Persona, proxy, timezone\nand languages in place before any target exists in it. The browser decodes\nthe Persona with the codec generated from the Engine's own Persona schema.\nA Persona it cannot decode or apply in full is refused with an error that\nnames the failing field, and no context is created. Dispose of the context\nwith Target.disposeBrowserContext.",
+          "description": "Creates a BrowserContext for one Session, with its Persona, if it has one,\nand its proxy, timezone and languages in place before any target exists in\nit. The browser decodes the Persona with the codec generated from the\nEngine's own Persona schema.\nA Persona it cannot decode or apply in full is refused with an error that\nnames the failing field, and no context is created. Dispose of the context\nwith Target.disposeBrowserContext.",
           "parameters": [
             {
               "name": "persona",
-              "description": "The Persona, as JSON. The browser refuses a call without one for now,\nbefore any other check, with an error that names this parameter, and\ncreates no context. Leaving it out is to let a Session present the\nmachine itself: Chrome's own values for everything a Persona sets,\nwith this command's other settings applied.",
+              "description": "The Persona, as JSON. Without one, the Session presents the machine\nitself: Chrome's own values for everything a Persona sets, with this\ncommand's other settings applied.",
               "optional": true,
               "type": "object"
             },
