@@ -56,8 +56,9 @@ const xrioBrowserOnMac = debugsAsRoot && xrioBrowserBuild
  * included.
  */
 const attachable = (path: string): boolean => {
+  // The flags are in the code directory's line, as `CodeDirectory v=20500 size=518 flags=0x10002(adhoc,runtime) ...`.
   const signature = spawnSync("codesign", ["-d", "--verbose=2", path], { encoding: "utf8" })
-  if (!/^flags=0x[0-9a-f]+\([^)]*\bruntime\b/m.test(signature.stderr)) return true
+  if (!/\bflags=0x[0-9a-f]+\([^)]*\bruntime\b/.test(signature.stderr)) return true
   const entitlements = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", path], { encoding: "utf8" })
   return /<key>com\.apple\.security\.get-task-allow<\/key>\s*<true\/>/.test(entitlements.stdout)
 }
