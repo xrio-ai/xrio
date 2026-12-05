@@ -31,6 +31,9 @@ const shown = "Asia/Tokyo -540"
 const loaded = "new Promise((done) => document.readyState === 'complete' ? done() : addEventListener('load', done))"
 
 const decodeValue = Schema.decodeUnknownSync(Schema.Struct({ result: Schema.Struct({ value: Schema.Unknown }) }))
+// The loader `Page.navigate` began, and the one `Page.frameNavigated` committed.
+const decodeLoader = Schema.decodeUnknownSync(Schema.Struct({ loaderId: Schema.String }))
+const decodeNavigated = Schema.decodeUnknownSync(Schema.Struct({ frame: Schema.Struct({ loaderId: Schema.String }) }))
 // A frame tree's first two levels, as `Page.getFrameTree` gives them.
 const decodeTree = Schema.decodeUnknownSync(Schema.Struct({
   frameTree: Schema.Struct({
@@ -216,15 +219,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         yield* Effect.forkScoped(
           ConfinedClient.serve(other, (follower) => targets.follow(other, follower), otherClient.client)
         )
-        // A page of the test server's, a secure context on 127.0.0.1, whose body is `html`.
+        // A page of the test server's, a secure context on 127.0.0.1, whose body is `html`. A page that
+        // `Target.createTarget` opens at a URL loads meanwhile, and until its document commits, a read reaches the
+        // empty page it starts at, where `loaded` answers at once and a body written is lost with it: so the page is
+        // opened empty, sent to the server's, and read once that navigation, by its loader, has committed.
         const pageOf = (confined: typeof client, html: string) =>
           Effect.gen(function*() {
-            const made = yield* confined.call("Target.createTarget", { url: `${server.origin}/` })
+            const made = yield* confined.call("Target.createTarget", { url: "about:blank" })
             const attached = yield* confined.call("Target.attachToTarget", {
               targetId: String(resultOf(made)["targetId"]),
               flatten: true
             })
             const page = String(resultOf(attached)["sessionId"])
+            yield* confined.call("Page.enable", {}, page)
+            const { loaderId } = decodeLoader(
+              resultOf(yield* confined.call("Page.navigate", { url: `${server.origin}/` }, page))
+            )
+            yield* confined.until((message) =>
+              message.method === "Page.frameNavigated" && message.sessionId === page
+              && decodeNavigated(message.params).frame.loaderId === loaderId
+            )
             yield* confined.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
             yield* confined.call("Emulation.setFocusEmulationEnabled", { enabled: true }, page)
             yield* confined.call("Runtime.evaluate", {
