@@ -166,18 +166,31 @@ const collect = () => {
   if (typeof gc === "function") Reflect.apply(gc, undefined, [])
 }
 
-/** The heap that a reading of `file` keeps, as the mean of five, each read anew, and the first of them. */
-const heapKept = (file: Uint8Array) => {
+/**
+ * The heap that a reading of `file` keeps, as the mean of `count` readings
+ * kept at once, each read anew. The heap moves by a few KiB between two reads
+ * whatever the readings keep, so the count is what makes the mean a reading's.
+ */
+const heapKept = (file: Uint8Array, count: number) => {
   collect()
   const before = process.memoryUsage().heapUsed
-  const kept = Array.from({ length: 5 }, () => RobotsTxts.readingOf({ status: 200, body: file.slice(), whole: true }))
+  const kept = Array.from(
+    { length: count },
+    () => RobotsTxts.readingOf({ status: 200, body: file.slice(), whole: true })
+  )
   collect()
   const after = process.memoryUsage().heapUsed
-  return {
-    reading: kept[0] ?? RobotsTxts.readingOf({ status: 200, body: file, whole: true }),
-    bytes: (after - before) / kept.length
-  }
+  return (after - before) / kept.length
 }
+
+/**
+ * How many readings `heapKept` keeps for an estimate of `estimated` bytes: at
+ * least five, and enough that together they are estimated at 256 KiB, so that
+ * the heap's own movement of a few KiB comes to a few bytes a reading. With
+ * five, a reading estimated at 416 bytes measured up to 738 on Linux and
+ * 2,619 on Windows; with 631, at most 382 in 30 measurements on Linux.
+ */
+const readingsFor = (estimated: number) => Math.max(5, Math.ceil((256 * 1024) / estimated))
 
 /** A file of one `Disallow` rule of `unit` repeated to just under 500 KiB, with its line break. */
 const oneLongRule = (unit: string) => {
@@ -231,10 +244,13 @@ describe("RobotsTxts.keptBytesOf", () => {
       )
     }
     for (const [name, file] of Object.entries(files)) {
-      const { bytes, reading } = heapKept(file)
-      assert.isAtMost(bytes, RobotsTxts.keptBytesOf("https://a.example", reading), name)
+      const reading = RobotsTxts.readingOf({ status: 200, body: file, whole: true })
+      const estimated = RobotsTxts.keptBytesOf("https://a.example", reading)
+      assert.isAtMost(heapKept(file, readingsFor(estimated)), estimated, name)
     }
-  })
+    // Its work is fixed, some 700 readings of 500 KiB, about 4 s on agent-hub
+    // beside other agents' work; the limit only stops a case that never ends.
+  }, 60_000)
 })
 
 /** A Tracer that keeps each span it makes, so that a test can read which spans each has above it. */
