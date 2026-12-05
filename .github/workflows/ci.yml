@@ -87,6 +87,8 @@ jobs:
       - run: bash infra/release/test-earlier-list.sh
       - run: bash infra/release/test-upload-draft.sh
       - run: bash infra/release/test-check-draft.sh
+      - run: node infra/release/test-sign-list.mjs
+      - run: bash infra/release/test-upload-signed-list.sh
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh

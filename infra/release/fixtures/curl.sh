@@ -13,7 +13,8 @@
 #   FAKE_PAGES_FAIL, set when asking for a page fails, or "later" when it
 #   fails only once a draft is made or a file downloaded;
 #   FAKE_PAGE_FAILS, the number of the one page whose read fails;
-# - FAKE_DRAFT, whether the release it makes is a draft, true by default;
+# - FAKE_DRAFT, whether the release it makes is a draft, true by default,
+#   and FAKE_DRAFT_ID, its id as JSON, 7 by default;
 # - FAKE_FAILS, a file whose upload fails;
 # - FAKE_TAG_SHAS, the commits the tag names at each read in turn, the last
 #   from then on, and FAKE_TAG_ANNOTATED, the number of annotated tag objects
@@ -21,7 +22,9 @@
 # - FAKE_ASSET, the file an asset's download gives, or FAKE_ASSETS_DIR,
 #   whose file named by the asset's id is the one it gives; FAKE_ASSET_FAILS,
 #   set when the download fails;
-# - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs.
+# - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
+# - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
+#   404 when it is unset, as for a release removed.
 set -euo pipefail
 {
   echo "--"
@@ -100,6 +103,13 @@ case "$method $url" in
     echo "${url##*/}" >>"$FAKE_LOG/downloaded"
     if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
     ;;
+  "GET https://api.example/repos/o/r/releases/"[0-9]*)
+    if [[ -z ${FAKE_RELEASE:-} ]]; then
+      echo '{"message": "Not Found"}' | answer
+      exit 22
+    fi
+    printf '%s\n' "$FAKE_RELEASE" | answer
+    ;;
   "GET "*/actions/runs/*/jobs\?per_page=100)
     printf '%s\n' "$FAKE_JOBS" | answer
     ;;
@@ -108,7 +118,7 @@ case "$method $url" in
     ;;
   "POST "*/releases)
     if [[ $body == @* ]]; then cp "${body#@}" "$FAKE_LOG/request"; else printf '%s\n' "$body" >"$FAKE_LOG/request"; fi
-    printf '{"id": 7, "draft": %s, "html_url": "https://github.com/o/r/releases/tag/untagged-1", "upload_url": "https://uploads.example/repos/o/r/releases/7/assets{?name,label}"}\n' "${FAKE_DRAFT:-true}" | answer
+    printf '{"id": %s, "draft": %s, "html_url": "https://github.com/o/r/releases/tag/untagged-1", "upload_url": "https://uploads.example/repos/o/r/releases/7/assets{?name,label}"}\n' "${FAKE_DRAFT_ID:-7}" "${FAKE_DRAFT:-true}" | answer
     ;;
   "POST https://uploads.example/repos/o/r/releases/7/assets?name="*)
     name=${url##*name=}

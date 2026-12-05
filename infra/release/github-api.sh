@@ -95,6 +95,14 @@ all_releases() { # <owner/name> <out>
   rm -f "$page_file"
 }
 
+# Uploads <file> as <name> to the release whose upload address, as GitHub
+# gives it with its {?name,label} template, is <uploads>, streamed rather
+# than read whole into memory as --data-binary would.
+upload_asset() { # <uploads> <file> <name>
+  github --fail-with-body -X POST --header "Content-Type: application/octet-stream" --upload-file "$2" \
+    "${1%%\{*}?name=$3" >/dev/null
+}
+
 # The browser releases of <releases>, as all_releases joins them, in its
 # order, a line each, tab-separated: when it was published, or "draft"; its
 # tag; and its release-list.json's id and last change, or nothing without

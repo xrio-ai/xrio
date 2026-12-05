@@ -100,7 +100,8 @@ node -e '
 printf '%s\n' xrio-browser-150.0.7800.12-linux-x64.tar.xz SHA256SUMS >"$work/expected"
 cmp -s "$work/expected" "$work/log/uploaded" || fail "The files were not uploaded under their names"
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read before the draft and after the upload"
-grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stdout" || fail "The draft's address was not printed"
+grep -qF 'publishes: https://github.com/o/r/releases/tag/untagged-1' "$work/stderr" || fail "The draft's address was not printed"
+[[ $(<"$work/stdout") == 7 ]] || fail "The draft's id was not printed alone on standard output"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.
@@ -201,6 +202,9 @@ FAKE_TAG_ANNOTATED=2 FAKE_TAG_SHAS=$moved refused "names $moved before the draft
 # A release GitHub made otherwise than as a draft is named.
 FAKE_DRAFT=false refused "is not a draft" "a release that is not a draft"
 [[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a release that is not a draft"
+# One whose id is not a number, which this script prints for the signed list's upload.
+FAKE_DRAFT_ID='"seven"' refused "names the release seven, which is no release's id" "a release whose id is no number"
+[[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a release whose id is no number"
 
 # A failed upload fails the script, and the token stays out of its output.
 FAKE_FAILS=SHA256SUMS refused "SHA256SUMS was not uploaded" "a failed upload"
