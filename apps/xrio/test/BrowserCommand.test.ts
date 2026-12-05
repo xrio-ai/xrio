@@ -7,7 +7,7 @@ import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Duration, Effect, Fiber, FileSystem, Option, Result, Schema } from "effect"
+import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
@@ -25,6 +25,7 @@ import { dirname } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { sayDatabaseStep } from "../src/BrowserCommand.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
@@ -3258,4 +3259,75 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseFetch.asNewAt", (
       ).pipe(Effect.flatMap(Fiber.join))
       assert.deepStrictEqual(judged, Option.some(buildEpoch + day))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/**
+ * Every reason the database's step fetches nothing, each with the line
+ * `sayDatabaseStep` writes for it on standard error, none for the user's own
+ * file: one row for each `LocationDatabaseStep.Skip` tag, so that a new
+ * reason without its row does not compile.
+ */
+const skipLines: {
+  readonly [Tag in LocationDatabaseStep.Skip["_tag"]]: {
+    readonly why: Extract<LocationDatabaseStep.Skip, { readonly _tag: Tag }>
+    readonly line: string | undefined
+  }
+} = {
+  OwnFile: { why: { _tag: "OwnFile" }, line: undefined },
+  NamedBrowser: {
+    why: { _tag: "NamedBrowser" },
+    line: "xrio: The location database was not fetched: --browser names the browser xrio runs, which is not the build "
+      + "this release runs by default, and this update installed none, so no build's database stands for it\n"
+  },
+  BuildsUnreadable: {
+    why: { _tag: "BuildsUnreadable", message: "the default file cannot be read" },
+    line: "xrio: The location database was not fetched: the default file cannot be read\n"
+  },
+  NoBuild: {
+    why: { _tag: "NoBuild" },
+    line: "xrio: The location database was not fetched: no build of Xrio Browser is installed for this release\n"
+  },
+  UnknownIdentifier: {
+    why: { _tag: "UnknownIdentifier", version: library },
+    line: `xrio: The location database was not fetched: the identifier of Xrio Browser ${library}, installed, is not `
+      + "known, as its default file or its folder's record does not give it\n"
+  },
+  NotPinned: {
+    why: { _tag: "NotPinned", version: library },
+    line: `xrio: The location database was not fetched: this release of xrio pins no location database for Xrio `
+      + `Browser ${library}\n`
+  },
+  Replaced: {
+    why: { _tag: "Replaced", version: later },
+    line: `xrio: The location database was not fetched: another xrio browser install or update made Xrio Browser `
+      + `${later} the default meanwhile, which is not the build this release pins\n`
+  }
+}
+
+describe("sayDatabaseStep", () => {
+  it.effect("says why the step fetched nothing on standard error, nothing for the user's own file, and goes on", () =>
+    Effect.gen(function*() {
+      // A browser a flag names, as the update's `NamedBrowser` words it.
+      const browser = {
+        names: { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH", secret: false, kind: "program" },
+        source: { _tag: "Flag" }
+      } as const
+      for (const { line, why } of Object.values(skipLines)) {
+        const out = { stdout: "", stderr: "" }
+        const collect = (to: "stdout" | "stderr") => () =>
+          Sink.forEach((chunk: string | Uint8Array) =>
+            Effect.sync(() => {
+              out[to] += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
+            })
+          )
+        const exit = yield* Effect.exit(
+          sayDatabaseStep({ _tag: "Skipped", why }, browser).pipe(
+            Effect.provide(Stdio.layerTest({ stdout: collect("stdout"), stderr: collect("stderr") }))
+          )
+        )
+        assert.isTrue(Exit.isSuccess(exit), why._tag)
+        assert.strictEqual(out.stderr, line ?? "", why._tag)
+        assert.strictEqual(out.stdout, "", why._tag)
+      }
+    }))
 })

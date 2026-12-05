@@ -113,7 +113,10 @@ const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(
  * words, or none where the database is the user's own, which needs none:
  * `browser` is the setting naming the browser `xrio` runs.
  */
-const whySkipped = (why: LocationDatabaseStep.Skip, browser: Reads["browser"]): string | undefined =>
+const whySkipped = (
+  why: LocationDatabaseStep.Skip,
+  browser: Pick<Reads["browser"], "names" | "source">
+): string | undefined =>
   Match.valueTags(why, {
     OwnFile: () => undefined,
     NamedBrowser: () =>
@@ -138,7 +141,10 @@ const whySkipped = (why: LocationDatabaseStep.Skip, browser: Reads["browser"]): 
  * on standard error, going on; and why it failed, on standard error, ending
  * the command with `databaseNotFetched`, the database there before kept.
  */
-const sayDatabaseStep = (step: LocationDatabaseStep.Step, browser: Reads["browser"]) =>
+export const sayDatabaseStep = (
+  step: LocationDatabaseStep.Step,
+  browser: Pick<Reads["browser"], "names" | "source">
+) =>
   Match.valueTags(step, {
     Skipped: ({ why }) => {
       const words = whySkipped(why, browser)
