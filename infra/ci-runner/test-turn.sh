@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Tests turn.sh's turns in a folder of its own, with three turns: what it
 # gives, in what order, the reservation of a suite that needs two, the bound
-# on the wait for the queue's lock, and that a runner, which opens nothing
-# there for writing, takes turns and the reservation all the same from a
-# folder and files it cannot write.
+# on a try's and an ask's wait for the queue's lock, and that a runner, which
+# opens nothing there for writing, takes turns and the reservation all the
+# same from a folder and files it cannot write.
 # Each holder is a process of the test's own, which holds its turns until the
 # test removes its file.
 set -euo pipefail
@@ -130,16 +130,34 @@ holders=()
 rm -f "$work"/took-* "$work"/why-*
 
 # A caller with a bound of its own waits for the queue's lock no longer than
-# turn_lock_seconds, and says why it got no turn.
-exec {queue}<"$turn_dir/queue.lock"
-flock "$queue"
+# turn_lock_seconds, when it tries and when it asks, and says why it got
+# nothing; an ask that gives up makes no ticket. A process of the test's own
+# holds the lock until the test removes hold-lock, so a wait with no bound
+# ends only then, and fails here as a wait for the outcome that timed out.
+touch "$work/hold-lock"
+(
+  exec {lock}<"$turn_dir/queue.lock"
+  flock "$lock"
+  touch "$work/locked"
+  while [[ -e $work/hold-lock ]]; do sleep 0.1; done
+) &
+holders+=("$!")
+wait_until test -e "$work/locked"
 (
   turn_lock_seconds=1
-  turn_try 1 "$(date +%s%N)" && exit 1
-  [[ $turn_why == "the turns' queue stayed locked" ]] || exit 2
-) || fail "a try waited past turn_lock_seconds for the queue's lock, or did not say so: $?"
-exec {queue}<&-
-echo "Lock bound: a try gave up waiting for the queue's lock at turn_lock_seconds"
+  if turn_try 1 "$(date +%s%N)"; then echo "try: took a turn"; else echo "try: $turn_why"; fi
+  if turn_ask bounded "a test's run"; then echo "ask: made a ticket"; else echo "ask: $turn_why"; fi
+) >"$work/bounded.part" && mv "$work/bounded.part" "$work/bounded" &
+holders+=("$!")
+wait_until test -e "$work/bounded"
+[[ $(<"$work/bounded") == "try: the turns' queue stayed locked"$'\n'"ask: the turns' queue stayed locked" ]] ||
+  fail "a bounded wait for the queue's lock gave: $(<"$work/bounded")"
+compgen -G "$turn_dir/queue/*-bounded" >/dev/null && fail "an ask that gave up left a ticket"
+free lock
+wait "${holders[@]}"
+holders=()
+rm -f "$work/locked" "$work/bounded"
+echo "Lock bound: a try and an ask gave up waiting for the queue's lock at turn_lock_seconds"
 
 # A ticket whose run ended without removing it keeps no one waiting; the
 # server's runs remove it, and a runner leaves it there.

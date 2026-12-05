@@ -4,10 +4,10 @@
 #
 # The turns in which the build server's whole test suites start: CI's jobs'
 # and the test runs' it starts for developers. One implementation for both:
-# deploy.sh puts this file on the server beside the runners' other files, and
-# the runners read it, and the turns' folder, through read-only mounts. The
-# server's own test runs are to source the same copy; until they do, they
-# keep turns of their own, and the two are counted apart. Sourced.
+# deploy.sh puts this file on the server beside the runners' other files; the
+# runners read it, and the turns' folder, through read-only mounts, and the
+# server's own test runs source the same copy, so that one count lets in both.
+# Sourced.
 #
 # A fixed count of turns, not the server's load, lets suites in: each holds
 # its turns while it runs, and a suite that asks while too few are free waits
@@ -64,15 +64,26 @@ turn_prepare() {
 
 # Asks for a turn for a run of the server's, named $1 and described by $2:
 # makes its ticket, locked by the descriptor `turn_ticket_lock` until the run
-# closes it or ends, and sets `turn_asked` and `turn_ticket`.
+# closes it or ends, and sets `turn_asked` and `turn_ticket`. With
+# `turn_lock_seconds` set, it waits at most that long for the queue's lock, as
+# `turn_try` does. Where it cannot take that lock in time, or make the
+# ticket, it fails, with no ticket made and why in `turn_why`.
 turn_ask() {
   local queue_lock
-  exec {queue_lock}<"$turn_dir/queue.lock" || return 1
-  flock "$queue_lock"
+  if ! exec {queue_lock}<"$turn_dir/queue.lock"; then
+    turn_why="$turn_dir holds no turns"
+    return 1
+  fi
+  if ! flock ${turn_lock_seconds:+-w "$turn_lock_seconds"} "$queue_lock"; then
+    exec {queue_lock}<&-
+    turn_why="the turns' queue stayed locked"
+    return 1
+  fi
   turn_asked=$(date +%s%N)
   turn_ticket=$turn_dir/queue/$turn_asked-$1
   if ! exec {turn_ticket_lock}>"$turn_ticket"; then
     exec {queue_lock}<&-
+    turn_why="its ticket could not be made in $turn_dir/queue"
     return 1
   fi
   flock "$turn_ticket_lock"
