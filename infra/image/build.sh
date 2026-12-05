@@ -5,13 +5,20 @@
 # workspace installed (pnpm install), context only the files it is given, and
 # image Docker; and saves a built image for the image workflow, with Docker.
 #
-#   build.sh package <file> [--release-list <list>]
+#   build.sh package <file> <commit> [--release-list <list>]
 #   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
 #   build.sh image <dir> <tag> [<docker build option>...]
 #   build.sh save <image> <packed xrio package> <dir>
 #
 # package builds the xrio package from this checkout and packs it, as
-# infra/packages/pack.sh does, to <file>, which must not exist. With
+# infra/packages/pack.sh does, to <file>, which must not exist. Before it
+# builds anything, it refuses unless this checkout is the top of a Git
+# checkout whose HEAD is <commit>, with no tracked file that differs from it,
+# no file Git neither tracks nor ignores, and no file marked assume-unchanged
+# or skip-worktree, whose changes Git would not show: the image's label names
+# <commit>, given again to context, and the image workflow compares only that
+# label with the commit it runs on, so a package built from other files would
+# pass as that commit's. With
 # --release-list, the build is given the release's list, from which it pins
 # the release's build of Xrio Browser, as a release's package does and the
 # image workflow asks of a tag's image.
@@ -56,7 +63,7 @@ die() {
 }
 
 usage() {
-  die "usage: build.sh package <file> [--release-list <list>]
+  die "usage: build.sh package <file> <commit> [--release-list <list>]
        build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
        build.sh image <dir> <tag> [<docker build option>...]
        build.sh save <image> <packed xrio package> <dir>"
@@ -85,22 +92,67 @@ copy_checked() {
   fi
 }
 
+# Refuses with the line $1 and the paths on standard input, one a line, at
+# most five of them.
+refuse_paths() {
+  local path count=0
+  echo "build.sh: $1" >&2
+  while IFS= read -r path; do
+    ((count += 1))
+    if ((count <= 5)); then echo "  $path" >&2; fi
+  done
+  if ((count > 5)); then echo "  and $((count - 5)) more" >&2; fi
+  exit 1
+}
+
+# Refuses unless the checkout at $root is the top of a Git checkout whose HEAD
+# is the commit $1 and which holds nothing Git would not commit as that
+# commit. Paths are read as Git quotes them, so that a name with a newline
+# is one line.
+check_checkout() {
+  local commit=$1 variable cdup head listed marked
+  local git=(git -C "$root" -c core.quotePath=true --no-optional-locks)
+  command -v git > /dev/null || die "git is not installed, and build.sh reads the checkout with it before it packs"
+  # So that a variable such as GIT_DIR, set by the caller, cannot point git at
+  # another repository than the checkout.
+  for variable in $(git rev-parse --local-env-vars); do
+    unset "$variable"
+  done
+  cdup="$("${git[@]}" rev-parse --show-cdup 2> /dev/null)" ||
+    die "$root is not a Git checkout, and the package is built only from one whose HEAD is the commit given"
+  [[ -z $cdup ]] || die "$root is not the top of its Git checkout"
+  head="$("${git[@]}" rev-parse --verify --quiet 'HEAD^{commit}')" || die "the checkout at $root has no commit at HEAD"
+  [[ $head == "$commit" ]] || die "the checkout's HEAD is $head, not $commit"
+  # A mark keeps git diff from comparing a file: git ls-files -v prints a
+  # lowercase letter for assume-unchanged, and S for skip-worktree.
+  listed="$("${git[@]}" ls-files -v)" || die "git ls-files failed in $root"
+  marked="$(awk '/^([a-z]|S) / { print substr($0, 3) }' <<< "$listed")"
+  [[ -z $marked ]] ||
+    refuse_paths "files are marked assume-unchanged or skip-worktree, so Git does not show whether they differ from $commit:" <<< "$marked"
+  listed="$("${git[@]}" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only HEAD --)" ||
+    die "git diff failed in $root"
+  [[ -z $listed ]] || refuse_paths "tracked files differ from $commit:" <<< "$listed"
+  listed="$("${git[@]}" ls-files --others --exclude-standard)" || die "git ls-files failed in $root"
+  [[ -z $listed ]] || refuse_paths "files are neither tracked nor ignored, so the package could hold what $commit does not:" <<< "$listed"
+}
+
 package() {
-  (($# == 1 || $# == 3)) || usage
-  local file=$1
+  (($# == 2 || $# == 4)) || usage
+  local file=$1 commit=$2
+  shift 2
+  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name in lowercase hexadecimal digits"
   [[ ! -e $file && ! -L $file ]] || die "$file exists"
   # The build's arguments, left as the positional parameters, as pack.sh
   # passes them on: bash 3.2, macOS's own, refuses an empty array's
   # "${a[@]}" under set -u, and takes an empty "$@".
-  if (($# == 3)); then
-    [[ $2 == --release-list ]] || usage
-    [[ -f $3 ]] || die "$3 is not a file"
+  if (($# == 2)); then
+    [[ $1 == --release-list ]] || usage
+    [[ -f $2 ]] || die "$2 is not a file"
     # Whole, since the package's build runs in its own folder, where a
     # relative path would name another file.
-    set -- --release-list "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")"
-  else
-    set --
+    set -- --release-list "$(cd "$(dirname -- "$2")" && pwd)/$(basename -- "$2")"
   fi
+  check_checkout "$commit"
   # shellcheck source=../packages/pack.sh
   source "$root/infra/packages/pack.sh"
   local work packed
