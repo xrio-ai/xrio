@@ -31,26 +31,29 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * installed in a warning, the level `xrio` writes, and so why it installed
  * nothing where the install failed; where a build that stands for it was
  * the default already, or another install made one so meanwhile, it says
- * nothing. Gives whether the default is then such a build, which the next
- * Engine that starts runs.
+ * nothing. Gives the version of the build the next Engine that starts runs,
+ * where it stands for `update`'s, whoever installed it, or none where the
+ * install failed.
  */
 const install = Effect.fn("AutoUpdate.install")(
   function*(directory: string, update: ReleaseCheck.Update) {
     const { list, listUrl, platform, replaces, version } = update
     const runnable = yield* SessionPool.runnableBuilds(process.platform)
     const installed = yield* BrowserBuilds.current(directory, runnable)
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, version)) return true
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, version)) {
+      return installed.value.version
+    }
     const usable = ReleaseList.downloadOf(list, listUrl, version, platform)
     if (Result.isFailure(usable)) {
       return yield* new NotInstallable({ message: `Xrio Browser ${version} cannot be installed: ${usable.failure}` })
     }
     const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable)
-    if (done.madeCurrentByAnother) return true
+    if (done.madeCurrentByAnother) return done.current
     yield* Effect.logWarning(
       `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `
         + `${printableLine(done.executablePath)}: xrio runs it from the next Engine that starts`
     ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
-    return true
+    return done.current
   },
   (effect, _directory, update) =>
     Effect.catch(
@@ -60,7 +63,7 @@ const install = Effect.fn("AutoUpdate.install")(
           Effect.logWarning("autoUpdate installed nothing, and the build xrio ran is kept").pipe(
             Effect.annotateLogs({ version: update.version, reason: error.message })
           ),
-          false
+          undefined
         )
     )
 )

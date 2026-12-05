@@ -126,12 +126,13 @@ const withDefault = (version: string) =>
   })
 
 /**
- * `xrio`, run in this process with `args` against the browser directory
- * `directory`, whose default is a stand-in browser, and the list at `list`:
- * with the release check and `autoUpdate` on, a state directory, a location
- * database and a home folder of the test's own, so that no developer's file
- * is read, and the running Engine reached as `xrio` reaches it. Interrupted
- * once standard error says `until`, if given.
+ * A runner of `xrio` in this process against the browser directory
+ * `directory`, whose default is a stand-in browser, and the list at `list`,
+ * served on 127.0.0.1: with the release check and `autoUpdate` on, a state
+ * directory, a location database and a home folder of the test's own, so
+ * that no developer's file is read, and the running Engine reached as
+ * `xrio` reaches it. The runner takes the command line and, if given, what
+ * standard error says once the run is to be interrupted.
  */
 const serving = (directory: string, list: string) =>
   Effect.gen(function*() {
@@ -167,7 +168,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const before = yield* filesOf(folder)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      assert.isTrue(yield* autoUpdateOf(options)(yield* updateOf(list, library)))
+      assert.strictEqual(yield* autoUpdateOf(options)(yield* updateOf(list, library)), library)
       const now = yield* BrowserBuilds.current(directory, releaseRuns)
       assert.strictEqual(Option.getOrUndefined(now)?.version, library)
       const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
@@ -189,10 +190,11 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const { directory } = yield* withDefault(library)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       // The default stands for it, which the next Engine that starts runs.
-      assert.isTrue(
+      assert.strictEqual(
         yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
           yield* updateOf(list, library)
-        )
+        ),
+        library
       )
       assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
       assert.deepStrictEqual(logged, [])
@@ -206,7 +208,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const archive = yield* archiveOf(library)
       // The list's SHA-256 is the archive's; what the server sends is another build's.
       const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
-      assert.isFalse(
+      assert.isUndefined(
         yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
           yield* updateOf(list, library)
         )
@@ -264,7 +266,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const built = yield* Layer.build(Engine.layer(engine))
         const pool = Context.get(built, SessionPool.SessionPool)
         const session = yield* pool.fresh()
-        assert.isTrue(yield* autoUpdateOf(options)(yield* updateOf(list, later, library)))
+        assert.strictEqual(yield* autoUpdateOf(options)(yield* updateOf(list, later, library)), later)
         assert.isTrue(
           logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
           String(logged)
@@ -289,16 +291,22 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
   // On the live clock, the release check of a browser older than the build this release is made for, as an Engine
   // runs it, whose own read hands the build to the installer `xrio serve` gives it.
   it.live(
-    "installs the build its release check hands from a signed list, and asks nothing of a list it does not trust",
+    "installs the build its release check hands from a signed list, and asks nothing of a list unsigned or signed by a key it does not trust",
     () => {
       const { layer, logged } = warnings()
       return Effect.gen(function*() {
-        for (const trusted of [true, false]) {
+        // Served signed by the tests' key, which the release trusts; by another; and with no signature, the list alone.
+        const servings: ReadonlyArray<readonly [boolean, (text: string) => string]> = [
+          [true, signedList],
+          [false, (text) => signedList(text, [makeTestKey()])],
+          [false, (text) => text]
+        ]
+        for (const [trusted, signing] of servings) {
           const { directory, folder } = yield* withDefault(older)
           const before = yield* filesOf(folder)
           const { asked, list } = yield* releases(
             [{ version: library, archive: yield* archiveOf(library) }],
-            trusted ? signedList : (text) => signedList(text, [makeTestKey()])
+            signing
           )
           const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
           const releaseCheck = options.releaseCheck ?? assert.fail("no release check")
@@ -318,7 +326,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
               "the install"
             )
             yield* until(
-              Effect.sync(() => logged.some((line) => line.includes("autoUpdate installed it"))),
+              Effect.sync(() => logged.some((line) => line.includes(`Xrio Browser ${library} is now the default`))),
               "the warning"
             )
             assert.include(asked, `/${library}.tar.gz`)
@@ -351,7 +359,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory, executablePath } = yield* withDefault(library)
-        const run = yield* serving(directory, "https://releases.test/browsers.json")
+        const run = yield* serving(directory, (yield* releases([])).list)
         const said =
           "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the "
           + "build xrio installs"
@@ -369,7 +377,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const { directory } = yield* withDefault(library)
-        const run = yield* serving(directory, "https://releases.test/browsers.json")
+        const run = yield* serving(directory, (yield* releases([])).list)
         const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
         yield* until(Effect.map(run(["status"]), ({ code }) => code === 0), "the Engine's start")
         // Another build made the default, as autoUpdate or xrio browser update makes one while the Engine runs.

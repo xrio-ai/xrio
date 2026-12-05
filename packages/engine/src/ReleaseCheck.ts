@@ -57,14 +57,16 @@ export interface ReleaseCheckOptions {
    * than it, and its download can be installed (`Update`): once for each
    * claim of the day's read at most, so that an install that failed is
    * tried again at the next day's claim, and never for a list no key this
-   * release trusts verifies, since none is kept. It gives whether the build
-   * is then the one the next Engine that starts runs, which the check's
-   * warning says from then on. The check waits for it, within the time to
-   * its next turn, and an Engine that closes meanwhile interrupts it. What
-   * it did, or why it did nothing, is its own to say; a failure of it is
-   * warned of, and the check goes on.
+   * release trusts verifies, since none is kept; and never while an install
+   * it was handed still runs. It gives the version of the build the next
+   * Engine that starts runs, where that build stands for the one handed, as
+   * new and one this release runs, whoever installed it, or none, which the
+   * check's warning says from then on. It runs beside the check's turns, so
+   * that the next claim comes when it is due however long it takes, and an
+   * Engine that closes interrupts it. What it did, or why it did nothing,
+   * is its own to say; a failure of it is warned of, and the check goes on.
    */
-  readonly autoUpdate?: ((update: Update) => Effect.Effect<boolean>) | undefined
+  readonly autoUpdate?: ((update: Update) => Effect.Effect<string | undefined>) | undefined
 }
 
 /** The browser the Engine runs, as the check compares it with the list. */
@@ -189,10 +191,11 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * direction. Each is `newer`, of a build newer than the browser, but the
  * last, of a build this release is made for that is not newer than the
  * browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
- * A build `autoUpdate` has installed, `installed`, is said to be installed
- * for the next Engine that starts, in place of naming the update.
+ * Where `autoUpdate` said, for the build chosen, which build the next
+ * Engine that starts runs (`installed`), that build is named, in place of
+ * the update.
  */
-const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed: string | undefined) => {
+const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed: Installed | undefined) => {
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
   if (next === undefined) return undefined
   const { version } = next
@@ -201,8 +204,8 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
       + `Engine runs ${browser.version}`
     return { state: "newer", version, text } as const
   }
-  const installs = installed === version
-    ? ", and autoUpdate installed it, which the next Engine that starts runs"
+  const installs = installed?.handed === version
+    ? `, and Xrio Browser ${installed.current} is now the default, which the next Engine that starts runs`
     : next.installable
     ? ", and xrio browser update installs it"
     : ""
@@ -262,6 +265,14 @@ const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept
     ? Option.none()
     : Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() })
 
+/** What `autoUpdate` said of a build it was handed: the build the next Engine that starts runs in its place. */
+interface Installed {
+  /** The build handed. */
+  readonly handed: string
+  /** The version of the build the next Engine that starts runs, which stands for it. */
+  readonly current: string
+}
+
 /**
  * What one turn leaves the next, held by `run` across them, a failed turn's
  * included: the warning in force while a read is under way or not yet kept,
@@ -274,13 +285,15 @@ interface Carried {
   unkept: Option.Option<Unkept>
   waitingFor: Option.Option<number>
   /**
-   * The build last handed `autoUpdate`, and the claim of the day's read it
-   * was handed under, so that one build is handed once for each claim at
-   * most.
+   * The claim of the day's read `autoUpdate` was last handed a build under,
+   * and every build handed under it, so that one build is handed once for
+   * each claim at most.
    */
-  handed: { readonly version: string; readonly claim: number } | undefined
-  /** The build `autoUpdate` last said is the one the next Engine that starts runs, which the warning says. */
-  installed: string | undefined
+  handed: { readonly claim: number; readonly versions: Set<string> } | undefined
+  /** Whether an install `autoUpdate` was handed still runs, while which it is handed nothing more. */
+  installing: boolean
+  /** What `autoUpdate` last said of the build the next Engine that starts runs, which the warning says. */
+  installed: Installed | undefined
   /** Tells what the check has found as it warns of it (`ReleaseCheckStatus`). */
   readonly report: (state: ReleaseCheckState) => Effect.Effect<void>
 }
@@ -610,17 +623,18 @@ const lookAsItCloses = Effect.fn("ReleaseCheck.lookAsItCloses")(
  * newer than it, and its download can be installed, unless `carried` has
  * handed it under the last claim of the day's read, which the row of the
  * list gives, whichever Engine made it. So a turn while another Engine's
- * read is under way, and the turn that finds that read kept, hand one build
- * once between them, and the next day's claim hands it again. Where
- * `autoUpdate` says the build is the one the next Engine that starts runs,
- * the warning says so from then on (`warningOf`). A look that fails hands
- * nothing, and the next turn looks again.
+ * read is under way, and the turns after it under the same claim, hand each
+ * build once between them, whichever list names it, and the next day's
+ * claim hands it again. Where `autoUpdate` says which build the next Engine
+ * that starts runs in its place, the warning names it from then on
+ * (`warningOf`). A look that fails hands nothing, and the next turn looks
+ * again.
  */
 const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   list: ReleaseList.ReleaseListUrl,
   browser: RunningBrowser,
   platform: string,
-  autoUpdate: (update: Update) => Effect.Effect<boolean>,
+  autoUpdate: (update: Update) => Effect.Effect<string | undefined>,
   carried: Carried
 ) {
   const { sql } = yield* Storage
@@ -633,21 +647,21 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   const listUrl = new URL(list)
   const found = ReleaseList.foundIn(kept.value.list, listUrl, platform)
   const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
+  if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)) return
   const claim = row.checked_at
-  if (
-    next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)
-    || (carried.handed?.version === next.version && carried.handed.claim === claim)
-  ) return
-  carried.handed = { version: next.version, claim }
-  const installed = yield* autoUpdate({
+  const handed = carried.handed?.claim === claim ? carried.handed.versions : new Set<string>()
+  if (handed.has(next.version)) return
+  handed.add(next.version)
+  carried.handed = { claim, versions: handed }
+  const current = yield* autoUpdate({
     version: next.version,
     replaces: browser.version,
     list: kept.value.list,
     listUrl,
     platform
   })
-  if (!installed) return
-  carried.installed = next.version
+  if (current === undefined) return
+  carried.installed = { handed: next.version, current }
   yield* warnOf(found, browser, carried)
 })
 
@@ -679,9 +693,9 @@ export const startingState = (browser: Pick<RunningBrowser, "xrioBrowser" | "ver
  * (`Storage.Newer`), its wait cut short by the finding: each statement it
  * would run from then on is refused, and it would only warn of that again.
  * With `options.autoUpdate`, each turn that ends hands it the build it
- * installs, if any (`handUpdate`), and the time it takes is taken from the
- * wait for the next turn; a failure of it, a defect included, is warned of,
- * and the check goes on.
+ * installs, if any (`handUpdate`), unless an install it was handed still
+ * runs, beside the turns that follow, which a close interrupts; a failure
+ * of it, a defect included, is warned of, and the check goes on.
  */
 export const run = Effect.fn("ReleaseCheck.run")(
   function*(
@@ -704,21 +718,33 @@ export const run = Effect.fn("ReleaseCheck.run")(
       unkept: Option.none(),
       waitingFor: Option.none(),
       handed: undefined,
+      installing: false,
       installed: undefined,
       report
     }
     const { autoUpdate } = options
-    // After a turn that ended, which has kept what it read. Anything but a close that ends it, a defect included,
-    // is warned of, so that the check goes on whatever the install does.
+    // After a turn that ended, which has kept what it read, beside the turns that follow, one at a time: so that the
+    // next claim comes when it is due however long an install takes. Anything but a close that ends it, a defect
+    // included, is warned of, so that the check goes on whatever the install does. A child of the check, which a
+    // close interrupts.
     const handed = autoUpdate === undefined
       ? Effect.void
-      : Effect.suspend(() => handUpdate(options.list, browser, platform, autoUpdate, carried)).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("autoUpdate failed, and the release check goes on", cause)
+      : Effect.suspend(() => {
+        if (carried.installing) return Effect.void
+        carried.installing = true
+        return Effect.forkChild(
+          handUpdate(options.list, browser, platform, autoUpdate, carried).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("autoUpdate failed, and the release check goes on", cause)
+            ),
+            Effect.ensuring(Effect.sync(() => {
+              carried.installing = false
+            }))
+          )
         )
-      )
+      })
     // A close while another Engine's read is under way looks for its result, whether it comes during the
     // wait between turns or during a turn's own reads of the database.
     const othersReadAsItCloses = Effect.suspend(() =>
@@ -744,14 +770,8 @@ export const run = Effect.fn("ReleaseCheck.run")(
           )
         })
       )
-      // The install's time is taken from the wait, so that the next claim comes when the turn said.
-      const before = yield* Clock.currentTimeMillis
       if (ended.ended) yield* handed
-      const spent = (yield* Clock.currentTimeMillis) - before
-      yield* Effect.raceFirst(
-        Effect.sleep(Duration.millis(Math.max(0, ended.waitMs - spent))),
-        Effect.asVoid(newer.found)
-      )
+      yield* Effect.raceFirst(Effect.sleep(Duration.millis(ended.waitMs)), Effect.asVoid(newer.found))
     })
     const turns = Effect.gen(function*() {
       while (Option.isNone(yield* newer.foundNow)) yield* once

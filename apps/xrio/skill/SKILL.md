@@ -295,7 +295,7 @@ Installs the newest security build of Xrio Browser this release runs, from a rel
 
 ### `xrio browser path`
 
-Writes the path of the browser an Engine started with these settings runs, as one line: the one a setting names, for a name without a `/` the first file of that name in `PATH`, or else the build `xrio browser install` or `xrio browser update` made the default for this release. It reads the settings and asks no running Engine, starting none: a command uses a running Engine only where it runs with the same settings, this browser among them, and which browser a running Engine runs, `xrio status` says. It exits with 2 when no browser is named and none is installed, or when a browser named alone is in none of the folders of `PATH`. It takes [the settings](#settings).
+Writes the path of the browser an Engine started with these settings runs, as one line: the one a setting names, for a name without a `/` the first file of that name in `PATH`, or else the build `xrio browser install` or `xrio browser update` made the default for this release. It reads the settings and asks no running Engine, starting none: a command uses a running Engine only where it runs with the same settings, this browser among them, where a browser no setting names is the default build, whichever build that is, so that once another build is made the default a command still uses an Engine that runs the build before it; which browser a running Engine runs, `xrio status` says. It exits with 2 when no browser is named and none is installed, or when a browser named alone is in none of the folders of `PATH`. It takes [the settings](#settings).
 
 - `--json`: Write the path in the envelope, as `data.path`, or the error, as JSON.
 

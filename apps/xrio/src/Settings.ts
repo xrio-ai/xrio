@@ -1736,7 +1736,7 @@ export const readSettings = Effect.fn("Settings.read")(
       Effect.provideService(ConfigFile, files)
     )
     // A browser no setting names is the build `xrio browser install` or `update` made the default for this
-    // release, if any; none where the browser directory's default cannot be made, as from a relative HOME, since
+    // release, if any, with the path of the file that names it (`comparable`); none where the browser directory's default cannot be made, as from a relative HOME, since
     // nothing can be installed there, or where the Persona library cannot be read, since no build is then one this
     // release runs.
     const browser: Read<Option.Option<string>> & { readonly defaultFile?: string } =
@@ -1748,10 +1748,14 @@ export const readSettings = Effect.fn("Settings.read")(
         ]).pipe(
           Effect.flatMap(([directory, runnable]) =>
             Option.isSome(directory) && Option.isSome(runnable)
-              ? Effect.map(
-                BrowserBuilds.current(directory.value, runnable.value),
-                (installed) => ({ installed, defaultFile: BrowserBuilds.currentName(runnable.value) })
-              )
+              ? Effect.map(BrowserBuilds.current(directory.value, runnable.value), (installed) => {
+                const name = BrowserBuilds.currentName(runnable.value)
+                // Its whole path, so that two browser directories' defaults, as two cache folders give, are two.
+                return {
+                  installed,
+                  defaultFile: name === undefined ? undefined : joinedAsWritten(directory.value, name)
+                }
+              })
               : Effect.succeed({ installed: Option.none<BrowserBuilds.Default>(), defaultFile: undefined })
           ),
           Effect.map(({ defaultFile, installed }) => ({
@@ -1856,12 +1860,16 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * the executable an Engine run with `engine` launches (`browserFileOf`),
  * rather than the name it was given, which another `PATH` finds elsewhere,
  * and `null` with no `engine`; but where no setting names it, the build this
- * release runs by default, by the name of the file in the browser directory
+ * release runs by default, by the path of the file in the browser directory
  * that names it (`BrowserBuilds.currentName`), whichever build that is: so
  * that once `xrio browser update` or `autoUpdate` has made another build the
  * default, which the next Engine that starts runs, a command still uses the
  * Engine that runs the build before it, as the settings it was started with
- * are the command's. Each value is a number, a boolean, `null` when
+ * are the command's, while two browser directories' defaults stay two. So
+ * a command whose browser no setting names and an Engine started with a
+ * setting naming the default build's executable, or the other way about,
+ * run with other settings, though they run one file: one names the default,
+ * whichever build it is, and the other a file. Each value is a number, a boolean, `null` when
  * unset, or, for a value that is or holds text, as a path, a URL, a list or a
  * secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
