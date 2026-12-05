@@ -97,6 +97,15 @@ for target in "$@"; do
     xrio/common:xrio_persona_validator_fixture)
       : >"$out/xrio_persona_validator_fixture$exe"
       ;;
+    chrome/installer/mac:copies)
+      # Chromium's packaging folder: a signing script and an entitlements
+      # file. Like ninja, it leaves whatever else is in the folder.
+      [[ ${XRIO_TEST_PACKAGING:-} != missing ]] || continue
+      packaging="$out/Chromium Packaging"
+      mkdir -p "$packaging/signing"
+      printf '%s\n' "${XRIO_TEST_PACKAGING:-signing}" >"$packaging/signing/pipeline.py"
+      printf 'Entitlements\n' >"$packaging/app-entitlements.plist"
+      ;;
     *_unittests)
       [[ ${XRIO_TEST_NATIVE_MODE:-} != missing ]] || continue
       printf '#!/usr/bin/env bash\nexit 0\n' >"$out/$target$exe"
@@ -131,12 +140,17 @@ hash_variant() {
   bash -c 'source "$1"; browser_input_hash "$2" "$3"' bash "$work/browser/tools/common.sh" "$1" "${2:-}"
 }
 
+# A directory's checksum, as build.sh's record takes it.
+hash_directory() {
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" "$1"
+}
+
 check_chrome_record() {
   local variant=$1 identity
   if building_for_mac; then
-    # shellcheck disable=SC2016 # Expanded by the inner shell.
-    identity="chrome_app $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
-      "$src/out/xrio-$variant/Chromium.app")"
+    identity="chrome_app $(hash_directory "$src/out/xrio-$variant/Chromium.app")"
+    identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
   else
     identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
   fi
@@ -176,6 +190,8 @@ for variant in release dcheck; do
     exit 1
   }
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
+  # On macOS, a build of chrome also builds its packaging folder.
+  if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
   diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
@@ -189,7 +205,8 @@ done
 
 # What a build does on macOS, on every system: a stand-in uname says the build
 # runs there, and stand-ins for sha256sum and readlink cannot read a file or
-# link of the bundle whose path ends as XRIO_TEST_UNREADABLE says.
+# link of the bundle or the packaging folder whose path ends as
+# XRIO_TEST_UNREADABLE says.
 mkdir "$work/macos"
 cat >"$work/macos/uname" <<EOF
 #!/usr/bin/env bash
@@ -212,26 +229,57 @@ chmod +x "$work/macos"/*
   export PATH="$work/macos:$PATH"
   record=$src/out/xrio-release/XRIO_CHROME_BUILD.txt
   build_chrome() { "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; }
+  packaging="$src/out/xrio-release/Chromium Packaging"
+  # A file an earlier build left in the packaging folder, which this build's
+  # copies do not name.
+  mkdir -p "$packaging/signing"
+  printf 'Earlier\n' >"$packaging/signing/earlier.py"
   build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  # Chromium's packaging folder, which the release's signing reads, is built
+  # with the browser on macOS, and recorded with it.
+  printf '%s\n' chrome chrome/installer/mac:copies | diff -u - "$XRIO_TEST_TARGETS" ||
+    die "a build of chrome on macOS did not build its packaging folder"
   check_chrome_record release
-  [[ $(tail -n 1 "$record") == "chrome_app "* ]] || die "a build on macOS did not record its app bundle"
+  [[ $(tail -n 2 "$record" | cut -d' ' -f1) == $'chrome_app\nchrome_packaging' ]] ||
+    die "a build on macOS did not record its app bundle and its packaging folder"
+  [[ ! -e $packaging/signing/earlier.py ]] || die "a file an earlier build left in the packaging folder was kept"
   # The browser's code is in the bundle's framework, not in its executable,
   # and the framework's current version is a link: a change to either alone
   # changes the record.
-  before=$(tail -n 1 "$record")
+  before=$(grep '^chrome_app ' "$record")
   XRIO_TEST_FRAMEWORK=changed build_chrome || { cat "$work/build.log" >&2; exit 1; }
   check_chrome_record release
-  [[ $(tail -n 1 "$record") != "$before" ]] || die "a change to the app bundle's framework left the browser's record as it was"
+  [[ $(grep '^chrome_app ' "$record") != "$before" ]] || die "a change to the app bundle's framework left the browser's record as it was"
   XRIO_TEST_CURRENT=2 build_chrome || { cat "$work/build.log" >&2; exit 1; }
   check_chrome_record release
-  [[ $(tail -n 1 "$record") != "$before" ]] || die "a link moved in the app bundle left the browser's record as it was"
-  # A file or link of the bundle that cannot be read leaves no record.
-  for unreadable in /fixture.pak /current.pak; do
+  [[ $(grep '^chrome_app ' "$record") != "$before" ]] || die "a link moved in the app bundle left the browser's record as it was"
+  # A change to a signing script alone changes the record too.
+  before=$(grep '^chrome_packaging ' "$record")
+  XRIO_TEST_PACKAGING=changed build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  check_chrome_record release
+  [[ $(grep '^chrome_packaging ' "$record") != "$before" ]] || die "a change to the packaging folder left the browser's record as it was"
+  # A build that made no packaging folder leaves no record.
+  if XRIO_TEST_PACKAGING=missing build_chrome; then
+    die "a build on macOS that made no packaging folder succeeded"
+  fi
+  grep -qF "the build produced no Chromium Packaging folder" "$work/build.log" ||
+    { cat "$work/build.log" >&2; die "a missing packaging folder was not reported"; }
+  [[ ! -e $record ]] || die "a build on macOS that made no packaging folder wrote the browser's record"
+  # A build of other targets neither builds the packaging folder nor removes
+  # it.
+  build_chrome || { cat "$work/build.log" >&2; exit 1; }
+  "$work/browser/tools/build.sh" "$src" release content_unittests >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+  printf '%s\n' content_unittests | diff -u - "$XRIO_TEST_TARGETS" ||
+    die "a build on macOS of other targets than chrome built the packaging folder"
+  [[ -f $packaging/signing/pipeline.py ]] || die "a build on macOS of other targets than chrome removed the packaging folder"
+  # A file or link of the bundle, or a file of the packaging folder, that
+  # cannot be read leaves no record.
+  for unreadable in /fixture.pak /current.pak /pipeline.py; do
     if XRIO_TEST_UNREADABLE=$unreadable build_chrome; then
-      die "a build whose bundle has a file or link it cannot read ($unreadable) succeeded"
+      die "a build whose bundle or packaging folder has a file or link it cannot read ($unreadable) succeeded"
     fi
     grep -qF "Permission denied" "$work/build.log" || { cat "$work/build.log" >&2; die "the unreadable $unreadable was not read"; }
-    [[ ! -e $record ]] || die "a build whose bundle has a file or link it cannot read ($unreadable) wrote the browser's record"
+    [[ ! -e $record ]] || die "a build whose bundle or packaging folder has a file or link it cannot read ($unreadable) wrote the browser's record"
   done
   # An Xcode whose SDK is not the release's stops the build before it
   # compiles.

@@ -10,6 +10,9 @@
 # VARIANT names a file in browser/args, whose settings are added to
 # args/common.gn. With no TARGET, builds chrome, the Persona validator and
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
+# On macOS, a build of chrome also builds Chromium's packaging folder, whose
+# scripts and entitlements files a release signs the app with
+# (chrome/installer/mac:copies), and records it with the app.
 # A build is for the system it runs on, Linux or macOS. On Linux,
 # --target-os win cross-compiles for Windows x64 instead, with args/win.gn
 # added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT. It needs a
@@ -125,6 +128,12 @@ for target in "${targets[@]}"; do
     chrome|//chrome) chrome_requested=true ;;
   esac
 done
+# On macOS, a build of chrome also makes the folder the app is signed from.
+packaging_requested=false
+if $chrome_requested && [[ $target_os == mac ]]; then
+  packaging_requested=true
+  targets+=(chrome/installer/mac:copies)
+fi
 
 # Only a build that requests every listed binary can replace their record.
 # Existing executables may have been left by a different set of inputs.
@@ -173,6 +182,11 @@ if $gen_only; then
   exit 0
 fi
 rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
+# Ninja copies the packaging folder's files in again, but leaves a file an
+# earlier build copied there, which the signing would then read.
+if $packaging_requested; then
+  rm -rf "$(mac_packaging_folder "$src/$out")"
+fi
 # Sessions present only these fonts, so a browser or native test without them
 # would be incomplete. A Session on Windows presents the machine's own fonts.
 if [[ $target_os != win ]] && { $chrome_requested || $native_requested; }; then
@@ -199,6 +213,9 @@ fi
 chrome=$(chrome_executable "$src/$out" "$target_os")
 if $chrome_requested; then
   built_executable "$chrome" "$target_os" || die "the build produced no executable ${chrome#"$src/$out/"}"
+  if $packaging_requested; then
+    [[ -d $(mac_packaging_folder "$src/$out") ]] || die "the build produced no Chromium Packaging folder"
+  fi
   chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
   mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
 fi
