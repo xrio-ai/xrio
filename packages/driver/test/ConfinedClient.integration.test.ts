@@ -275,13 +275,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
             confined.call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page),
             (answer) => decodeValue(resultOf(answer)).result.value
           )
-        // The first client copies a text of its page's into the clipboard, which the browser then holds.
+        // The first client copies a text of its page's into the clipboard, which the browser then holds, by the
+        // system's own shortcut: Command on macOS (Meta, 4), where Control and C copies nothing, and Control (2)
+        // elsewhere.
         const copying = yield* pageOf(client, "<textarea>copied in the first</textarea>")
         yield* evaluate(client, copying, "document.querySelector('textarea').select(), true")
         for (const type of ["rawKeyDown", "keyUp"]) {
           yield* client.call("Input.dispatchKeyEvent", {
             type,
-            modifiers: 2,
+            modifiers: process.platform === "darwin" ? 4 : 2,
             key: "c",
             code: "KeyC",
             windowsVirtualKeyCode: 67
