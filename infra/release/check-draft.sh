@@ -33,10 +33,10 @@
 #    this repository's packages/engine/scripts): read as an Engine of this
 #    repository reads it, signing release-list.unsigned.json, the text the
 #    list's writer wrote in the run, byte for byte, so that every field the
-#    writer wrote is the one signed; its newest build the one the list's writer writes
-#    from the archives and the location database, and the rest of it the
-#    list of the newest published release in <saved>, which is downloaded, or
-#    nothing with none published.
+#    writer wrote is the one signed; its newest build the one the list's
+#    writer writes from the archives and the location database; and the rest
+#    of it the list of the newest published release in <saved>, which is
+#    downloaded, or nothing with none published.
 # 7. Read again, right before it ends, from one answer: the browser releases
 #    are still <saved>'s with this draft; the draft is the same release, with
 #    the same files by their ids, so that a draft made again with the same

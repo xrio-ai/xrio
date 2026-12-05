@@ -3,9 +3,10 @@
 # Checks check-draft.sh against fixtures/curl.sh and fixtures/gh.sh,
 # stand-ins for curl and gh that answer as GitHub's REST API and
 # `gh attestation verify` do and record each call, and stand-ins for mv,
-# sort and awk that fail where a case asks. Nothing reaches the network. The script runs from a copy of this repository's layout whose
-# draft list check is this repository's, trusting a key made by this test,
-# since no test holds a private half of the keys a release trusts.
+# sort and awk that fail where a case asks. Nothing reaches the network.
+# The script runs from a copy of this repository's layout whose draft list
+# check is this repository's, trusting a key made by this test, since no
+# test holds a private half of the keys a release trusts.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -438,7 +439,6 @@ refused "The draft's list does not sign, byte for byte, the text the list's writ
 signed_list "$tag"
 rm "$work/draft/release-list.unsigned.json"
 refused "the draft holds no release-list.unsigned.json" "a draft without the writer's text"
-signed_list "$tag"
 signed_list "$tag"
 earlier_list 'list.builds[0].version = "150.0.7800.10"'
 refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"

@@ -4,19 +4,19 @@
  * before a person publishes the release. The list is read as an Engine reads
  * it: no longer than an Engine reads, its signature verified by a key this
  * release of `xrio` trusts, and not refused by an Engine that kept the list
- * of the release published before it. It must sign, byte for byte, the
- * text the list's writer wrote in the release's run, so that every field the
+ * of the release published before it. It must sign, byte for byte, the text
+ * the list's writer wrote in the release's run, so that every field the
  * writer wrote, as whether the build fixes a security issue, is the one
- * signed. Its newest build must be the one the
- * list's writer writes from the release's own files: each platform's
- * archive as that platform's download and the location database as the
- * build's, each read as the writer reads it, with its whole URL under the
- * release's folder, its SHA-256 and length, the archive's version, build
- * identifier and executable, and the database's build time; and the rest of
- * the list must be that earlier list's, as the list's writer keeps it. So
- * the check refuses a draft whose list an Engine would refuse, whose list
- * was written for other files or gives them fields they do not have, or
- * whose list was written on another list than the one published before it.
+ * signed. Its newest build must be the one the list's writer writes from the
+ * release's own files: each platform's archive as that platform's download
+ * and the location database as the build's, each read as the writer reads
+ * it, with its whole URL under the release's folder, its SHA-256 and length,
+ * the archive's version, build identifier and executable, and the database's
+ * build time; and the rest of the list must be that earlier list's, as the
+ * list's writer keeps it. So the check refuses a draft whose list an Engine
+ * would refuse, whose list was written for other files or gives them fields
+ * they do not have, or whose list was written on another list than the one
+ * published before it.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).

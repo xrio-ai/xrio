@@ -122,6 +122,7 @@ jobs:
             # steps.
             packages/engine/test/EngineWebhooks.test.ts
             # Archives packed with tar -J, which Windows' tar does not make.
+            packages/engine/test/DraftListCheck.test.ts
             packages/engine/test/ReleaseListWriter.test.ts
           )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"

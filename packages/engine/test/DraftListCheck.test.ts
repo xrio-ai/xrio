@@ -94,7 +94,7 @@ const draftList = (build: unknown = newest(), fields: Readonly<Record<string, un
 })
 
 /** The text `served`, a list as it is served, signs, as the list's writer wrote it; none where it is no such list. */
-const textOf = (served: Uint8Array): Uint8Array => {
+const signedTextOf = (served: Uint8Array): Uint8Array => {
   try {
     const { list } = JSON.parse(Buffer.from(served).toString("utf8"))
     return typeof list === "string" ? Buffer.from(list, "utf8") : Buffer.alloc(0)
@@ -114,7 +114,7 @@ const check = (options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>
     downloadsAt: at,
     archives: [{ platform: "linux-x64", path: archivePath }],
     locationDatabase: databasePath,
-    unsigned: textOf(options.served),
+    unsigned: signedTextOf(options.served),
     ...options
   }).pipe(
     Effect.map(() => "passed"),

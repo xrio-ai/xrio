@@ -44,7 +44,12 @@
 //    draws one from more than letters and digits;
 // 7. require-cases.mjs finds a problem in a report whose case is skipped,
 //    failed, missing, in a nested block or in another file, or in a file it
-//    does not know, and none when every case passed.
+//    does not know, and none when every case passed;
+// 8. every Engine test that packs archives with tar -J, which Windows' tar
+//    does not make, directly or through test/ReleaseFiles.ts, is left out of
+//    the Engine's job, so that a new one fails here, on Linux, before it
+//    fails that job; the rule is shown failing on a copy of the list without
+//    one of them.
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
@@ -654,10 +659,33 @@ const reportResult = (file, cases) => ({
   }
 }
 
+// 8. Tests that pack archives with tar -J, left out of the Engine's job.
+const packsTarXz = (text) => /from "\.\/ReleaseFiles\.ts"/u.test(text) || /-cJf/u.test(text)
+const packing = [...tracked].filter((file) =>
+  file.startsWith("packages/engine/") && file.endsWith(".test.ts") && packsTarXz(read(file))
+)
+const runOnWindows = (left) =>
+  packing.filter((file) => !left.has(file)).map((file) =>
+    `tar: ${file} packs archives with tar -J, which the Windows runner's tar does not make: leave it out of the engine job`
+  )
+{
+  const left = new Set((workflow.jobs?.engine?.steps ?? []).flatMap(leftOut))
+  expect(
+    packing.length > 0,
+    "tar: no Engine test packs archives with tar -J, so the rule finds nothing; update this test"
+  )
+  failures.push(...runOnWindows(left))
+  const [first] = packing
+  expect(
+    first !== undefined && runOnWindows(new Set([...left].filter((file) => file !== first))).length > 0,
+    "tar: the rule does not find a test that packs with tar -J and is not left out"
+  )
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
 process.stdout.write(
-  "windows.yml's files to run, versions, conditions, left-out files, watch checks and accounts hold, and require-cases.mjs reads a report\n"
+  "windows.yml's files to run, versions, conditions, left-out files, watch checks, accounts and tar -J tests hold, and require-cases.mjs reads a report\n"
 )
