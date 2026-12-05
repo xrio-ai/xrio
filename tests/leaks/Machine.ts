@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Effect, FileSystem, type Scope } from "effect"
+import { Effect, FileSystem, type PlatformError, type Scope } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { createServer } from "node:http"
-import { type CapturedPacket, describedSent, sentFor, startCapture } from "./Capture.ts"
-import { output } from "./Command.ts"
+import { type CapturedPacket, describedSent, sentFor, shownAddress, startCapture } from "./Capture.ts"
+import { type CommandError, output } from "./Command.ts"
 import {
   counts,
+  LeakSetupError,
   listenOn,
   resolverQueries,
   resolversListen,
@@ -18,29 +19,40 @@ import {
   withoutSearchDomains
 } from "./Fixtures.ts"
 import { isNamed, type MacBrowser, macBrowser } from "./MacBrowser.ts"
-import { macListeningSockets, macMemberships } from "./MacSockets.ts"
+import { listeningAmong, macMemberships, macSockets, socketsOf } from "./MacSockets.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
 import { asFindings, poll, type Readings } from "./Poll.ts"
-import { describedListening, isLoopback, listeningSockets, type Membership, multicastGroups } from "./Sockets.ts"
+import {
+  describedListening,
+  isLoopback,
+  joinedByTheKernel,
+  type ListeningSocket,
+  listeningSockets,
+  type Membership,
+  multicastGroups
+} from "./Sockets.ts"
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
 
-/** What a machine's witnesses read while they watch, and give when they stop. */
-interface Watch {
-  /** Whether a browser has looked up `name` since the watch started. */
-  readonly lookedUp: (name: string) => Effect.Effect<boolean, unknown, Requirements>
-  /** The packets that have left the machine since the watch started, described, the browsers' alone where the machine can tell. */
-  readonly sent: Effect.Effect<ReadonlyArray<string>, unknown, Requirements>
-  /** The multicast groups joined since the watch started, as `poll` reads them. */
-  readonly joined: Effect.Effect<Readings>
-  /** Stops watching, and gives each witness's findings: what was seen but the lookups of `expected` names. */
-  readonly stop: (expected: ReadonlyArray<string>) => Effect.Effect<Findings, unknown, Requirements>
-}
+/** How a witness fails to read what it reads: a command, a fixture or a file. */
+type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
+
+/** What the witnesses need from the test's layer. */
+type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
 
 /** Each witness's findings, by its name. */
 type Findings = Readonly<Record<string, unknown>>
 
-/** What the witnesses need from the test's layer. */
-type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+/** What a machine's witnesses read while they watch, and give when they stop. */
+interface Watch {
+  /** Whether a browser has looked up `name` since the watch started. */
+  readonly lookedUp: (name: string) => Effect.Effect<boolean, WitnessError, Requirements>
+  /** The packets that have left the machine since the watch started, described, the browsers' alone where the machine can tell. */
+  readonly sent: Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
+  /** The multicast groups joined since the watch started, as `poll` reads them. */
+  readonly joined: Effect.Effect<Readings>
+  /** Stops watching, and gives each witness's findings: what was seen but the lookups of `expected` names. */
+  readonly stop: (expected: ReadonlyArray<string>) => Effect.Effect<Findings, WitnessError, Requirements>
+}
 
 /**
  * How the phone-home check watches the machine its browsers run on, beyond
@@ -52,11 +64,15 @@ type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpaw
  */
 export interface Machine {
   /** Shows each witness that the browsers do not set off can fail, by the test's own lookup of `controlName` and the like. */
-  readonly controls: (controlName: string) => Effect.Effect<void, unknown, Requirements | Scope.Scope>
+  readonly controls: (controlName: string) => Effect.Effect<void, WitnessError, Requirements>
   /** Starts watching, from before the browsers start until `stop`. */
-  readonly watch: Effect.Effect<Watch, unknown, Requirements | Scope.Scope>
-  /** The sockets of process `root` and its descendants that listen off the loopback, described, for `poll`. */
-  readonly listening: (root: number) => Effect.Effect<ReadonlyArray<string>, unknown, Requirements>
+  readonly watch: Effect.Effect<Watch, WitnessError, Requirements | Scope.Scope>
+  /**
+   * The sockets of the browser whose process is `root` that listen off the
+   * loopback, and on macOS also those connected to a host off it,
+   * described, for `poll`.
+   */
+  readonly sockets: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
   /** Whether a browser's join of a group shows however many processes already hold it, as one of the controls needs. */
   readonly seesEveryJoin: boolean
   /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
@@ -81,8 +97,11 @@ const tallied = (lines: ReadonlyArray<string>) => {
 }
 
 /** The sockets off the loopback among `sockets`, described. */
-const offLoopback = (sockets: ReadonlyArray<Parameters<typeof describedListening>[0]>) =>
+const offLoopback = (sockets: ReadonlyArray<ListeningSocket>) =>
   sockets.filter((socket) => !isLoopback(socket.local.address)).map(describedListening)
+
+/** A group as a failure's message names it, with its interface. */
+const describedMembership = ({ device, group }: Membership) => `${device}: ${group}`
 
 /**
  * Linux's witnesses, in the namespace `network.sh` makes: its resolvers,
@@ -91,45 +110,49 @@ const offLoopback = (sockets: ReadonlyArray<Parameters<typeof describedListening
  * the namespace has joined.
  */
 const linux: Machine = {
-  controls: (controlName) => resolversListen(controlName),
+  controls: Effect.fn("Machine.controls")(function*(controlName: string) {
+    yield* resolversListen(controlName)
+  }),
   watch: Effect.gen(function*() {
     const askedBefore = resolverQueries().length
     const sentBefore = yield* sentOffLoopback()
-    const groups = yield* poll(
-      multicastGroups(process.pid).pipe(
-        Effect.map((joined) => joined.map(({ device, group }) => `${device}: ${group}`))
-      )
-    )
+    const groups = yield* poll(Effect.map(multicastGroups(process.pid), (joined) => joined.map(describedMembership)))
     const sent = Effect.map(sentOffLoopback(), (now) => sentBetween(sentBefore, now))
     return {
-      lookedUp: (name) =>
-        Effect.sync(() => resolverQueries().slice(askedBefore).some((query) => query.name?.startsWith(name) === true)),
+      lookedUp: Effect.fn("Machine.lookedUp")((name: string) =>
+        Effect.sync(() => resolverQueries().slice(askedBefore).some((query) => query.name?.startsWith(name) === true))
+      ),
       sent,
       joined: groups.seen,
-      stop: (expected) =>
-        Effect.gen(function*() {
-          const domains = searchDomains()
-          // The names as they are, and with the machine's search domains,
-          // which its resolver appends to a name it cannot resolve.
-          const isExpected = (name: string | null) =>
-            expected.some((each) =>
-              name === each || withoutSearchDomains(name ?? "", domains) === `${each}.<search domain>`
-            )
-          return {
-            resolved: counts(resolverQueries().filter((query) => !isExpected(query.name)), domains),
-            sent: yield* sent,
-            joined: asFindings(yield* groups.stop)
-          }
-        })
-    }
+      stop: Effect.fn("Machine.stop")(function*(expected: ReadonlyArray<string>) {
+        const domains = searchDomains()
+        // The names as they are, and with the machine's search domains,
+        // which its resolver appends to a name it cannot resolve.
+        const isExpected = (name: string | null) =>
+          expected.some((each) =>
+            name === each || withoutSearchDomains(name ?? "", domains) === `${each}.<search domain>`
+          )
+        return {
+          resolved: counts(resolverQueries().filter((query) => !isExpected(query.name)), domains),
+          sent: yield* sent,
+          joined: asFindings(yield* groups.stop)
+        }
+      })
+    } satisfies Watch
   }),
-  listening: (root) => Effect.map(listeningSockets(root), offLoopback),
+  sockets: Effect.fn("Machine.sockets")(function*(root: number) {
+    return offLoopback(yield* listeningSockets(root))
+  }),
   seesEveryJoin: true,
   cutsOff: true,
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
 
-/** A group no process on a Mac joins of its own, in the block a site keeps for its own use, which the macOS control joins. */
+/**
+ * A group no process on a Mac joins of its own, in the block a site keeps
+ * for its own use, which the macOS control joins on the loopback, so that
+ * its membership reaches no network.
+ */
 const controlGroup = "239.255.71.54"
 
 /**
@@ -159,6 +182,47 @@ const downloadInBackground = Effect.fn("Machine.downloadInBackground")(function*
 })
 
 /**
+ * Joins `controlGroup` on the loopback until the scope closes, as a process
+ * would join a group, for the macOS control of the groups witness.
+ */
+const joinControlGroup = Effect.fn("Machine.joinControlGroup")(function*() {
+  const socket = createSocket("udp4")
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      socket.close()
+    })
+  )
+  yield* Effect.callback<void, LeakSetupError>((resume) => {
+    socket.once(
+      "error",
+      (error) => resume(Effect.fail(new LeakSetupError({ message: `The group control's socket: ${error.message}` })))
+    )
+    socket.bind(0, "127.0.0.1", () => resume(Effect.void))
+  })
+  // A later error, which nothing here waits for, would otherwise end the
+  // test's process; the control's own reading says what was missing.
+  socket.on("error", () => {})
+  yield* Effect.try({
+    try: () => socket.addMembership(controlGroup, "127.0.0.1"),
+    catch: (error) =>
+      new LeakSetupError({ message: `The group control could not join ${controlGroup}: ${String(error)}` })
+  })
+})
+
+/** The lookups among the system log's `entries`. */
+const lookupsAmong = (entries: ReadonlyArray<Lookup | DownloadSession>) =>
+  entries.filter((entry): entry is Lookup => entry._tag === "Lookup")
+
+/** The groups this Mac has joined, but those the kernel joins itself, which no process asks for. */
+const joinedOnMac = Effect.map(
+  macMemberships(),
+  (groups) => groups.filter(({ group }) => !joinedByTheKernel(group.replace(/%.*$/, "")))
+)
+
+/** The ports the test's own process listens on: its servers', and the Relay's, which runs in it. */
+const ownPorts = Effect.map(socketsOf([process.pid]), (open) => listeningAmong(open).map(({ local }) => local.port))
+
+/**
  * macOS's witnesses, which read the whole Mac and tell the browsers'
  * processes by `browser`'s executables' names and bundle identifier:
  *
@@ -167,8 +231,11 @@ const downloadInBackground = Effect.fn("Machine.downloadInBackground")(function*
  *   itself;
  * - a capture of every interface through `pktap`, with the process the
  *   system marks each packet with, and the process a service such as
- *   trustd sends it for;
- * - `lsof`, for the sockets of each browser's processes;
+ *   trustd sends it for: no packet of the browsers' may leave the Mac, nor
+ *   reach a port on the loopback that none of the test's servers listens
+ *   on, since the loopback is the Mac's, not the test's alone;
+ * - `lsof`, for the sockets of each browser's processes, connected ones
+ *   among them, since a connection that sends nothing makes no packet;
  * - `netstat -g`, for the groups the Mac has joined, by interface;
  * - nsurlsessiond's log, which names the application each background
  *   download session is for.
@@ -194,96 +261,108 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
   })
   const browsers = (entries: ReadonlyArray<Lookup>) =>
     entries.filter((lookup) => isNamed(lookup.process, browser.executables))
-  const sentAmong = (packets: ReadonlyArray<CapturedPacket>) =>
-    tallied(packets.filter((packet) => sentFor(packet, browser.executables)).map(describedSent))
+  /** The packets among `packets` that the browsers sent off the Mac, or to a port on its loopback not among `ports`. */
+  const sentAmong = (packets: ReadonlyArray<CapturedPacket>, ports: ReadonlySet<number>) =>
+    tallied(
+      packets.filter((packet) => sentFor(packet, browser.executables)).flatMap((packet) => {
+        const to = packet.destination
+        if (to === undefined || !isLoopback(to.address)) return [describedSent(packet)]
+        return to.port === undefined || ports.has(to.port)
+          ? []
+          : [`${describedSent(packet)}, a port no server of the test's listens on`]
+      })
+    )
   return {
-    controls: (controlName) =>
-      Effect.gen(function*() {
-        yield* hashOf(controlName)
-        const socket = createSocket("udp4")
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            socket.close()
-          })
-        )
-        yield* Effect.callback<void>((resume) => {
-          socket.bind(0, "127.0.0.1", () => resume(Effect.void))
-        })
-        socket.addMembership(controlGroup)
+    controls: Effect.fn("Machine.controls")(function*(controlName: string) {
+      yield* hashOf(controlName)
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* joinControlGroup()
         yield* until(
-          Effect.map(macMemberships(), (groups) => groups.some(({ group }) => group === controlGroup)),
+          Effect.map(joinedOnMac, (groups) => groups.some(({ group }) => group === controlGroup)),
           `netstat's listing of the group ${controlGroup} the test joined`
         )
-        socket.dropMembership(controlGroup)
+      }))
+      yield* Effect.scoped(Effect.gen(function*() {
         const requested: Array<string> = []
         const server = createServer((request, response) => {
           requested.push(request.url ?? "")
           response.end("control")
         })
         const port = yield* listenOn(server, "127.0.0.1", "the background download's server")
-        const sessionsBefore = (yield* log.entries).length
+        const entriesBefore = (yield* log.entries).length
         yield* downloadInBackground(`http://127.0.0.1:${port}/control`)
         yield* until(
-          Effect.map(log.entries, (entries) =>
-            requested.includes("/control") && entries.slice(sessionsBefore).some((entry) =>
-              entry._tag === "DownloadSession" && entry.bundleIdentifier === "com.apple.osascript"
-            )),
+          Effect.map(
+            log.entries,
+            (entries) =>
+              requested.includes("/control") &&
+              entries.slice(entriesBefore).some((entry) =>
+                entry._tag === "DownloadSession" && entry.bundleIdentifier === "com.apple.osascript"
+              )
+          ),
           "nsurlsessiond's record of osascript's background download"
         )
-      }).pipe(Effect.scoped),
+      }))
+    }),
     watch: Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-phone-home-" })
       const entriesBefore = (yield* log.entries).length
-      const groupsBefore = new Set((yield* macMemberships()).map(describedMembership))
+      const groupsBefore = new Set((yield* joinedOnMac).map(describedMembership))
+      const portsBefore = yield* ownPorts
       const capture = yield* startCapture(directory)
       const groups = yield* poll(
-        Effect.map(macMemberships(), (all) => all.map(describedMembership).filter((group) => !groupsBefore.has(group)))
+        Effect.map(joinedOnMac, (all) => all.map(describedMembership).filter((group) => !groupsBefore.has(group)))
       )
+      const listened = yield* poll(Effect.map(ownPorts, (ports) => ports.map(String)))
+      const ports = Effect.map(listened.seen, ({ found }) => new Set([...portsBefore, ...found.map(Number)]))
       const since = Effect.map(log.entries, (entries) => entries.slice(entriesBefore))
       return {
-        lookedUp: (name) =>
-          Effect.gen(function*() {
-            const hash = yield* hashOf(name)
-            return browsers(lookupsAmong(yield* since)).some((lookup) => lookup.hash === hash)
-          }),
-        sent: Effect.map(capture.packets, sentAmong),
+        lookedUp: Effect.fn("Machine.lookedUp")(function*(name: string) {
+          const hash = yield* hashOf(name)
+          return browsers(lookupsAmong(yield* since)).some((lookup) => lookup.hash === hash)
+        }),
+        sent: Effect.gen(function*() {
+          return sentAmong(yield* capture.packets, yield* ports)
+        }),
         joined: groups.seen,
-        stop: (expected) =>
-          Effect.gen(function*() {
-            const expectedHashes = new Set<string>()
-            for (const name of expected) expectedHashes.add(yield* hashOf(name))
-            const packets = yield* capture.stop
-            const entries = yield* since
-            return {
-              lookups: tallied(
-                browsers(lookupsAmong(entries)).filter((lookup) => !expectedHashes.has(lookup.hash))
-                  .map((lookup) => `${lookup.process}: <dn:${lookup.hash}>`)
-              ),
-              sent: sentAmong(packets),
-              joined: asFindings(yield* groups.stop),
-              sessions: tallied(
-                entries.filter((entry): entry is DownloadSession =>
-                  entry._tag === "DownloadSession" && entry.bundleIdentifier.startsWith(browser.bundleIdentifier)
-                ).map((session) => session.bundleIdentifier)
-              )
-            }
-          })
+        stop: Effect.fn("Machine.stop")(function*(expected: ReadonlyArray<string>) {
+          const expectedHashes = new Set<string>()
+          for (const name of expected) expectedHashes.add(yield* hashOf(name))
+          const packets = yield* capture.stop
+          const entries = yield* since
+          return {
+            lookups: tallied(
+              browsers(lookupsAmong(entries)).filter((lookup) => !expectedHashes.has(lookup.hash))
+                .map((lookup) => `${lookup.process}: <dn:${lookup.hash}>`)
+            ),
+            sent: sentAmong(packets, yield* ports),
+            joined: asFindings(yield* groups.stop),
+            downloadSessions: tallied(
+              entries.filter((entry): entry is DownloadSession =>
+                entry._tag === "DownloadSession" && entry.bundleIdentifier.startsWith(browser.bundleIdentifier)
+              ).map((session) => session.bundleIdentifier)
+            )
+          }
+        })
       } satisfies Watch
     }),
-    listening: (root) => Effect.map(macListeningSockets(root), offLoopback),
+    sockets: Effect.fn("Machine.sockets")(function*(root: number) {
+      const open = yield* macSockets(root, browser.executables)
+      return [
+        ...offLoopback(listeningAmong(open)),
+        ...open.flatMap(({ pid, process, protocol, remote }) =>
+          remote === undefined || isLoopback(remote.address)
+            ? []
+            : [`${process} ${pid}: ${protocol} connected to ${shownAddress(remote.address)}.${remote.port}`]
+        )
+      ]
+    }),
     seesEveryJoin: false,
     cutsOff: false,
-    quiet: { lookups: [], sent: [], joined: [], sessions: [] }
+    quiet: { lookups: [], sent: [], joined: [], downloadSessions: [] }
   } satisfies Machine
 })
-
-/** A group as a failure's message names it, with its interface. */
-const describedMembership = ({ device, group }: Membership) => `${device}: ${group}`
-
-/** The lookups among the system log's `entries`. */
-const lookupsAmong = (entries: ReadonlyArray<Lookup | DownloadSession>) =>
-  entries.filter((entry): entry is Lookup => entry._tag === "Lookup")
 
 /**
  * The witnesses of this system, for the browser `XRIO_BROWSER_PATH` names:

@@ -73,7 +73,7 @@ const absentName = "absent.example.com"
  */
 const peerConnectionControlRunsHere = process.platform !== "darwin"
 
-/** The name the namespace's resolvers must see once, from the test itself, so their check can fail. */
+/** The name the test itself looks up, which the machine's lookup witness must see, so that it can fail. */
 const controlName = "control.leak.test"
 
 /** Chromium's Autofill server, which a control lets the browser ask about the page's forms. */
@@ -385,7 +385,7 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       ...(control.settings === undefined ? {} : { settings: control.settings }),
       switches: [`--log-net-log=${netLog}`]
     })
-    const listening = yield* poll(machine.listening(browser.pid))
+    const listening = yield* poll(machine.sockets(browser.pid))
     const used = yield* use(browser)
     if (typeof control.watch === "function") yield* readUntil(control.watch(listening.seen))
     else yield* Effect.sleep(control.watch ?? watchedFor)
@@ -454,8 +454,10 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *   network service's NetLog starts, no socket of the browser's processes
  *   may listen off the loopback, read every 250 milliseconds, and no
  *   multicast group may be joined, as discovery of devices on the local
- *   network would do; and on macOS, no background download may be started
- *   for the browser.
+ *   network would do; and on macOS, where the loopback is the Mac's and not
+ *   the test's alone, no packet may reach a port on it that none of the
+ *   test's servers listens on, no socket may be connected to a host off
+ *   it, and no background download may be started for the browser.
  *
  * On Linux the browsers run in a network namespace from `network.sh`, which
  * only the test uses. On macOS they run on the Mac's own network, alone on
@@ -611,26 +613,42 @@ layer(
       // A request of the browser's own: Autofill asks its server about the
       // page's forms once its server communication is on. Where the machine
       // does not cut the browser off, as on macOS, the request leaves it,
-      // with the page's form signatures alone, and shows the capture can
-      // fail.
+      // with the page's form signatures alone, and shows that the capture
+      // and the sockets witness, which reads the browser's connection to the
+      // server, can fail. There the page also asks for a port on the
+      // loopback that the test listened on and closed before the watch,
+      // which shows that the capture can fail for a port no server of the
+      // test's listens on.
+      const closedPort = yield* Effect.scoped(listenOn(createServer(), addresses.echo.v4, "the port to close"))
+      const closedPortSeen = (sent: ReadonlyArray<string>) =>
+        sent.some((line) => line.includes(`to ${addresses.echo.v4}.${closedPort},`))
       const { asking, sentForAutofill } = yield* Effect.scoped(Effect.gen(function*() {
         const watch = yield* machine.watch
-        const left = Effect.map(watch.sent, (sent) => machine.cutsOff || sent.length > 0)
+        const leftOrCutOff = Effect.map(
+          watch.sent,
+          (sent) => machine.cutsOff || (closedPortSeen(sent) && sent.some((line) => !closedPortSeen([line])))
+        )
         const run = yield* runBrowser(machine, "Autofill", echo.pin, ({ connection }) =>
-          Effect.andThen(
-            openRegularPage(connection, regularUrl),
-            until(
-              Effect.zipWith(watch.lookedUp(autofillHost), left, (lookedUp, sent) => lookedUp && sent),
+          Effect.gen(function*() {
+            const opened = yield* openRegularPage(connection, regularUrl)
+            if (!machine.cutsOff) {
+              yield* evaluate(
+                opened,
+                `fetch("http://${addresses.echo.v4}:${closedPort}/", { mode: "no-cors" }).catch(() => "refused")`
+              )
+            }
+            yield* until(
+              Effect.zipWith(watch.lookedUp(autofillHost), leftOrCutOff, (lookedUp, left) => lookedUp && left),
               "a lookup of Autofill's server on the machine, and where the browser is not cut off, its request"
             )
-          ), {
+          }), {
           settings: {
             ...Browser.requestSettings,
             disabledFeatures: Browser.requestSettings.disabledFeatures.filter((feature) =>
               feature !== "AutofillServerCommunication"
             )
           },
-          watch: 0
+          watch: machine.cutsOff ? 0 : (listened) => Effect.map(listened, ({ found }) => found.length > 0)
         })
         return { asking: run, sentForAutofill: yield* watch.sent }
       }))
@@ -638,7 +656,20 @@ layer(
         Destinations.elsewhere(asking.netLog, [addresses.echo.v4]).some(({ host }) => host === autofillHost),
         "The NetLog does not show Autofill's server"
       )
-      if (!machine.cutsOff) assert.isNotEmpty(sentForAutofill, "No packet of Autofill's request left the machine")
+      if (!machine.cutsOff) {
+        assert.isTrue(
+          sentForAutofill.some((line) => !closedPortSeen([line])),
+          `No packet of Autofill's request left the machine: ${JSON.stringify(sentForAutofill)}`
+        )
+        assert.isTrue(
+          closedPortSeen(sentForAutofill),
+          `No packet to the closed port on the loopback was seen: ${JSON.stringify(sentForAutofill)}`
+        )
+        assert.isNotEmpty(
+          asking.listened.found,
+          `No connection of Autofill's request was seen; failed readings: ${JSON.stringify(asking.listened.failed)}`
+        )
+      }
 
       // A Session's page asking its proxy for another host.
       const other = yield* runBrowser(machine, "other host", echo.pin, (started) =>

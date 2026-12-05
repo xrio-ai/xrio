@@ -2,6 +2,7 @@
 import { Effect } from "effect"
 import { basename } from "node:path"
 import { output } from "./Command.ts"
+import { isNamed } from "./MacBrowser.ts"
 import type { Endpoint, ListeningSocket, Membership } from "./Sockets.ts"
 
 /** A process as `ps -axo pid=,ppid=,comm=` lists it: its ID, its parent's, and its executable's name. */
@@ -115,27 +116,47 @@ export const listeningAmong = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArra
   )
 
 /**
- * The sockets that any host may send to of process `root` and its
- * descendants, from `ps` and `lsof`, which reads the sockets of the user's
- * own processes. `lsof` exits with 1 when it finds none, as when every
- * process has exited meanwhile.
+ * The processes of the browser whose process is `root`, among `processes`:
+ * it and its descendants, and the helpers of `executables` that macOS has
+ * given to PID 1, as Crashpad's handler, which detaches itself at launch. A
+ * Mac that runs the check alone runs no other browser's.
  */
-export const macListeningSockets = Effect.fn("MacSockets.macListeningSockets")(function*(root: number) {
-  const processes = descendants(listedProcesses(yield* output("ps", ["-axo", "pid=,ppid=,comm="])), root)
-  if (processes.length === 0) return []
-  const listed = yield* output("lsof", [
-    "-n",
-    "-P",
-    "-a",
-    "-p",
-    processes.map((process) => process.pid).join(","),
-    "-i",
-    "-T",
-    "s",
-    "-F",
-    "pctPnT"
-  ], [0, 1])
-  return listeningAmong(openSockets(listed))
+export const browserProcesses = (
+  processes: ReadonlyArray<ListedProcess>,
+  root: number,
+  executables: ReadonlySet<string>
+): ReadonlyArray<ListedProcess> => {
+  const found = descendants(processes, root)
+  const pids = new Set(found.map((process) => process.pid))
+  return [
+    ...found,
+    ...processes.filter((process) =>
+      process.parent === 1 && !pids.has(process.pid) && isNamed(process.name, executables)
+    )
+  ]
+}
+
+/**
+ * The TCP and UDP sockets of the browser whose process is `root`, as
+ * `browserProcesses` finds its processes, from `ps` and `lsof`, which reads
+ * the sockets of the user's own processes. `lsof` exits with 1 when it
+ * finds none, as when every process has exited meanwhile.
+ */
+export const macSockets = Effect.fn("MacSockets.macSockets")(function*(root: number, executables: ReadonlySet<string>) {
+  const processes = browserProcesses(
+    listedProcesses(yield* output("ps", ["-axo", "pid=,ppid=,comm="])),
+    root,
+    executables
+  )
+  return yield* socketsOf(processes.map((process) => process.pid))
+})
+
+/** The TCP and UDP sockets of the processes `pids`, from `lsof`, none for none. */
+export const socketsOf = Effect.fn("MacSockets.socketsOf")(function*(pids: ReadonlyArray<number>) {
+  if (pids.length === 0) return []
+  return openSockets(
+    yield* output("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+  )
 })
 
 /**

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { type CapturedPacket, capturedPacket, describedSent, sentFor, shownAddress } from "./Capture.ts"
+import { type CapturedPacket, capturedPacket, describedSent, droppedIn, sentFor, shownAddress } from "./Capture.ts"
 import { isNamed } from "./MacBrowser.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
 const Pid = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 99999 }))
-/** A process name as a capture can give one: any printable characters but a comma, cut to 16 by the kernel or not. */
+/** A process name as a capture can give one: a letter, then letters, digits, spaces and `_().:-`; no comma, which ends a mark. */
 const Name = Schema.String.check(Schema.isPattern(/^[A-Za-z][\w ().:-]{0,30}$/))
 const Address = Schema.Tuple([Byte, Byte, Byte, Byte])
 const Direction = Schema.Literals(["in", "out"])
@@ -153,5 +153,22 @@ describe("describedSent", () => {
     assert.strictEqual(shownAddress("203.0.113.9"), "203.0.113.9")
     assert.strictEqual(shownAddress("fe80::1%en0"), "<local network>")
     assert.strictEqual(shownAddress("not an address"), "not an address")
+  })
+})
+
+/** What tcpdump says as it ends, the kernel having dropped `dropped` packets. */
+const ending = (dropped: number) => [
+  "tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP), snapshot length 230 bytes",
+  "617 packets captured",
+  "618 packets received by filter",
+  `${dropped} packets dropped by kernel`
+]
+
+describe("droppedIn", () => {
+  it("reads the packets the kernel dropped from what tcpdump says as it ends, and none when it says nothing of them", () => {
+    assert.strictEqual(droppedIn(ending(0)), 0)
+    assert.strictEqual(droppedIn(ending(12)), 12)
+    assert.strictEqual(droppedIn(["1 packet dropped by kernel"]), 1)
+    assert.strictEqual(droppedIn(["tcpdump: data link type PKTAP"]), 0)
   })
 })

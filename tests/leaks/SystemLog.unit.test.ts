@@ -60,6 +60,22 @@ describe("entryOf", () => {
 })
 
 describe("entryIn", () => {
+  it.prop(
+    "reads any entry's message as entryOf does, by the service its image's path names",
+    [
+      Schema.Literals(["/usr/sbin/mDNSResponder", "/usr/libexec/nsurlsessiond", "/usr/libexec/trustd"]),
+      Hash,
+      QueryType,
+      Pid,
+      Name
+    ],
+    ([path, hash, type, pid, name]) => {
+      const message = started(hash, type, pid, name)
+      const line = JSON.stringify({ processImagePath: path, eventMessage: message, processID: 533 })
+      assert.deepStrictEqual(entryIn(line), entryOf(path.split("/").at(-1) ?? "", message))
+    }
+  )
+
   it("reads an entry of `log stream --style ndjson` by the service that wrote it", () => {
     const line = JSON.stringify({
       processImagePath: "/usr/sbin/mDNSResponder",

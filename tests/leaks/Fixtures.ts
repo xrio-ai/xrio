@@ -27,12 +27,16 @@ export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSe
  */
 export const addresses = process.platform === "darwin"
   ? {
-    /** The exit's own source addresses, which only the upstream proxy connects from. */
+    /**
+     * The exit's source addresses, the loopback's, which every local client
+     * connects from too: no check can tell the exit by its address there.
+     */
     exit: { v4: "127.0.0.1", v6: "::1" },
     echo: { v4: "127.0.0.1", v6: "::1" },
     stun: { v4: "127.0.0.1", v6: "::1" }
   } as const
   : {
+    /** The exit's own source addresses, which only the upstream proxy connects from. */
     exit: { v4: "127.0.0.3", v6: "2001:db8:e::1" },
     echo: { v4: "127.0.0.4", v6: "2001:db8:f::4" },
     stun: { v4: "127.0.0.5", v6: "2001:db8:f::5" }

@@ -136,9 +136,11 @@ const integrationTest = {
 // (tests/reference/isolated.sh). The leak tests and the check that the
 // browser contacts no host but its pages' run on Linux, each in a network
 // namespace of its own from tests/leaks/network.sh, against the build of
-// Xrio Browser in XRIO_BROWSER_PATH; with XRIO_NETLOG_DIR, the check keeps
-// each browser's NetLog there, which CI does not set, since a NetLog holds
-// the machine's DNS settings. CI runs every project, against the build of
+// Xrio Browser in XRIO_BROWSER_PATH. The check also runs on macOS, on the
+// Mac's own network, where it reads the whole Mac, and is skipped where
+// tcpdump cannot run through sudo without a password. With XRIO_NETLOG_DIR,
+// the check keeps each browser's NetLog there, which CI does not set, since a
+// NetLog holds the machine's DNS settings. CI runs every project, against the build of
 // Xrio Browser staged on the build server. With XRIO_BROWSER_LOG_DIR,
 // the parity and Persona tests keep each browser's stderr there, for CI's
 // check of native assertions. XRIO_BROWSER_VARIANT names the build's variant,
@@ -251,9 +253,9 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
         },
         {
           test: {
-            // In a namespace of its own: it counts the queries, packets and
-            // multicast groups of the whole namespace, which the leak tests'
-            // controls would add to.
+            // In a namespace of its own on Linux, alone on its Mac on macOS:
+            // it counts the queries, packets and multicast groups of the whole
+            // namespace or Mac, which the leak tests' controls would add to.
             name: "phone-home",
             setupFiles,
             include: ["tests/leaks/PhoneHome.test.ts"],

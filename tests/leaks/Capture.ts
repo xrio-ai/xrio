@@ -11,8 +11,8 @@ interface Marked {
   readonly pid: number
 }
 
-/** An address, and its port for TCP and UDP. */
-interface Endpoint {
+/** An end of a packet: its address, and its port for TCP and UDP. */
+interface PacketEnd {
   readonly address: string
   readonly port?: number
 }
@@ -28,8 +28,8 @@ export interface CapturedPacket {
   readonly process?: Marked
   readonly effective?: Marked
   readonly direction?: "in" | "out"
-  readonly source?: Endpoint
-  readonly destination?: Endpoint
+  readonly source?: PacketEnd
+  readonly destination?: PacketEnd
   /** `tcp` or `udp` for a packet with ports, and otherwise the first word tcpdump decodes it as, such as `ICMP6`. */
   readonly protocol: string
 }
@@ -38,7 +38,7 @@ export interface CapturedPacket {
 const line = /^\S+ \((?:proc (.*?):(\d+))?(?:(?:, )?eproc (.*?):(\d+))?(?:(?:, )?(in|out))?\) (.*)$/s
 
 /** An address and port as tcpdump writes them with `-n`: the port after the address's last dot, for TCP and UDP. */
-const endpoint = (written: string, family: "IP" | "IP6"): Endpoint => {
+const endpoint = (written: string, family: "IP" | "IP6"): PacketEnd => {
   const dot = written.lastIndexOf(".")
   const port = written.slice(dot + 1)
   const address = written.slice(0, dot)
@@ -135,7 +135,7 @@ export const describedSent = (packet: CapturedPacket) => {
  * Ethernet's and IPv6's, so that a new connection still shows as one. Over
  * IPv4 that also keeps up to 20 bytes after a TCP header and 32 after a UDP
  * one, of every process on the machine: the file is the user's alone, and
- * is deleted once read.
+ * is deleted as the capture's scope closes, once the check has read it.
  */
 const snapLength = 230
 
@@ -144,18 +144,30 @@ const pktapInterfaces = Effect.fn("Capture.pktapInterfaces")(function*() {
   return (yield* output("ifconfig", ["-l"])).trim().split(/\s+/).filter((name) => name.startsWith("pktap"))
 })
 
-/** Packets between the loopback's own addresses, which only the test and its browsers send. */
-const notLoopback = "not (net 127.0.0.0/8 or ip6 host ::1)"
+/** How many packets tcpdump says the kernel dropped, in what it printed as it ended, or none if it said nothing of it. */
+export const droppedIn = (messages: ReadonlyArray<string>) =>
+  messages.reduce((dropped, message) => {
+    const count = /^(\d+) packets? dropped by kernel$/.exec(message.trim())?.[1]
+    return count === undefined ? dropped : dropped + Number(count)
+  }, 0)
+
+/** Whether a `tcpdump` runs on the machine, whoever started it, by its name. */
+const captureRuns = Effect.fn("Capture.captureRuns")(function*() {
+  return (yield* output("pgrep", ["-x", "tcpdump"], [0, 1])).trim() !== ""
+})
 
 /**
  * Captures, until the scope closes or `stop`, every packet on every
- * interface of this Mac but the loopback's own, through `pktap`, with the
- * process each is marked with, into `capture.pcapng` in `directory`, a file
- * the test makes and only its user may read. `packets` reads what it has
- * captured so far, and `stop` ends the capture and reads it whole. The
- * file is deleted as the scope closes. A `pktap` interface left after the
- * capture ends, as by a `tcpdump` killed before it could remove its own,
- * is destroyed by its own name, and the run says so.
+ * interface of this Mac, the loopback's among them, through `pktap`, with
+ * the process each is marked with, into `capture.pcapng` in `directory`, a
+ * file the test makes and only its user may read. `packets` reads what it
+ * has captured so far, and `stop` ends the capture and reads it whole,
+ * failing if the kernel dropped any packet, which the capture then lacks.
+ * The file is deleted as the scope closes. A `pktap` interface that came
+ * after the capture started and is left once no `tcpdump` runs, as by one
+ * killed before it could remove its own, is destroyed by its own name, and
+ * the run says so; while any `tcpdump` runs, none is, since the interface
+ * may be that capture's.
  */
 export const startCapture = Effect.fn("Capture.startCapture")(function*(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -166,6 +178,7 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   const before = new Set(yield* pktapInterfaces())
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
+      if (yield* captureRuns()) return
       for (const left of (yield* pktapInterfaces()).filter((name) => !before.has(name))) {
         yield* Effect.logWarning(`The capture left the interface ${left}: destroying it`)
         yield* output("sudo", ["-n", "ifconfig", left, "destroy"])
@@ -184,14 +197,13 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
       "-s",
       String(snapLength),
       "-w",
-      "-",
-      notLoopback
+      "-"
     ], { stdin: "ignore" })
   )
   const writing = yield* handle.stdout.pipe(Stream.run(fileSystem.sink(file, { flag: "a" })), Effect.forkScoped)
   const listening = yield* Deferred.make<void>()
   const messages: Array<string> = []
-  yield* handle.stderr.pipe(
+  const reporting = yield* handle.stderr.pipe(
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((message) =>
@@ -216,9 +228,16 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
     stop: Effect.gen(function*() {
       yield* handle.kill({ killSignal: "SIGTERM" })
       const exitCode = yield* handle.exitCode
+      // What it says as it ends, the packets the kernel dropped among it,
+      // is read whole before it is judged.
       yield* Fiber.join(writing)
+      yield* Fiber.join(reporting)
       if (exitCode !== 0) {
         return yield* new CommandError({ message: `tcpdump exited with ${exitCode}: ${messages.join("; ")}` })
+      }
+      const dropped = droppedIn(messages)
+      if (dropped > 0) {
+        return yield* new CommandError({ message: `The capture lacks ${dropped} packets the kernel dropped` })
       }
       return yield* read([0])
     })

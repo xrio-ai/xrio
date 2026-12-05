@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { descendants, listedMemberships, listedProcesses, listeningAmong, openSockets } from "./MacSockets.ts"
+import {
+  browserProcesses,
+  descendants,
+  listedMemberships,
+  listedProcesses,
+  listeningAmong,
+  openSockets
+} from "./MacSockets.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))
 const Pid = Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 99999 }))
+/** A folder or file name in an executable's path, spaces and parentheses among its characters. */
+const PathPart = Schema.String.check(Schema.isPattern(/^[A-Za-z][\w .()-]{0,20}[\w)]$/))
+const Interface = Schema.Literals(["lo0", "en0", "en5", "awdl0", "utun3", "bridge0"])
+const Group16 = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff }))
 
 describe("listedProcesses and descendants", () => {
   const listing = [
@@ -27,6 +38,29 @@ describe("listedProcesses and descendants", () => {
     assert.deepStrictEqual(descendants(listedProcesses(listing), 100).map(({ pid }) => pid), [100, 101, 102])
     assert.deepStrictEqual(descendants(listedProcesses(listing), 999), [])
   })
+
+  it("adds the browser's helpers that PID 1 holds, as Crashpad's handler, and no other process of PID 1's", () => {
+    const executables = new Set(["Chromium", "Chromium Helper", "chrome_crashpad_handler"])
+    assert.deepStrictEqual(
+      browserProcesses(listedProcesses(listing), 100, executables).map(({ pid }) => pid),
+      [100, 101, 102, 103]
+    )
+  })
+
+  it.prop(
+    "reads back any process's IDs and the name of its executable, however its path is written",
+    [
+      Pid,
+      Pid,
+      Schema.Array(PathPart).check(Schema.isBetweenLength(1, 6)),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))
+    ],
+    ([pid, parent, parts, padding]) => {
+      const path = `/${parts.join("/")}`
+      const line = `${" ".repeat(padding)}${pid} ${" ".repeat(padding)}${parent} ${path}`
+      assert.deepStrictEqual(listedProcesses(`${line}\n`), [{ pid, parent, name: parts.at(-1) ?? "" }])
+    }
+  )
 })
 
 describe("openSockets and listeningAmong", () => {
@@ -120,7 +154,39 @@ describe("openSockets and listeningAmong", () => {
   )
 })
 
+/** A group's line in a section of `netstat -g -n`. */
+const row = ({ device, group }: { device: string; group: string }) => `${group.padEnd(20)}\t<none>          \t${device}`
+
 describe("listedMemberships", () => {
+  it.prop(
+    "reads back any IPv4 and IPv6 groups on any interfaces, and none from the link-layer section",
+    [
+      Schema.Array(Schema.Tuple([Schema.Tuple([Byte, Byte, Byte]), Interface])).check(Schema.isBetweenLength(0, 5)),
+      Schema.Array(Schema.Tuple([Group16, Group16, Interface])).check(Schema.isBetweenLength(0, 5))
+    ],
+    ([v4, v6]) => {
+      const v4Groups = v4.map(([[a, b, c], device]) => ({ device, group: `239.${a}.${b}.${c}` }))
+      const v6Groups = v6.map(([a, b, device]) => ({
+        device,
+        group: `ff02::${a.toString(16)}:${b.toString(16)}%${device}`
+      }))
+      const listing = [
+        "Link-layer Multicast Group Memberships",
+        "Group               \tLink-layer Address\tNetif",
+        ...v4Groups.map((group) => `1:0:5e:0:0:fb       \t<none>          \t${group.device}`),
+        "",
+        "IPv4 Multicast Group Memberships",
+        "Group               \tLink-layer Address\tNetif",
+        ...v4Groups.map(row),
+        "",
+        "IPv6 Multicast Group Memberships",
+        "Group               \tLink-layer Address\tNetif",
+        ...v6Groups.map(row)
+      ].join("\n")
+      assert.deepStrictEqual(listedMemberships(listing), [...v4Groups, ...v6Groups])
+    }
+  )
+
   it("reads the IPv4 and IPv6 groups netstat -g -n lists by interface, and not its link-layer section", () => {
     const listing = [
       "Link-layer Multicast Group Memberships",
