@@ -61,10 +61,11 @@ def sha256(data):
 class Fixture:
     """An output directory with build.sh's record of its chrome, a copy of
     this repository's browser/ and of what else packing reads, and a
-    checkout's src with its installer module, in a temporary folder; and in
-    the folder `tools`, for a test to put on PATH, a stand-in for gn, which
-    names the files of RUNTIME_DEPS as `gn desc` names chrome's runtime
-    dependencies."""
+    checkout's src, a Git repository with its installer module committed,
+    whose last commit the record names as the build's source, in a
+    temporary folder; and in the folder `tools`, for a test to put on PATH,
+    a stand-in for gn, which names the files of RUNTIME_DEPS as `gn desc`
+    names chrome's runtime dependencies."""
 
     def __init__(self, root):
         self.root = root
@@ -73,6 +74,8 @@ class Fixture:
         self.repo = root / "repo"
         self.installer = self.src / "chrome/installer/linux/common/installer.py"
         self.write(self.installer, INSTALLER.read_bytes())
+        self.git("init", "-q")
+        self.commit(record=False)
         self.deps = root / "runtime_deps.txt"
         self.write_deps(RUNTIME_DEPS)
         tools = root / "gn-tools"
@@ -111,6 +114,28 @@ class Fixture:
     def write_deps(self, lines):
         self.write(self.deps, ("\n".join(lines) + "\n").encode())
 
+    def git(self, *arguments):
+        """What git ARGUMENTS prints in src, with none of the user's or the
+        system's settings."""
+        environment = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        return subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *arguments],
+            cwd=self.src, env=environment, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def commit(self, record=True):
+        """Commits src's chrome/ as it now is, then writes the record again,
+        as a build of that commit would; with RECORD false, it writes none,
+        as a checkout moved on since its build leaves the record."""
+        self.git("add", "-A", "--", "chrome")
+        self.git("commit", "-q", "--allow-empty", "-m", "A checkout's commit")
+        if record:
+            self.record()
+
+    def source(self):
+        """src's last commit, which a build made now compiles."""
+        return self.git("rev-parse", "HEAD")
+
     @staticmethod
     def write(path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +153,7 @@ class Fixture:
         """Writes build.sh's record of the chrome in the output directory, of
         the repository copy's inputs as they now are."""
         text = (
-            f"inputs {self.inputs(variant)}\nvariant {variant}\nsource {'0' * 40}\n"
+            f"inputs {self.inputs(variant)}\nvariant {variant}\nsource {self.source()}\n"
             f"chrome {sha256((self.out / 'chrome').read_bytes())}\n"
         )
         self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
@@ -194,10 +219,11 @@ BUILT = {
 BINARIES = {"chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "libffmpeg.so"}
 
 
-def write_once_opened(pipe, text):
-    """A started thread that writes TEXT through the named pipe PIPE once a
-    reader opens it, waiting 60 seconds at most, so that a test whose reader
-    never opens it leaves no thread."""
+def write_once_opened(pipe, text, pause):
+    """A started thread that writes TEXT whole through the named pipe PIPE
+    once a reader opens it, waiting 60 seconds at most, so that a test whose
+    reader never opens it leaves no thread, and PAUSE seconds more before it
+    writes, so that whatever the reader does on opening comes first."""
 
     def write():
         deadline = time.monotonic() + 60
@@ -210,7 +236,14 @@ def write_once_opened(pipe, text):
                     return
                 time.sleep(0.01)
         try:
-            os.write(end, text.encode())
+            os.set_blocking(end, True)
+            time.sleep(pause)
+            data = text.encode()
+            while data:
+                data = data[os.write(end, data) :]
+        except BrokenPipeError:
+            # The reader closed its end: it takes no more.
+            pass
         finally:
             os.close(end)
 
@@ -513,6 +546,37 @@ class PackTest(unittest.TestCase):
         self.fixture.record(variant="dcheck")
         self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
 
+    def test_reads_the_installer_as_the_build_compiled_it_though_the_checkout_moved_since(self):
+        # A commit after the build whose installer no longer lists
+        # icudtl.dat, which the build made.
+        installer = self.fixture.installer.read_text()
+        moved = installer.replace(
+            '            Artifact("icudtl.dat", "icudtl.dat", ArtifactType.RESOURCE, StandardPermissions.REGULAR),\n', ""
+        )
+        self.assertNotEqual(moved, installer)
+        self.fixture.installer.write_text(moved)
+        self.fixture.commit(record=False)
+        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        self.assertEqual(set(files_of(self.fixture.pack())), EXPECTED)
+
+    def test_refuses_a_record_naming_no_source_revision_or_one_the_checkout_lacks(self):
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        text = record.read_text()
+        source = self.fixture.source()
+        for changed, refusal in (
+            (text.replace(f"source {source}\n", ""), "names no source revision"),
+            (text.replace(f"source {source}", "source abc"), "names no source revision"),
+            (text.replace(f"source {source}", f"source {'1' * 40}"),
+             f"has no chrome/installer/linux/common/installer.py at {'1' * 40}, the revision the build's record names"),
+        ):
+            with self.subTest(refusal=refusal):
+                record.write_text(changed)
+                with self.assertRaisesRegex(pack.PackError, refusal):
+                    self.fixture.pack()
+                paths, status, error = self.list_paths()
+                self.assertEqual((paths, status), ([], 1))
+                self.assertIn(refusal, error)
+
     def test_lists_nothing_of_a_build_without_its_record(self):
         (self.fixture.out / "XRIO_CHROME_BUILD.txt").unlink()
         paths, status, error = self.list_paths()
@@ -559,6 +623,7 @@ class PackTest(unittest.TestCase):
     def test_refuses_a_required_folder_that_holds_nothing_this_build_makes(self):
         installer = self.fixture.installer.read_text()
         self.fixture.installer.write_text(installer.replace("ArtifactType.DIRECTORY, is_optional=True", "ArtifactType.DIRECTORY"))
+        self.fixture.commit()
         self.fixture.write_deps([line for line in RUNTIME_DEPS if not line.startswith("default_apps/")])
         with self.assertRaisesRegex(pack.PackError, "default_apps, which Chromium's installer requires, holds nothing this build makes"):
             self.fixture.pack()
@@ -611,6 +676,7 @@ class PackTest(unittest.TestCase):
         # packing reads it, then writes a new record, as a build started in
         # the directory would, before it gives the pipe's end.
         record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        source = self.fixture.source()
         pipe = self.fixture.out / "resources.pak"
         pipe.unlink()
         os.mkfifo(pipe)
@@ -629,7 +695,7 @@ class PackTest(unittest.TestCase):
                         return
                     time.sleep(0.01)
             try:
-                record.write_text(record.read_text().replace(f"source {'0' * 40}", f"source {'1' * 40}"))
+                record.write_text(record.read_text().replace(f"source {source}", f"source {'1' * 40}"))
             finally:
                 os.close(end)
 
@@ -753,11 +819,11 @@ WINDOWS_EXPECTED = {
 class WindowsFixture(Fixture):
     """A Windows build's output directory, as build.sh --target-os win leaves
     it: what WINDOWS_MADE names, Microsoft's ten files that gn gen copies,
-    toolchain.ninja with the installer's archive step and the
-    runtime dependencies it names, and build.sh's record; with the stand-in
-    installer list in the checkout, and the Linux stand-ins of Fixture left
-    beside it. The stand-in gn fails, since packing a Windows build runs
-    none."""
+    toolchain.ninja with the installer's archive step and the runtime
+    dependencies it names, and build.sh's record; with the stand-in
+    installer list committed in the checkout, and the Linux stand-ins of
+    Fixture left beside it. The stand-in gn fails, since packing a Windows
+    build runs none."""
 
     def __init__(self, root):
         # Until the Windows build is written, the record and the inputs are
@@ -767,6 +833,7 @@ class WindowsFixture(Fixture):
         (self.tools / "gn").write_text("#!/bin/sh\necho 'gn runs for a Windows build' >&2\nexit 1\n")
         self.out = self.src / "out/xrio-win-release"
         self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
+        self.commit(record=False)
         for name in WINDOWS_MADE | set(MICROSOFT_TEN):
             self.write(self.out / name, f"MZ {name}".encode())
         for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
@@ -804,12 +871,13 @@ class WindowsFixture(Fixture):
         self.record()
 
     def write_list(self, extra):
-        """Writes the stand-in installer list with the lines EXTRA added to
-        its first section."""
+        """Commits the stand-in installer list with the lines EXTRA added to
+        its first section, then writes the record, as a build of it would."""
         Fixture.write(
             self.src / "chrome/installer/mini_installer/chrome.release",
             RELEASE_LIST.replace("[HIDPI]", "".join(f"{line}\n" for line in extra) + "\n[HIDPI]").encode(),
         )
+        self.commit()
 
     def inputs(self, variant="release"):
         """The repository copy's inputs hash for a Windows build of VARIANT."""
@@ -826,7 +894,7 @@ class WindowsFixture(Fixture):
         if not self.windows:
             return super().record(variant)
         text = (
-            f"inputs {self.inputs(variant)}\nvariant {variant}\ntarget_os win\nsource {'0' * 40}\n"
+            f"inputs {self.inputs(variant)}\nvariant {variant}\ntarget_os win\nsource {self.source()}\n"
             f"chrome {sha256((self.out / 'chrome.exe').read_bytes())}\n"
             f"chrome_dll {sha256((self.out / 'chrome.dll').read_bytes())}\n"
         )
@@ -972,33 +1040,40 @@ class WindowsPackTest(unittest.TestCase):
                 finally:
                     os.utime(graph, ns=(generated, generated))
 
-    def test_refuses_a_toolchain_ninja_written_again_while_it_is_read(self):
-        # toolchain.ninja is a pipe, as old as the record when its path is
-        # looked at, through which this test's thread writes, once the
-        # packer opens it, a step with one section fewer, as gn gen writing
-        # the file again after that look would: the time read from the file
-        # opened, once read, is the write's.
-        ninja = self.fixture.out / "toolchain.ninja"
-        text = ninja.read_text().replace(" --include_dxc=1", "")
-        ninja.unlink()
-        os.mkfifo(ninja)
-        os.utime(ninja, (1_000_000_000, 1_000_000_000))
-        for listing in (True, False):
-            with self.subTest(listing=listing):
-                writer = write_once_opened(ninja, text)
-                self.addCleanup(writer.join, 70)
+    def test_refuses_a_generated_file_written_again_while_it_is_read(self):
+        # Each file gn gen writes that the packer reads is a pipe, as old as
+        # the record when the packer opens it, through which this test's
+        # thread writes, half a second after the open, the file with one
+        # file fewer to pack, as gn gen writing it again would: so the time
+        # read from the file opened once it is read is the write's, and the
+        # time read before the read is not.
+        for name, line in (("toolchain.ninja", " --include_dxc=1"), ("gen/chrome_component.runtime_deps", "./ffmpeg.dll\n")):
+            with self.subTest(name=name):
+                generated = self.fixture.out / name
+                written = generated.read_text()
+                self.assertIn(line, written)
+                generated.unlink()
+                os.mkfifo(generated)
                 try:
-                    if listing:
-                        printed, status, error = self.list_paths()
-                        self.assertEqual((printed, status), ([], 1))
-                        self.assertIn("toolchain.ninja is newer than the build's record", error)
-                    else:
-                        with self.assertRaisesRegex(pack.PackError, "toolchain.ninja is newer than the build's record"):
-                            self.fixture.pack()
+                    for listing in (True, False):
+                        with self.subTest(listing=listing):
+                            os.utime(generated, (1_000_000_000, 1_000_000_000))
+                            writer = write_once_opened(generated, written.replace(line, ""), pause=0.5)
+                            refusal = f"{name} is newer than the build's record: build again, and pack once it has ended"
+                            try:
+                                if listing:
+                                    printed, status, error = self.list_paths()
+                                    self.assertEqual((printed, status), ([], 1))
+                                    self.assertIn(refusal, error)
+                                else:
+                                    with self.assertRaisesRegex(pack.PackError, refusal):
+                                        self.fixture.pack()
+                            finally:
+                                writer.join(70)
                 finally:
-                    # As old as the record again, whatever this case found.
-                    writer.join(70)
-                    os.utime(ninja, (1_000_000_000, 1_000_000_000))
+                    generated.unlink()
+                    Fixture.write(generated, written.encode())
+                    os.utime(generated, (1_000_000_000, 1_000_000_000))
 
     def test_refuses_a_toolchain_ninja_that_runs_the_archive_step_other_than_once(self):
         for times in (0, 2):
@@ -1007,6 +1082,19 @@ class WindowsPackTest(unittest.TestCase):
                 self.fixture.record()
                 with self.assertRaisesRegex(pack.PackError, f"runs Chromium's installer archive step {times} times, not once"):
                     self.fixture.pack()
+
+    def test_reads_the_installer_list_as_the_build_compiled_it_though_the_checkout_moved_since(self):
+        # A commit after the build whose list no longer names ffmpeg.dll,
+        # which the build's runtime dependencies still name.
+        release = self.fixture.src / "chrome/installer/mini_installer/chrome.release"
+        moved = RELEASE_LIST.replace("ffmpeg.dll: %(VersionDir)s\\\n", "")
+        self.assertNotEqual(moved, RELEASE_LIST)
+        Fixture.write(release, moved.encode())
+        self.fixture.commit(record=False)
+        printed, status, error = self.list_paths()
+        self.assertEqual((status, error), (0, ""))
+        self.assertIn("ffmpeg.dll", printed)
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
 
     def test_lists_what_it_takes_from_a_windows_build_by_its_paths_there(self):
         printed, status, _ = self.list_paths()

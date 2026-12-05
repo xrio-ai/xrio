@@ -8,8 +8,8 @@ Linux archives alone so far: its writer refuses a Windows one.
     pack.py --library REPO FOLDER
 
 SRC is the src directory of the Chromium checkout the build was made from,
-with depot_tools' gn on PATH for a Linux build; REPO the copy of this
-repository whose browser/ it was made from; OUT the build's output
+with git on PATH, and depot_tools' gn for a Linux build; REPO the copy of
+this repository whose browser/ it was made from; OUT the build's output
 directory; ARCHIVE the .tar.xz to write, which must not exist. VARIANT is
 release, the default, or dcheck, the browser/args file the build was made
 with: no user gets a DCHECK build, but infra/ci-runner/stage-browser.sh
@@ -57,7 +57,7 @@ one Chromium version or a library corrected for it, gives another
 identifier, and two packings of one build give the same.
 
 The archive holds the files Chromium's installer installs in Chrome's own
-folder, its binaries and resources, as its InstallerConfig, in SRC's
+folder, its binaries and resources, as its InstallerConfig, in Chromium's
 chrome/installer/linux/common/installer.py, lists them for this build, with
 their modes, binaries stripped; none of what it adds to a desktop, as icons,
 a wrapper script or a menu entry. A file the installer lists goes in only
@@ -86,7 +86,7 @@ them, with their checksums, which build.sh holds that folder to. Nothing
 else of the output directory goes in.
 
 A Windows build, whose record names target_os win, is packed by Chromium's
-Windows installer list instead, SRC's chrome/installer/mini_installer/
+Windows installer list instead, Chromium's chrome/installer/mini_installer/
 chrome.release: of its sections, those Chromium's own archive step takes
 for this build, as gn gen wrote that step's command line in OUT's
 toolchain.ninja; of their files, those chrome's runtime dependencies name,
@@ -102,6 +102,11 @@ folder named for its version. Its binaries are taken as built, since the
 build writes their symbols, where it writes any, into .pdb files the list
 does not name. To them it adds the Persona library and the build file, and
 no fonts, since a Session on Windows presents the machine's own.
+
+Either list is read from SRC's history at the revision the record names
+as the build's source, as the build compiled it, not from the checkout as
+it stands: a checkout moved on since the build, while OUT still holds it,
+may list fewer files, and would have the build packed without them.
 
 No archive holds a file MICROSOFT_FILES names, which Chromium's build copies
 into a Windows output from Microsoft's toolchain: Xrio ships none of that
@@ -123,7 +128,6 @@ import argparse
 import configparser
 import fnmatch
 import hashlib
-import importlib.util
 import json
 import lzma
 import os
@@ -134,6 +138,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Optional
@@ -158,6 +163,10 @@ XRIO_OWN = {
     f"{PERSONAS}/": "the Persona library for the build's Chromium version",
     BUILD_FILE: "the build's version, identifier, variant, inputs and Persona schema",
 }
+
+# Chromium's Linux installer module, whose InstallerConfig lists what its
+# package installs.
+INSTALLER = "chrome/installer/linux/common/installer.py"
 
 # Chromium's list of what its Windows installer installs, and its archive
 # step's script, which gn gen gives the list's sections to take for a build.
@@ -205,6 +214,8 @@ PRESET = 6
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# A Git commit's name, by SHA-1 or by SHA-256.
+REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 class PackError(Exception):
@@ -221,22 +232,32 @@ class File:
     strip: bool = False
 
 
-def installer_of(src):
-    """Chromium's Linux installer module in the checkout whose src is SRC,
-    which needs nothing but Python's own library."""
-    path = src / "chrome/installer/linux/common/installer.py"
-    spec = importlib.util.spec_from_file_location("chromium_linux_installer", path)
-    if spec is None or spec.loader is None:
-        raise PackError(f"{path} is not a Python module")
-    module = importlib.util.module_from_spec(spec)
-    # Loaded without writing its compiled copy beside it, which would put a
-    # file in the checkout.
-    writes_bytecode = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
+def at_source(src, record, path):
+    """The text of PATH, a file of the Chromium checkout whose src is SRC, at
+    the revision RECORD names as the build's source: as the build compiled
+    it, whatever the checkout holds now."""
     try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = writes_bytecode
+        result = subprocess.run(
+            ["git", "-C", str(src), "cat-file", "blob", f"{record.source}:{path}"], capture_output=True
+        )
+    except FileNotFoundError:
+        raise PackError("git is not on PATH") from None
+    if result.returncode != 0:
+        raise PackError(
+            f"{src} has no {path} at {record.source}, the revision the build's record names: "
+            f"{result.stderr.decode(errors='replace').strip()}"
+        )
+    return result.stdout.decode()
+
+
+def installer_of(src, record):
+    """Chromium's Linux installer module in the checkout whose src is SRC, as
+    the build whose record is RECORD compiled it, which needs nothing but
+    Python's own library. Compiled from its text, so that no compiled copy
+    is written beside it in the checkout."""
+    module = types.ModuleType("chromium_linux_installer")
+    module.__file__ = str(src / INSTALLER)
+    exec(compile(at_source(src, record, INSTALLER), module.__file__, "exec"), module.__dict__)
     return module
 
 
@@ -335,21 +356,21 @@ def matches(pattern, name):
     )
 
 
-def windows_files(src, out, written):
-    """The files of the Windows build in OUT, whose record was written at
-    WRITTEN, that chrome's runtime dependencies name and Chromium's Windows
-    installer list in SRC names in the sections its archive step takes,
-    without what LEFT_OUT_ON_WINDOWS names: the path of each in OUT, which is
-    its path in the archive, and its File. Such a file that OUT lacks, or a
-    missing chrome.exe, chrome.dll or English locale, is an error."""
-    step = archive_step(out, written)
+def windows_files(src, out, record):
+    """The files of the Windows build in OUT, whose record is RECORD, that
+    chrome's runtime dependencies name and Chromium's Windows installer list
+    in SRC, as the build compiled it, names in the sections its archive step
+    takes, without what LEFT_OUT_ON_WINDOWS names: the path of each in OUT,
+    which is its path in the archive, and its File. Such a file that OUT
+    lacks, or a missing chrome.exe, chrome.dll or English locale, is an
+    error."""
+    step = archive_step(out, record.written)
     try:
-        made = made_of(generated_lines(out / step.chrome_runtime_deps, written))
+        made = made_of(generated_lines(out / step.chrome_runtime_deps, record.written))
     except FileNotFoundError:
         raise PackError(f"{out} has no {step.chrome_runtime_deps}: build chrome with build.sh") from None
     listed = configparser.ConfigParser(interpolation=None)
-    with open(src / RELEASE_LIST) as release:
-        listed.read_file(release)
+    listed.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
     files = {}
     for section in sections_of(step, listed):
         for option in listed.options(section):
@@ -505,9 +526,9 @@ def taken_from_build(src, out, record):
     RECORD, by their paths in it: by Chromium's Windows installer list for a
     Windows build, and otherwise by its Linux installer, with libffmpeg.so."""
     if record.system == "win":
-        files = windows_files(src, out, record.written)
+        files = windows_files(src, out, record)
     else:
-        files = build_files(installer_of(src), out, runtime_deps(src, out))
+        files = build_files(installer_of(src, record), out, runtime_deps(src, out))
     refuse_microsoft_files(files)
     return files
 
@@ -544,12 +565,14 @@ class FileIdentity(NamedTuple):
 @dataclass(frozen=True)
 class Record:
     """build.sh's record of the last build of chrome in an output directory:
-    the inputs and chrome's SHA-256 it names, the target system, linux or
-    win, chrome.dll's SHA-256 for a Windows build, and its text and file, by
-    which it is told from a record written since."""
+    the inputs and chrome's SHA-256 it names, the revision of src it
+    compiled, the target system, linux or win, chrome.dll's SHA-256 for a
+    Windows build, and its text and file, by which it is told from a record
+    written since."""
 
     inputs: str
     chrome: str
+    source: str
     system: str
     chrome_dll: Optional[str]
     text: bytes
@@ -564,8 +587,9 @@ class Record:
 
 def read_record(out, variant):
     """build.sh's record of the last build of chrome in OUT, whose lines are
-    each a name and a value, naming its inputs and chrome's SHA-256 once
-    each: a build of VARIANT, or of any variant when VARIANT is None."""
+    each a name and a value, naming its inputs, chrome's SHA-256 and the
+    revision of src it compiled once each: a build of VARIANT, or of any
+    variant when VARIANT is None."""
     path = out / "XRIO_CHROME_BUILD.txt"
     try:
         with open(path, "rb") as file:
@@ -577,11 +601,13 @@ def read_record(out, variant):
     for line in text.decode(errors="replace").splitlines():
         name, _, value = line.partition(" ")
         fields.setdefault(name, []).append(value)
-    inputs, chrome, variants, systems, dlls = (
-        fields.get(name, []) for name in ("inputs", "chrome", "variant", "target_os", "chrome_dll")
+    inputs, chrome, sources, variants, systems, dlls = (
+        fields.get(name, []) for name in ("inputs", "chrome", "source", "variant", "target_os", "chrome_dll")
     )
     if not (len(inputs) == len(chrome) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0]) and SHA256.fullmatch(chrome[0])):
         raise PackError(f"{path} names no inputs or no chrome: build chrome with build.sh")
+    if not (len(sources) == 1 and REVISION.fullmatch(sources[0])):
+        raise PackError(f"{path} names no source revision: build chrome with build.sh")
     if variant is not None and variants != [variant]:
         raise PackError(f"{path} is of a {' '.join(variants) or 'unnamed'} build, not a {variant} one")
     # build.sh names the target system only for a Windows build.
@@ -593,7 +619,7 @@ def read_record(out, variant):
         if not (len(dlls) == 1 and SHA256.fullmatch(dlls[0])):
             raise PackError(f"{path} names no chrome.dll: build chrome with build.sh")
         chrome_dll = dlls[0]
-    return Record(inputs[0], chrome[0], system, chrome_dll, text, file_identity(stat))
+    return Record(inputs[0], chrome[0], sources[0], system, chrome_dll, text, file_identity(stat))
 
 
 # The settings build.sh writes for gn, which `gn desc` evaluates the build
