@@ -16,9 +16,10 @@
 #   not redirected.
 # - -FolderFrom names a variable that holds a folder of the account's own,
 #   given to the program as its temporary and profile folders.
-# - -Keep names a variable passed on to the program, once for each; never
-#   the account's own password variable, in any case of letters, as Windows
-#   reads a variable's name.
+# - -Keep names a variable passed on to the program, once for each.
+#
+# Neither -FolderFrom nor -Keep may name the account's own password variable,
+# in any case of letters, as Windows reads a variable's name.
 #
 # A line it cannot run as it means to, it refuses before anything starts,
 # with status 2 and one line that says why; test-run-as-account.ps1 holds
@@ -54,11 +55,15 @@ $accountVariable = $words.Dequeue()
 $passInput = $false
 $folderVariable = $null
 $kept = [System.Collections.Generic.List[string]]::new()
+# Each option that names a variable, with the name it gives.
+$given = [System.Collections.Generic.List[string[]]]::new()
 # The variable's name that follows the option just read.
 function Read-Name([string]$option) {
   $null = $words.Dequeue()
   if ($words.Count -eq 0) { Exit-Refused "$option names no variable" }
-  $words.Dequeue()
+  $name = $words.Dequeue()
+  $given.Add(@($option, $name))
+  $name
 }
 :options while ($words.Count -gt 0) {
   switch ($words.Peek()) {
@@ -68,10 +73,14 @@ function Read-Name([string]$option) {
     default { break options }
   }
 }
-# Another account's password may be kept, as when the program starts
-# processes as that account; this account's own may not.
-foreach ($variable in $kept) {
-  if ($variable -ieq "${accountVariable}_PASSWORD") { Exit-Refused "-Keep $variable would pass on the account's own password" }
+# No option may hand the program the account's own password, in any case of
+# letters, as Windows reads a variable's name. Another account's password may
+# be kept, as when the program starts processes as that account.
+foreach ($pair in $given) {
+  $option, $variable = $pair
+  if ($variable -ieq "${accountVariable}_PASSWORD") {
+    Exit-Refused "$option $variable would pass on the account's own password"
+  }
 }
 if ($words.Count -eq 0) { Exit-Refused 'no program to run' }
 $program = $words.Dequeue()
@@ -91,7 +100,9 @@ if ($null -ne $folderVariable) {
 $domain, $name = $account.Split([char]'\', 2)
 # The first program of that name on the PATH, as a shell finds it: asked for
 # applications alone, Get-Command lists every match.
-$start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command -CommandType Application -TotalCount 1 $program).Source)
+$found = Get-Command -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue $program
+if ($null -eq $found) { Exit-Refused "finds no program $program" }
+$start = [System.Diagnostics.ProcessStartInfo]::new($found.Source)
 foreach ($argument in $words) { $start.ArgumentList.Add($argument) }
 $start.Domain = $domain
 $start.UserName = $name

@@ -89,9 +89,9 @@ const clientScript = [
   "setTimeout(() => socket.destroy(), 30_000).unref()"
 ].join("\n")
 
-// The tests start their processes as another account through the script the
-// Windows job runs its tests as the standard account with, so that one place
-// handles an account's password.
+// The tests start their processes as another account through the same script
+// the Windows job uses to run its tests as the standard account, so that one
+// place handles an account's password.
 const runAsAccount = fileURLToPath(new URL("../../../infra/ci-runner/run-as-account.ps1", import.meta.url))
 
 /**

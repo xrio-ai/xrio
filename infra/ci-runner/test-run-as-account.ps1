@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks that run-as-account.ps1 refuses, before it starts anything, with
-# status 2 and a line that says why, each line it cannot run as it means to:
+# status 2 and a line that says why, each line it cannot run as it means to,
+# one case each:
 # 1. no account variable;
 # 2. an account variable that names no account as <machine>\<name>;
 # 3. an account whose password variable is empty;
-# 4. -FolderFrom or -Keep with no variable after it;
-# 5. -FolderFrom naming a variable that holds no folder;
-# 6. no program after the options;
-# 7. -Keep naming the account's own password variable, as written and in
-#    small letters, since Windows reads a variable's name in any case.
+# 4. -FolderFrom with no variable after it;
+# 5. -Keep with no variable after it;
+# 6. -FolderFrom naming a variable that holds no folder;
+# 7. -Keep naming the account's own password variable as written;
+# 8. -Keep naming it in small letters, since Windows reads a variable's name
+#    in any case;
+# 9. -FolderFrom naming it as written;
+# 10. -FolderFrom naming it in small letters;
+# 11. no program after the options;
+# 12. a program the PATH does not hold.
 # Each case names an account no one made, so that a check the script skipped
 # would fail at the start of the process, with another message, and not run
 # anything as a real account.
@@ -76,10 +82,28 @@ $cases = @(
     Says = "run-as-account.ps1: -Keep xrio_test_run_as_password would pass on the account's own password"
   },
   @{
+    Name = "-FolderFrom of the account's own password"
+    Variables = $named
+    Words = @('XRIO_TEST_RUN_AS', '-FolderFrom', 'XRIO_TEST_RUN_AS_PASSWORD', 'node')
+    Says = "run-as-account.ps1: -FolderFrom XRIO_TEST_RUN_AS_PASSWORD would pass on the account's own password"
+  },
+  @{
+    Name = "-FolderFrom of the account's own password in small letters"
+    Variables = $named
+    Words = @('XRIO_TEST_RUN_AS', '-FolderFrom', 'xrio_test_run_as_password', 'node')
+    Says = "run-as-account.ps1: -FolderFrom xrio_test_run_as_password would pass on the account's own password"
+  },
+  @{
     Name = 'no program'
     Variables = $named
     Words = @('XRIO_TEST_RUN_AS', '-PassInput', '-Keep', 'PATH')
     Says = 'run-as-account.ps1: no program to run'
+  },
+  @{
+    Name = 'a program the PATH does not hold'
+    Variables = $named
+    Words = @('XRIO_TEST_RUN_AS', 'xrio-no-such-program')
+    Says = 'run-as-account.ps1: finds no program xrio-no-such-program'
   }
 )
 
@@ -98,3 +122,6 @@ if ($failures.Count -gt 0) {
   exit 1
 }
 "run-as-account.ps1 refused each of $($cases.Count) lines it cannot run, saying why: $(($cases | ForEach-Object { $_.Name }) -join '; ')"
+# The cases' refusals, as they should, leave status 2 in LASTEXITCODE, which
+# the runner's shell would give as the step's.
+exit 0
