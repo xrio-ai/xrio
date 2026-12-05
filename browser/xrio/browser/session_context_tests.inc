@@ -575,7 +575,7 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
   EXPECT_EQ(xrio::SessionSettings::GetUserAgent(*context, "Chrome's"),
             "Chrome's");
   EXPECT_EQ(xrio::SessionSettings::GetGraphics(*context), "");
-  EXPECT_EQ(xrio::SessionSettings::GetDeviceMemory(*context, 4), 4);
+  EXPECT_EQ(xrio::SessionSettings::GetDeviceMemory(*context, 4.0f), 4.0f);
   EXPECT_FALSE(xrio::SessionSettings::GetCpuPerformance(*context));
   EXPECT_EQ(xrio::SessionSettings::GetDeviceScaleFactor(*context, 1.25), 1.25);
   EXPECT_EQ(xrio::SessionSettings::GetColorScheme(
