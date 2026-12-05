@@ -75,16 +75,16 @@ build, by name, before anything is copied, unless LEFT_OUT_ON_LINUX names
 it with why, as it names the pseudo-locales' packs, which an output
 directory may still hold from a build made before they were turned off.
 So no file the list names is left out without a word, and none an earlier
-build left goes in. Of the files the installer lists, the archive also
+build left goes in. An artifact the installer marks optional that OUT
+lacks is passed over, as the installer passes over it, and a required one
+OUT lacks is refused. Of the files the installer lists, the archive also
 leaves out what LEFT_OUT names and the setuid sandbox, which an archive a
 user unpacks cannot install with its owner and mode. So on a host that
 restricts unprivileged user namespaces, as Ubuntu 23.10 and later do with
 AppArmor, the archive's browser does not start until an AppArmor profile
 allows it, which `xrio browser apparmor-profile` writes for the browser
 xrio runs, with the two commands an administrator runs to install and load
-it. An artifact the installer marks optional that OUT lacks is passed over,
-as the installer passes over it, and a required one OUT lacks is refused.
-A pseudo-locale's pack the build made refuses the build: Chromium makes
+it. A pseudo-locale's pack the build made refuses the build: Chromium makes
 them to test its translations, Google Chrome's Linux package ships none,
 and it is the build that leaves them out, with enable_pseudolocales set to
 false, not the list. To those files it adds Xrio's own, as XRIO_OWN names
@@ -106,7 +106,8 @@ that holds the Linux list to the same rule; and a file both name that OUT
 lacks is refused. A name of those sections that matches no file of OUT and
 nothing the dependencies name refuses the build too, unless
 NOT_MADE_ON_WINDOWS names it, with why no Windows build of Xrio Browser
-makes it: the list marks none of its names as optional, as the Linux
+makes it, or LEFT_OUT_ON_WINDOWS does, since the archive goes without it
+either way: the list marks none of its names as optional, as the Linux
 installer marks its artifacts, and Chromium's own step passes over such a
 name. A wildcard may match nothing. No gn runs, since on a Windows output
 it would evaluate the build files again, which needs Microsoft's toolchain
@@ -427,8 +428,8 @@ def windows_files(src, out, record):
     them with LEFT_OUT_ON_WINDOWS: the path of each in OUT, which is its
     path in the archive, and its File. Such a file that OUT lacks, a name
     of those sections that matches nothing in OUT or the dependencies and
-    that NOT_MADE_ON_WINDOWS does not name, or a missing chrome.exe,
-    chrome.dll or English locale, is an error."""
+    that neither NOT_MADE_ON_WINDOWS nor LEFT_OUT_ON_WINDOWS names, or a
+    missing chrome.exe, chrome.dll or English locale, is an error."""
     step = archive_step(out, record.written)
     try:
         made = made_of(generated_lines(out / step.chrome_runtime_deps, record.written))
@@ -436,8 +437,9 @@ def windows_files(src, out, record):
         raise PackError(f"{out} has no {step.chrome_runtime_deps}: build chrome with build.sh") from None
     release_list = configparser.ConfigParser(interpolation=None)
     release_list.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
-    # The list's parser gives its names in lower case.
-    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS}
+    # Names the archive goes without whether or not the build made them, by
+    # pattern: the list's parser gives its names in lower case.
+    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS} | {name.lower() for name in LEFT_OUT_ON_WINDOWS}
     listed = set()
     unmatched = []
     for section in sections_of(step, release_list):
@@ -449,7 +451,7 @@ def windows_files(src, out, record):
             found = set(found_in(out, pattern)) | {name for name in made if matches(pattern, name)}
             # A wildcard names a folder's or a version's files, which may be
             # none; a name names one file.
-            if not found and not any(character in option for character in "*?[") and option not in not_made:
+            if not found and not any(character in option for character in "*?[") and pattern not in not_made:
                 unmatched.append(f"{option} in {section}")
             listed |= found
     if unmatched:
@@ -464,6 +466,9 @@ def windows_files(src, out, record):
         if not path.is_file():
             raise PackError(f"{out} has no {name}, which this build makes and Chromium's installer list names")
         files[name] = File(path, EXECUTABLE if name.endswith((".exe", ".dll")) else REGULAR)
+    # A list that names chrome.exe and chrome.dll has either refused above
+    # when it lacks one; this holds for the English locale, which a wildcard
+    # names, and for a list that stops naming either.
     for required in ("chrome.exe", "chrome.dll", REQUIRED_LOCALE):
         if required not in files:
             raise PackError(f"{required}, which Chromium's installer list names, is not a file this build makes")

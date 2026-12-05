@@ -992,6 +992,16 @@ class WindowsPackTest(unittest.TestCase):
             pack.taken_of_list(START_TILE, set(), left_out)
         self.assertIn(refusal_of(START_TILE), str(refused.exception))
 
+    def test_packs_the_same_files_without_the_start_tiles_images_it_leaves_out(self):
+        # A build that wrote neither image, nor named it: the archive goes
+        # without both either way.
+        for name in START_TILE:
+            (self.fixture.out / name).unlink()
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+        printed, status, _ = self.list_paths()
+        self.assertEqual(status, 0)
+        self.assertEqual(printed, sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
+
     def test_refuses_by_name_a_listed_name_that_matches_nothing_unless_named_as_made_by_no_windows_build(self):
         self.assertEqual(set(pack.NOT_MADE_ON_WINDOWS), set(NOT_MADE_ON_WINDOWS))
         # chrome_child.dll, which the stand-in list names in GENERAL as
