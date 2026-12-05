@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
+import { spawnSync } from "node:child_process"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -27,6 +28,16 @@ const crashesProcesses = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
 
 /** Whether the browser is Xrio Browser, asked on Linux alone, where the cases of what only it does run. */
 const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
+
+/**
+ * Whether `lldb` runs as root through `sudo -n`, asked on macOS alone, where
+ * the core size limit's cases read each process's limit with it.
+ */
+const debugsAsRoot = process.platform === "darwin" &&
+  spawnSync("sudo", ["-n", "/usr/bin/lldb", "--version"], { stdio: "ignore" }).status === 0
+
+/** Whether the browser is Xrio Browser, asked on macOS where `debugsAsRoot`, for the core size limit's cases. */
+const xrioBrowserOnMac = debugsAsRoot && (await isXrioBrowser())
 
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
@@ -68,6 +79,73 @@ const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: stri
     ))
   return found.flat()
 })
+
+/**
+ * The user data directory of a launch of the browser at `path`, once a page's
+ * renderer has answered, so that it runs when the processes are read.
+ */
+const launchedWithPage = Effect.fn("Browser.launchedWithPage")(function*(path: string) {
+  const { connection, userDataDir } = yield* Browser.launch(options(path))
+  const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
+  yield* page.send("Runtime.evaluate", { expression: "1" })
+  return userDataDir
+})
+
+/** The command line of process `id`, or "" once it has ended. */
+const commandLineOf = (id: number) =>
+  spawnSync("ps", ["-ww", "-o", "command=", "-p", String(id)], { encoding: "utf8" }).stdout
+
+/**
+ * The core size limit of process `id`, soft then hard, while its command line
+ * names `userDataDir`; undefined once it no longer does. macOS gives another
+ * process's limits to a debugger alone, so `lldb`, as root, attaches to it
+ * and calls `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. Attached, it
+ * reads the command line again, while the process cannot end, and calls
+ * nothing in a process that took the id after the browser's had ended; that
+ * process is still held while the line is read, a stated limit.
+ */
+const coreLimitOnMac = (id: number, userDataDir: string) => {
+  const getrlimit =
+    "expression -l c -- unsigned long long limit[2] = {0, 0}; ((int (*)(int, void *))getrlimit)(4, limit); limit"
+  const read = spawnSync("sudo", [
+    "-n",
+    "/usr/bin/lldb",
+    "--batch",
+    "--attach-pid",
+    String(id),
+    "-o",
+    "script import subprocess",
+    "-o",
+    `script line = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", "${id}"], capture_output=True, text=True).stdout`,
+    "-o",
+    `script ${JSON.stringify(userDataDir)} in line and lldb.debugger.HandleCommand(${JSON.stringify(getrlimit)})`,
+    "-o",
+    "detach"
+  ], { encoding: "utf8" })
+  const limit = /\(\[0\] = (\d+), \[1\] = (\d+)\)/.exec(read.stdout)
+  if (limit !== null) return `${limit[1]} ${limit[2]}`
+  return commandLineOf(id).includes(userDataDir) ? `unread: ${read.stderr.trim()}` : undefined
+}
+
+/**
+ * On macOS, each process whose command line names `userDataDir`, as every
+ * process of a browser using it does: its id, its type, whether it is one of
+ * the helpers the AperitifHelpers feature runs, and its core size limit,
+ * soft then hard (`coreLimitOnMac`).
+ */
+const processesOnMac = (userDataDir: string) =>
+  Effect.sync(() =>
+    spawnSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }).stdout.split("\n").flatMap((line) => {
+      const [, id, commandLine] = /^\s*(\d+) (.*)$/.exec(line) ?? []
+      if (id === undefined || commandLine === undefined || !commandLine.includes(userDataDir)) return []
+      const type = /--type=(\S+)/.exec(commandLine)?.[1]
+        ?? (/\/chrome_crashpad_handler( |$)/.test(commandLine) ? "crashpad-handler" : "browser")
+      const core = coreLimitOnMac(Number(id), userDataDir)
+      // A process that ended between the listing and its reading.
+      if (core === undefined) return []
+      return [{ id: Number(id), type, aperitif: commandLine.includes(" Helper (Aperitif"), core }]
+    })
+  )
 
 /**
  * What a launch of the browser at `path` logs of its network service's
@@ -245,26 +323,47 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // In Xrio Browser alone, on Linux: Chrome keeps the limit it inherits. CI's
-  // runner containers start every process with an unlimited core size limit,
-  // from their Docker daemon, which a crashing process would otherwise use.
-  // The limit is 1 byte, not 0, so that a core pattern piping to a collector
-  // starts none (`do_coredump`). Launched with a hard limit of 0, the browser
-  // keeps 0, and this case fails.
-  it.effect.skipIf(!xrioBrowser)(
+  // In Xrio Browser alone, on Linux and, where `lldb` runs as root, on macOS:
+  // Chrome keeps the limit it inherits. CI's runner containers start every
+  // process with an unlimited core size limit, from their Docker daemon,
+  // which a crashing process would otherwise use. The limit is 1 byte, not 0,
+  // so that a core pattern piping to a collector starts none (`do_coredump`).
+  // Launched with a hard limit of 0, the browser keeps 0, and this case fails.
+  // On macOS, a process inherits a soft limit of 0 and an unlimited hard one,
+  // and whoever starts the browser may raise the soft one.
+  it.effect.skipIf(!xrioBrowser && !xrioBrowserOnMac)(
     "starts every process with a core size limit of 1 byte",
     () =>
       Effect.gen(function*() {
-        const { connection, userDataDir } = yield* Browser.launch(options(executablePath ?? ""))
-        const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
-        // Answered by the page's renderer, so it runs when the processes are read.
-        yield* page.send("Runtime.evaluate", { expression: "1" })
-
-        const processes = yield* processesOf(userDataDir)
+        const userDataDir = yield* launchedWithPage(executablePath ?? "")
+        const processes: ReadonlyArray<{ readonly type: string; readonly core: string }> = process.platform === "darwin"
+          ? yield* processesOnMac(userDataDir)
+          : yield* processesOf(userDataDir)
         assert.includeMembers(
           processes.map(({ type }) => type),
-          ["browser", "crashpad-handler", "zygote", "gpu-process", "utility", "renderer"]
+          process.platform === "darwin"
+            ? ["browser", "gpu-process", "utility", "renderer"]
+            : ["browser", "crashpad-handler", "zygote", "gpu-process", "utility", "renderer"]
         )
+        assert.deepStrictEqual(processes.filter(({ core }) => core !== "1 1"), [])
+      })
+  )
+
+  // On macOS, the helpers that the AperitifHelpers feature runs in place of the
+  // others start in an entry point of their own. The script gives the driver's
+  // features again with it, since Chromium keeps only the last list.
+  it.effect.skipIf(!xrioBrowserOnMac)(
+    "starts every Aperitif helper with a core size limit of 1 byte",
+    () =>
+      Effect.gen(function*() {
+        const features = [...Browser.requestSettings.enabledFeatures, "AperitifHelpers"].join(",")
+        const withAperitif = yield* browserScript(
+          `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@" '--enable-features=${features}'`
+        )
+        const processes = yield* processesOnMac(yield* launchedWithPage(withAperitif))
+        const helpers = processes.filter(({ type }) => type !== "browser" && type !== "crashpad-handler")
+        assert.includeMembers(helpers.map(({ type }) => type), ["gpu-process", "utility", "renderer"])
+        assert.deepStrictEqual(helpers.filter(({ aperitif }) => !aperitif), [])
         assert.deepStrictEqual(processes.filter(({ core }) => core !== "1 1"), [])
       })
   )
