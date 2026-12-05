@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Checks a browser release's draft list, its signed release list, before a
+ * person publishes the release (`DraftListCheck`):
+ *
+ *   node scripts/check-draft-list.ts --downloads-at URL --location-database FILE
+ *     [--earlier LIST] LIST PLATFORM=ARCHIVE...
+ *
+ * LIST is the draft's `release-list.json`, as it is served, signed. Its
+ * newest build must give each ARCHIVE as its PLATFORM's download and FILE as
+ * its location database, each by its URL under `--downloads-at` and its
+ * SHA-256 and length. `--earlier` is the list of the release published before
+ * this one, as it is served: LIST must be that list with one build added
+ * first, issued later; without it, LIST must hold its newest build alone. It
+ * exits 0 only when every check passes, and otherwise prints why and exits 1.
+ */
+import { main } from "./DraftListCheck.ts"
+
+main()

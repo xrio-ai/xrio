@@ -4,8 +4,8 @@
 # stand-ins for curl and gh that answer as GitHub's REST API and
 # `gh attestation verify` do and record each call. Nothing reaches the
 # network. The script runs from a copy of this repository's layout whose
-# list check is this repository's, trusting a key made by this test, since no
-# test holds a private half of the keys a release trusts.
+# draft list check is this repository's, trusting a key made by this test,
+# since no test holds a private half of the keys a release trusts.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -21,6 +21,7 @@ commit=cccccccccccccccccccccccccccccccccccccccc
 moved=dddddddddddddddddddddddddddddddddddddddd
 archive=xrio-browser-150.0.7800.12-linux-x64.tar.xz
 database=dbip-city-lite-2026-12.mmdb.gz
+credit="IP Geolocation by DB-IP (https://db-ip.com)"
 
 fail() {
   echo "$*" >&2
@@ -30,14 +31,14 @@ fail() {
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
 ln -s "$here/check-draft.sh" "$here/github-api.sh" "$work/repo/infra/release/"
-# The list's check, as the script runs it from there: the same check, by this
-# repository's code, trusting the test's key alone, FAKE_RELEASE_KEY, in
-# place of the keys a release trusts.
-cat >"$work/repo/packages/engine/scripts/check-release-list.ts" <<'EOF'
+# The draft list's check, as the script runs it from there: the same check,
+# by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
+# in place of the keys a release trusts.
+cat >"$work/repo/packages/engine/scripts/check-draft-list.ts" <<'EOF'
 // SPDX-License-Identifier: AGPL-3.0-only
 import { pathToFileURL } from "node:url"
 const at = (path) => pathToFileURL(`${process.env.FAKE_REPOSITORY}/packages/engine/${path}`).href
-const { main } = await import(at("scripts/ReleaseListCheck.ts"))
+const { main } = await import(at("scripts/DraftListCheck.ts"))
 const { trustedKey } = await import(at("src/ReleaseKeys.ts"))
 const key = trustedKey(process.env.FAKE_RELEASE_KEY ?? "")
 if (key._tag !== "Success") throw new Error(`FAKE_RELEASE_KEY: ${key.failure}`)
@@ -61,82 +62,115 @@ draft_files() {
   mkdir "$work/draft"
   printf 'the archive' >"$work/draft/$archive"
   printf 'the database' >"$work/draft/$database"
-  printf 'the credit' >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
+  printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
+  printf '{}\n' >"$work/draft/release-list.unsigned.json"
   (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
 }
 
-# Writes the draft's release-list.json: a list whose newest build names the
-# draft's archive and database under the folder of <at>, a tag, and whose
-# build before it is <before>'s, a tag, or none when it is "". It is signed
-# by the test's key, or as <signing> says: "unsigned", or "other", by a key
-# the check does not trust. <change>, a JavaScript statement, may change the
-# list first.
-signed_list() { # <at> <before> [<signing>] [<change>]
+# Signs the list whose JSON is on standard input, and writes it as it is
+# served to <out>: by the test's key, or as <signing> says, "unsigned", or
+# "other", by a key the check does not trust.
+sign() { # <out> [<signing>]
   node -e '
-    const { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign } = require("node:crypto")
+    const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } = require("node:crypto")
     const fs = require("node:fs")
-    const [folder, archive, database, at, before, signing, change, keyFile] = process.argv.slice(1)
-    const base = (tag) => "https://github.com/o/r/releases/download/" + tag + "/"
+    const [out, signing, keyFile] = process.argv.slice(1)
+    const text = fs.readFileSync(0, "utf8")
+    const privateKey = signing === "other" ? generateKeyPairSync("ed25519").privateKey : createPrivateKey(fs.readFileSync(keyFile))
+    const raw = Buffer.from(createPublicKey(privateKey).export({ format: "jwk" }).x, "base64url")
+    const id = createHash("sha256").update(raw).digest("hex").slice(0, 16)
+    const signatures = signing === "unsigned" ? [] : [{ key: id, signature: sign(null, Buffer.from(text), privateKey).toString("base64") }]
+    fs.writeFileSync(out, JSON.stringify({ list: text, signatures }) + "\n")
+  ' "$1" "${2:-signed}" "$work/key.pem"
+}
+
+# The list of the release published before, $work/earlier-list.json, as
+# <change>, a JavaScript statement, leaves it.
+earlier_list() { # [<change>]
+  node -e '
+    const base = "https://github.com/o/r/releases/download/" + process.argv[1] + "/"
+    const list = {
+      issuedAt: 1764000000000, note: "a field the Engine does not read",
+      builds: [{
+        version: "150.0.7800.11", security: false,
+        downloads: { "linux-x64": {
+          url: base + "xrio-browser-150.0.7800.11-linux-x64.tar.xz", sha256: "a".repeat(64), size: 1,
+          executable: "chrome", build: "fedcba9876543210"
+        } },
+        locationDatabase: { url: base + "dbip-city-lite-2026-11.mmdb.gz", sha256: "b".repeat(64), size: 1, buildEpoch: 1761955200 }
+      }]
+    }
+    new Function("list", process.argv[2])(list)
+    console.log(JSON.stringify(list))
+  ' "$earlier" "${1:-}" | sign "$work/earlier-list.json"
+}
+
+# Writes the draft's release-list.json: the earlier list, or none when <on>
+# is "none", with a build added first that names the draft's archive and
+# database under the folder of <at>, a tag, issued later; signed as <signing>
+# says (sign), after <change>, a JavaScript statement, changes it.
+signed_list() { # <at> [<on>] [<signing>] [<change>]
+  node -e '
+    const { createHash } = require("node:crypto")
+    const fs = require("node:fs")
+    const [folder, archive, database, at, on, change, earlierFile] = process.argv.slice(1)
+    const base = "https://github.com/o/r/releases/download/" + at + "/"
     const file = (name) => {
       const bytes = fs.readFileSync(folder + "/" + name)
-      return { url: base(at) + name, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length }
+      return { url: base + name, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length }
     }
     const newest = {
       version: "150.0.7800.12", security: true,
       downloads: { "linux-x64": { ...file(archive), executable: "chrome", build: "0123456789abcdef" } },
       locationDatabase: { ...file(database), buildEpoch: 1764547200 }
     }
-    const old = (tag) => ({
-      version: "150.0.7800.11", security: false,
-      downloads: { "linux-x64": {
-        url: base(tag) + "xrio-browser-150.0.7800.11-linux-x64.tar.xz", sha256: "a".repeat(64), size: 1,
-        executable: "chrome", build: "fedcba9876543210"
-      } },
-      locationDatabase: { url: base(tag) + "dbip-city-lite-2026-11.mmdb.gz", sha256: "b".repeat(64), size: 1, buildEpoch: 1761955200 }
-    })
-    const list = { issuedAt: 1764900000000, builds: before === "" ? [newest] : [newest, old(before)] }
+    const earlier = on === "none" ? { builds: [] } : JSON.parse(JSON.parse(fs.readFileSync(earlierFile, "utf8")).list)
+    const list = { ...earlier, issuedAt: 1764900000000, builds: [newest, ...earlier.builds] }
     new Function("list", change)(list)
-    const text = JSON.stringify(list)
-    const privateKey = signing === "other" ? generateKeyPairSync("ed25519").privateKey : createPrivateKey(fs.readFileSync(keyFile))
-    const raw = Buffer.from(createPublicKey(privateKey).export({ format: "jwk" }).x, "base64url")
-    const id = createHash("sha256").update(raw).digest("hex").slice(0, 16)
-    const signatures = signing === "unsigned" ? [] : [{ key: id, signature: sign(null, Buffer.from(text), privateKey).toString("base64") }]
-    fs.writeFileSync(folder + "/release-list.json", JSON.stringify({ list: text, signatures }) + "\n")
-  ' "$work/draft" "$archive" "$database" "$1" "$2" "${3:-signed}" "${4:-}" "$work/key.pem"
+    console.log(JSON.stringify(list))
+  ' "$work/draft" "$archive" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" |
+    sign "$work/draft/release-list.json" "${3:-signed}"
 }
 
 # The releases as GitHub lists them: <earlier>, published, with its list,
-# unless <published> is "none"; and, unless <draft> is "none", this tag's
-# draft holding each file of $work/draft, by its SHA-256, or by <digest> for
-# the file <replaced>.
-releases() { # [<published>] [<draft>] [<replaced>] [<digest>]
+# unless R_PUBLISHED is "none", its list last changed at R_EARLIER_CHANGED;
+# and, unless R_DRAFT is "none", this tag's draft, with the credit in its
+# text, or R_BODY, holding each file of $work/draft, uploaded by the
+# workflow's token during the run, by its SHA-256. R_REPLACED names a file
+# whose SHA-256 is R_DIGEST instead; R_BY a file uploaded by someone else;
+# R_LATE a file uploaded after the run ended.
+releases() {
   node -e '
     const { createHash } = require("node:crypto")
     const fs = require("node:fs")
-    const [folder, tag, earlier, published, draft, replaced, digest] = process.argv.slice(1)
+    const [folder, tag, earlier, credit] = process.argv.slice(1)
+    const env = process.env
     const releases = []
-    if (draft !== "none") {
+    if (env.R_DRAFT !== "none") {
       const names = fs.readdirSync(folder).sort()
       releases.push({
-        tag_name: tag, draft: true, published_at: null,
+        tag_name: tag, draft: true, published_at: null, body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
           id: i + 1, name, updated_at: "2026-12-05T01:00:00Z",
-          digest: "sha256:" + (name === replaced ? digest : createHash("sha256").update(fs.readFileSync(folder + "/" + name)).digest("hex"))
+          created_at: name === env.R_LATE ? "2026-12-05T03:00:00Z" : "2026-12-05T01:00:00Z",
+          uploader: { login: name === env.R_BY ? "someone" : "github-actions[bot]" },
+          digest: "sha256:" + (name === env.R_REPLACED ? env.R_DIGEST : createHash("sha256").update(fs.readFileSync(folder + "/" + name)).digest("hex"))
         }))
       })
     }
-    if (published !== "none") {
+    if (env.R_PUBLISHED !== "none") {
       releases.push({
         tag_name: earlier, draft: false, published_at: "2026-11-30T00:00:00Z",
-        assets: [{ id: 500, name: "release-list.json", updated_at: "2026-11-30T00:00:00Z" }]
+        assets: [{ id: 500, name: "release-list.json", updated_at: env.R_EARLIER_CHANGED ?? "2026-11-30T00:00:00Z" }]
       })
     }
     releases.push({ tag_name: "v0.1.0", draft: false, published_at: "2026-12-01T00:00:00Z", assets: [] })
     console.log(JSON.stringify(releases))
-  ' "$work/draft" "$tag" "$earlier" "${1:-}" "${2:-}" "${3:-}" "${4:-}"
+  ' "$work/draft" "$tag" "$earlier" "$credit"
 }
 
-# The draft's files as the asset downloads give them, by their ids, as releases lists them.
+# The draft's files as the asset downloads give them, by their ids, as
+# releases lists them, and the earlier list as its id, 500.
 assets() {
   rm -rf "$work/assets"
   mkdir "$work/assets"
@@ -145,24 +179,26 @@ assets() {
     i=$((i + 1))
     cp "$work/draft/$name" "$work/assets/$i"
   done < <(find "$work/draft" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+  if [[ -f $work/earlier-list.json ]]; then cp "$work/earlier-list.json" "$work/assets/500"; fi
 }
 
 run_json() { # <conclusion> [<head branch>] [<path>] [<event>]
-  printf '{"path": "%s", "event": "%s", "head_branch": "%s", "status": "completed", "conclusion": "%s", "head_sha": "%s"}' \
+  printf '{"path": "%s", "event": "%s", "head_branch": "%s", "status": "completed", "conclusion": "%s", "head_sha": "%s", "run_started_at": "2026-12-05T00:00:00Z", "updated_at": "2026-12-05T02:00:00Z"}' \
     "${3:-.github/workflows/release.yml}" "${4:-push}" "${2:-$tag}" "$1" "$commit"
 }
-jobs_json() { # <attestation's conclusion> [<files job's conclusion>]
-  printf '{"total_count": 2, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "%s"}]}' \
-    "${2:-success}" "$1"
+files_job='{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "success"}'
+jobs_json() { # <attestation's conclusion> [<files job's conclusion>] [<total count>]
+  printf '{"total_count": %s, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "%s"}]}' \
+    "${3:-2}" "${2:-success}" "$1"
 }
 
-# The saved releases: <earlier> published, before the tag.
-save() { # [<published>]
+# The saved releases: <earlier> published, unless R_PUBLISHED is "none", before the tag.
+save() {
   rm -f "$work/saved"
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    FAKE_RELEASES=${FAKE_RELEASES:-$(releases "${1:-}" none)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" \
+    FAKE_RELEASES=${FAKE_RELEASES:-$(R_DRAFT=none releases)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" \
     >"$work/stdout" 2>"$work/stderr"
 }
 # The check, with the draft as $work/draft holds it, unless FAKE_RELEASES is set.
@@ -196,51 +232,64 @@ token_kept() { # <the case>
   if grep -qF "$token" "$work/log/calls" "$work/log/gh"; then fail "The token was an argument: $1"; fi
   if grep -qF "$token" "$work/stdout" "$work/stderr"; then fail "The token was printed: $1"; fi
 }
+# The releases as releases gives them, with <release>, JSON, added.
+with_release() { # <release>
+  node -e 'const releases = JSON.parse(process.argv[1]); releases.push(JSON.parse(process.argv[2])); console.log(JSON.stringify(releases))' \
+    "$(releases)" "$1"
+}
 
 # The save: the browser releases, a line each, sorted; none for none.
+draft_files
 save || fail "The save was refused: $(<"$work/stderr")"
 printf '2026-11-30T00:00:00Z\t%s\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
   fail "The save did not write the published browser release alone, with its list's id and last change"
-save none || fail "The save of no release was refused"
+R_PUBLISHED=none save || fail "The save of no release was refused"
 [[ ! -s $work/saved ]] || fail "The save of no release wrote a line"
-draft_files
 if FAKE_RELEASES=$(releases) save; then fail "The save went on while a browser tag's draft waits"; fi
 grep -qF "$tag has a draft release not yet published or removed" "$work/stderr" || fail "The save's refusal of a draft is not said"
 [[ ! -e $work/saved ]] || fail "The save refused a draft and wrote its file all the same"
-: >"$work/other" && if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" save o/r "$work/other" 2>"$work/stderr"; then
+# A page that cannot be read, after a full first page, leaves no file.
+hundred=$(node -e 'console.log(JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ tag_name: "notes-" + i, draft: false }))))')
+if FAKE_RELEASES=$hundred FAKE_PAGE_FAILS=2 save; then fail "The save went on without its second page"; fi
+grep -qF "the releases of o/r cannot be read" "$work/stderr" || fail "A page that cannot be read was not said"
+[[ ! -e $work/saved ]] || fail "A save without its second page wrote its file"
+if FAKE_RELEASES='{"message": "not a list"}' save; then fail "The save went on with a page that is no list"; fi
+[[ ! -e $work/saved ]] || fail "A save of a page that is no list wrote its file"
+: >"$work/other"
+if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" save o/r "$work/other" 2>"$work/stderr"; then
   fail "The save wrote over a file"
 fi
 
-# A draft whose list is signed, written on the newest published release,
+# A draft whose list is signed, written on the newest published release's,
 # and names each of its files, passes; every attestation is asked for with
 # the workflow, the tag and the run's commit.
-draft_files
 save
-signed_list "$tag" "$earlier"
+earlier_list
+signed_list "$tag"
 passes "a draft that holds what the run made"
 token_kept "a draft that passed"
 tr '\n' ' ' <"$work/log/gh" |
   grep -qF -- "$archive -R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit" ||
   fail "The attestation was not asked for with the workflow, the tag and the run's commit"
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read at the start and at the end"
-[[ $(grep -c 'releases?per_page=100&page=1$' "$work/log/calls") -eq 4 ]] ||
-  fail "The releases were not read at the start, for the draft, and twice at the end"
+[[ $(grep -c 'releases?per_page=100&page=1$' "$work/log/calls") -eq 2 ]] ||
+  fail "The releases were not read once at the start and once at the end"
+grep -qF "releases/assets/500" "$work/log/calls" || fail "The earlier release's list was not downloaded"
 [[ -f $work/folder/release-list.json && -f $work/folder/$archive ]] || fail "The draft's files were not left in the folder"
 # The first release: none published before it, and a list of its build alone.
-save none
-signed_list "$tag" ""
-FAKE_RELEASES=$(releases none) passes "the first release"
-signed_list "$tag" "$earlier"
-FAKE_RELEASES=$(releases none) refused "It holds builds before its newest" "a first release whose list holds an earlier build"
+R_PUBLISHED=none save
+signed_list "$tag" none
+FAKE_RELEASES=$(R_PUBLISHED=none releases) passes "the first release"
+signed_list "$tag"
+FAKE_RELEASES=$(R_PUBLISHED=none releases) refused "It holds builds before its newest" "a first release whose list holds an earlier build"
 
 # 1: the releases as saved, and this tag's draft beside them.
 save
-signed_list "$tag" "$earlier"
-FAKE_RELEASES=$(releases none) refused "are not those of $work/saved with this draft" "the earlier release removed since the save"
-FAKE_RELEASES=$(releases "" none) refused "$tag has no draft among the browser releases at the start" "no draft"
+FAKE_RELEASES=$(R_PUBLISHED=none releases) refused "are not those of $work/saved with this draft" "the earlier release removed since the save"
+FAKE_RELEASES=$(R_DRAFT=none releases) refused "$tag has no draft among the browser releases at the start" "no draft"
 [[ ! -e $work/folder ]] || fail "A folder was made for a draft that failed its first check"
-save none
-FAKE_RELEASES=$(releases) refused "are not those of $work/saved with this draft" "a release published since the save"
+R_PUBLISHED=none save
+refused "are not those of $work/saved with this draft" "a release published since the save"
 
 # 2: the run, every job passed, and the tag on its commit.
 save
@@ -250,75 +299,120 @@ FAKE_RUN=$(run_json success "$tag" .github/workflows/ci.yml) refused "is not a c
 FAKE_RUN=$(run_json success "$tag" "" workflow_dispatch) refused "is not a completed, passed run" "a run not of a tag's push"
 FAKE_JOBS=$(jobs_json skipped) refused "a run whose attestation was skipped or failed is not published" "a skipped attestation"
 FAKE_JOBS=$(jobs_json success failure) refused "not every job of the run 4242 passed" "a failed job"
-FAKE_JOBS='{"total_count": 1, "jobs": [{"name": "the release'"'"'s files, uploaded to a draft release", "conclusion": "success"}]}' \
-  refused "\"an attestation of each archive\" among them" "a run with no attestation job"
-FAKE_TAG_SHAS=$moved refused "$tag names $moved, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
+FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$files_job]}" refused "\"an attestation of each archive\" among them" "a run with no attestation job"
+FAKE_JOBS=$(jobs_json success success 3) refused "not every job of the run 4242 passed" "a run with more jobs than one page lists"
+FAKE_TAG_SHAS=$moved refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
 
-# 3: the draft's files.
+# 3: the draft's files, each uploaded by this run, and its text.
+R_LATE=$archive refused "the draft's $archive was not uploaded by the run 4242, between" \
+  "a draft made again under the same tag and commit, checked with the earlier run"
+R_BY=release-list.json refused "the draft's release-list.json was not uploaded by the run 4242" "a file uploaded by someone else"
 printf 'more' >"$work/draft/notes.sh"
 refused "the draft holds notes.sh, which a release run does not upload" "a file a release run does not upload"
 rm "$work/draft/notes.sh"
 rm "$work/draft/release-list.json"
 refused "the draft holds no release-list.json" "a draft without the signed list"
+signed_list "$tag"
+rm "$work/draft/LOCATION_DATABASE_NOTICE.txt"
+refused "the draft holds no LOCATION_DATABASE_NOTICE.txt" "a draft without the database's credit"
+draft_files
+signed_list "$tag"
+R_BODY="The notes." refused "the draft's text does not give DB-IP's credit line" "a draft whose text lost the credit"
 FAKE_RELEASES=$(releases | sed 's/"draft":true/"draft":false/') refused "$tag has no draft" "a release of the tag already published"
 
 # 4: SHA256SUMS.
-signed_list "$tag" "$earlier"
 printf 'another archive' >"$work/draft/$archive"
 refused "an archive does not match SHA256SUMS" "an archive SHA256SUMS does not match"
 draft_files
 printf 'x' >"$work/draft/xrio-browser-150.0.7800.12-linux-arm64.tar.xz"
-signed_list "$tag" "$earlier"
+signed_list "$tag"
 refused "SHA256SUMS does not name each archive of the draft and no other file" "an archive SHA256SUMS does not name"
 draft_files
-signed_list "$tag" "$earlier"
+rm "$work/draft/SHA256SUMS"
+signed_list "$tag"
+refused "the draft holds no SHA256SUMS" "no SHA256SUMS"
+draft_files
+printf 'x' >"$work/draft/other.mmdb.gz"
+signed_list "$tag"
+refused "the draft holds 2 location databases" "two location databases"
+draft_files
+signed_list "$tag"
+rm "$work/draft/$archive"
+refused "the draft holds no archive" "no archive"
+draft_files
+signed_list "$tag"
 
 # 5: each archive's attestation.
 FAKE_ATTEST_FAILS=$archive refused "$archive has no attestation of .github/workflows/release.yml for $tag at $commit" \
   "an archive without its attestation"
 
-# 6: the signed list, as an Engine reads it. A retry's draft holding the
-# list of a discarded draft of another tag, of the same files, is refused
-# by its URLs, whatever its SHA-256s.
-signed_list "$tag" "$earlier" unsigned
+# 6: the signed list, read as an Engine reads it, on the earlier list.
+signed_list "$tag" earlier unsigned
 refused "its signature is refused: it is not signed" "an unsigned list"
-signed_list "$tag" "$earlier" other
+signed_list "$tag" earlier other
 refused "it is signed by no key this release of xrio trusts" "a list signed by another key"
-signed_list browser-150.0.7800.12-1 "$earlier"
-refused "names a file that is not one of this release's: https://github.com/o/r/releases/download/browser-150.0.7800.12-1/" \
+signed_list "$tag" earlier signed 'list.padding = "x".repeat(1024 * 1024)'
+refused "bytes long, past the 1048576 an Engine reads" "a list longer than an Engine reads"
+# A retry's draft holding the list of a discarded draft of another tag, of
+# the same files, is refused by its URLs, whatever its SHA-256s.
+signed_list browser-150.0.7800.12-1
+refused "is not $archive of this release, but https://github.com/o/r/releases/download/browser-150.0.7800.12-1/" \
   "the list of a discarded draft, under its tag"
-signed_list "$tag" browser-150.0.7800.10
-refused "is not the build of https://github.com/o/r/releases/download/$earlier/" "a list written on another release"
-signed_list "$tag" "$earlier" signed 'list.builds[0].downloads["linux-x64"].sha256 = "e".repeat(64)'
+signed_list "$tag" earlier signed 'list.issuedAt = 1763000000000'
+refused "An Engine that kept the earlier list refuses it: it was issued at" "a list issued before the earlier one"
+signed_list "$tag" earlier signed 'list.builds[1].security = true'
+refused "It is not the earlier list with one build added first" "a list whose earlier build was changed"
+signed_list "$tag" earlier signed 'delete list.note'
+refused "It is not the earlier list with one build added first" "a list that left out a field of the earlier list"
+signed_list "$tag" earlier signed '
+  const build = list.builds[0]
+  const archive = build.downloads["linux-x64"]
+  build.downloads["linux-x64"] = { ...archive, ...build.locationDatabase, buildEpoch: undefined }
+  build.locationDatabase = { ...build.locationDatabase, url: archive.url, sha256: archive.sha256, size: archive.size }
+'
+refused "Its newest build's download for linux-x64 is not $archive of this release" "the archive's and the database's records swapped"
+signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].sha256 = "e".repeat(64)'
 refused "gives $archive a SHA-256 or length other than the file's" "a list naming another SHA-256"
+signed_list "$tag"
+earlier_list 'list.builds[0].version = "150.0.7800.10"'
+refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"
+earlier_list
+FAKE_RELEASES=$(R_DRAFT=none releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
+  save
+FAKE_RELEASES=$(releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
+  refused "$earlier, the newest published release, has no release-list.json" "a newest published release without its list"
+save
 
-# 7: read again at the end.
-signed_list "$tag" "$earlier"
-published_later=$(node -e '
-  const releases = JSON.parse(process.argv[1])
-  releases.push({ tag_name: "browser-150.0.7800.9", draft: false, published_at: "2026-12-04T00:00:00Z", assets: [] })
-  console.log(JSON.stringify(releases))
-' "$(releases)")
-FAKE_RELEASES_LATER=$published_later refused "the browser releases at the end are not those of" "a release published during the check"
-FAKE_RELEASES_LATER=$(releases "" "" release-list.json "$(printf 'f%.0s' {1..64})") \
+# 7: read again at the end, from one answer.
+signed_list "$tag"
+later=$(with_release '{"tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
+FAKE_RELEASES_LATER=$later refused "the browser releases at the end are not those of" "a release published during the check"
+# The earlier release's list replaced only in the last answer.
+FAKE_RELEASES_LATER=$(R_EARLIER_CHANGED=2026-12-05T01:30:00Z releases) \
+  refused "the browser releases at the end are not those of" "the earlier release's list replaced during the check"
+FAKE_RELEASES_LATER=$(R_REPLACED=release-list.json R_DIGEST="$(printf 'f%.0s' {1..64})" releases) \
   refused "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked" \
   "the signed list replaced during the check"
-FAKE_RELEASES_LATER=$(releases "" "" "$archive" none) refused "are not the files checked" "a file GitHub keeps no SHA-256 for"
+FAKE_RELEASES_LATER=$(R_REPLACED=$archive R_DIGEST=none releases) refused "are not the files checked" "a file GitHub keeps no SHA-256 for"
+FAKE_RELEASES_LATER=$(R_BODY="The notes. $credit. And a line more." releases) \
+  refused "the draft's text changed during the check" "the draft's text changed during the check"
 FAKE_TAG_SHAS="$commit $moved" refused "$tag names $moved at the end, not $commit" "a tag moved during the check"
 token_kept "a tag moved during the check"
 
 # Arguments: a folder that exists, a run that is no id, no token.
 rm -rf "$work/folder"
 mkdir "$work/folder"
-if PATH=$work/bin:$PATH GITHUB_TOKEN=$token bash "$here/check-draft.sh" check o/r "$tag" 4242 "$work/saved" "$work/folder" 2>"$work/stderr"; then
+if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" check o/r "$tag" 4242 "$work/saved" "$work/folder" 2>"$work/stderr"; then
   fail "A folder that exists was used"
 fi
 grep -qF "exists already: name a new folder" "$work/stderr" || fail "A folder that exists was refused without saying so"
-if GITHUB_TOKEN=$token bash "$here/check-draft.sh" check o/r "$tag" 42x "$work/saved" "$work/new" 2>"$work/stderr"; then
+if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token bash "$here/check-draft.sh" check o/r "$tag" 42x "$work/saved" "$work/new" 2>"$work/stderr"; then
   fail "A run that is no id was used"
 fi
 grep -qF "42x is not a workflow run's id" "$work/stderr" || fail "A run that is no id was refused without saying so"
-if GITHUB_TOKEN='' bash "$here/check-draft.sh" save o/r "$work/new" 2>"$work/stderr"; then fail "No token was used"; fi
+if PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN='' bash "$here/check-draft.sh" save o/r "$work/new" 2>"$work/stderr"; then
+  fail "No token was used"
+fi
 grep -qF "GITHUB_TOKEN is not set" "$work/stderr" || fail "No token was refused without saying so"
 
 echo "check-draft.sh: every case passed"

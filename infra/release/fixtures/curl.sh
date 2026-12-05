@@ -12,6 +12,7 @@
 #   replaced during the upload or the draft's check;
 #   FAKE_PAGES_FAIL, set when asking for a page fails, or "later" when it
 #   fails only once a draft is made or a file downloaded;
+#   FAKE_PAGE_FAILS, the number of the one page whose read fails;
 # - FAKE_DRAFT, whether the release it makes is a draft, true by default;
 # - FAKE_FAILS, a file whose upload fails;
 # - FAKE_TAG_SHAS, the commits the tag names at each read in turn, the last
@@ -65,6 +66,10 @@ case "$method $url" in
       exit 22
     fi
     page=${url##*page=}
+    if [[ $page == "${FAKE_PAGE_FAILS:-}" ]]; then
+      echo '{"message": "Server Error"}' | answer
+      exit 22
+    fi
     if [[ -n ${FAKE_RELEASES_LATER:-} && -n $drafted ]]; then
       if [[ $page == 1 ]]; then printf '%s\n' "$FAKE_RELEASES_LATER" | answer; else echo '[]' | answer; fi
     elif [[ -n ${FAKE_RELEASES_DIR:-} ]]; then

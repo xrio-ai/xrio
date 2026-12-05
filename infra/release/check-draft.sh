@@ -18,25 +18,27 @@
 # 2. <run> is the release workflow's, run on the push of <tag>, completed,
 #    and every job of it passed, the attestation's among them; and <tag>
 #    names the commit it ran on.
-# 3. <tag>'s release is a draft, holding only the files a release run
-#    uploads and the signed list (allowed_name), release-list.json, which
-#    are downloaded once.
+# 3. <tag>'s release is a draft whose every file was uploaded by the
+#    workflow's token during <run>, so that a draft made again under the
+#    same tag and commit, by hand or by another run, is not taken for this
+#    run's; it holds only the files a release run uploads and the signed
+#    list, release-list.json, which are downloaded once, the location
+#    database's credit among them, and its text gives the credit's line.
 # 4. SHA256SUMS names each archive and no other file, and each archive
 #    matches it.
 # 5. GitHub's attestation of each archive verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
-# 6. release-list.json passes the list's check (check-release-list.ts in
-#    this repository's packages/engine/scripts), as an Engine of this
-#    repository reads it: its signature verified by a key that Engine
-#    trusts; its newest build naming each archive and the location database,
-#    by its whole URL under this tag's download folder and its SHA-256 and
-#    length; and its build before the newest the newest published release's
-#    in <saved>, or none with none published.
-# 7. Read again, right before it ends: the browser releases are still
-#    <saved>'s with this draft; the draft's files, by the SHA-256 GitHub
-#    keeps for each, are exactly the files checked; and <tag> still names
-#    the run's commit.
+# 6. release-list.json passes the draft list's check (check-draft-list.ts in
+#    this repository's packages/engine/scripts): read as an Engine of this
+#    repository reads it, its newest build naming each archive as its
+#    platform's download and the location database as the build's, and the
+#    rest of it the list of the newest published release in <saved>, which is
+#    downloaded, or nothing with none published.
+# 7. Read again, right before it ends, from one answer: the browser releases
+#    are still <saved>'s with this draft; the draft's files, by the SHA-256
+#    GitHub keeps for each, are exactly the files checked; and its text is
+#    unchanged. Then <tag> still names the run's commit.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -61,54 +63,58 @@ source "$here/github-api.sh"
 workflow=.github/workflows/release.yml
 # The display name of the release workflow's job that attests the archives.
 attest_job="an attestation of each archive"
+# Who uploads a release run's files: the workflow's token.
+uploader="github-actions[bot]"
 
 # Every page of the releases of <owner/name>, drafts among them, joined as
-# one JSON array in <out>.
+# one JSON array in <out>. Any read or write that fails fails it.
 all_releases() { # <owner/name> <out>
   local page_file page count
-  page_file=$(mktemp)
-  echo '[]' >"$2"
+  page_file=$(mktemp) || return 1
+  if ! echo '[]' >"$2"; then
+    rm -f "$page_file"
+    return 1
+  fi
   for ((page = 1; ; page++)); do
-    github --fail-with-body --output "$page_file" "$api/repos/$1/releases?per_page=100&page=$page" || {
-      rm -f "$page_file"
+    if ! github --fail-with-body --output "$page_file" "$api/repos/$1/releases?per_page=100&page=$page" ||
+      ! count=$(json 'return Array.isArray(value) ? value.length : undefined' <"$page_file") ||
+      ! json 'return JSON.stringify([...value, ...JSON.parse(require("node:fs").readFileSync(args[0], "utf8"))])' \
+        "$page_file" <"$2" >"$2.next" ||
+      ! mv -- "$2.next" "$2"; then
+      rm -f "$page_file" "$2.next"
       return 1
-    }
-    count=$(json 'return Array.isArray(value) ? value.length : undefined' <"$page_file") || {
-      rm -f "$page_file"
-      return 1
-    }
-    json 'return JSON.stringify([...value, ...JSON.parse(require("node:fs").readFileSync(args[0], "utf8"))])' \
-      "$page_file" <"$2" >"$2.next" && mv -- "$2.next" "$2"
+    fi
     ((count == 100)) || break
   done
   rm -f "$page_file"
 }
 
-# The browser releases of <owner/name>, sorted, a line each, tab-separated:
-# when it was published, or "draft"; its tag; and its release-list.json's id
-# and last change, or nothing without one. A browser tag starts with
-# browser- and a digit, as the release workflow's trigger has them.
-release_lines() { # <owner/name>
-  local releases
-  releases=$(mktemp)
-  all_releases "$1" "$releases" || {
-    rm -f "$releases"
-    return 1
-  }
+# The browser releases of <releases>, as all_releases joins them, sorted,
+# into <out>, a line each, tab-separated: when it was published, or "draft";
+# its tag; and its release-list.json's id and last change, or nothing
+# without one. A browser tag starts with browser- and a digit, as the
+# release workflow's trigger has them.
+release_lines() { # <releases> <out>
   json '
-    const lines = value.filter((release) => /^browser-[0-9]/u.test(release.tag_name ?? "")).map((release) => {
+    return value.filter((release) => /^browser-[0-9]/u.test(release.tag_name ?? "")).map((release) => {
       const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
       return [
         release.draft === true ? "draft" : release.published_at,
         release.tag_name,
         lists.map((asset) => asset.id + " " + asset.updated_at).join(",")
       ].join("\t")
-    })
-    return lines.length === 0 ? "" : lines.join("\n")
-  ' <"$releases" | LC_ALL=C sort
-  local status=${PIPESTATUS[0]}
-  rm -f "$releases"
-  return "$status"
+    }).join("\n")
+  ' <"$1" | awk 'NF' | LC_ALL=C sort >"$2"
+}
+
+# The one release of <tag> in <releases>, as all_releases joins them, which
+# must be a draft, as JSON; it fails for none, more than one, or one
+# published.
+draft_of() { # <releases> <tag>
+  json '
+    const found = value.filter((release) => release.tag_name === args[0])
+    return found.length === 1 && found[0].draft === true ? JSON.stringify(found[0]) : undefined
+  ' "$2" <"$1"
 }
 
 # The files a release run uploads, and the signed list, by name: each
@@ -127,10 +133,14 @@ if [[ ${1-} == save ]]; then
   saved=$3
   github_needs "$repository"
   [[ ! -e $saved && ! -L $saved ]] || die "$saved exists already: name a new file"
-  lines=$(release_lines "$repository") || die "the releases of $repository cannot be read"
-  pending=$(awk -F '\t' '$1 == "draft" { print $2; exit }' <<<"$lines")
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  if ! all_releases "$repository" "$work/releases.json" || ! release_lines "$work/releases.json" "$work/lines"; then
+    die "the releases of $repository cannot be read"
+  fi
+  pending=$(awk -F '\t' '$1 == "draft" { print $2; exit }' "$work/lines")
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
-  if [[ -n $lines ]]; then printf '%s\n' "$lines"; fi >"$saved"
+  cp -- "$work/lines" "$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
   exit 0
 fi
@@ -151,27 +161,37 @@ root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# 1 and 7: the releases now are those saved, with this tag's draft.
-releases_as_saved() { # <when>
-  local now
-  now=$(release_lines "$repository") || die "the releases of $repository cannot be read $1"
+# 1 and 7: the releases of one answer, <releases>, are those saved, with
+# this tag's draft.
+as_saved() { # <releases> <when>
+  release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
   awk -F '\t' -v tag="$tag" '$2 == tag && $1 == "draft" { found = 1; next } { print } END { exit !found }' \
-    <<<"$now" >"$work/others" || die "$tag has no draft among the browser releases $1"
+    "$work/lines" >"$work/others" || die "$tag has no draft among the browser releases $2"
   cmp -s "$saved" "$work/others" ||
-    die "the browser releases $1 are not those of $saved with this draft: one was published, removed or had its list replaced since the save. Remove the draft and its tag, and start again from the save"
+    die "the browser releases $2 are not those of $saved with this draft: one was published, removed or had its list replaced since the save. Remove the draft and its tag, and start again from the save"
 }
-releases_as_saved "at the start"
+tag_on_run() { # <when>
+  local named
+  named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read $1"
+  [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the run $run ran on"
+}
 
-# 2: the run, and the commit it ran on.
+all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the start"
+as_saved "$work/releases.json" "at the start"
+
+# 2: the run, the commit it ran on, and when it ran.
 github --fail-with-body --output "$work/run.json" "$api/repos/$repository/actions/runs/$run" ||
   die "the run $run of $repository cannot be read"
-commit=$(json '
+ran=$(json '
   const [path, tag] = args
   const ran = value.path === path && value.event === "push" && value.head_branch === tag
   if (!ran || value.status !== "completed" || value.conclusion !== "success") return undefined
-  return /^[0-9a-f]{40}$/u.test(value.head_sha ?? "") ? value.head_sha : undefined
+  const times = [value.run_started_at, value.updated_at]
+  if (!/^[0-9a-f]{40}$/u.test(value.head_sha ?? "") || !times.every((time) => typeof time === "string")) return undefined
+  return [value.head_sha, ...times].join(" ")
 ' "$workflow" "$tag" <"$work/run.json") ||
   die "the run $run is not a completed, passed run of $workflow on the push of $tag"
+read -r commit started ended <<<"$ran"
 github --fail-with-body --output "$work/jobs.json" "$api/repos/$repository/actions/runs/$run/jobs?per_page=100" ||
   die "the jobs of the run $run cannot be read"
 json '
@@ -181,26 +201,33 @@ json '
   return jobs.some((job) => job.name === args[0]) ? "" : undefined
 ' "$attest_job" <"$work/jobs.json" >/dev/null ||
   die "not every job of the run $run passed, \"$attest_job\" among them: a run whose attestation was skipped or failed is not published"
-named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read"
-[[ $named == "$commit" ]] || die "$tag names $named, not $commit, the commit the run $run ran on"
+tag_on_run "at the start"
 
-# 3: the draft and its files, each downloaded once.
-all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read"
+# 3: the draft, each of its files uploaded by this run, and each downloaded once.
+draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release, or more than one release"
+json 'return value.body ?? ""' <"$work/draft.json" >"$work/body" || die "the draft's text cannot be read"
 json '
-  const found = value.filter((release) => release.tag_name === args[0])
-  if (found.length !== 1 || found[0].draft !== true) return undefined
-  return (found[0].assets ?? []).map((asset) => asset.id + " " + asset.name).join("\n")
-' "$tag" <"$work/releases.json" >"$work/assets" || die "$tag has no draft release, or more than one release"
+  const [uploader, started, ended] = args
+  const assets = value.assets ?? []
+  const late = assets.find((asset) => asset.uploader?.login !== uploader || !(asset.created_at >= started && asset.created_at <= ended))
+  if (late !== undefined) return "late " + late.name
+  return assets.map((asset) => asset.id + " " + asset.name).join("\n")
+' "$uploader" "$started" "$ended" <"$work/draft.json" >"$work/assets" || die "the draft's files cannot be read"
+if [[ $(head -n 1 "$work/assets") == late\ * ]]; then
+  die "the draft's $(sed 's/^late //' "$work/assets") was not uploaded by the run $run, between $started and $ended, by $uploader: remove the draft and its tag"
+fi
 mkdir -m 700 -- "$folder"
 while read -r id name; do
   [[ -n ${id-} ]] || continue
-  [[ $id =~ ^[0-9]+$ ]] || die "the draft names a file by an id that is no number"
   allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
-  [[ ! -e $folder/$name ]] || die "the draft holds two files named $name"
   github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
     "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
 done <"$work/assets"
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
+notice=$folder/LOCATION_DATABASE_NOTICE.txt
+[[ -f $notice ]] || die "the draft holds no LOCATION_DATABASE_NOTICE.txt, the location database's credit"
+credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit"
+grep -qF -- "$credit" "$work/body" || die "the draft's text does not give DB-IP's credit line: $credit"
 
 # 4: SHA256SUMS and the archives.
 shopt -s nullglob
@@ -222,29 +249,39 @@ for archive in "${archives[@]}"; do
     die "${archive##*/} has no attestation of $workflow for $tag at $commit"
 done
 
-# 6: the signed list, as an Engine reads it.
-earlier=$(awk -F '\t' '$1 != "draft" { print $1 "\t" $2 }' "$saved" | LC_ALL=C sort | tail -n 1 | cut -f 2)
-earlier_at=()
-[[ -z $earlier ]] || earlier_at=(--earlier-at "https://github.com/$repository/releases/download/$earlier/")
-node "$root/packages/engine/scripts/check-release-list.ts" \
-  --downloads-at "https://github.com/$repository/releases/download/$tag/" "${earlier_at[@]}" \
-  "$folder/release-list.json" "${archives[@]}" "${databases[@]}" || die "release-list.json fails the list's check"
+# 6: the signed list, read as an Engine reads it, on the newest published release's list.
+read -r _ earlier list < <(awk -F '\t' '$1 != "draft"' "$saved" | LC_ALL=C sort | tail -n 1) || true
+earlier_list=()
+if [[ -n ${earlier-} ]]; then
+  [[ ${list-} =~ ^([0-9]+)\  ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
+  github --fail --location --header "Accept: application/octet-stream" --output "$work/earlier-list.json" \
+    "$api/repos/$repository/releases/assets/${BASH_REMATCH[1]}" || die "the release-list.json of $earlier cannot be downloaded"
+  earlier_list=(--earlier "$work/earlier-list.json")
+fi
+platformed=()
+for archive in "${archives[@]}"; do
+  [[ ${archive##*/} =~ -([a-z0-9]+-[a-z0-9]+)\.tar\.xz$ ]] || die "${archive##*/} names no platform"
+  platformed+=("${BASH_REMATCH[1]}=$archive")
+done
+node "$root/packages/engine/scripts/check-draft-list.ts" \
+  --downloads-at "https://github.com/$repository/releases/download/$tag/" \
+  --location-database "${databases[0]}" ${earlier_list[@]+"${earlier_list[@]}"} \
+  "$folder/release-list.json" "${platformed[@]}" || die "release-list.json fails the draft list's check"
 
-# 7: read again.
-releases_as_saved "at the end"
+# 7: read again, from one answer.
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the end"
+as_saved "$work/releases.json" "at the end"
+draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release at the end"
 json '
-  const found = value.filter((release) => release.tag_name === args[0])
-  if (found.length !== 1 || found[0].draft !== true) return undefined
-  return (found[0].assets ?? []).map((asset) => {
+  return (value.assets ?? []).map((asset) => {
     const digest = typeof asset.digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(asset.digest) ? asset.digest.slice(7) : "none"
     return digest + "  " + asset.name
   }).join("\n")
-' "$tag" <"$work/releases.json" | LC_ALL=C sort >"$work/kept" || die "$tag has no draft release at the end"
+' <"$work/draft.json" | LC_ALL=C sort >"$work/kept" || die "the draft's files cannot be read at the end"
 (cd "$folder" && sha256sum -- *) | LC_ALL=C sort >"$work/checked"
 cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
-named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read at the end"
-[[ $named == "$commit" ]] || die "$tag names $named at the end, not $commit, the commit the run $run ran on"
+json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
+tag_on_run "at the end"
 
 echo "Every check passed. Publish the draft now, with nothing else first: gh release edit $tag -R $repository --draft=false"

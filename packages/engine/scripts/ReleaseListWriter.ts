@@ -79,7 +79,7 @@ export const archiveOf = (argument: string): Result.Result<Archive, string> => {
  * with no query or fragment to be dropped by that. The reason never quotes
  * the URL, which may hold a credential.
  */
-const downloadsAtProblem = (value: string): string | undefined => {
+export const downloadsAtProblem = (value: string): string | undefined => {
   const url = URL.parse(value)
   if (url === null) return "Expected an absolute URL"
   return ReleaseList.releaseUrlProblem(url)
@@ -232,10 +232,11 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
 })
 
 /** The URL a file given as `path` is downloaded from: its name in the folder `downloadsAt` names. */
-const downloadUrl = (path: string, downloadsAt: string) => new URL(encodeURIComponent(basename(path)), downloadsAt).href
+export const downloadUrl = (path: string, downloadsAt: string) =>
+  new URL(encodeURIComponent(basename(path)), downloadsAt).href
 
 /** The SHA-256 and length of `file`'s copy, read in one pass. */
-const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
+export const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
   const fileSystem = yield* FileSystem.FileSystem
   const hash = createHash("sha256")
   let size = 0
