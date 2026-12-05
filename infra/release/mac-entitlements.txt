@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The entitlements Xrio Browser for macOS is signed with. Each line names one
+# of Chromium's entitlements files, as the build's packaging folder holds it,
+# and one entitlement that file grants; every one is granted as true. The
+# comment above each group gives its reason. sign-mac-app.py refuses to sign
+# when the files Chromium's signing scripts name differ from this record, so
+# that a Chromium update that changes one stops the release until the record
+# is read again. Once the app is signed, it refuses a part whose signature
+# holds other entitlements than its file's here, and libffmpeg.dylib with
+# any. A signature with the Developer ID gives no part get-task-allow, which
+# lets another process attach to it, or disable-library-validation or
+# allow-unsigned-executable-memory, which would let it load or run code no
+# one signed. A rehearsal's ad-hoc signature adds one,
+# disable-library-validation, from mac-rehearsal-entitlements.plist, to each
+# part with the hardened runtime, for the reason sign-mac-app.py gives.
+
+# The app, from Chromium's chrome/app/app-entitlements.plist, unchanged.
+#
+# The hardened runtime denies the microphone and the camera to an app that
+# does not hold these, and getUserMedia then fails.
+app-entitlements.plist com.apple.security.device.audio-input
+app-entitlements.plist com.apple.security.device.camera
+# The Geolocation API, which Chromium answers through Core Location.
+app-entitlements.plist com.apple.security.personal-information.location
+# A file chooser that reads the Photos library.
+app-entitlements.plist com.apple.security.personal-information.photos-library
+# Apple documents these three for the App Sandbox, which the browser does not
+# use, so they grant nothing. They are kept so that the file stays
+# Chromium's own, which an update then needs compared with this record
+# alone, not read again entitlement by entitlement.
+app-entitlements.plist com.apple.security.device.bluetooth
+app-entitlements.plist com.apple.security.device.print
+app-entitlements.plist com.apple.security.device.usb
+
+# The renderer helpers, Helper (Renderer) and Helper (Aperitif Renderer),
+# from Chromium's chrome/app/helper-renderer-entitlements.plist: V8's JIT
+# writes the code it compiles into memory mapped with MAP_JIT, which the
+# hardened runtime allows only an app that holds this.
+helper-renderer-entitlements.plist com.apple.security.cs.allow-jit
+
+# The GPU helpers, Helper (GPU) and Helper (Aperitif GPU), from Chromium's
+# chrome/app/helper-gpu-entitlements.plist: SwiftShader, the GPU process's
+# software renderer, compiles shaders into memory mapped the same way.
+helper-gpu-entitlements.plist com.apple.security.cs.allow-jit

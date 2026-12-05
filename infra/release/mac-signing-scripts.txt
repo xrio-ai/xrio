@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Chromium's macOS signing scripts, chrome/installer/mac/signing/ as the
+# build copies them into its packaging folder for a build that is not Google
+# Chrome's, each by its SHA-256 at Chromium 156.0.8078.80, the version
+# Xrio Browser is built from, and its name. sign-mac-app.py imports these
+# alone, each only once its bytes match, so that no code an archive carries
+# runs while the signing keychain is unlocked. A Chromium update that changes
+# one refuses the release until the change is read and the line is replaced.
+96984ef724456d9b0d1462b7a06bd571d7d3c25e5fd320ec2d0a7cf16fd5761e __init__.py
+68a3d6930fafcb00d1a10c33cb16592b4d197ae8893feb402a5ff88a41e38741 chromium_config.py
+9441eec3d6593b7e3c16018eaa6491a84d9e4b859ea72610ee7a8263cb477a9c commands.py
+1d6fe0854445dc19241e43e36d3e80be496db37314c9bbfc1bb259defd19483c config.py
+343ece21c3dfdad26f722c21af7e566eef5f74ed02368f97a3d3984e808ef7e2 config_factory.py
+8b9cf41f4d6f0ae48e25f7d8e323f70a709b7617ae9eadfbdf297aab272fbb53 driver.py
+bce353a941acea53509e3eafab6934ac639012e45c39e2c84df1f47111c7eb77 invoker.py
+fa810319cd078c546f290083eb6bd327b30d778b6352015df82e53f9a77eaaa3 model.py
+6c95981e84d4154e22db2a2477859a96b6ab7cefea533eaea95b15ae6bdb38fd modification.py
+2a1cd77da30854a8570a3d850c007ac0168707ea0d21d470e48dccab55ecb839 notarize.py
+1e80f217f8d1af851b04bb33d3c76e56b1f475a87df5fe50cb2012f16e8e2815 parts.py
+d3e6e8f16ab9ebcb1714120990846c50450def024e76d514d48319d110599cec pipeline.py
+1f485012d2c99a83071d87da3604513c9a5893603c7f60e6303423d5016fb561 rebranding.py
+a732556f9307e59fb52453c0f1bd0b8e40d2d327655d91c5dd295aa4dfe00edb signing.py
+9d1be0777dc1d6afbe2d60e12a8af322daabd480e896a1ffd0735b29e1b565d6 standard_invoker.py

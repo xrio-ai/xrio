@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Checks, on Linux, as CI runs it, how sign-mac-app.py signs in each mode
+# and what its check refuses, against stand-ins: for codesign, which keeps each
+# signature's options, entitlements and timestamp, and shows them back as
+# `codesign --display` does; and for Chromium's signing package, of the
+# interfaces sign-mac-app.py uses, signing a small list of parts in the
+# order Chromium's does, with a config for the distribution that asks for
+# notarization, as Chromium's makes it. Its scripts are recorded in a record
+# of the test's own beside a copy of sign-mac-app.py. test-sign-mac-app.sh
+# runs Chromium's real package and codesign, on a Mac.
+#
+# It holds that a rehearsal's ad-hoc signature leaves `library` and
+# `restrict` out, adds mac-rehearsal-entitlements.plist's entitlement to
+# each part with the hardened runtime and takes no timestamp; that a
+# signature with an identity keeps every option, adds nothing and takes a
+# timestamp, and signs with the rehearsal's file unreadable, which an
+# ad-hoc signature then cannot; and that check developer-id refuses, by
+# name, a part that carries disable-library-validation or get-task-allow,
+# or lacks an option of Chromium's list, or whose signature grants an
+# entitlement as the integer 1.
+set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+# Readable again, so that the folder can be removed.
+trap 'chmod -R u+rw "$work" 2>/dev/null; rm -rf "$work"' EXIT
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+identity=0123456789ABCDEF0123456789ABCDEF01234567
+dlv=com.apple.security.cs.disable-library-validation
+mkdir -p "$work/script" "$work/bin" "$work/stand-ins/signing"
+cp "$here/sign-mac-app.py" "$here/mac-entitlements.txt" "$here/mac-rehearsal-entitlements.plist" "$work/script/"
+
+# codesign: --sign keeps the signature by the part's path from the app on;
+# --display shows it.
+cat >"$work/bin/codesign" <<'EOF'
+#!/usr/bin/env python3
+import json, os, plistlib, sys
+arguments = sys.argv[1:]
+store = os.environ["FAKE_SIGNATURES"]
+signatures = json.load(open(store)) if os.path.exists(store) else {}
+part = arguments[-1][arguments[-1].index("Chromium.app"):]
+if "--sign" in arguments:
+    options = arguments[arguments.index("--options") + 1].split(",") if "--options" in arguments else []
+    flags = sorted({"library": "library-validation"}.get(option, option) for option in options)
+    if arguments[arguments.index("--sign") + 1] == "-":
+        flags.append("adhoc")
+    entitlements = {}
+    if "--entitlements" in arguments:
+        with open(arguments[arguments.index("--entitlements") + 1], "rb") as file:
+            entitlements = plistlib.load(file)
+    signatures[part] = {"flags": flags, "entitlements": entitlements, "timestamp": "--timestamp" in arguments}
+    json.dump(signatures, open(store, "w"))
+elif "--display" in arguments:
+    signature = signatures.get(part)
+    if signature is None:
+        sys.exit(part + ": code object is not signed at all")
+    if "--entitlements" in arguments:
+        if signature["entitlements"]:
+            sys.stdout.buffer.write(plistlib.dumps(signature["entitlements"]))
+    else:
+        sys.stderr.write("CodeDirectory v=20500 size=1 flags=0x0(%s) hashes=1\n" % (",".join(signature["flags"]) or "none"))
+        if "adhoc" not in signature["flags"]:
+            sys.stderr.write("Authority=Developer ID Application: Stand In (TEAMID)\n")
+        if signature["timestamp"]:
+            sys.stderr.write("Timestamp=Dec 5, 2026 at 12:00:00\n")
+EOF
+chmod +x "$work/bin/codesign"
+
+# Chromium's signing package, of what sign-mac-app.py uses.
+cat >"$work/stand-ins/signing/__init__.py" <<'EOF'
+EOF
+cat >"$work/stand-ins/signing/model.py" <<'EOF'
+import enum, os
+
+
+class CodeSignOptions(enum.Flag):
+    RESTRICT = enum.auto()
+    LIBRARY_VALIDATION = enum.auto()
+    HARDENED_RUNTIME = enum.auto()
+    KILL = enum.auto()
+    FULL_HARDENED_RUNTIME_OPTIONS = RESTRICT | LIBRARY_VALIDATION | HARDENED_RUNTIME | KILL
+
+    def to_comma_delimited_string(self):
+        names = {
+            CodeSignOptions.RESTRICT: "restrict",
+            CodeSignOptions.LIBRARY_VALIDATION: "library",
+            CodeSignOptions.HARDENED_RUNTIME: "runtime",
+            CodeSignOptions.KILL: "kill",
+        }
+        return ",".join(sorted(name for flag, name in names.items() if flag & self))
+
+
+class VerifyOptions(enum.Flag):
+    DEEP = enum.auto()
+    STRICT = enum.auto()
+
+
+class NotarizeAndStapleLevel(enum.Enum):
+    NONE = 0
+    WAIT_NOSTAPLE = 1
+    STAPLE = 2
+
+    def should_notarize(self):
+        return self != NotarizeAndStapleLevel.NONE
+
+
+class CodeSignedProduct:
+    def __init__(self, path, identifier, options=None, entitlements=None, verify_options=None):
+        self.path, self.identifier, self.options = path, identifier, options
+        self.entitlements, self.verify_options = entitlements, verify_options
+
+
+class Paths:
+    def __init__(self, input, output, work):
+        self.input, self.output, self.work = input, output, work
+EOF
+cat >"$work/stand-ins/signing/config.py" <<'EOF'
+class CodeSignConfig:
+    def __init__(self, invoker=None, identity=None, notarize=None):
+        self._identity, self._notarize = identity, notarize
+        self._invoker = invoker(self) if callable(invoker) else invoker
+
+    identity = property(lambda self: self._identity)
+    notarize = property(lambda self: self._notarize)
+    invoker = property(lambda self: self._invoker)
+    app_dir = property(lambda self: self.app_product + ".app")
+    framework_dir = property(lambda self: self.app_dir + "/Contents/Frameworks/" + self.product + " Framework.framework")
+EOF
+cat >"$work/stand-ins/signing/chromium_config.py" <<'EOF'
+from signing.build_props_config import BuildPropsCodeSignConfig
+
+
+class ChromiumCodeSignConfig(BuildPropsCodeSignConfig):
+    pass
+EOF
+cat >"$work/stand-ins/signing/config_factory.py" <<'EOF'
+def get_class():
+    from signing.chromium_config import ChromiumCodeSignConfig
+    return ChromiumCodeSignConfig
+EOF
+cat >"$work/stand-ins/signing/invoker.py" <<'EOF'
+class Base:
+    pass
+
+
+class Interface(Base):
+    @property
+    def signer(self):
+        raise NotImplementedError("signer")
+EOF
+cat >"$work/stand-ins/signing/signing.py" <<'EOF'
+import os, subprocess
+from signing import invoker
+
+
+class Invoker(invoker.Base):
+    def codesign(self, config, product, path):
+        command = ["codesign", "--sign", config.identity]
+        if config.notarize.should_notarize():
+            command.append("--timestamp")
+        if product.options:
+            command += ["--options", product.options.to_comma_delimited_string()]
+        if product.entitlements:
+            command += ["--entitlements", os.path.join(path, product.entitlements)]
+        command.append(os.path.join(path, product.path))
+        subprocess.check_call(command)
+EOF
+cat >"$work/stand-ins/signing/parts.py" <<'EOF'
+from signing.model import CodeSignOptions, CodeSignedProduct
+
+hardened = CodeSignOptions.RESTRICT | CodeSignOptions.KILL | CodeSignOptions.HARDENED_RUNTIME
+
+
+def get_parts(config):
+    helpers = config.framework_dir + "/Helpers/" + config.product
+    return {
+        "app": CodeSignedProduct(config.app_dir, "app", CodeSignOptions.FULL_HARDENED_RUNTIME_OPTIONS, "app-entitlements.plist"),
+        "framework": CodeSignedProduct(config.framework_dir, "framework"),
+        "helper-app": CodeSignedProduct(helpers + " Helper.app", "helper", CodeSignOptions.FULL_HARDENED_RUNTIME_OPTIONS),
+        "helper-renderer-app": CodeSignedProduct(helpers + " Helper (Renderer).app", "renderer", hardened, "helper-renderer-entitlements.plist"),
+        "helper-gpu-app": CodeSignedProduct(helpers + " Helper (GPU).app", "gpu", hardened, "helper-gpu-entitlements.plist"),
+        "libvulkan.dylib": CodeSignedProduct(config.framework_dir + "/Libraries/libvulkan.dylib", "libvulkan"),
+    }
+EOF
+cat >"$work/stand-ins/signing/pipeline.py" <<'EOF'
+import os, shutil
+from signing import model, parts
+
+
+async def sign_all(paths, config, disable_packaging=False):
+    dest = os.path.join(paths.output, "stable")
+    os.makedirs(dest)
+    shutil.copytree(os.path.join(paths.input, config.app_dir), os.path.join(dest, config.app_dir), symlinks=True)
+    found = parts.get_parts(config)
+    for part in found.values():
+        if part.entitlements:
+            shutil.copy(os.path.join(paths.input, config.product + " Packaging", part.entitlements), dest)
+    # As Chromium's pipeline does, with a config for the distribution made
+    # without notarize, which then asks for stapling.
+    signing = type(config)(invoker=config.invoker, identity=config.identity, notarize=model.NotarizeAndStapleLevel.STAPLE)
+    for name, part in found.items():
+        if name not in ("app", "framework"):
+            config.invoker.signer.codesign(signing, part, dest)
+    config.invoker.signer.codesign(signing, found["framework"], dest)
+    config.invoker.signer.codesign(signing, found["app"], dest)
+EOF
+cat >"$work/stand-ins/signing/notarize.py" <<'EOF'
+def staple_bundled_parts(parts, paths):
+    pass
+EOF
+{
+  echo "# The stand-ins' SHA-256s."
+  for file in "$work/stand-ins/signing"/*.py; do
+    sum=$(sha256sum "$file")
+    echo "${sum%% *} ${file##*/}"
+  done
+} >"$work/script/mac-signing-scripts.txt"
+
+# The input, with the parts the stand-in list names, the entitlements files
+# as mac-entitlements.txt records them, and the stand-in package.
+input=$work/input
+framework="$input/Chromium.app/Contents/Frameworks/Chromium Framework.framework"
+mkdir -p "$framework/Helpers" "$framework/Libraries" "$input/Chromium Packaging"
+for part in "Helpers/Chromium Helper.app" "Helpers/Chromium Helper (Renderer).app" "Helpers/Chromium Helper (GPU).app" \
+  Libraries/libvulkan.dylib Libraries/libffmpeg.dylib; do
+  echo part >"$framework/$part"
+done
+cp -R "$work/stand-ins/signing" "$input/Chromium Packaging/"
+python3 -I -c '
+import plistlib, sys
+folder, record = sys.argv[1:]
+plistlib.dump({"CFBundleShortVersionString": "156.0.8078.80", "CFBundleIdentifier": "org.chromium.Chromium"},
+              open(folder + "/Chromium.app/Contents/Info.plist", "wb"))
+granted = {}
+for line in open(record):
+    if line.strip() and not line.startswith("#"):
+        name, entitlement = line.split()
+        granted.setdefault(name, {})[entitlement] = True
+for name, entitlements in granted.items():
+    plistlib.dump(entitlements, open(folder + "/Chromium Packaging/" + name, "wb"))
+' "$input" "$here/mac-entitlements.txt"
+
+run() { # <sign-mac-app.py's arguments>
+  PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json python3 -I "$work/script/sign-mac-app.py" "$@" \
+    >"$work/stdout" 2>"$work/stderr"
+}
+passes() { # <the case> <sign-mac-app.py's arguments>
+  run "${@:2}" || {
+    cat "$work/stderr" >&2
+    fail "Refused: $1"
+  }
+}
+refused() { # <what the refusal says> <the case> <sign-mac-app.py's arguments>
+  if run "${@:3}"; then fail "Not refused: $2"; fi
+  grep -qF -- "$1" "$work/stderr" || {
+    cat "$work/stderr" >&2
+    fail "Refused without saying \"$1\": $2"
+  }
+}
+# Whether the part <part>, by its path from the app on, is signed with the
+# flags <flags>, the entitlements <entitlements> and a timestamp or none.
+signed_as() { # <the case> <part> <flags> <entitlements> <true|false>
+  python3 -I -c '
+import json, sys
+store, part, flags, entitlements, timestamp = sys.argv[1:]
+signature = json.load(open(store))[part]
+shown = (",".join(signature["flags"]), " ".join(sorted(signature["entitlements"])), str(signature["timestamp"]).lower())
+sys.exit(0 if shown == (flags, entitlements, timestamp) else "signed as " + repr(shown))
+' "$work/signatures.json" "$2" "$3" "$4" "$5" || fail "$1: $2"
+}
+helper="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/Chromium Helper.app"
+gpu="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/Chromium Helper (GPU).app"
+vulkan="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Libraries/libvulkan.dylib"
+ffmpeg="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Libraries/libffmpeg.dylib"
+app_entitlements="com.apple.security.device.audio-input com.apple.security.device.bluetooth com.apple.security.device.camera com.apple.security.device.print com.apple.security.device.usb com.apple.security.personal-information.location com.apple.security.personal-information.photos-library"
+jit=com.apple.security.cs.allow-jit
+
+# A rehearsal: ad hoc, `library` and `restrict` left out, the rehearsal's
+# entitlement on each part with the hardened runtime, and no timestamp.
+passes "ad hoc" sign - "$input" "$work/ad-hoc"
+signed_as "ad hoc" Chromium.app kill,runtime,adhoc "$dlv $app_entitlements" false
+signed_as "ad hoc" "$helper" kill,runtime,adhoc "$dlv" false
+signed_as "ad hoc" "$gpu" kill,runtime,adhoc "$jit $dlv" false
+signed_as "ad hoc" "$vulkan" adhoc "" false
+signed_as "ad hoc" "$ffmpeg" adhoc "" false
+passes "check ad-hoc of a rehearsal's app" check ad-hoc "$input" "$work/ad-hoc"
+
+# The rehearsal's file unreadable: an ad-hoc signature cannot sign without
+# it, and one with an identity signs, and is checked, as before.
+chmod 000 "$work/script/mac-rehearsal-entitlements.plist"
+refused "mac-rehearsal-entitlements.plist" "ad hoc, with the rehearsal's file unreadable" sign - "$input" "$work/unread"
+rm -f "$work/signatures.json"
+passes "with an identity, the rehearsal's file unreadable" sign "$identity" "$input" "$work/identity"
+signed_as "with an identity" Chromium.app kill,library-validation,restrict,runtime "$app_entitlements" true
+signed_as "with an identity" "$helper" kill,library-validation,restrict,runtime "" true
+signed_as "with an identity" "$gpu" kill,restrict,runtime "$jit" true
+signed_as "with an identity" "$vulkan" "" "" true
+signed_as "with an identity" "$ffmpeg" "" "" true
+passes "check developer-id of an app signed with an identity" check developer-id "$input" "$work/identity"
+chmod 644 "$work/script/mac-rehearsal-entitlements.plist"
+
+# What check developer-id refuses, by name.
+cp "$work/signatures.json" "$work/identity.json"
+passes "ad hoc, again" sign - "$input" "$work/ad-hoc-2"
+refused "helper-app carries $dlv, which a signature with the Developer ID never does" \
+  "a rehearsal's app, checked as one signed with the Developer ID" check developer-id "$input" "$work/ad-hoc-2"
+refused "helper-app lacks the options ['library-validation', 'restrict'] Chromium's list gives it" \
+  "a rehearsal's app's options" check developer-id "$input" "$work/ad-hoc-2"
+python3 -I -c '
+import plistlib, sys
+plistlib.dump({"com.apple.security.get-task-allow": True}, open(sys.argv[1], "wb"))
+' "$work/get-task-allow.plist"
+cp "$work/identity.json" "$work/signatures.json"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
+  --options kill,library,restrict,runtime --entitlements "$work/get-task-allow.plist" "$work/identity/$helper"
+refused "helper-app carries com.apple.security.get-task-allow, which a signature with the Developer ID never does" \
+  "a part re-signed with get-task-allow" check developer-id "$input" "$work/identity"
+cp "$work/identity.json" "$work/signatures.json"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
+  --options kill,runtime --entitlements "$input/Chromium Packaging/helper-gpu-entitlements.plist" "$work/identity/$gpu"
+refused "helper-gpu-app lacks the options ['restrict'] Chromium's list gives it" "a part re-signed without restrict" \
+  check developer-id "$input" "$work/identity"
+# An entitlement read back as the integer 1, which Python takes as equal to
+# true, on a signature otherwise as signed.
+python3 -I -c '
+import plistlib, sys
+plistlib.dump({"com.apple.security.cs.allow-jit": 1}, open(sys.argv[1], "wb"))
+' "$work/jit-as-one.plist"
+cp "$work/identity.json" "$work/signatures.json"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
+  --options kill,restrict,runtime --entitlements "$work/jit-as-one.plist" "$work/identity/$gpu"
+refused "helper-gpu-app grants an entitlement as something other than true" \
+  "a part read back with allow-jit as the integer 1" check developer-id "$input" "$work/identity"
+
+echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow and a missing option by name"
