@@ -17,7 +17,8 @@
 # timestamp, and signs with the rehearsal's file unreadable, which an
 # ad-hoc signature then cannot; and that check developer-id refuses, by
 # name, a part that carries disable-library-validation or get-task-allow,
-# or lacks an option of Chromium's list.
+# or lacks an option of Chromium's list, or whose signature grants an
+# entitlement as the integer 1.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -327,5 +328,16 @@ PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$ide
   --options kill,runtime --entitlements "$input/Chromium Packaging/helper-gpu-entitlements.plist" "$work/identity/$gpu"
 refused "helper-gpu-app lacks the options ['restrict'] Chromium's list gives it" "a part re-signed without restrict" \
   check developer-id "$input" "$work/identity"
+# An entitlement read back as the integer 1, which Python takes as equal to
+# true, on a signature otherwise as signed.
+python3 -I -c '
+import plistlib, sys
+plistlib.dump({"com.apple.security.cs.allow-jit": 1}, open(sys.argv[1], "wb"))
+' "$work/jit-as-one.plist"
+cp "$work/identity.json" "$work/signatures.json"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
+  --options kill,restrict,runtime --entitlements "$work/jit-as-one.plist" "$work/identity/$gpu"
+refused "helper-gpu-app grants an entitlement as something other than true" \
+  "a part read back with allow-jit as the integer 1" check developer-id "$input" "$work/identity"
 
 echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow and a missing option by name"

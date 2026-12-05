@@ -70,7 +70,7 @@
 // 11. macos, named as check-draft.sh reads it, which lets that job alone be
 //    skipped, runs after files, only when files names a macOS archive, on a
 //    macOS runner GitHub hosts, uses no action but checkout, of sign-mac.sh,
-//    sign-mac-app.py and its two records alone, setup-python for the Python
+//    sign-mac-app.py and the three files it reads alone, setup-python for the Python
 //    Chromium's signing scripts need, and the two that move artifacts, and
 //    runs, in this order, the check of the archive against
 //    the SHA-256 files gave and its unpacking, one signing step for each
@@ -89,10 +89,14 @@
 //    place only from it.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos
 //    and draft, whatever they did, and runs one step, no action and so no
-//    checkout, which deletes the run's two macOS artifacts.
+//    checkout, which deletes the run's two macOS artifacts: run here against
+//    a stand-in for gh, it deletes both, and when listing or deleting the
+//    first fails, still deletes the second, and ends in failure.
 // Rules 1 to 9 and 11 to 13 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
-import { readdirSync, readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
@@ -188,6 +192,63 @@ const hosted = (job, system = "ubuntu") =>
 // The steps of <job> that <action>, upload or download, the run's artifact <name>.
 const artifact = (job, action, name) =>
   (job.steps ?? []).filter((step) => step.uses?.startsWith(`actions/${action}-artifact@`) && step.with?.name === name)
+
+// A stand-in for gh, for the step of remove-artifacts: each artifact's name
+// lists one id, 1 for macos-unsigned and 2 for macos-signed; a deletion
+// records its id; and a call whose arguments match FAKE_FAILS fails.
+const standIns = mkdtempSync(join(tmpdir(), "test-release-workflow-"))
+process.on("exit", () => rmSync(standIns, { recursive: true, force: true }))
+writeFileSync(
+  join(standIns, "gh"),
+  [
+    "#!/usr/bin/env bash",
+    "if [[ -n $FAKE_FAILS && \"$*\" =~ $FAKE_FAILS ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
+    "case \"$*\" in",
+    "  *name=macos-unsigned*) echo 1 ;;",
+    "  *name=macos-signed*) echo 2 ;;",
+    "  \"api -X DELETE \"*) last=${!#} && echo \"${last##*/}\" >>\"$FAKE_DELETED\" ;;",
+    "esac",
+    ""
+  ].join("\n")
+)
+chmodSync(join(standIns, "gh"), 0o755)
+// The step's script <run>, as GitHub runs it, under bash -e, with the calls
+// matching <fails> failing: the ids it deleted, joined, and its status. Each
+// is run once, since most edits leave the step's text as it is.
+const deletionRuns = new Map()
+const deletionRun = (run, fails) => {
+  const key = JSON.stringify([run, fails])
+  if (!deletionRuns.has(key)) deletionRuns.set(key, freshDeletionRun(run, fails))
+  return deletionRuns.get(key)
+}
+const freshDeletionRun = (run, fails) => {
+  const deleted = join(standIns, "deleted")
+  rmSync(deleted, { force: true })
+  const result = spawnSync("bash", ["-e", "-c", run], {
+    env: {
+      PATH: `${standIns}:${process.env.PATH}`,
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_RUN_ID: "7",
+      FAKE_FAILS: fails,
+      FAKE_DELETED: deleted
+    },
+    encoding: "utf8"
+  })
+  let ids = ""
+  try {
+    ids = readFileSync(deleted, "utf8").trim().split("\n").join(",")
+  } catch {
+    ids = ""
+  }
+  return { deleted: ids, status: result.status }
+}
+// Each case of the step: the calls that fail, the ids then deleted, and its status.
+const deletions = [
+  ["", "1,2", 0],
+  ["artifacts/1$", "2", 1],
+  ["name=macos-unsigned", "2", 1],
+  ["artifacts/2$", "1", 1]
+]
 
 const problems = (text) => {
   const found = []
@@ -568,12 +629,20 @@ const problems = (text) => {
     )
   }
   const deletion = removeSteps[0]?.run ?? ""
-  if (
-    removeSteps.length !== 1 || "uses" in removeSteps[0] || "if" in removeSteps[0]
-    || !deletion.startsWith("for name in macos-unsigned macos-signed; do\n")
-    || !deletion.includes("\n    gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"\n")
-  ) {
-    found.push("13: remove-artifacts runs more than one step that deletes the two macOS artifacts")
+  if (removeSteps.length !== 1 || "uses" in removeSteps[0] || "if" in removeSteps[0]) {
+    found.push("13: remove-artifacts runs more than one step, or an action")
+  }
+  // What the step does, run as GitHub runs it, against the stand-in gh.
+  for (const [fails, deleted, status] of deletions) {
+    const ran = deletionRun(deletion, fails)
+    if (ran.deleted !== deleted || ran.status !== status) {
+      found.push(
+        `13: remove-artifacts, with ${fails || "no call"} failing, deleted ${
+          ran.deleted || "nothing"
+        } and ended ${ran.status}, `
+          + `not ${deleted} and ${status}`
+      )
+    }
   }
   return found
 }
@@ -863,6 +932,9 @@ const edits = [
     "    if: always()\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
   ],
   ["13", "          for name in macos-unsigned macos-signed; do", "          for name in macos-unsigned; do"],
+  ["13", "                failed=1\n              fi", "                exit 1\n              fi"],
+  ["13", "              failed=1\n              continue", "              exit 1"],
+  ["13", "          exit \"$failed\"", "          exit 0"],
   [
     "13",
     "      - name: Delete the macOS archive's artifacts\n",
@@ -1008,6 +1080,6 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its twelve rules, and each of ${edits.length} edits breaks the one it is written to; `
+  `release.yml holds its thirteen rules, and each of ${edits.length} edits breaks the one it is written to; `
     + `no other of ${others.length} workflows reaches one of its six secrets, and each of ${slips.length} slips is found\n`
 )

@@ -35,9 +35,9 @@
 # --strict`.
 #
 # What the secrets reach: in either mode it removes the five from its
-# environment first, developer-id once it has taken them into variables of
-# its own shell, so that no program it starts, sign-mac-app.py and
-# Chromium's scripts among them, is given one. The .p12
+# environment before it starts any program, developer-id once it has taken
+# them into variables of its own shell, so that no program it starts,
+# sign-mac-app.py and Chromium's scripts among them, is given one. The .p12
 # file is written to a folder of mode 700 made for the run, imported with its
 # private key marked as not extractable, and removed at once; the key's .p8
 # file is written there only once the app is signed, for notarytool, and
@@ -59,13 +59,9 @@ die() {
 mode=$1
 input=$2
 out=$3
-# So that `cd` takes a relative folder from the working directory, and prints
-# nothing of its own, whatever CDPATH the caller's shell set.
-unset CDPATH
-here=$(cd "$(dirname "$0")" && pwd)
+# Before any program starts: the shell's own commands alone run until the
+# secrets are out of its environment.
 [[ $mode == ad-hoc || $mode == developer-id ]] || die "$mode is neither ad-hoc nor developer-id"
-[[ -d $input && ! -L $input ]] || die "$input is not a folder"
-[[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new folder"
 if [[ $mode == developer-id ]]; then
   for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID; do
     [[ -n ${!name:-} ]] || die "$name is not set: developer-id signs with the certificate and the notary key it names"
@@ -77,6 +73,12 @@ if [[ $mode == developer-id ]]; then
   notary_issuer=$NOTARY_API_ISSUER_ID
 fi
 unset MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
+[[ -d $input && ! -L $input ]] || die "$input is not a folder"
+[[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new folder"
 
 # A field of the JSON file <file>'s top object, empty when it has none.
 field() { # <file> <name>

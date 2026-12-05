@@ -119,9 +119,10 @@ jobs:
   # for the next one and run every pull request's code. It takes the archive
   # from the run's artifact, checks it against the SHA-256 files gave, and
   # runs nothing of the repository's but sign-mac.sh, the script it runs,
-  # sign-mac-app.py, and the records of entitlements and of Chromium's
-  # signing scripts they read; sign-mac-app.py imports those scripts from
-  # the archive only once each matches its record. The
+  # sign-mac-app.py, and the three files they read: the records of
+  # entitlements and of Chromium's signing scripts, and the rehearsal's one
+  # entitlement. sign-mac-app.py imports Chromium's scripts only from its
+  # own copy, each copied from the archive once it matches its record. The
   # certificate and the notary key are named in one step, which runs only
   # while the repository is public; before then, a rehearsal signs ad hoc
   # and sends nothing to Apple. Apple's answer and its log are kept as the
@@ -458,11 +459,24 @@ jobs:
       - name: Delete the macOS archive's artifacts
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        # Each listing and deletion is tried, whatever the one before it did,
+        # so that a failure to delete the first leaves the second deleted;
+        # any failure fails the job.
         run: |
+          failed=0
           for name in macos-unsigned macos-signed; do
-            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id')
+            if ! ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id'); then
+              echo "::error::The run's artifacts named $name could not be listed."
+              failed=1
+              continue
+            fi
             for id in $ids; do
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-              echo "Deleted the artifact $name ($id)."
+              if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
+                echo "Deleted the artifact $name ($id)."
+              else
+                echo "::error::The artifact $name ($id) could not be deleted."
+                failed=1
+              fi
             done
           done
+          exit "$failed"

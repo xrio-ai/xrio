@@ -105,6 +105,24 @@ for program in codesign spctl; do
 printf '%s %s\n' "${0##*/}" "$*" >>"$FAKE_LOG/calls"
 EOF
 done
+# Every other program sign-mac.sh starts runs as itself, resolved here
+# before the stand-ins' folder is on PATH, behind a stand-in that first
+# records any of the five secrets in its environment. Each stand-in above
+# records them too.
+cat >"$work/leak-check.sh" <<'EOF'
+for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID; do
+  if [[ -n ${!name+set} ]]; then echo "${0##*/} was given $name" >>"$FAKE_LOG/leaks"; fi
+done
+EOF
+for program in security xcrun ditto codesign spctl; do
+  # shellcheck disable=SC2016 # the stand-in, not this test, expands it
+  sed -i '1a source "$FAKE_LEAK_CHECK"' "$work/bin/$program"
+done
+for program in dirname mktemp chmod rm od tr sed base64 python3; do
+  real=$(command -v "$program") || fail "no $program on PATH"
+  # shellcheck disable=SC2016 # the stand-in, not this test, expands them
+  printf '#!/usr/bin/env bash\nsource "$FAKE_LEAK_CHECK"\nexec %q "$@"\n' "$real" >"$work/bin/$program"
+done
 chmod +x "$work/bin"/*
 
 # Runs sign-mac.sh <mode>, with the secrets set unless the case's
@@ -116,7 +134,11 @@ run() { # [<name>=<value>...] <mode>
     FAKE_IDENTITY="$identity" FAKE_IDENTITIES=1 FAKE_SUBMISSION="$submission" FAKE_ANSWER=Accepted FAKE_SUBMIT_EXIT=0 \
     MACOS_CERTIFICATE_P12="$certificate_base64" MACOS_CERTIFICATE_PASSWORD="$certificate_password" \
     NOTARY_API_KEY="$notary_key" NOTARY_API_KEY_ID="$key_id" NOTARY_API_ISSUER_ID="$issuer" \
-    "${@:1:$#-1}" bash "$work/script/sign-mac.sh" "${!#}" "$work/input" "$work/out" >"$work/stdout" 2>"$work/stderr"
+    FAKE_LEAK_CHECK="$work/leak-check.sh" "${@:1:$#-1}" bash "$work/script/sign-mac.sh" "${!#}" "$work/input" "$work/out" \
+    >"$work/stdout" 2>"$work/stderr"
+  local status=$?
+  if [[ -s $work/log/leaks ]]; then fail "a secret reached a program sign-mac.sh started: $(<"$work/log/leaks")"; fi
+  return "$status"
 }
 calls() { cat "$work/log/calls" 2>/dev/null || true; }
 called() { # <the case> <a call's text, matched as a whole line by grep -x>

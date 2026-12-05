@@ -7,10 +7,12 @@
 # that a Chromium update that changes one stops the release until the record
 # is read again. Once the app is signed, it refuses a part whose signature
 # holds other entitlements than its file's here, and libffmpeg.dylib with
-# any. No part is signed with get-task-allow, which lets another process
-# attach to it, or with disable-library-validation or
+# any. A signature with the Developer ID gives no part get-task-allow, which
+# lets another process attach to it, or disable-library-validation or
 # allow-unsigned-executable-memory, which would let it load or run code no
-# one signed.
+# one signed. A rehearsal's ad-hoc signature adds one,
+# disable-library-validation, from mac-rehearsal-entitlements.plist, to each
+# part with the hardened runtime, for the reason sign-mac-app.py gives.
 
 # The app, from Chromium's chrome/app/app-entitlements.plist, unchanged.
 #
