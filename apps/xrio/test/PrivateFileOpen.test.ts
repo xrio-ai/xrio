@@ -164,7 +164,7 @@ const settle = (delay: Duration.Input = Duration.zero) =>
  */
 const openedStateDirectory = Effect.flatMap(
   Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  (folder) => Storage.openStateDirectory(folder)
+  (folder) => Storage.openStateDirectory(join(folder, "state"))
 )
 
 describe("PrivateFile.read, interrupted", () => {

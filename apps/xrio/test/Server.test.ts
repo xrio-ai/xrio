@@ -9,6 +9,7 @@ import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger, Redacted, 
 import { HttpServer } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
+import { join } from "node:path"
 import { Duplex, PassThrough } from "node:stream"
 import { engineKeyForm, ErrorBody, HealthResponse, InvalidRequest, makeEngineKey, toErrorBody } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
@@ -485,7 +486,8 @@ describe("Server.layer, on a database a newer Engine migrated", () => {
     "answers every request with engine_outdated, but those that stop the Engine, once it finds the newer version",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        // Missing, so that the Engine makes it private: on Windows one already there is used only if private already.
+        const directory = join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "state")
         const built = yield* Layer.build(
           // Keep-alive comments a tenth of a second apart, so that a follower's stream shows it has begun.
           Server.layer({
@@ -592,7 +594,8 @@ describe("Server.layer, on a database a newer Engine migrated", () => {
 describe("Server.layer, on a database a newer Engine migrated, a submission", () => {
   it.live("writes no job, refused on the REST API, the MCP server and the CLI alike", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      // Missing, so that the Engine makes it private: on Windows one already there is used only if private already.
+      const directory = join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "state")
       const built = yield* Layer.build(
         Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) }).pipe(
           Layer.provide(idleEngineWith({ stateDirectory: directory }))
@@ -653,7 +656,8 @@ const decodeSubmitted = Schema.decodeUnknownSync(
  */
 const submittedAsItFinds = <A>(submit: (origin: string) => Effect.Effect<A>) =>
   Effect.gen(function*() {
-    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    // Missing, so that the Engine makes it private: on Windows one already there is used only if private already.
+    const directory = join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "state")
     const engine = yield* Layer.build(idleEngineWith({ stateDirectory: directory })).pipe(Effect.orDie)
     const own = Context.get(engine, Engine.Outdated)
     const jobIds = () => decodeJobIds(readAsNewer(directory, "SELECT id FROM jobs")).map(({ id }) => id)

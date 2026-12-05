@@ -169,12 +169,11 @@ export interface Installed {
 /**
  * Whether `folder` is this user's alone: a folder this user owns, where the
  * system gives owners, that no other user may enter, as an install makes
- * each build's. On Windows, which keeps no mode, its access list, and that
- * of each entry within it, must give no one else any right and an owner
- * `xrio` cannot see none (`AccessList.folderProblem`), as an install sets
- * them: there any account may open a file by its full path through a folder
- * it cannot list, so each of the build's files is only as private as its
- * own list. Its permissions are read now: while they hold, no other account
+ * each build's. On Windows, which keeps no mode, it and each entry within it
+ * must take its access list from the browser directory alone, as a folder an
+ * install makes there does (`AccessList.heldFolderProblem`): there any
+ * account may open a file by its full path through a folder it cannot list,
+ * so each of the build's files is only as private as its own list. Its permissions are read now: while they hold, no other account
  * can put or change anything in it, so a build there is trusted as this
  * user left it. What was done to it while they did not hold, as when its
  * user opened it to others and closed it again, is not known.
@@ -184,7 +183,7 @@ const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(functio
   const info = yield* Effect.option(fileSystem.stat(folder))
   if (Option.isNone(info) || info.value.type !== "Directory") return false
   if (process.platform === "win32") {
-    const found = yield* Effect.option(AccessList.folderProblem(folder))
+    const found = yield* Effect.option(AccessList.heldFolderProblem(folder))
     return Option.isSome(found) && found.value === undefined
   }
   if ((info.value.mode & 0o077) !== 0) return false

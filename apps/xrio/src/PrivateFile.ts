@@ -87,7 +87,7 @@ export interface WindowsAccess {
  * judges its owner `uid` and its `mode`, or on Windows, where neither says
  * who may read or change it, as `AccessList.problemOf` judges its access
  * list, which must also keep an owner `xrio` cannot see out, as what a
- * folder `AccessList.makePrivate` set passes on does. There `othersMayRead`
+ * private folder passes on does. There `othersMayRead`
  * is not taken: any account may open a file by its full path through a
  * folder it cannot list, so a file others may read is read by them, where
  * on Linux the private folder around it keeps them out whatever its mode.
@@ -107,7 +107,7 @@ export const accessProblem = (
  * still the one it read, and only an account that may change the folder can
  * put another in its place meanwhile, which in a private folder is this one:
  * one `xrio` made is private from the call that made it, and one that was
- * there before was refused if anything in it gave another account a right.
+ * there before was used only if it was private already, with all it held.
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined

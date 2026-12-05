@@ -385,11 +385,14 @@ describe("Finder.findOrStart", () => {
     Effect.gen(function*() {
       // Opened as an Engine opens it, then held, with no record yet, so that each look finds an Engine still
       // starting and the finder waits it out.
-      const directory = yield* Effect.flatMap(stateDirectory, (folder) => Storage.openStateDirectory(folder))
+      const directory = yield* Effect.flatMap(stateDirectory, (folder) =>
+        Storage.openStateDirectory(join(folder, "state")))
       yield* EngineRecord.hold(directory)
       const wall = Date.now.bind(Date)
       let back = 0
-      const setBack = vi.spyOn(Date, "now").mockImplementation(() => wall() - back)
+      const setBack = vi.spyOn(Date, "now").mockImplementation(() =>
+        wall() - back
+      )
       yield* Effect.addFinalizer(() => Effect.sync(() => setBack.mockRestore()))
       // 50 ms into the wait, once its deadline is set, the system's clock goes back 5 s.
       yield* Effect.forkScoped(Effect.delay(Effect.sync(() => (back = 5_000)), Duration.millis(50)))
