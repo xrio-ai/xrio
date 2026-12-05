@@ -227,8 +227,12 @@ const install = Effect.fn("AutoUpdate.install")(
         })
       })
       if (done.madeCurrentByAnother) return done.current
+      // A rebuild of the version it replaces is told from it by its build's identifier.
+      const which = version === replaces ? `, its build ${update.build}, a rebuild of the one it replaces,` : (
+        `, which replaces ${replaces},`
+      )
       yield* Effect.logWarning(
-        `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `
+        `autoUpdate installed Xrio Browser ${version}${which} at `
           + `${printableLine(done.executablePath)}: xrio runs it from the next Engine that starts`
       ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
       yield* LocationDatabaseStep.take({

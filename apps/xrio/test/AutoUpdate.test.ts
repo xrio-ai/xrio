@@ -30,7 +30,7 @@ import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
-import { archiveOf, platform, releases } from "./ServedBuilds.ts"
+import { archiveOf, browserScript, platform, releases } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**
@@ -676,6 +676,42 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       assert.deepStrictEqual(logged, [])
       // autoUpdate installed nothing, so nothing records it: the build there was installed by another.
       assert.isTrue(Option.isNone(yield* lastInstall(directory)))
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      // The default, the build of `library` the list gives second, installed before.
+      const { directory, folder } = yield* withDefault(library)
+      const rebuilt = "2".repeat(16)
+      // The list's writer puts a rebuild of a version before the build it replaces; its bytes differ.
+      const { asked, list } = yield* releases([
+        {
+          version: library,
+          archive: yield* archiveOf(library, { script: `${browserScript(library)}// rebuilt\n` }),
+          build: rebuilt,
+          file: "rebuilt.tar.gz"
+        },
+        { version: library, archive: yield* archiveOf(library) }
+      ])
+      const update = yield* updateOf(list, library, library)
+      assert.strictEqual(update.build, rebuilt)
+      const state = yield* stateFolder
+      assert.strictEqual(
+        yield* autoUpdateIn(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)), state)(update),
+        library
+      )
+      assert.include(asked, "/rebuilt.tar.gz")
+      assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.build, rebuilt)
+      const executablePath = Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))
+        ?.executablePath
+      // In a folder of its own beside the default's, which an Engine may still run.
+      assert.notStrictEqual(executablePath, `${folder}/chrome`)
+      assert.deepStrictEqual(logged, [
+        `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
+        + `${executablePath}: xrio runs it from the next Engine that starts`
+      ])
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
