@@ -35,7 +35,10 @@
 //    persist-credentials: false keeps it out of Git's settings;
 // 6. files and draft each gather the files by one step that runs
 //    gather-release.sh alone, which checks the tag and runs
-//    release-files.sh, and gives the job's output sums; no step runs
+//    release-files.sh; files gives that step's output sums as its own, and
+//    draft gives as its output sums the SHA256SUMS it uploads, by a step
+//    that runs whatever the release holds, after the signed macOS archive
+//    is put in place and before the upload; no step runs
 //    release-files.sh itself; draft
 //    writes the list with write-release-list.ts, and uploads it as the
 //    list's unsigned text with the files it gathered, the location
@@ -86,7 +89,8 @@
 //    files again and refuses archives other than those files gathered, by
 //    their SHA256SUMS, takes the signed app only when files names a macOS
 //    archive, checks it against macos's SHA-256, and puts a macOS archive in
-//    place only from it.
+//    place only from it, by place-signed-mac.sh, given the gathered files,
+//    the name files gave and the checked app.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos
 //    and draft, whatever they did, and runs one step, no action and so no
 //    checkout, which deletes the run's two macOS artifacts: run here against
@@ -405,10 +409,23 @@ const problems = (text) => {
     const gathering = (jobs[name]?.steps ?? []).find((step) => step.id === "gather") ?? {}
     if (
       !(gathering.run ?? "").startsWith(gatherRun) || gathering.env?.TAG !== "${{ github.ref_name }}"
-      || jobs[name]?.outputs?.sums !== "${{ steps.gather.outputs.sums }}"
+      || jobs[name]?.outputs?.sums !== `\${{ steps.${name === "draft" ? "sums" : "gather"}.outputs.sums }}`
     ) {
       found.push(`6: ${name} does not gather the files with gather-release.sh, or give its sums`)
     }
+  }
+  const draftOrder = jobs.draft?.steps ?? []
+  const sumsStep = draftOrder.find((step) => step.id === "sums") ?? {}
+  const sumsRun =
+    "{\n  echo \"sums<<SHA256SUMS\"\n  cat \"$RUNNER_TEMP/release/SHA256SUMS\"\n  echo SHA256SUMS\n} >>\"$GITHUB_OUTPUT\""
+  const placedAt = draftOrder.findIndex((step) => step.name === "Put the signed macOS archive in place")
+  const sumsAt = draftOrder.indexOf(sumsStep)
+  const uploadAt = draftOrder.findIndex((step) => step.id === "upload")
+  if (
+    sumsStep.if !== undefined || (sumsStep.run ?? "").trim() !== sumsRun || placedAt === -1 || sumsAt <= placedAt
+    || uploadAt <= sumsAt
+  ) {
+    found.push("6: draft does not give the SHA256SUMS it uploads, once the signed macOS archive is in place")
   }
   for (const [name, job] of Object.entries(jobs)) {
     if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
@@ -611,10 +628,13 @@ const problems = (text) => {
     (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict")
   )
   const placed = draftSteps.find((step) => step.name === "Put the signed macOS archive in place")
+  const placeRun = "bash infra/release/place-signed-mac.sh \"$RUNNER_TEMP/release\" \"$MACOS\" \\\n"
+    + "  \"$RUNNER_TEMP/macos-signed/macos-signed.tar\""
   const order = [gather, taken[0], checked, placed].map((step) => draftSteps.indexOf(step))
   if (
     taken.length !== 1 || [taken[0], checked, placed].some((step) => step?.if !== hasMacos)
     || checked.env?.SHA256 !== "${{ needs.macos.outputs.sha256 }}"
+    || (placed?.run ?? "").trim() !== placeRun || placed.env?.MACOS !== "${{ needs.files.outputs.macos }}"
     || order.some((index, at) => index === -1 || (at > 0 && index <= order[at - 1]))
   ) {
     found.push("12: draft puts a macOS archive in place other than from the signed app macos gave, checked")
@@ -1024,7 +1044,21 @@ const edits = [
     "12",
     "      - name: Put the signed macOS archive in place\n        if: needs.files.outputs.macos != ''\n",
     "      - name: Put the signed macOS archive in place\n        if: always()\n"
-  ]
+  ],
+  ["12", "          bash infra/release/place-signed-mac.sh", "          echo infra/release/place-signed-mac.sh"],
+  ["12", "            \"$RUNNER_TEMP/macos-signed/macos-signed.tar\"\n", "            \"$RUNNER_TEMP/macos-signed\"\n"],
+  [
+    "12",
+    "          MACOS: ${{ needs.files.outputs.macos }}\n        run: |\n          bash",
+    "          MACOS: x.tar.xz\n        run: |\n          bash"
+  ],
+  ["6", "      sums: ${{ steps.sums.outputs.sums }}\n", "      sums: ${{ steps.gather.outputs.sums }}\n"],
+  [
+    "6",
+    "      - name: Give the SHA-256s of the archives uploaded\n        id: sums\n",
+    "      - name: Give the SHA-256s of the archives uploaded\n        if: needs.files.outputs.macos != ''\n        id: sums\n"
+  ],
+  ["6", "            cat \"$RUNNER_TEMP/release/SHA256SUMS\"\n", "            echo \"$GATHERED\"\n"]
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)

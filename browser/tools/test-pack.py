@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import random
 import re
 import shutil
@@ -1260,53 +1261,99 @@ class WindowsPackTest(unittest.TestCase):
         self.assertIn(f"chrome.exe: {built} bytes as built, {built} in the archive", printed.getvalue())
 
 
-def mach_o(local, filetype=2):
+def mach_o(local, filetype=2, signature=b"linker signature"):
     """A thin 64-bit Mach-O file, as an arm64 build makes, of FILETYPE, 2 for
     an executable and 6 for a library: its header, an LC_SYMTAB and an
     LC_DYSYMTAB command that count LOCAL local symbols, three defined and
-    two undefined external ones, and 16 bytes for each symbol, as its
-    symbol table, which stripping its local symbols shortens."""
+    two undefined external ones, a __LINKEDIT segment and an
+    LC_CODE_SIGNATURE command; then 16 bytes for each symbol, as its symbol
+    table, which stripping its local symbols shortens, and SIGNATURE, as
+    the code signature its linker gives it, where the segment and the file
+    end."""
     symbols = local + 5
-    commands = struct.pack("<6I", 0x2, 24, 32 + 24 + 80, symbols, 0, 0)
+    table = 16 * symbols
+    commands = struct.pack("<6I", 0x2, 24, LINKED_HEAD, symbols, 0, 0)
     commands += struct.pack("<20I", 0xB, 80, 0, local, local, 3, local + 3, 2, *([0] * 12))
-    header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, filetype, 2, len(commands), 0, 0)
-    return header + commands + bytes(16 * symbols)
+    linked = table + len(signature)
+    commands += struct.pack("<II16s4Q4I", 0x19, 72, b"__LINKEDIT", 0x100000, linked, LINKED_HEAD, linked, 1, 1, 0, 0)
+    commands += struct.pack("<4I", 0x1D, 16, LINKED_HEAD + table, len(signature))
+    header = struct.pack("<4s7I", b"\xcf\xfa\xed\xfe", 0x0100000C, 0, filetype, 4, len(commands), 0, 0)
+    return header + commands + bytes(table) + signature
+
+
+# Where mach_o()'s commands end and its symbol table starts, and where the
+# fields of its commands are that stripping and signing change: the symbol
+# counts, the __LINKEDIT segment's virtual and file sizes, and the code
+# signature's place and length.
+LINKED_HEAD = 32 + 24 + 80 + 72 + 16
+SYMBOLS_AT, LOCAL_AT = 32 + 12, 32 + 24 + 12
+VIRTUAL_SIZE_AT, FILE_SIZE_AT = 32 + 104 + 32, 32 + 104 + 48
+SIGNATURE_AT = 32 + 104 + 72 + 8
+
+
+def signed_again(data, signature):
+    """DATA, a Mach-O file as mach_o() writes it, signed again as codesign
+    signs one: its code signature replaced by SIGNATURE, at the same place,
+    and the lengths that give it, and its segment's sizes, changed with
+    it."""
+    data = bytearray(data)
+    start, length = struct.unpack_from("<II", data, SIGNATURE_AT)
+    del data[start:]
+    data += signature
+    struct.pack_into("<I", data, SIGNATURE_AT + 4, len(signature))
+    for at in (VIRTUAL_SIZE_AT, FILE_SIZE_AT):
+        struct.pack_into("<Q", data, at, struct.unpack_from("<Q", data, at)[0] - length + len(signature))
+    return bytes(data)
 
 
 # A stand-in for the checkout's llvm-strip, run as `llvm-strip -x -S -o OUT
 # IN`, which writes IN to OUT as llvm-strip writes a linked Mach-O file, its
-# local symbols removed from its LC_DYSYMTAB's count and its symbol table.
-# Any other arguments, or an IN that is not such a file, fail it.
-LLVM_STRIP = """\
+# local symbols removed from its LC_DYSYMTAB's count and its symbol table,
+# and its code signature moved up with what follows the table. Any other
+# arguments, or an IN that is not such a file, fail it.
+LLVM_STRIP = f"""\
 import struct, sys
 if sys.argv[1:4] != ["-x", "-S", "-o"] or len(sys.argv) != 6:
-    sys.exit(f"unexpected: {sys.argv[1:]}")
+    sys.exit(f"unexpected: {{sys.argv[1:]}}")
 data = bytearray(open(sys.argv[5], "rb").read())
 if data[:4] != b"\\xcf\\xfa\\xed\\xfe":
-    sys.exit(f"{sys.argv[5]} is not a Mach-O file")
-local, = struct.unpack_from("<I", data, 32 + 24 + 12)
-struct.pack_into("<I", data, 32 + 24 + 12, 0)
-struct.pack_into("<I", data, 32 + 12, struct.unpack_from("<I", data, 32 + 12)[0] - local)
-open(sys.argv[4], "wb").write(bytes(data[: len(data) - 16 * local]))
+    sys.exit(f"{{sys.argv[5]}} is not a Mach-O file")
+local, = struct.unpack_from("<I", data, {LOCAL_AT})
+cut = 16 * local
+struct.pack_into("<I", data, {LOCAL_AT}, 0)
+struct.pack_into("<I", data, {SYMBOLS_AT}, struct.unpack_from("<I", data, {SYMBOLS_AT})[0] - local)
+for at in ({VIRTUAL_SIZE_AT}, {FILE_SIZE_AT}):
+    struct.pack_into("<Q", data, at, struct.unpack_from("<Q", data, at)[0] - cut)
+struct.pack_into("<I", data, {SIGNATURE_AT}, struct.unpack_from("<I", data, {SIGNATURE_AT})[0] - cut)
+del data[{LINKED_HEAD} : {LINKED_HEAD} + cut]
+open(sys.argv[4], "wb").write(bytes(data))
 """
 
 FRAMEWORK = "Chromium.app/Contents/Frameworks/Chromium Framework.framework"
 VERSIONED = f"{FRAMEWORK}/Versions/{VERSION}"
-# What the stand-in macOS build's bundle holds: Mach-O files, which are
-# stripped, a script, which keeps its mode as built, and resources.
+HELPER = f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app"
+PACKAGING = "Chromium Packaging"
+# The app's Info.plist as the build writes it, which signing writes again.
+INFO = {"CFBundleIdentifier": "org.chromium.Chromium", "CFBundleShortVersionString": VERSION, "CFBundleSignature": "Cr24"}
+# What the stand-in macOS build's bundle and its packaging folder hold:
+# Mach-O files, which are stripped, a script, which keeps its mode as built,
+# and resources.
 MAC_BINARIES = {
     "Chromium.app/Contents/MacOS/Chromium": mach_o(40),
     f"{VERSIONED}/Chromium Framework": mach_o(900, filetype=6),
     f"{VERSIONED}/Libraries/libffmpeg.dylib": mach_o(70, filetype=6),
-    f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app/Contents/MacOS/Chromium Helper (Renderer)": mach_o(30),
+    f"{HELPER}/Contents/MacOS/Chromium Helper (Renderer)": mach_o(30),
+    f"{PACKAGING}/dmg_tool": mach_o(20),
 }
 MAC_RESOURCES = {
-    "Chromium.app/Contents/Info.plist": b"<plist/>",
+    "Chromium.app/Contents/Info.plist": plistlib.dumps(INFO),
     "Chromium.app/Contents/PkgInfo": b"APPL????",
     f"{VERSIONED}/Resources/en.lproj/locale.pak": b"en",
     f"{VERSIONED}/Resources/en_GB.lproj/locale.pak": b"en-GB",
     f"{VERSIONED}/Resources/en_GB_FEMININE.lproj/locale.pak": b"en-GB feminine",
-    f"{VERSIONED}/Helpers/Chromium Helper (Renderer).app/Contents/Info.plist": b"<plist/>",
+    f"{HELPER}/Contents/Info.plist": b"<plist/>",
+    f"{PACKAGING}/app-entitlements.plist": b"<plist/>",
+    f"{PACKAGING}/signing/pipeline.py": b"# Chromium's signing pipeline",
 }
 MAC_SCRIPT = f"{VERSIONED}/Resources/install.sh"
 # The framework's links, as the build makes them, each to its target.
@@ -1323,11 +1370,11 @@ MAC_EXPECTED = MAC_FILES | {"personas/desktop-a.json", "personas/laptop-b.json",
 
 class MacFixture(Fixture):
     """A macOS build's output directory, as build.sh leaves it on a Mac:
-    Chromium.app, with what MAC_FILES and MAC_LINKS name, beside what a
-    build makes outside it, the framework as linked, a helper, the fonts and
-    gn's files; build.sh's record, whose checksum of the bundle common.sh's
-    own directory_sha256 writes; and the stand-in llvm-strip where the
-    checkout's is."""
+    Chromium.app and its packaging folder, with what MAC_FILES and MAC_LINKS
+    name, beside what a build makes outside them, the framework as linked,
+    a helper, the fonts and gn's files; build.sh's record, whose checksums
+    of the bundle and the folder common.sh's own directory_sha256 writes;
+    and the stand-in llvm-strip where the checkout's is."""
 
     def __init__(self, root):
         super().__init__(root, "out/xrio-release")
@@ -1359,17 +1406,20 @@ class MacFixture(Fixture):
     def inputs(self, variant="release"):
         return self.browser_inputs(variant)
 
-    def bundle_sha256(self):
-        """The checksum of the output directory's Chromium.app that
-        common.sh's directory_sha256 gives."""
+    def folder_sha256(self, folder):
+        """The checksum of the output directory's FOLDER that common.sh's
+        directory_sha256 gives."""
         return subprocess.run(
             ["bash", "-c", 'source "$1" && directory_sha256 "$2"', "record",
-             str(self.repo / "browser/tools/common.sh"), str(self.out / "Chromium.app")],
+             str(self.repo / "browser/tools/common.sh"), str(self.out / folder)],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
 
     def record(self, variant="release"):
-        text = self.record_head(variant) + f"source {self.source()}\nchrome_app {self.bundle_sha256()}\n"
+        text = self.record_head(variant) + (
+            f"source {self.source()}\nchrome_app {self.folder_sha256('Chromium.app')}\n"
+            f"chrome_packaging {self.folder_sha256(PACKAGING)}\n"
+        )
         self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
 
     def relink(self, name, target):
@@ -1607,12 +1657,294 @@ class MacPackTest(unittest.TestCase):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
 
+    def test_takes_the_packaging_folder_beside_the_bundle_as_recorded(self):
+        unpacked = self.unpacked(self.fixture.pack())
+        self.assertEqual((unpacked / PACKAGING / "signing/pipeline.py").read_bytes(), b"# Chromium's signing pipeline")
+        self.assertIs(pack.has_local_symbols_in(unpacked / PACKAGING / "dmg_tool"), False)
+        # As old as the record, so that only the folder's checksum tells it
+        # apart.
+        changed = self.fixture.out / PACKAGING / "app-entitlements.plist"
+        changed.write_bytes(b"<plist>another</plist>")
+        os.utime(changed, (1_000_000_000, 1_000_000_000))
+        with self.assertRaisesRegex(pack.PackError, "Chromium Packaging is not the one build.sh recorded"):
+            self.fixture.pack("other.tar.xz")
+
+    def test_refuses_a_build_without_its_packaging_folder_or_a_record_that_names_none(self):
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        text = record.read_text()
+        record.write_text("".join(line for line in text.splitlines(True) if not line.startswith("chrome_packaging ")))
+        with self.assertRaisesRegex(pack.PackError, "names no Chromium Packaging: build chrome with build.sh"):
+            self.fixture.pack()
+        record.write_text(text)
+        shutil.rmtree(self.fixture.out / PACKAGING)
+        with self.assertRaisesRegex(pack.PackError, "has no Chromium Packaging: build chrome with build.sh"):
+            self.fixture.pack()
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn("has no Chromium Packaging", error)
+
     def test_runs_no_gn_and_reads_none_of_its_files(self):
         # The fixture's gn fails; and gn's files written after the build
         # change nothing of a bundle the record identifies.
         for name in ("args.gn", "build.ninja"):
             os.utime(self.fixture.out / name, (4_000_000_000, 4_000_000_000))
         self.assertEqual(set(files_of(self.fixture.pack())), MAC_EXPECTED)
+
+
+# What signing adds to the stand-in app: the app's, the helper's and the
+# framework version's seals, and the tickets stapled to the app and the
+# helper.
+SEALS = {
+    "Chromium.app/Contents/_CodeSignature/CodeResources": b"the app's seal",
+    f"{VERSIONED}/_CodeSignature/CodeResources": b"the framework's seal",
+    f"{HELPER}/Contents/_CodeSignature/CodeResources": b"the helper's seal",
+    "Chromium.app/Contents/CodeResources": b"the app's ticket",
+    f"{HELPER}/Contents/CodeResources": b"the helper's ticket",
+}
+APP_FILES = {name for name in MAC_FILES if name.startswith("Chromium.app/")}
+SIGNATURE = b"codesign's signature, longer than the linker's"
+
+
+class MacSignedTest(unittest.TestCase):
+    """pack.py --signed, on the stand-in build's archive and its app as a
+    release signs it: each Mach-O file signed again, the Info.plist written
+    again in another format, and the seals and tickets signing adds."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.fixture = MacFixture(self.root)
+        first_on_path(self, self.fixture.tools)
+        self.unsigned = self.fixture.pack("unsigned.tar.xz")
+        self.app = self.root / "signed-app"
+        self.sign()
+
+    def sign(self):
+        """Writes the app of the unsigned archive into self.app as a release
+        signs it."""
+        with tarfile.open(self.unsigned, "r:xz") as tar:
+            tar.extractall(self.app, members=[member for member in tar if member.name.startswith("Chromium.app")])
+        for name in MAC_BINARIES.keys() & APP_FILES:
+            (self.app / name).write_bytes(signed_again((self.app / name).read_bytes(), SIGNATURE))
+        (self.app / pack.MAC_INFO_PLIST).write_bytes(plistlib.dumps(INFO, fmt=plistlib.FMT_BINARY))
+        for name, data in SEALS.items():
+            Fixture.write(self.app / name, data)
+
+    def signed_tar(self):
+        """A tar file of the signed app alone, as the release's job macos
+        gives it."""
+        path = self.root / "signed.tar"
+        path.unlink(missing_ok=True)
+        with tarfile.open(path, "w") as tar:
+            tar.add(self.app / "Chromium.app", arcname="Chromium.app")
+        return path
+
+    def pack_signed(self, name="signed.tar.xz"):
+        archive = self.root / name
+        return archive, pack.pack_signed(self.unsigned, self.signed_tar(), archive)
+
+    def test_holds_the_signed_app_with_the_library_and_a_build_file_and_not_the_packaging_folder(self):
+        archive, _ = self.pack_signed()
+        library = {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}
+        self.assertEqual(set(files_of(archive)), APP_FILES | set(SEALS) | library)
+        self.assertEqual(links_of(archive), MAC_LINKS)
+        with tarfile.open(archive, "r:xz") as tar:
+            for name in sorted(APP_FILES | set(SEALS)):
+                with self.subTest(name=name):
+                    self.assertEqual(tar.extractfile(name).read(), (self.app / name).read_bytes())
+
+    def test_gives_the_unsigned_builds_version_variant_inputs_and_schema_and_an_identifier_of_its_own(self):
+        archive, (build, _) = self.pack_signed()
+        said, built = self.fixture.said(archive), self.fixture.said(self.unsigned)
+        self.assertEqual(list(said), list(built))
+        for key in ("version", "variant", "inputs", "personaSchema"):
+            self.assertEqual(said[key], built[key])
+        executable = {name for name in MAC_BINARIES if name in APP_FILES} | {MAC_SCRIPT}
+        with tarfile.open(archive, "r:xz") as tar:
+            entries = {name: f"{0o755 if name in executable else 0o644:o} {sha256(tar.extractfile(member).read())} {name}\n"
+                       for name, member in files_of(archive).items() if name != "xrio-build.json"}
+            for name, member in entries.items():
+                self.assertEqual(tar.getmember(name).mode, 0o755 if name in executable else 0o644)
+        entries.update({name: f"link {name}\0{target}\n" for name, target in MAC_LINKS.items()})
+        lines = f"inputs {said['inputs']}\n" + "".join(entries[name] for name in sorted(entries))
+        self.assertEqual((said["build"], build), (sha256(lines.encode())[:16], sha256(lines.encode())[:16]))
+        self.assertNotEqual(said["build"], built["build"])
+
+    def test_two_packings_of_one_signed_app_give_the_same_archive(self):
+        first, _ = self.pack_signed("first.tar.xz")
+        second, _ = self.pack_signed("second.tar.xz")
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_refuses_an_app_that_is_not_the_builds_app_signed(self):
+        executable = "Chromium.app/Contents/MacOS/Chromium"
+        locale = f"{VERSIONED}/Resources/en.lproj/locale.pak"
+
+        def change_at(name, at):
+            data = bytearray((self.app / name).read_bytes())
+            data[at] ^= 1
+            (self.app / name).write_bytes(bytes(data))
+
+        def move_signature(app):
+            # One byte more before the signature, which then starts later,
+            # with the segment that holds it one byte longer.
+            data = bytearray((app / executable).read_bytes())
+            start, _ = struct.unpack_from("<II", data, SIGNATURE_AT)
+            data[start:start] = b"\0"
+            struct.pack_into("<I", data, SIGNATURE_AT, start + 1)
+            for at in (VIRTUAL_SIZE_AT, FILE_SIZE_AT):
+                struct.pack_into("<Q", data, at, struct.unpack_from("<Q", data, at)[0] + 1)
+            (app / executable).write_bytes(bytes(data))
+
+        def relink(app):
+            (app / FRAMEWORK / "Resources").unlink()
+            (app / FRAMEWORK / "Resources").symlink_to(f"Versions/{VERSION}/Resources")
+
+        for change, refusal in (
+            (lambda app: change_at(executable, LINKED_HEAD), f"{executable} differs from the build's"),
+            (lambda app: change_at(executable, 12), f"{executable} differs from the build's"),
+            (move_signature, f"{executable} differs from the build's"),
+            (lambda app: (app / locale).write_bytes(b"another"), f"{locale} differs from the build's"),
+            (lambda app: (app / pack.MAC_INFO_PLIST).write_bytes(plistlib.dumps({**INFO, "CFBundleSignature": "????"})),
+             "Chromium.app/Contents/Info.plist differs from the build's"),
+            (lambda app: (app / pack.MAC_INFO_PLIST).write_bytes(b"<plist"),
+             "Chromium.app/Contents/Info.plist differs from the build's"),
+            (lambda app: Fixture.write(app / VERSIONED / "Resources/added.pak", b"added"),
+             re.escape(f"it holds ['{VERSIONED}/Resources/added.pak'], which signing does not add")),
+            (lambda app: Fixture.write(app / VERSIONED / "Resources/_CodeSignature/CodeResources", b"seal"),
+             "which signing does not add"),
+            (lambda app: Fixture.write(app / VERSIONED / "Resources/CodeResources", b"ticket"), "which signing does not add"),
+            (lambda app: (app / locale).unlink(), re.escape(f"it lacks ['{locale}']")),
+            (relink, re.escape(f"its links differ from the build's: ['{FRAMEWORK}/Resources']")),
+            (lambda app: (app / MAC_SCRIPT).chmod(0o644), f"{MAC_SCRIPT} has the mode 644, not 755 as built"),
+            (lambda app: (app / f"{VERSIONED}/Resources/en_GB.lproj/locale.pak").chmod(0o755), "has the mode 755, not 644"),
+        ):
+            with self.subTest(refusal=refusal):
+                shutil.rmtree(self.app)
+                self.sign()
+                change(self.app)
+                tar = self.signed_tar()
+                before = set(self.root.iterdir())
+                with self.assertRaisesRegex(pack.PackError, f"the signed app is not the build's, signed: .*{refusal}"):
+                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz")
+                self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_refuses_a_tar_file_that_holds_more_than_the_app_or_what_it_cannot_unpack_safely(self):
+        def entry(name, kind=tarfile.REGTYPE, data=b"", target=""):
+            info = tarfile.TarInfo(name)
+            info.type, info.size, info.linkname = kind, len(data), target
+            return info, io.BytesIO(data)
+
+        outside = self.root / "outside"
+        for entries, refusal in (
+            ([entry("Chromium Packaging/signing/pipeline.py", data=b"x")], "holds what is not in Chromium.app"),
+            ([entry("../escape", data=b"x")], "'../escape', which is not a relative path in its shortest form"),
+            ([entry("/escape", data=b"x")], "which is not a relative path in its shortest form"),
+            ([entry("Chromium.app/./x", data=b"x")], "which is not a relative path in its shortest form"),
+            ([entry("Chromium.app/Out", tarfile.SYMTYPE, target=str(outside)), entry("Chromium.app/Out/x", data=b"x")],
+             "holds Chromium.app/Out/x twice, or below a file or a link"),
+            ([entry("Chromium.app/x", data=b"x"), entry("Chromium.app/x", data=b"y")], "holds Chromium.app/x twice"),
+            ([entry("Chromium.app/x/y", data=b"x"), entry("Chromium.app/x", tarfile.SYMTYPE, target="z")],
+             "holds Chromium.app/x as a folder and as a file or a link"),
+            ([entry("Chromium.app/x", data=b"x"), entry("Chromium.app/y", tarfile.LNKTYPE, target="Chromium.app/x")],
+             "holds Chromium.app/y, which is neither a file, a folder nor a link"),
+        ):
+            with self.subTest(refusal=refusal):
+                tar = self.root / "made.tar"
+                with tarfile.open(tar, "w") as made:
+                    for info, data in entries:
+                        made.addfile(info, data)
+                before = set(self.root.iterdir())
+                with self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
+                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz")
+                self.assertEqual(set(self.root.iterdir()), before)
+                self.assertFalse(outside.exists())
+
+    def test_refuses_an_unsigned_archive_that_pack_py_did_not_write_of_a_macos_build(self):
+        for files, refusal in (
+            ({"chrome": b"x", "xrio-build.json": b"{}"}, "is no archive of a macOS build that pack.py wrote"),
+            ({"Chromium.app/Contents/MacOS/Chromium": b"x", "xrio-build.json": b"{}", "extra": b"x"},
+             re.escape("is no archive of a macOS build that pack.py wrote: it holds ['extra']")),
+            ({"Chromium.app/Contents/MacOS/Chromium": b"x", "xrio-build.json": b'{"version": "1"}'},
+             "xrio-build.json gives no version, variant, inputs and Persona schema"),
+            ({"Chromium.app/Contents/MacOS/Chromium": b"x", "xrio-build.json": b"not JSON"},
+             "xrio-build.json gives no version, variant, inputs and Persona schema"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.unsigned = archive_of(self.root / "other.tar.xz", files)
+                with self.assertRaisesRegex(pack.PackError, refusal):
+                    self.pack_signed()
+                self.unsigned.unlink()
+
+    def test_refuses_to_write_over_a_file(self):
+        archive = self.root / "signed.tar.xz"
+        archive.write_bytes(b"there")
+        with self.assertRaisesRegex(pack.PackError, "exists already"):
+            pack.pack_signed(self.unsigned, self.signed_tar(), archive)
+        self.assertEqual(archive.read_bytes(), b"there")
+
+    def test_says_what_it_wrote_and_why_it_refused(self):
+        printed, error = io.StringIO(), io.StringIO()
+        archive = self.root / "signed.tar.xz"
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            status = pack.main(["--signed", str(self.unsigned), str(self.signed_tar()), str(archive)])
+            refused = pack.main(["--signed", str(self.unsigned), str(self.signed_tar()), str(archive)])
+        self.assertEqual((status, refused), (0, 1))
+        self.assertIn(f"archive {archive}: build {self.fixture.said(archive)['build']}, ", printed.getvalue())
+        self.assertEqual(error.getvalue(), f"pack.py: {archive} exists already\n")
+
+
+class SignatureTest(unittest.TestCase):
+    """same_but_signature() of a Mach-O file and the same file signed again,
+    or changed anywhere else."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.built = self.root / "built"
+        self.built.write_bytes(mach_o(3))
+
+    def same(self, data):
+        (self.root / "signed").write_bytes(data)
+        return pack.same_but_signature(self.built, self.root / "signed", "a file")
+
+    def test_passes_the_file_signed_again_with_a_signature_of_any_length(self):
+        for signature in (b"", b"s", SIGNATURE, bytes(4096)):
+            with self.subTest(length=len(signature)):
+                self.assertIs(self.same(signed_again(self.built.read_bytes(), signature)), True)
+
+    def test_refuses_a_change_to_any_byte_before_the_signature_but_its_lengths(self):
+        signed = signed_again(self.built.read_bytes(), SIGNATURE)
+        lengths = {*range(SIGNATURE_AT + 4, SIGNATURE_AT + 8), *range(VIRTUAL_SIZE_AT, VIRTUAL_SIZE_AT + 8),
+                   *range(FILE_SIZE_AT, FILE_SIZE_AT + 8)}
+        start, _ = struct.unpack_from("<II", signed, SIGNATURE_AT)
+        for at in range(start):
+            if at in lengths:
+                continue
+            with self.subTest(at=at):
+                changed = bytearray(signed)
+                changed[at] ^= 0x01
+                # A change to a command's kind or length may leave no
+                # signature to find, which refuses the file too.
+                try:
+                    same = self.same(bytes(changed))
+                except pack.PackError:
+                    same = False
+                self.assertIs(same, False)
+
+    def test_refuses_a_file_without_one_code_signature_at_its_end(self):
+        unsigned = mach_o(3)[:LINKED_HEAD]
+        header = bytearray(unsigned[:32])
+        struct.pack_into("<II", header, 16, 3, 24 + 80 + 72)
+        for data, refusal in (
+            (bytes(header) + unsigned[32 : LINKED_HEAD - 16] + bytes(16 * 8), "has 0 code signatures"),
+            (mach_o(3) + b"after", "a file's code signature is not at the end of its __LINKEDIT segment and of the file"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.built.write_bytes(data)
+                with self.assertRaisesRegex(pack.PackError, refusal):
+                    self.same(mach_o(3))
 
 
 class BundleChecksumTest(unittest.TestCase):
