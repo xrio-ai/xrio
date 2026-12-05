@@ -40,7 +40,8 @@
 //    spelling, must match the full name of each such case as Vitest joins it,
 //    with " > "; the rule is shown failing on copies of the job that break
 //    each of these, passing on filters that keep the cases, and failing on a
-//    copy of the script that masks a password after its first use;
+//    copy of the script that masks a password after its first use, or that
+//    draws one from more than letters and digits;
 // 7. require-cases.mjs finds a problem in a report whose case is skipped,
 //    failed, missing, in a nested block or in another file, or in a file it
 //    does not know, and none when every case passed.
@@ -565,9 +566,22 @@ const masksFirst = (script) => {
   const uses = meaningful(script).filter((line) => line.includes("$password"))
   return uses.length > 2 && uses[0].startsWith("$password = ") && uses[1] === "Write-Output \"::add-mask::$password\""
 }
+// A password of letters and digits alone: Git for Windows' bash, which runs
+// the test steps, rewrites a variable whose value looks like a path for the
+// Windows programs it starts, so a password that started with / would reach
+// run-as-account.ps1 changed.
+const plainPassword = (script) =>
+  /^\$letters = '[A-Za-z0-9]+'$/m.test(script)
+  && meaningful(script).some((line) => /^\$password = .*\$letters\[.*\+ '[A-Za-z0-9]+'$/.test(line))
+  && !meaningful(script).some((line) => line.startsWith("$password = ") && /ToBase64String/.test(line))
 {
   const script = read("infra/ci-runner/make-windows-accounts.ps1")
   expect(masksFirst(script), "accounts: make-windows-accounts.ps1 uses a password before it masks it")
+  expect(plainPassword(script), "accounts: make-windows-accounts.ps1 makes a password of more than letters and digits")
+  expect(
+    !plainPassword(script.replace(/^(\$letters = '[A-Za-z0-9]+)'$/m, "$1+/'")),
+    "accounts: the rule does not find a password that may hold / or +"
+  )
   const lines = script.split("\n")
   const mask = lines.findIndex((line) => line.includes("::add-mask::"))
   const late = [...lines.slice(0, mask), ...lines.slice(mask + 1, mask + 3), lines[mask], ...lines.slice(mask + 3)]

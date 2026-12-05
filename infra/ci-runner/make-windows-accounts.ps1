@@ -27,16 +27,18 @@ $ErrorActionPreference = 'Stop'
 
 $node = Split-Path -Parent (Get-Command node).Source
 $workspace = $env:GITHUB_WORKSPACE
+$letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
 foreach ($account in @(
     @{ Variable = 'XRIO_TEST_OTHER_ACCOUNT'; Name = 'xrio-other'; Workspace = 'RX' },
     @{ Variable = 'XRIO_STANDARD_ACCOUNT'; Name = 'xrio-standard'; Workspace = 'M' }
   )) {
-  $bytes = [byte[]]::new(24)
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-  # Base64 of 24 random bytes, with one character of each kind Windows'
-  # password rules may ask for.
-  $password = [Convert]::ToBase64String($bytes) + 'aA1!'
+  # 32 letters and digits, each drawn by the system's random number
+  # generator, then one of each kind Windows' password rules may ask for.
+  # Letters and digits alone, since Git for Windows' bash, which runs the
+  # job's test steps, rewrites a variable whose value looks like a path, as
+  # one that starts with /, for the Windows programs it starts.
+  $password = -join (1..32 | ForEach-Object { $letters[[Security.Cryptography.RandomNumberGenerator]::GetInt32($letters.Length)] }) + 'aA1'
   Write-Output "::add-mask::$password"
   $name = $account.Name
   New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) `
