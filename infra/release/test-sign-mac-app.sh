@@ -24,10 +24,10 @@
 # developer-id, naming its missing team once, by its part, and refuses an
 # app changed after signing; that a packaging folder whose entitlements
 # differ from mac-entitlements.txt, or grant one as anything but true, is
-# refused, so that the record is held to Chromium's files at <src>'s version; and that so is a
-# signing script whose SHA-256 is not the one mac-signing-scripts.txt records,
-# which holds that record to <src>'s scripts too. It signs ad hoc alone: no
-# certificate, keychain or network is used.
+# refused, so that the record is held to Chromium's files at <src>'s
+# version; and that so is a signing script whose SHA-256 is not the one
+# mac-signing-scripts.txt records, which holds that record to <src>'s scripts
+# too. It signs ad hoc alone: no certificate, keychain or network is used.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
