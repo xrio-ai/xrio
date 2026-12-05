@@ -23,6 +23,7 @@ import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
   comparable,
+  defaultBuildFile,
   engineBrowserDirectory,
   engineOptionsFor,
   nameTheBrowser,
@@ -276,14 +277,19 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         )
       }
       const key = yield* KeyFile.ensure(opened.path)
-      // Read for each `GET /v1/engine`, from this release's default file; none where the browser directory cannot be
-      // made, as from a relative HOME, or the Persona library cannot be read, since no build is then one it runs.
-      const browsers = yield* engineBrowserDirectory(reads).pipe(Effect.option)
-      const runnable = yield* SessionPool.runnableBuilds().pipe(Effect.option)
+      // Read for each `GET /v1/engine`, from this release's default file, only where the Engine was started on the
+      // build that file named, as no setting names its browser (`defaultBuildFile`): the one case in which
+      // `autoUpdate` installs. An Engine whose browser a setting names installs nothing, and may run a build other
+      // than the default, so it gives none. None either where the Persona library cannot be read, since no build is
+      // then one this release runs.
+      const defaultFile = defaultBuildFile(reads)
+      const runnable = Option.isSome(defaultFile)
+        ? yield* SessionPool.runnableBuilds().pipe(Effect.option)
+        : Option.none()
       const fileSystem = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      const lastAutoUpdate = Option.isSome(browsers) && Option.isSome(runnable)
-        ? BrowserBuilds.lastAutoUpdate(browsers.value, runnable.value).pipe(
+      const lastAutoUpdate = Option.isSome(defaultFile) && Option.isSome(runnable)
+        ? BrowserBuilds.lastAutoUpdate(engineBrowserDirectory(defaultFile.value), runnable.value).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path)
         )
@@ -298,7 +304,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         key,
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
-        // The build `autoUpdate` made the default in the browser directory these settings name, while it is.
+        // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
+        // setting names the browser (above).
         lastAutoUpdate,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),

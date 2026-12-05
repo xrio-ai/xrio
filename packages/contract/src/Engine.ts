@@ -153,10 +153,13 @@ export type ReleaseCheckState = typeof ReleaseCheckState.Type
  * browser directory the Engine's settings name, as the default file says
  * while it is the default: its version, its build's identifier and when it
  * was made the default, whatever the release check says since and whichever
- * Engine runs, so that a browser replaced with nobody asking can be found
- * afterwards. Once another build is made the default, as by hand, it is not
- * given: the default is then the user's own doing. Nothing of the machine,
- * as the build's path, is given.
+ * Engine made it, so that a browser replaced with nobody asking can be
+ * found afterwards. Only an Engine started on the build this release runs
+ * by default, with no setting naming its browser, gives it: one whose
+ * browser a setting names installs nothing, and may run a build other than
+ * the default. Once another build is made the default, as
+ * by hand, it is not given: the default is then the user's own doing.
+ * Nothing of the machine, as the build's path, is given.
  */
 export const AutoUpdateInstall = Schema.Struct({
   version: described(BuildVersion, "The build's version, such as 156.0.8078.95"),
@@ -176,7 +179,9 @@ export const EngineDescription = Schema.Struct({
     described(
       AutoUpdateInstall,
       "The build autoUpdate made the default in the browser directory the Engine's settings name, given while it is "
-        + "the default: once another build is made the default, as by hand, it is not given"
+        + "the default, and only by an Engine started on the build this release runs by default, with no setting "
+        + "naming its browser, the one case in which autoUpdate installs: once another build is made the default, as "
+        + "by hand, it is not given"
     )
   ),
   settings: Schema.optionalKey(

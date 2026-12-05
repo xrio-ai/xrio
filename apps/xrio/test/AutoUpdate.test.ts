@@ -54,6 +54,9 @@ const releaseRuns = await Effect.runPromise(
   SessionPool.runnableBuilds().pipe(Effect.provide(NodeServices.layer))
 )
 
+/** The file in a browser directory that names the build this release runs by default. */
+const defaultName = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+
 const urlOf = (url: string) => Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(url)
 
 /** A setting as `readSettings` reads it, of `value`, from `source`: its default, unless given. */
@@ -67,23 +70,28 @@ const readOf = <A>(
   source
 })
 
-/** The settings `withAutoUpdate` reads: autoUpdate as `on`, the browser the default unless named, in `directory`. */
-const readsOf = (
-  on: boolean,
-  directory: string,
-  named = false
-): Pick<Reads, "autoUpdate" | "browser" | "browserDirectory"> => ({
-  autoUpdate: readOf({ key: ["autoUpdate"], flag: "auto-update", variable: "XRIO_AUTO_UPDATE" }, on),
-  browser: readOf(
-    { key: ["browser"], flag: "browser", variable: "XRIO_BROWSER_PATH" },
-    Option.some("/opt/xrio/chrome"),
-    named ? { _tag: "Flag" } : { _tag: "Default" }
-  ),
-  browserDirectory: readOf(
-    { key: ["browserDirectory"], flag: "browser-directory", variable: "XRIO_BROWSER_DIRECTORY" },
-    Option.some(directory)
-  )
-})
+/**
+ * The settings `withAutoUpdate` reads, as `readSettings` gives them:
+ * autoUpdate as `on`, and the browser named by `--browser` where `named`,
+ * or else the default build of `directory`, found by this release's default
+ * file there.
+ */
+const readsOf = (on: boolean, directory: string, named = false): Pick<Reads, "autoUpdate" | "browser"> => {
+  const names: Omit<SettingNames, "secret" | "kind"> = {
+    key: ["browser"],
+    flag: "browser",
+    variable: "XRIO_BROWSER_PATH"
+  }
+  return {
+    autoUpdate: readOf({ key: ["autoUpdate"], flag: "auto-update", variable: "XRIO_AUTO_UPDATE" }, on),
+    browser: named
+      ? readOf(names, Option.some("/opt/xrio/chrome"), { _tag: "Flag" })
+      : {
+        ...readOf(names, Option.some(`${directory}/${library}/chrome`)),
+        defaultFile: `${directory}/${defaultName}`
+      }
+  }
+}
 
 /** An Engine's options, with its release check on, reading `list`. */
 const optionsOf = (list: string, executablePath = "/opt/xrio/chrome"): Engine.EngineOptions => ({
@@ -786,6 +794,30 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     { timeout: 60_000 }
   )
 
+  it.live(
+    "has GET /v1/engine and xrio status give no install of autoUpdate's where a setting names the browser the Engine runs",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* withDefault(older)
+        const state = yield* stateFolder
+        const { list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
+        const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+        assert.strictEqual(yield* autoUpdateIn(options, state)(yield* updateOf(list, library)), library)
+        assert.isTrue(Option.isSome(yield* lastInstall(directory)))
+        // A build of the same version in a folder of its own, which a setting names: what autoUpdate made the default
+        // in the browser directory is not what this Engine runs.
+        const named = yield* withDefault(library)
+        const run = yield* serving(directory, (yield* releases([])).list, state)
+        const engine = yield* Effect.forkChild(run(["serve", "--port", "0", "--browser", named.executablePath]))
+        const current = "the release check finds no newer security build"
+        yield* until(Effect.map(run(["status"]), ({ stdout }) => stdout.includes(current)), "the check's read")
+        const { stdout } = yield* run(["status"])
+        assert.notInclude(stdout, "autoUpdate", stdout)
+        yield* Fiber.interrupt(engine)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
   it.effect("is given only with the setting on, the release check on, and no setting naming the browser", () => {
     const { layer, logged } = warnings()
     return Effect.gen(function*() {
@@ -802,6 +834,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the build "
         + "xrio installs"
       ])
+      // No setting names the browser and no default build was found, as `xrio serve` refuses to start with: nothing
+      // to install over, and no setting to name.
+      const { defaultFile: _none, ...unfound } = readsOf(true, "/nonexistent/browsers").browser
+      const notFound = { ...readsOf(true, "/nonexistent/browsers"), browser: { ...unfound, value: Option.none() } }
+      assert.strictEqual(yield* withAutoUpdate(options, notFound), options)
+      assert.strictEqual(logged.length, 1)
       // On, with the default build: given.
       assert.isFunction(
         (yield* withAutoUpdate(options, readsOf(true, "/nonexistent/browsers"))).releaseCheck?.autoUpdate
