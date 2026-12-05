@@ -204,21 +204,295 @@ export const sourceTrees: ReadonlyArray<SourceTree> = [
 ]
 
 /**
+ * The ways a bundled file says that its code came from another project, as
+ * the files of the command's dependencies write them, in any case: each
+ * followed, on its own line or the next, by the address of where it came from.
+ */
+export const adaptedMarkerForms: ReadonlyArray<string> = [
+  "adapted from",
+  "taken from",
+  "borrowed from",
+  "ported from",
+  "lifted from",
+  "based on",
+  "original work"
+]
+
+/** Any of `adaptedMarkerForms`, as a whole phrase. */
+const markerForm = new RegExp(`\\b(?:${adaptedMarkerForms.join("|")})\\b`, "gi")
+
+/**
+ * An address a marker gives: a URL up to whitespace, a quote, an angle
+ * bracket or a backslash, which ends it where the marker is inside a string,
+ * as in a bundle that a build wrote as one, and without the full stop or
+ * comma of the sentence it ends.
+ */
+const markerAddress = /https?:\/\/[^\s"'`<>\\]+?(?=[.,;:]?(?:[\s"'`<>\\]|$))/i
+
+/** A line of a file that says its code came from another project. */
+export interface AdaptedMarker {
+  /** Its line, counted from 1. */
+  readonly line: number
+  /** The form of `adaptedMarkerForms` it says it with, as the file writes it. */
+  readonly form: string
+  /** The address it gives. */
+  readonly address: string
+}
+
+/**
+ * Each line of `text` that says, by a form of `adaptedMarkerForms`, that its
+ * code came from another project, with the address it gives: the first after
+ * the form on its line and before any other form there, or, for the last form
+ * of a line that has none after it, the first on the next line, as a comment
+ * that wraps its sentence before the address does. A form that gives no
+ * address there is none, since the check cannot tell where its code came from.
+ */
+export const adaptedMarkersOf = (text: string): ReadonlyArray<AdaptedMarker> => {
+  const lines = text.split("\n")
+  return lines.flatMap((line, index) => {
+    const forms = [...line.matchAll(markerForm)]
+    return forms.flatMap((form, at) => {
+      const after = line.slice(form.index + form[0].length, forms[at + 1]?.index)
+      const address = markerAddress.exec(after)?.[0] ??
+        (at === forms.length - 1 ? markerAddress.exec(lines[index + 1] ?? "")?.[0] : undefined)
+      return address === undefined ? [] : [{ line: index + 1, form: form[0], address }]
+    })
+  })
+}
+
+/** Whether `address` is `origin`'s, or under it: the same, or longer by a path, a query or a fragment. */
+const isUnder = (address: string, origin: string): boolean =>
+  address === origin || [`${origin}/`, `${origin}#`, `${origin}?`].some((start) => address.startsWith(start))
+
+/** Code a bundled package's own files say they hold from another project, and the notice it gets. */
+export interface AdaptedCode {
+  /** The package whose files hold it, by name, at whatever version. */
+  readonly package: string
+  /** The project it came from, as its notice is headed. */
+  readonly origin: string
+  /**
+   * How the package's files say so: by a marker's address, which each marker
+   * of the origin's gives, or gives under it; or, for a marker with no
+   * address, which the check cannot find and a reading did, by the file that
+   * holds it, by its path from the package's root.
+   */
+  readonly found: { readonly address: string } | { readonly file: string }
+  /**
+   * Its notice: a text this repository keeps, as `<origin's folder>/<file>`
+   * in `embedded/adapted/`, under its license, with where it was taken from;
+   * or none, with the reason it needs none.
+   */
+  readonly notice: KeptNotice | { readonly none: string }
+}
+
+/** A notice of adapted code that this repository keeps, under its license, with where it was taken from. */
+interface KeptNotice {
+  readonly license: string
+  readonly kept: string
+  readonly takenFrom: string
+}
+
+/** The kept notice of an origin of `adaptedCode`. */
+const keptNotice = (license: string, kept: string, takenFrom: string): KeptNotice => ({
+  license,
+  kept,
+  takenFrom
+})
+
+const he = keptNotice(
+  "MIT",
+  "he/LICENSE-MIT.txt",
+  "https://github.com/mathiasbynens/he/blob/36afe179392226cf1b6ccdb16ebbb7a5a844d93a/LICENSE-MIT.txt"
+)
+const nodeJs = keptNotice(
+  "MIT",
+  "node/LICENSE",
+  "the part on Node.js's own code of https://github.com/nodejs/node/blob/0610a76a54a0fd9f973a480d543e4ed8f0b55673/LICENSE"
+)
+const sizzle = keptNotice(
+  "MIT",
+  "sizzle/LICENSE.txt",
+  "https://github.com/jquery/sizzle/blob/aec9caa8a4e545b28db63ea0e212b46e53a4cf89/LICENSE.txt"
+)
+const xregexp = keptNotice(
+  "MIT",
+  "xregexp/LICENSE",
+  "https://github.com/slevithan/xregexp/blob/95eeebeb8fac8754d54eafe2b4743661ac1cf028/LICENSE"
+)
+
+/**
+ * The code that the files of the command's dependencies say they hold from
+ * other projects, each with its origin's notice: the origin's own, from its
+ * repository, at the commit the marker names where it names one; the header
+ * that is its whole notice where the origin keeps no other file of it, as
+ * isaac.js and Arc90's readability.js do; or, for the BSD-licensed work
+ * between isaac.js and Effect's `Random.js`, the notice that file carries,
+ * since nothing names where that work is. The check reads each bundled file
+ * of a dependency for a marker (`adaptedMarkersOf`) and fails on one this
+ * list does not hold for its package. A marker with no address is found by
+ * reading, not by the check: Effect's `mimeTypes.js` says it was copied from
+ * mime 4.1.0, and its `Random.js` names the work of William P. McMeans.
+ *
+ * Markus Kuhn's `utf8_check.c` says its license is the page it names, which
+ * lets its code be used under any of nine licenses, MIT among them, and names
+ * no copyright holder: it is taken under MIT, with its attribution and that
+ * page's text as its notice.
+ */
+export const adaptedCode: ReadonlyArray<AdaptedCode> = [
+  { package: "entities", origin: "he", found: { address: "https://github.com/mathiasbynens/he" }, notice: he },
+  { package: "linkedom", origin: "he", found: { address: "https://github.com/mathiasbynens/he" }, notice: he },
+  {
+    package: "effect",
+    origin: "fastify-cookie",
+    found: { address: "https://github.com/fastify/fastify-cookie" },
+    notice: keptNotice(
+      "MIT",
+      "fastify-cookie/LICENSE",
+      "https://github.com/fastify/fastify-cookie/blob/750e3ae60f5b9a8a65c5080daf7752b338e4c714/LICENSE"
+    )
+  },
+  {
+    package: "effect",
+    origin: "secure-json-parse",
+    found: { address: "https://github.com/fastify/secure-json-parse" },
+    notice: keptNotice(
+      "BSD-3-Clause",
+      "secure-json-parse/LICENSE",
+      "https://github.com/fastify/secure-json-parse/blob/783fcb1b5434709466759847cec974381939673a/LICENSE"
+    )
+  },
+  {
+    package: "effect",
+    origin: "fast-querystring",
+    found: { address: "https://github.com/anonrig/fast-querystring" },
+    notice: keptNotice(
+      "MIT",
+      "fast-querystring/LICENSE",
+      "https://github.com/anonrig/fast-querystring/blob/9fe75ffc0b81c0cce4e200e5484560ff1b40da9f/LICENSE"
+    )
+  },
+  {
+    package: "effect",
+    origin: "fast-content-type-parse",
+    found: { address: "https://github.com/fastify/fast-content-type-parse" },
+    notice: keptNotice(
+      "MIT",
+      "fast-content-type-parse/LICENSE",
+      "https://github.com/fastify/fast-content-type-parse/blob/c12e5dc4cebf2508893d5e2c77997484db867ad6/LICENSE"
+    )
+  },
+  { package: "effect", origin: "Node.js", found: { address: "https://github.com/nodejs/node" }, notice: nodeJs },
+  { package: "mmdb-lib", origin: "Node.js", found: { address: "https://github.com/nodejs/node" }, notice: nodeJs },
+  { package: "undici", origin: "Node.js", found: { address: "https://github.com/nodejs/node" }, notice: nodeJs },
+  {
+    package: "effect",
+    origin: "isaac.js",
+    found: { address: "https://github.com/rubycon/isaac.js" },
+    notice: keptNotice(
+      "MIT",
+      "isaac.js/NOTICE",
+      "the header of https://github.com/rubycon/isaac.js/blob/e64e3a3cc8e5fa2b610a73276da4210a0af507b9/isaac.js"
+    )
+  },
+  {
+    package: "effect",
+    origin: "isaacCSPRNG, by William P. McMeans",
+    found: { file: "dist/Random.js" },
+    notice: keptNotice(
+      "BSD-3-Clause",
+      "isaacCSPRNG/NOTICE",
+      "the comment of effect 4.1.4's dist/Random.js that carries it"
+    )
+  },
+  {
+    package: "effect",
+    origin: "mime",
+    found: { file: "dist/http/internal/mimeTypes.js" },
+    notice: keptNotice(
+      "MIT",
+      "mime/LICENSE",
+      "https://github.com/broofa/mime/blob/a3c97a312e40f6ce7157742f4b1f5fd00702422a/LICENSE, at mime 4.1.0"
+    )
+  },
+  { package: "css-what", origin: "Sizzle", found: { address: "https://github.com/jquery/sizzle" }, notice: sizzle },
+  { package: "linkedom", origin: "Sizzle", found: { address: "https://github.com/jquery/sizzle" }, notice: sizzle },
+  {
+    package: "css-select",
+    origin: "XRegExp",
+    found: { address: "https://github.com/slevithan/xregexp" },
+    notice: xregexp
+  },
+  {
+    package: "linkedom",
+    origin: "XRegExp",
+    found: { address: "https://github.com/slevithan/xregexp" },
+    notice: xregexp
+  },
+  {
+    package: "@mozilla/readability",
+    origin: "Arc90's readability.js",
+    found: { address: "http://code.google.com/p/arc90labs-readability" },
+    notice: keptNotice(
+      "Apache-2.0",
+      "arc90-readability/NOTICE",
+      "the header of trunk/js/readability.js, version 1.7.1, in Google Code's archive of http://code.google.com/p/arc90labs-readability"
+    )
+  },
+  {
+    package: "pdfjs-dist",
+    origin: "proposal-math-sum",
+    found: { address: "https://github.com/tc39/proposal-math-sum" },
+    notice: keptNotice(
+      "MIT",
+      "proposal-math-sum/LICENSE",
+      "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/LICENSE"
+    )
+  },
+  {
+    package: "ws",
+    origin: "async-limiter",
+    found: { address: "https://github.com/STRML/async-limiter" },
+    notice: keptNotice(
+      "MIT",
+      "async-limiter/LICENSE",
+      "https://github.com/STRML/async-limiter/blob/818bd7e9414734875afe503231550461d987cb6e/LICENSE"
+    )
+  },
+  {
+    package: "ws",
+    origin: "utf8_check.c, by Markus Kuhn",
+    found: { address: "https://www.cl.cam.ac.uk/%7Emgk25/ucs/utf8_check.c" },
+    notice: keptNotice(
+      "MIT",
+      "utf8_check/NOTICE",
+      "https://www.cl.cam.ac.uk/~mgk25/ucs/utf8_check.c and the page its header names"
+    )
+  }
+]
+
+/**
  * What this repository records of the code installed packages embed: the
- * packages (`embeddedPackages`), the source trees (`sourceTrees`), and the
- * folder that holds the license texts it keeps for both.
+ * packages (`embeddedPackages`), the source trees (`sourceTrees`), the code
+ * their own files say they adapted from other projects (`adaptedCode`), and
+ * the folder that holds the license texts and notices it keeps for them.
  */
 export interface EmbeddedRecord {
   readonly packages: ReadonlyArray<EmbeddedPackage>
   readonly trees: ReadonlyArray<SourceTree>
-  /** Holds `<name>@<version>/LICENSE` for each package, and `<host>@<host's version>/<project>/LICENSE` for each kept work. */
+  readonly adapted: ReadonlyArray<AdaptedCode>
+  /**
+   * Holds `<name>@<version>/LICENSE` for each package,
+   * `<host>@<host's version>/<project>/LICENSE` for each kept work, and
+   * `adapted/<kept>` for each kept notice of adapted code.
+   */
   readonly keptFolder: string
 }
 
-/** The record the notices are written from: `embeddedPackages`, `sourceTrees`, and `embedded/` beside this module. */
+/** The record the notices are written from: `embeddedPackages`, `sourceTrees`, `adaptedCode`, and `embedded/` beside this module. */
 const embeddedRecord: EmbeddedRecord = {
   packages: embeddedPackages,
   trees: sourceTrees,
+  adapted: adaptedCode,
   keptFolder: fileURLToPath(new URL("embedded", import.meta.url))
 }
 
@@ -289,20 +563,33 @@ interface WorkNotice extends NoticeBody {
   readonly embeddedAs: string
 }
 
+/** A project whose code bundled packages' own files say they hold, with the notice `adaptedCode` keeps for it. */
+interface AdaptedNotice extends NoticeBody {
+  readonly _tag: "Adapted"
+  readonly name: string
+  /** The bundled packages whose files hold its code, each by name and version. */
+  readonly adaptedIn: ReadonlyArray<string>
+  /** Where the kept notice was taken from. */
+  readonly takenFrom: string
+}
+
 /** One notice of the notices file. */
-type Notice = PackageNotice | WorkNotice
+type Notice = PackageNotice | WorkNotice | AdaptedNotice
 
 /** A package, as a notice names it: by name and version. */
 const nameAndVersion = (bundled: { readonly name: string; readonly version: string }): string =>
   `${bundled.name} ${bundled.version}`
 
-/** The first line of a notice, which names what it is for: as a version of a package, or as a file of another's. */
-const headingOf = (notice: Notice): string =>
-  notice._tag === "Package"
-    ? `${nameAndVersion(notice)}${notice.embeddedIn === undefined ? "" : `, embedded in ${notice.embeddedIn}`}`
-    : `${notice.name}, embedded in ${notice.embeddedIn} as ${notice.embeddedAs}`
+/** The first line of a notice, which names what it is for: a version of a package, a file of another's, or a project packages adapted code from. */
+const headingOf = (notice: Notice): string => {
+  if (notice._tag === "Package") {
+    return `${nameAndVersion(notice)}${notice.embeddedIn === undefined ? "" : `, embedded in ${notice.embeddedIn}`}`
+  }
+  if (notice._tag === "Work") return `${notice.name}, embedded in ${notice.embeddedIn} as ${notice.embeddedAs}`
+  return `${notice.name}, adapted in ${notice.adaptedIn.join(", ")}`
+}
 
-/** The version a notice is sorted by: a work has none, and comes before every version of a package of its name. */
+/** The version a notice is sorted by: a work or an origin has none, and comes before every version of a package of its name. */
 const versionOf = (notice: Notice): string => notice._tag === "Package" ? notice.version : ""
 
 /** Whether a license text holds any text but whitespace. */
@@ -581,20 +868,25 @@ export const sourceMapReferenceOf = (text: string): SourceMapReference | undefin
   return { _tag: "File", path: url }
 }
 
-/**
- * The text of the source map `module` names, as `sourceMapReferenceOf` reads
- * it, the comment's own data or a file beside it, with the folder its
- * relative `sources` are read from: the map file's, or the module's for its
- * own data. Nothing when it names none, or a file it does not ship, or a map
- * elsewhere. Fails on a `data:` URL it cannot read, since what that map names
- * would go unlisted.
- */
-const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module: string) {
+/** The text of the bundled module `module`. */
+const moduleText = Effect.fn("ThirdPartyNotices.moduleText")(function*(module: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const text = yield* fileSystem.readFileString(module).pipe(
+  return yield* fileSystem.readFileString(module).pipe(
     Effect.mapError((error) => new NoticesProblem({ message: `${module} cannot be read: ${error.message}` }))
   )
+})
+
+/**
+ * The text of the source map `module`, whose text is `text`, names, as
+ * `sourceMapReferenceOf` reads it, the comment's own data or a file beside
+ * it, with the folder its relative `sources` are read from: the map file's,
+ * or the module's for its own data. Nothing when it names none, or a file it
+ * does not ship, or a map elsewhere. Fails on a `data:` URL it cannot read,
+ * since what that map names would go unlisted.
+ */
+const sourceMapOf = Effect.fn("ThirdPartyNotices.sourceMapOf")(function*(module: string, text: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
   const reference = sourceMapReferenceOf(text)
   if (reference === undefined) return undefined
   if (reference._tag === "Inline") return { text: reference.json, folder: path.dirname(module) }
@@ -690,10 +982,10 @@ export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
 }
 
 /**
- * What a module of the package `host` embeds, as its source map's `sources`
- * name them under its `sourceRoot`: the packages other than `host` itself,
- * by name, and the files of other projects' code in `host`'s own tree, each
- * with what `record` says of it.
+ * What a module of the package `host`, whose text is `text`, embeds, as its
+ * source map's `sources` name them under its `sourceRoot`: the packages other
+ * than `host` itself, by name, and the files of other projects' code in
+ * `host`'s own tree, each with what `record` says of it.
  *
  * Each source is resolved to the URL it names (`sourceLocationOf`), and read
  * for the package it is in by a `node_modules` folder in that URL's path. A
@@ -712,12 +1004,13 @@ export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
  */
 const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(function*(
   module: string,
+  text: string,
   host: Host,
   record: EmbeddedRecord
 ) {
   const path = yield* Path.Path
   const embedded = { packages: new Array<string>(), works: new Array<readonly [file: string, work: EmbeddedWork]>() }
-  const map = yield* sourceMapOf(module)
+  const map = yield* sourceMapOf(module, text)
   if (map === undefined) return embedded
   const { sourceRoot, sources } = yield* decodeSourceMap(map.text).pipe(
     Effect.mapError((error) =>
@@ -865,6 +1158,81 @@ const readWorks = Effect.fn("ThirdPartyNotices.readWorks")(function*(
 })
 
 /**
+ * The entries of `record.adapted` that the module `module` of the package
+ * `host`, whose text is `text`, needs: the one of `host`'s that holds the
+ * address of each of its markers (`adaptedMarkersOf`), and each of `host`'s
+ * that names the module as the file of a marker with no address. Fails on a
+ * marker no entry of `host`'s holds, naming its file and line.
+ */
+const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
+  module: string,
+  text: string,
+  host: Host,
+  record: EmbeddedRecord
+) {
+  const path = yield* Path.Path
+  const entries = record.adapted.filter((entry) => entry.package === host.name)
+  const needed = new Array<AdaptedCode>()
+  for (const marker of adaptedMarkersOf(text)) {
+    const entry = entries.find(({ found }) => "address" in found && isUnder(marker.address, found.address))
+    if (entry === undefined) {
+      return yield* new NoticesProblem({
+        message:
+          `${module}, line ${marker.line}, says its code is ${marker.form} ${marker.address}, which adaptedCode lists for no origin of ${host.name}'s: read the origin's license and notice, and list it in adaptedCode, with its notice or the reason it needs none`
+      })
+    }
+    needed.push(entry)
+  }
+  const file = path.relative(host.folder, module).split(path.sep).join("/")
+  return [...needed, ...entries.filter(({ found }) => "file" in found && found.file === file)]
+})
+
+/**
+ * The notices of the origins of `adapted`, the entries of `record.adapted`
+ * that bundled packages need, each with the packages, by name and version,
+ * that need it: one for each origin, from the text `record` keeps for it,
+ * naming every such package; none for an entry that needs none. Fails when
+ * two entries of one origin give it different notices, on a license off the
+ * list, and on a kept text with no text in it.
+ */
+const readAdapted = Effect.fn("ThirdPartyNotices.readAdapted")(function*(
+  adapted: ReadonlyMap<AdaptedCode, ReadonlySet<string>>,
+  record: EmbeddedRecord
+) {
+  const path = yield* Path.Path
+  const byOrigin = new Map<string, { readonly notice: KeptNotice; readonly adaptedIn: Set<string> }>()
+  for (const [entry, packages] of adapted) {
+    if ("none" in entry.notice) continue
+    const origin = byOrigin.get(entry.origin) ?? { notice: entry.notice, adaptedIn: new Set<string>() }
+    if (JSON.stringify(origin.notice) !== JSON.stringify(entry.notice)) {
+      return yield* new NoticesProblem({ message: `adaptedCode gives ${entry.origin} two different notices` })
+    }
+    for (const bundled of packages) origin.adaptedIn.add(bundled)
+    byOrigin.set(entry.origin, origin)
+  }
+  return yield* Effect.forEach(
+    byOrigin,
+    ([name, { notice: { license, kept, takenFrom }, adaptedIn }]) =>
+      Effect.gen(function*() {
+        const notice = {
+          _tag: "Adapted",
+          name,
+          adaptedIn: [...adaptedIn].toSorted((a, b) => a.localeCompare(b, "en", { numeric: true })),
+          takenFrom,
+          license,
+          copyright: [],
+          files: []
+        } satisfies AdaptedNotice
+        if (!allowedLicenses.has(license)) {
+          return yield* new LicenseNotAllowed({ named: headingOf(notice), license })
+        }
+        const text = yield* readLicenseText(path.join(record.keptFolder, "adapted"), kept, headingOf(notice))
+        return { ...notice, files: [text] } satisfies AdaptedNotice
+      })
+  )
+})
+
+/**
  * The package at `folder`, read for its notice: its manifest, and its license
  * and notice files at its root and in each of its `folders`, the folders the
  * bundled modules are in and those between them and the root, by their paths
@@ -941,9 +1309,10 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
       headingOf(notice),
       `License: ${notice.license}`,
       ...notice.copyright,
-      ...(notice._tag === "Work" || notice.patch === undefined
-        ? []
-        : [`Modified by the patch ${notice.patch} of the source this package is built from`]),
+      ...(notice._tag === "Package" && notice.patch !== undefined
+        ? [`Modified by the patch ${notice.patch} of the source this package is built from`]
+        : []),
+      ...(notice._tag === "Adapted" ? [`Its notice, as taken from ${notice.takenFrom}`] : []),
       ...notice.files.flatMap(([file, text]) => ["", `---- ${file} ----`, "", text.trimEnd()])
     ].join("\n")
   )
@@ -954,7 +1323,9 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
     "license. Each is listed with the license it declares and the license and",
     "notice files it ships, at its root and in each of its folders that bundled",
     "code comes from. Code that one of them embeds from another project is",
-    "listed as embedded in it, with that project's license.",
+    "listed as embedded in it, with that project's license, and code that one",
+    "of their own files says it adapted from another project is listed by",
+    "that project, with its notice.",
     "",
     ...notices.flatMap((notice) => [notice, ""])
   ].join("\n")
@@ -976,9 +1347,13 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
  * record keeps for it as that version of the dependency embeds it. So is each file of other
  * projects' code in a dependency's own source tree that its module embeds, as
  * its map names it there, with the copyright lines of its header and its
- * license's text. The record is `options.record`, or else this module's own:
- * `embeddedPackages`, `sourceTrees`, and the texts it keeps in `embedded/`
- * beside it.
+ * license's text. So is each project whose code a dependency's module says
+ * it holds, by a marker the record's adapted code holds for the dependency or
+ * by the module the record names, once, naming every package that holds it,
+ * with the notice the record keeps for it, unless the record says it needs
+ * none. The record is `options.record`, or else this module's own:
+ * `embeddedPackages`, `sourceTrees`, `adaptedCode`, and the texts it keeps in
+ * `embedded/` beside it.
  *
  * A module under a `node_modules` folder is a dependency's. Any other is the
  * workspace's own, and its package, the nearest folder above it with a
@@ -997,9 +1372,11 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
  * read, or has a map that names a source in no package by a path, or by a URL
  * that the package's tree at its version does not place, in a folder of its
  * own code or as a file of another project's, which any such URL is for a
- * package no tree names at its version (`NoticesProblem`). Code a package
- * embeds is held to the list of licenses as the package is
- * (`LicenseNotAllowed`).
+ * package no tree names at its version, or when a dependency's module says
+ * its code came from another project by a marker the record's adapted code
+ * does not hold for its package, or the record gives one origin two notices
+ * (`NoticesProblem`). Code a package embeds or adapts is held to the list of
+ * licenses as the package is (`LicenseNotAllowed`).
  */
 export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(function*(options: {
   readonly packageFolder: string
@@ -1020,6 +1397,9 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
     string,
     { readonly host: Host; readonly packages: Set<string>; readonly works: Map<string, EmbeddedWork> }
   >()
+  // Each entry of the record's adapted code that a bundled module needs, with
+  // the packages, by name and version, whose modules need it.
+  const adapted = new Map<AdaptedCode, Set<string>>()
   // The workspace's packages under the bundled package's own license, which need no notice.
   const ownLicensed = new Set<string>()
   for (const moduleId of options.modules) {
@@ -1047,13 +1427,18 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
         packages: new Set<string>(),
         works: new Map<string, EmbeddedWork>()
       }
-      const found = yield* embeddedPackagesOf(moduleId, embedded.host, record)
+      const text = yield* moduleText(moduleId)
+      const found = yield* embeddedPackagesOf(moduleId, text, embedded.host, record)
       for (const name of found.packages) embedded.packages.add(name)
       for (const [file, work] of found.works) embedded.works.set(file, work)
       embeds.set(folder, embedded)
+      for (const entry of yield* adaptedCodeIn(moduleId, text, embedded.host, record)) {
+        adapted.set(entry, (adapted.get(entry) ?? new Set<string>()).add(nameAndVersion(embedded.host)))
+      }
     }
   }
   const patches = yield* workspacePatches(root)
+  const adaptedNotices = yield* readAdapted(adapted, record)
   const read = yield* Effect.forEach([...packages], ([folder, folders]) =>
     Effect.gen(function*() {
       const bundled = yield* readPackage(folder, folders, patches, record)
@@ -1072,7 +1457,7 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
         )
       ]
       return notices
-    })).pipe(Effect.map((all) => all.flat()))
+    })).pipe(Effect.map((all) => [...all.flat(), ...adaptedNotices]))
   // A package reached through two folders is listed once when the two ship the same files.
   const byNotice = new Map(read.map((notice) => [JSON.stringify(notice), notice]))
   const listed = [...byNotice].toSorted(([aKey, a], [bKey, b]) =>

@@ -10,6 +10,10 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseSync } from "rolldown/utils"
 import {
+  type AdaptedCode,
+  adaptedCode,
+  adaptedMarkerForms,
+  adaptedMarkersOf,
   embeddedPackages,
   type EmbeddedRecord,
   LicenseNotAllowed,
@@ -138,6 +142,7 @@ const outerRecord = (license: string) => (root: string): EmbeddedRecord => ({
     ownCopyright: [],
     embedded: { "./vendor/work.js": { name: "work", license, copyright: [], licenseText: "kept" } }
   }],
+  adapted: [],
   keptFolder: join(root, "kept")
 })
 
@@ -153,6 +158,50 @@ const outerEmbedding = (sources: ReadonlyArray<string>, kept: string): Files => 
 
 /** The module of `outer` that `outerEmbedding` writes. */
 const outerModules = (root: string) => [storedModule(root, "outer", "1.0.0", "main.js")]
+
+/** A record of nothing but `adapted`, whose notices it keeps in the workspace's `kept/adapted` folder. */
+const adaptedRecord = (adapted: ReadonlyArray<AdaptedCode>) => (root: string): EmbeddedRecord => ({
+  packages: [],
+  trees: [],
+  adapted,
+  keptFolder: join(root, "kept")
+})
+
+/** The address every marker of the fixtures' origin, `project`, gives, or gives under it. */
+const projectAddress = "https://example.com/origin/project"
+
+/** An entry for code `name`'s files hold from `project`, found by its address, with `notice`. */
+const fromProject = (name: string, notice: AdaptedCode["notice"]): AdaptedCode => ({
+  package: name,
+  origin: "project",
+  found: { address: projectAddress },
+  notice
+})
+
+/** The notice `adaptedRecord` keeps for `project`, under `license`. */
+const projectNotice = (license = "MIT"): AdaptedCode["notice"] => ({
+  license,
+  kept: "project/LICENSE",
+  takenFrom: `${projectAddress}/blob/1234/LICENSE`
+})
+
+/** The package `name` at `version`, under MIT, whose module `lib/borrowed.js` is `code`. */
+const borrower = (name: string, version: string, code: string): Files =>
+  stored(name, version, "MIT", { LICENSE: "MIT\n", "lib/borrowed.js": code })
+
+/** The module `lib/borrowed.js` of each of `names` at 1.0.0, as `borrower` writes it. */
+const borrowedModules = (...names: ReadonlyArray<string>) => (root: string) =>
+  names.map((name) => storedModule(root, name, "1.0.0", "lib/borrowed.js"))
+
+/** A module that says, on its second line, that its code was adapted from `project`. */
+const adaptedModule = `'use strict'\n// Adapted from ${projectAddress}/blob/1234/src/x.js#L1-L9\nexport {}\n`
+
+/** `lender` and `borrower` at 1.0.0, each with `adaptedModule`, and `kept` as the notice `adaptedRecord` keeps for `project`. */
+const twoBorrowers = (kept: string): Files => ({
+  ...borrower("lender", "1.0.0", adaptedModule),
+  ...borrower("borrower", "1.0.0", adaptedModule),
+  "kept/adapted/project/LICENSE": kept
+})
 
 /** `outer`, whose module's map names `sources` under `sourceRoot`, with the text `outerRecord` keeps for its work. */
 const outerMapped = (sourceRoot: string | undefined, sources: ReadonlyArray<string>): Files => ({
@@ -197,7 +246,9 @@ describe("writeThirdPartyNotices", () => {
           "license. Each is listed with the license it declares and the license and",
           "notice files it ships, at its root and in each of its folders that bundled",
           "code comes from. Code that one of them embeds from another project is",
-          "listed as embedded in it, with that project's license.",
+          "listed as embedded in it, with that project's license, and code that one",
+          "of their own files says it adapted from another project is listed by",
+          "that project, with its notice.",
           "",
           rule,
           "@scope/a 2.0.0",
@@ -621,6 +672,128 @@ describe("writeThirdPartyNotices", () => {
       }
     }))
 
+  it.effect("fails on a file that says its code came from another project by a marker the record lacks, naming its file and line", () =>
+    Effect.gen(function*() {
+      // Each form, in any case, with its address on its line or the next.
+      const marked = adaptedMarkerForms.flatMap((form) => [
+        `/*\n * ${form.toUpperCase()} ${projectAddress}/x.js\n */\n`,
+        `/*\n * Its code is ${form}\n * ${projectAddress}/x.js\n */\n`
+      ])
+      const records: ReadonlyArray<ReadonlyArray<AdaptedCode>> = [
+        [],
+        // Listed for another package only.
+        [fromProject("borrower", projectNotice())],
+        // Listed for an origin whose address is only the start of this one's.
+        [{ ...fromProject("lender", projectNotice()), found: { address: "https://example.com/origin/proj" } }]
+      ]
+      for (const adapted of records) {
+        for (const code of marked) {
+          let module = ""
+          const failed = yield* failure(borrower("lender", "1.0.0", code), (root) => {
+            const modules = borrowedModules("lender")(root)
+            module = modules[0] ?? ""
+            return modules
+          }, { record: adaptedRecord(adapted) })
+          assert.instanceOf(failed, NoticesProblem)
+          assert.include(failed?.message, `${module}, line 2, says its code is `)
+          assert.include(failed?.message, ` ${projectAddress}/x.js, which adaptedCode lists for no origin of lender's`)
+        }
+      }
+    }))
+
+  it.effect("lists a listed origin's notice once, naming each package and release whose files carry its marker", () =>
+    Effect.gen(function*() {
+      const heading = "project, adapted in borrower 0.9.0, lender 1.0.0, lender 2.0.0"
+      const { result, text } = yield* notices(
+        {
+          ...borrower("lender", "1.0.0", adaptedModule),
+          ...borrower("lender", "2.0.0", adaptedModule),
+          ...borrower("borrower", "0.9.0", adaptedModule),
+          // A second module of one release with the same marker.
+          ...stored("lender", "2.0.0", "MIT", { LICENSE: "MIT\n", "lib/again.js": adaptedModule }),
+          "kept/adapted/project/LICENSE": "Project's MIT\n"
+        },
+        (root) => [
+          storedModule(root, "lender", "2.0.0", "lib/borrowed.js"),
+          storedModule(root, "lender", "2.0.0", "lib/again.js"),
+          storedModule(root, "lender", "1.0.0", "lib/borrowed.js"),
+          storedModule(root, "borrower", "0.9.0", "lib/borrowed.js")
+        ],
+        {
+          record: adaptedRecord([
+            fromProject("lender", projectNotice()),
+            fromProject("borrower", projectNotice())
+          ])
+        }
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), ["borrower 0.9.0", "lender 1.0.0", "lender 2.0.0", heading])
+      assert.include(
+        text,
+        `${heading}\nLicense: MIT\nIts notice, as taken from ${projectAddress}/blob/1234/LICENSE\n\n---- project/LICENSE ----\n\nProject's MIT\n`
+      )
+    }))
+
+  it.effect("passes a listed origin that needs no notice, and writes nothing for it", () =>
+    Effect.gen(function*() {
+      const { result, text } = yield* notices(
+        borrower("lender", "1.0.0", adaptedModule),
+        (root) => [storedModule(root, "lender", "1.0.0", "lib/borrowed.js")],
+        { record: adaptedRecord([fromProject("lender", { none: "the origin is lender's own repository" })]) }
+      )
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), ["lender 1.0.0"])
+    }))
+
+  it.effect("lists an origin found by the file of a marker with no address only when that file is bundled", () =>
+    Effect.gen(function*() {
+      const files = {
+        ...borrower("lender", "1.0.0", "// Copied from project 1.0.\nexport {}\n"),
+        "kept/adapted/project/LICENSE": "Project's MIT\n"
+      }
+      const record = adaptedRecord([{
+        package: "lender",
+        origin: "project",
+        found: { file: "lib/borrowed.js" },
+        notice: projectNotice()
+      }])
+      const bundled = yield* notices(
+        files,
+        (root) => [storedModule(root, "lender", "1.0.0", "lib/borrowed.js")],
+        { record }
+      )
+      assert.deepStrictEqual(listedIn(bundled.text), ["lender 1.0.0", "project, adapted in lender 1.0.0"])
+      const other = yield* notices(files, (root) => [storedModule(root, "lender", "1.0.0")], { record })
+      assert.deepStrictEqual(listedIn(other.text), ["lender 1.0.0"])
+    }))
+
+  it.effect("holds an origin's notice to the list of licenses, to holding text, and to being one notice", () =>
+    Effect.gen(function*() {
+      const modules = borrowedModules("lender", "borrower")
+      const notAllowed = yield* failure(twoBorrowers("GPL\n"), modules, {
+        record: adaptedRecord([
+          fromProject("lender", projectNotice("GPL-3.0-only")),
+          fromProject("borrower", projectNotice("GPL-3.0-only"))
+        ])
+      })
+      assert.instanceOf(notAllowed, LicenseNotAllowed)
+      assert.deepInclude(notAllowed, {
+        named: "project, adapted in borrower 1.0.0, lender 1.0.0",
+        license: "GPL-3.0-only"
+      })
+      const blank = yield* failure(twoBorrowers(" \n\t\n"), modules, {
+        record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", projectNotice())])
+      })
+      assert.instanceOf(blank, NoticesProblem)
+      assert.include(blank?.message, "the license text of project, adapted in borrower 1.0.0, lender 1.0.0, ")
+      assert.include(blank?.message, "/kept/adapted/project/LICENSE, holds no text")
+      const twoNotices = yield* failure(twoBorrowers("Project's MIT\n"), modules, {
+        record: adaptedRecord([fromProject("lender", projectNotice()), fromProject("borrower", projectNotice("ISC"))])
+      })
+      assert.instanceOf(twoNotices, NoticesProblem)
+      assert.strictEqual(twoNotices?.message, "adaptedCode gives project two different notices")
+    }))
+
   it.effect("reads a source named by a URL as the URL it resolves to, under its sourceRoot with or without a slash", () =>
     Effect.gen(function*() {
       const work = "work, embedded in outer 1.0.0 as vendor/work.js"
@@ -1010,6 +1183,50 @@ describe("sourceLocationOf and placeInTree", () => {
   )
 })
 
+describe("adaptedMarkersOf", () => {
+  it("reads each form, in any case, for the address on its line, or on the next where its line gives none after it", () => {
+    for (const form of adaptedMarkerForms) {
+      const upper = form.toUpperCase()
+      assert.deepStrictEqual(adaptedMarkersOf(`a\n// ${upper} ${projectAddress}/x.js under MIT\n`), [
+        { line: 2, form: upper, address: `${projectAddress}/x.js` }
+      ])
+      assert.deepStrictEqual(adaptedMarkersOf(` * Code ${form}\n * ${projectAddress}/x.js\n`), [
+        { line: 1, form, address: `${projectAddress}/x.js` }
+      ])
+      assert.deepStrictEqual(adaptedMarkersOf(` * Code ${form} a paper.\n * More of it.\n * ${projectAddress}\n`), [])
+    }
+  })
+
+  it("ends an address before a sentence's stop, a quote, a bracket or a backslash, as in a bundle written as a string", () => {
+    const ends = [". Then", ", then", "; then", ": then", "\" +", "' +", "` +", ">", "\\nvar x", ".\n"]
+    for (const end of ends) {
+      assert.deepStrictEqual(
+        adaptedMarkersOf(`// taken from ${projectAddress}/x.js${end}`).map(({ address }) => address),
+        [`${projectAddress}/x.js`]
+      )
+    }
+  })
+
+  it("gives each form of a line the address after it, before the next form, and the next line's to its last only", () => {
+    assert.deepStrictEqual(
+      adaptedMarkersOf(
+        `// based on an idea, adapted from ${projectAddress}/a.js\\n// borrowed from ${projectAddress}/b.js\n`
+      ),
+      [
+        { line: 1, form: "adapted from", address: `${projectAddress}/a.js` },
+        { line: 1, form: "borrowed from", address: `${projectAddress}/b.js` }
+      ]
+    )
+    assert.deepStrictEqual(adaptedMarkersOf(`// based on an idea, adapted from it\n// ${projectAddress}/a.js\n`), [
+      { line: 1, form: "adapted from", address: `${projectAddress}/a.js` }
+    ])
+  })
+
+  it("reads no form inside a longer word, and no address that is not a web address", () => {
+    assert.deepStrictEqual(adaptedMarkersOf(`// readapted fromage ${projectAddress}\n// Taken from ftp://a/b\n`), [])
+  })
+})
+
 describe("packageFolderOf", () => {
   it.prop(
     "finds the package under the last node_modules folder, scoped or not, with either separator",
@@ -1250,7 +1467,25 @@ describe("the xrio command's dependencies", () => {
           )
           : []
       )
-      assert.sameMembers(listed, [...installed, ...embedded, ...works])
+      // One notice for each origin of the adapted code that a kept notice is
+      // for, naming the packages of its entries, which every entry's package,
+      // installed, needs, so that an entry no file needs any longer fails
+      // here: a marker's file changed, or a file named for one with no address
+      // moved.
+      const installedNames = new Set(folders.map((folder) => manifestOf(folder).name))
+      const kept = adaptedCode.filter((entry) => "kept" in entry.notice)
+      const adapted = listed.filter((line) => kept.some(({ origin }) => line.startsWith(`${origin}, adapted in `)))
+      assert.lengthOf(adapted, new Set(kept.map(({ origin }) => origin)).size)
+      for (const entry of kept) {
+        assert.isTrue(installedNames.has(entry.package), `${entry.package}, which adaptedCode names, is not installed`)
+        const heading = adapted.find((line) => line.startsWith(`${entry.origin}, adapted in `)) ?? ""
+        assert.match(
+          heading.slice(`${entry.origin}, adapted in `.length),
+          new RegExp(`(?:^|, )${entry.package.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} `),
+          `no file of ${entry.package} needs ${entry.origin}'s notice`
+        )
+      }
+      assert.sameMembers(listed, [...installed, ...embedded, ...works, ...adapted])
       assert.includeMembers(embedded, [
         `core-js ${coreJs?.version}, embedded in pdfjs-dist ${manifestOf(pdfjs).version}`,
         "tldts-core 7.5.4, embedded in tldts 7.5.4"
