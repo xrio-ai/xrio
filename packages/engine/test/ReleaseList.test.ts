@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Arbitrary, Duration, Effect, Option, Result, Schema, Struct } from "effect"
+import { Arbitrary, Duration, Effect, FileSystem, Option, Result, Schema, Struct } from "effect"
 import { createHash } from "node:crypto"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
+import * as SessionPool from "../src/SessionPool.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
 import { makeTestKey, signedList, testKey, trusting } from "./ReleaseSigning.ts"
 
@@ -35,20 +37,25 @@ const build = (version: string, security: boolean, platform = "linux-x64") => ({
 })
 
 /**
- * A list of security builds for linux-x64, each a version and the Persona
- * schema its download names, every download one an update can install.
+ * A list of security builds for `platform`, linux-x64 by default, each a
+ * version and the Persona schema its download names, every download one an
+ * update can install, its browser at `executable` in its archive.
  */
-const listOfSchemas = (builds: ReadonlyArray<readonly [string, number, string?]>) => ({
+const listOfSchemas = (
+  builds: ReadonlyArray<readonly [string, number, string?]>,
+  platform = "linux-x64",
+  executable = "chrome"
+) => ({
   issuedAt: 1,
   builds: builds.map(([version, personaSchema, identifier = "0".repeat(16)]) => ({
     version,
     security: true,
     downloads: {
-      "linux-x64": {
+      [platform]: {
         url: "b.tar.gz",
         sha256: "0".repeat(64),
         size: 1,
-        executable: "chrome",
+        executable,
         build: identifier,
         personaSchema
       }
@@ -404,6 +411,30 @@ describe("ReleaseList", () => {
     const beyondNext = ReleaseList.nextBuild(beyond, known("156.0.8078.80"), of156)
     assert.strictEqual(beyondNext?._tag === "NeedsRelease" ? beyondNext.reason : undefined, "LaterMajor")
   })
+
+  it.effect("reads a macOS build's identifier beside its app bundle, so that a rebuild of its version is newer", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+      // As a macOS build's archive unpacks: its app bundle, with the file that names the build beside it.
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const executable = "Chromium.app/Contents/MacOS/Chromium"
+      yield* fileSystem.makeDirectory(`${folder}/Chromium.app/Contents/MacOS`, { recursive: true })
+      yield* fileSystem.writeFileString(`${folder}/${executable}`, "")
+      yield* fileSystem.writeFileString(
+        `${folder}/xrio-build.json`,
+        JSON.stringify({ version: "156.0.8078.81", build: built })
+      )
+      const running = known("156.0.8078.81", yield* SessionPool.buildIdentifierOf(`${folder}/${executable}`))
+      assert.strictEqual(running.build, built, "The build's identifier was not read through its executable's path")
+      const found = ReleaseList.foundIn(
+        listOfSchemas([["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]], "darwin-arm64", executable),
+        new URL("https://releases.test/browsers/list.json"),
+        "darwin-arm64",
+        1
+      )
+      assert.isTrue(ReleaseList.isNewerBuild(found, "156.0.8078.81", running))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it("names a rebuild of the running build's version as newer only where the list puts it before that build", () => {
     const listUrl = new URL("https://releases.test/browsers/list.json")
