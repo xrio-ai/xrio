@@ -79,8 +79,8 @@ const batchOf = (sizes: ReadonlyArray<number>) =>
  * A read of `batch`'s first part, or with `events`, a follower of its
  * events, on a connection of its own, which reads nothing of the answer, a
  * stalled client, until `drain`: then it reads what the connection gives
- * until it ends, and tells how many bytes of the body it had, how many its
- * `Content-Length` gave, none for a stream of events, and the text it read.
+ * until it ends, and tells how many bytes of the body it had, and how many
+ * its `Content-Length` gave, none for a stream of events.
  */
 const stalled = (port: number, batch: string, read: "pages" | "events" = "pages") =>
   Effect.acquireRelease(
@@ -93,18 +93,17 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
         `GET /v1/jobs/${batch}/${read} HTTP/1.1\r\nHost: ${loopback}\r\nAuthorization: Bearer ${key}\r\n\r\n`
       )
       const drain = Effect.promise(() =>
-        new Promise<{ readonly bodyBytes: number; readonly length: number; readonly text: string }>((resolve) => {
-          const chunks: Array<Buffer> = []
+        new Promise<{ readonly bodyBytes: number; readonly length: number }>((resolve) => {
+          const answer = answerRead()
           // Until the connection closes, or the whole body its `Content-Length` gives has come.
           socket.on("data", (chunk: Buffer) => {
-            chunks.push(chunk)
-            const sofar = bodyOf(Buffer.concat(chunks))
-            if (sofar.bodyBytes >= sofar.length) {
+            answer.add(chunk)
+            if (answer.whole()) {
               socket.destroy()
-              resolve(sofar)
+              resolve(answer.sofar())
             }
           })
-          socket.once("close", () => resolve(bodyOf(Buffer.concat(chunks))))
+          socket.once("close", () => resolve(answer.sofar()))
           socket.resume()
         })
       )
@@ -113,11 +112,37 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
     ({ socket }) => Effect.sync(() => socket.destroy())
   )
 
-/** How many bytes of its body an answer read so far holds, how many its `Content-Length` gives, and its text. */
+/** How many bytes of its body an answer read so far holds, and how many its `Content-Length` gives. */
 const bodyOf = (read: Buffer) => {
   const end = read.indexOf("\r\n\r\n")
   const length = Number(/content-length: (\d+)/i.exec(read.toString("latin1", 0, end))?.[1] ?? Number.NaN)
-  return { bodyBytes: end === -1 ? 0 : read.length - end - 4, length, text: read.toString("utf8") }
+  return { bodyBytes: end === -1 ? 0 : read.length - end - 4, length }
+}
+
+/**
+ * An answer read as its bytes come, `add`ed chunk by chunk: `sofar` gives
+ * what `bodyOf` gives of all of them, and `whole` whether the body its
+ * `Content-Length` gives has come. It keeps the head alone and counts the
+ * body's bytes, so that a read of an answer of 60 MB takes time and memory in
+ * proportion to it, where reading all it has again at each chunk would take
+ * both in proportion to its square.
+ */
+const answerRead = () => {
+  let head: Buffer | undefined = Buffer.alloc(0)
+  let sofar = bodyOf(head)
+  return {
+    add: (chunk: Buffer) => {
+      if (head === undefined) {
+        sofar = { ...sofar, bodyBytes: sofar.bodyBytes + chunk.length }
+        return
+      }
+      head = Buffer.concat([head, chunk])
+      sofar = bodyOf(head)
+      if (head.includes("\r\n\r\n")) head = undefined
+    },
+    sofar: () => sofar,
+    whole: () => sofar.bodyBytes >= sofar.length
+  }
 }
 
 /**
@@ -164,29 +189,19 @@ const slowReader = (port: number, batch: string, everyMs: number) =>
     new Promise<{ readonly bodyBytes: number; readonly whole: boolean }>((resolve) => {
       const socket: Socket = createConnection({ host: loopback, port })
       socket.on("error", () => {})
-      let head = Buffer.alloc(0)
-      let length: number | undefined
-      let body = 0
-      const finish = (whole: boolean) => {
+      const answer = answerRead()
+      const finish = () => {
         clearInterval(tick)
         socket.destroy()
-        resolve({ bodyBytes: body, whole })
+        resolve({ bodyBytes: answer.sofar().bodyBytes, whole: answer.whole() })
       }
       const tick = setInterval(() => {
         const chunk: Buffer | null = socket.read(Math.min(64 * 1024, socket.readableLength)) ?? socket.read()
         if (chunk === null) return
-        if (length === undefined) {
-          head = Buffer.concat([head, chunk])
-          const end = head.indexOf("\r\n\r\n")
-          if (end === -1) return
-          length = Number(/content-length: (\d+)/i.exec(head.toString("latin1", 0, end))?.[1] ?? Number.NaN)
-          body = head.length - end - 4
-        } else {
-          body += chunk.length
-        }
-        if (body >= length) finish(true)
+        answer.add(chunk)
+        if (answer.whole()) finish()
       }, everyMs)
-      socket.once("close", () => finish(length !== undefined && body >= length))
+      socket.once("close", finish)
       socket.write(`GET /v1/jobs/${batch}/pages HTTP/1.1\r\nHost: ${loopback}\r\nAuthorization: Bearer ${key}\r\n\r\n`)
     })
   )
@@ -764,8 +779,8 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestService
         gone.write(requestOf(small))
         yield* Effect.sleep("500 millis")
         gone.destroy()
-        // Once the stalled send is ended, three seconds or so in, the place is free, and the gone client's read
-        // never runs.
+        // Once the stalled send ends, read to its end by the drain before its three seconds without progress, the
+        // place is free, and the gone client's read never runs.
         yield* stall.drain
         yield* Effect.sleep("1 second")
         assert.strictEqual(partsRead, readsBefore)
