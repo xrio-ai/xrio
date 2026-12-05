@@ -68,7 +68,7 @@ if [[ ! -f $build/STAGED.txt ]] || { [[ -n $staged_variant ]] && ! grep -qxF "$s
 fi
 cat "$build/STAGED.txt"
 if ! grep -qE '^unpacked from its archive, build [0-9a-f]{16}$' "$build/STAGED.txt"; then
-  echo "::error::The $name staged for this commit's browser/ (inputs $inputs) was not unpacked from its archive, as a user gets it. Remove its stage on the build server when no job uses it, and stage it again with $stage."
+  echo "::error::The $name staged for this commit's browser/ (inputs $inputs) was not unpacked from its archive, as a user gets it. When no job uses it, remove its stage, builds/$inputs of the build server's CI directory, with infra/ci-runner/remove-stage.sh, and stage it again with $stage."
   exit 1
 fi
 if [[ ! -x $build/xrio_persona_validator_fixture ]]; then
