@@ -5,56 +5,81 @@
 //    them, no other event and no other tag starts the self-hosted job: its
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
-// 2. the workflow gives no permission, and each job names its own: files
-//    writes contents alone, to make the draft and upload to it; attest holds
-//    id-token and attestations alone, and no other job holds either; sign
-//    reads contents alone; upload-list writes contents alone;
-// 3. attest runs only when the repository is public, after files, and runs
+// 2. the workflow gives no permission, and each job names its own: files,
+//    sign and macos read contents alone; draft writes contents alone, to
+//    make the draft and upload to it; attest holds id-token and attestations
+//    alone, and no other job holds either; upload-list writes contents
+//    alone;
+// 3. attest runs only when the repository is public, after draft, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
-//    writes SHA256SUMS from files' output and the attesting action; while
-//    the repository is private, files says why no attestation is made;
+//    writes SHA256SUMS from draft's output and the attesting action; while
+//    the repository is private, draft says why no attestation is made;
 // 4. every action is pinned by its commit;
-// 5. one secret, the release's signing key, reaches one step: sign's step
-//    that signs with it, as RELEASE_LIST_SIGNING_KEY in its env, which runs
-//    sign-list.mjs alone and only while the repository is public, so that it
-//    signs nothing while the repository is private, and first signs the list
-//    of the first release made once it is public, while that release is
-//    still a draft; no other step, job
-//    or the workflow names a secret; and of the steps that name the job's
-//    token, the three that call GitHub's API alone do, as GITHUB_TOKEN in
-//    their env, never in a command's text or the workflow's or a job's env.
-//    The actions get it through their own inputs, which default to it: no
-//    test of this file can see that, and actions/checkout's
+// 5. two steps alone are given secrets, each only while the repository is
+//    public, so that neither the release's key nor the Developer ID signs
+//    anything, and nothing is sent to Apple, while it is private: sign's
+//    step that signs the list, given the release's signing key as
+//    RELEASE_LIST_SIGNING_KEY in its env, which runs sign-list.mjs alone and
+//    first signs the list of the first release made once the repository is
+//    public, while that release is still a draft; and macos's step that
+//    signs the app with the Developer ID, given the five secrets of the
+//    certificate and the notary key, each in its env by its own name, which
+//    runs sign-mac.sh developer-id alone; no other step, job or the
+//    workflow names a secret; and of the steps that name the job's token,
+//    the three that call GitHub's API alone do, as GITHUB_TOKEN in their
+//    env, never in a command's text or the workflow's or a job's env. The
+//    actions get it through their own inputs, which default to it: no test
+//    of this file can see that, and actions/checkout's
 //    persist-credentials: false keeps it out of Git's settings;
-// 6. the list is written by write-release-list.ts, and uploaded as the
-//    list's unsigned text with the files release-files.sh gathers, the
-//    location database's credit among them, by a step that gives the upload
-//    the run's commit and the release the list was written on;
+// 6. files and draft each gather the files with release-files.sh; draft
+//    writes the list with write-release-list.ts, and uploads it as the
+//    list's unsigned text with the files it gathered, the location
+//    database's credit among them, by a step that gives the upload the run's
+//    commit and the release the list was written on;
 // 7. one release run at a time, whatever its tag, and none in progress
 //    cancelled. GitHub keeps one run waiting in a group: a newer one replaces
 //    it, which then made no draft, so its tag is pushed again;
-// 8. sign runs after files on a runner GitHub hosts, uses no action but
+// 8. sign runs after draft on a runner GitHub hosts, uses no action but
 //    checkout, of sign-list.mjs alone, and the two that move artifacts, and
-//    signs only once the list's text checks against the SHA-256 files gave:
+//    signs only once the list's text checks against the SHA-256 draft gave:
 //    with the release's key while the repository is public, and otherwise
 //    with a throwaway key, by one step each, so that a run signs once; and no
 //    job or step of the workflow goes on past its own failure
 //    (continue-on-error), so that a failed check stops the run;
-// 9. the list's text goes from files to sign as the artifact
-//    release-list-text, with its SHA-256 as files' output list, and the
+// 9. the list's text goes from draft to sign as the artifact
+//    release-list-text, with its SHA-256 as draft's output list, and the
 //    signed list from sign to upload-list as release-list-signed; upload-list
 //    runs after both on a runner GitHub hosts and gives the signed list
-//    through upload-signed-list.sh, with that SHA-256, to the draft files
-//    made, named by the id upload-draft.sh printed, files' output draft;
-// 10. no other workflow of the repository names the signing key, passes
-//    every secret to a workflow it calls (secrets: inherit), or reads every
-//    secret at once (toJSON(secrets)), each in any letter case, in its text
-//    or as YAML reads it, quotes and escapes undone, so that release.yml's
-//    one step stays the only place a run reaches the key. It guards against
-//    a slip: anyone who can write a workflow can still name the secret, as
-//    by an expression that builds its name.
-// Rules 1 to 9 each fail here when an edit below breaks them, and rule 10
-// when a slip below is written into a workflow.
+//    through upload-signed-list.sh, with that SHA-256, to the draft the job
+//    draft made, named by the id upload-draft.sh printed, draft's output
+//    draft;
+// 10. no other workflow of the repository names one of the six secrets,
+//    passes every secret to a workflow it calls (secrets: inherit), or reads
+//    every secret at once (toJSON(secrets)), each in any letter case, in its
+//    text or as YAML reads it, quotes and escapes undone, so that
+//    release.yml's two steps stay the only places a run reaches them. It
+//    guards against a slip: anyone who can write a workflow can still name a
+//    secret, as by an expression that builds its name;
+// 11. macos runs after files, only when files names a macOS archive, on a
+//    macOS runner GitHub hosts, uses no action but checkout, of sign-mac.sh,
+//    sign-mac-app.py and mac-entitlements.txt alone, and the two that move
+//    artifacts, and runs, in this order, the check of the archive against
+//    the SHA-256 files gave and its unpacking, one signing step for each
+//    condition, the Developer ID's while the repository is public and the
+//    ad-hoc one otherwise, so that a run signs once, and the step that gives
+//    the signed app on; and it keeps Apple's answer and log whatever the
+//    answer, unless the run was cancelled, while the repository is public;
+// 12. the macOS archive goes from files to macos as the artifact
+//    macos-unsigned, with its name and SHA-256 as files' outputs macos and
+//    macos-sha256, and the signed app from macos to draft as macos-signed,
+//    with its SHA-256 as macos's output sha256; draft runs after both, once
+//    files has passed and macos has passed or been skipped, gathers the
+//    files again and refuses archives other than those files gathered, by
+//    their SHA256SUMS, takes the signed app only when files names a macOS
+//    archive, checks it against macos's SHA-256, and puts a macOS archive in
+//    place only from it.
+// Rules 1 to 9, 11 and 12 each fail here when an edit below breaks them,
+// and rule 10 when a slip below is written into a workflow.
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -67,7 +92,7 @@ const isPrivate = "github.event.repository.visibility != 'public'"
 // What sign runs: the check of the list's text, and its two ways to sign.
 const checkRun = [
   "[[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {",
-  "  echo \"::error::The files job gave no SHA-256 of the list's text.\"",
+  "  echo \"::error::The draft job gave no SHA-256 of the list's text.\"",
   "  exit 1",
   "}",
   "echo \"$SHA256  $RUNNER_TEMP/text/release-list.unsigned.json\" | sha256sum --check --strict"
@@ -76,6 +101,20 @@ const signRun =
   "node infra/release/sign-list.mjs \"$RUNNER_TEMP/text/release-list.unsigned.json\" \"$RUNNER_TEMP/release-list.json\""
 const throwawayRun =
   "node infra/release/sign-list.mjs --throwaway \"$RUNNER_TEMP/text/release-list.unsigned.json\" \"$RUNNER_TEMP/release-list.json\""
+// The five secrets of the Developer ID certificate and the notary key, and
+// what macos runs with them, and without them in a rehearsal.
+const macosSecrets = [
+  "MACOS_CERTIFICATE_P12",
+  "MACOS_CERTIFICATE_PASSWORD",
+  "NOTARY_API_KEY",
+  "NOTARY_API_KEY_ID",
+  "NOTARY_API_ISSUER_ID"
+]
+const developerIdRun = "bash infra/release/sign-mac.sh developer-id \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
+const adHocRun = "bash infra/release/sign-mac.sh ad-hoc \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
+const hasMacos = "needs.files.outputs.macos != ''"
+const draftCondition =
+  "${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}"
 
 // A tag filter pattern as GitHub reads one, matched against the whole tag,
 // for the part of its syntax the workflow uses: a class in brackets, + for
@@ -121,10 +160,14 @@ const stringsOf = (value) => {
   }
   return []
 }
+// An env that gives each secret of <names> by its own name.
+const secretsEnv = (names) => Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`]))
 // How many times <read> names the secrets context, in any letter case.
 const secretsNamed = (read) => (read.match(/\bsecrets\b/giu) ?? []).length
-// Whether <job> runs on a runner GitHub hosts, used for one job and discarded.
-const hosted = (job) => typeof job?.["runs-on"] === "string" && /^ubuntu-[0-9.]+$/u.test(job["runs-on"])
+// Whether <job> runs on a runner GitHub hosts, used for one job and discarded:
+// a Linux one, or with <system> macos, a macOS one.
+const hosted = (job, system = "ubuntu") =>
+  typeof job?.["runs-on"] === "string" && new RegExp(`^${system}-[0-9.]+$`, "u").test(job["runs-on"])
 // The steps of <job> that <action>, upload or download, the run's artifact <name>.
 const artifact = (job, action, name) =>
   (job.steps ?? []).filter((step) => step.uses?.startsWith(`actions/${action}-artifact@`) && step.with?.name === name)
@@ -163,11 +206,13 @@ const problems = (text) => {
   // 2. Permissions.
   if (JSON.stringify(workflow.permissions) !== "{}") found.push("2: the workflow gives a permission")
   const permissions = (name) => JSON.stringify(jobs[name]?.permissions ?? null)
-  if (permissions("files") !== JSON.stringify({ "contents": "write" })) found.push("2: files holds other permissions")
+  for (const name of ["files", "sign", "macos"]) {
+    if (permissions(name) !== JSON.stringify({ "contents": "read" })) found.push(`2: ${name} holds other permissions`)
+  }
+  if (permissions("draft") !== JSON.stringify({ "contents": "write" })) found.push("2: draft holds other permissions")
   if (permissions("attest") !== JSON.stringify({ "id-token": "write", "attestations": "write" })) {
     found.push("2: attest holds other permissions")
   }
-  if (permissions("sign") !== JSON.stringify({ "contents": "read" })) found.push("2: sign holds other permissions")
   if (permissions("upload-list") !== JSON.stringify({ "contents": "write" })) {
     found.push("2: upload-list holds other permissions")
   }
@@ -180,7 +225,7 @@ const problems = (text) => {
   // 3. Attest's condition, and what it runs.
   const attest = jobs.attest ?? {}
   if (attest.if !== isPublic) found.push("3: attest runs other than when the repository is public")
-  if (attest.needs !== "files") found.push("3: attest does not wait for files")
+  if (attest.needs !== "draft") found.push("3: attest does not wait for draft")
   const attestSteps = attest.steps ?? []
   const attestUses = attestSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
   if (JSON.stringify(attestUses) !== JSON.stringify(["actions/attest"])) found.push("3: attest uses another action")
@@ -191,7 +236,7 @@ const problems = (text) => {
   ) {
     found.push("3: attest runs more than writing SHA256SUMS and the attestation")
   }
-  const said = (jobs.files?.steps ?? []).filter((step) =>
+  const said = (jobs.draft?.steps ?? []).filter((step) =>
     step.if === isPrivate && /no attestation/iu.test(step.run ?? "")
   )
   if (said.length !== 1) found.push("3: a private run does not say why no attestation is made")
@@ -203,22 +248,28 @@ const problems = (text) => {
     }
   }
 
-  // 5. The signing key in one step's env alone; the token in three steps' env alone.
-  const keyExpression = "${{ secrets.RELEASE_LIST_SIGNING_KEY }}"
-  const keySteps = Object.entries(jobs).flatMap(([name, job]) =>
+  // 5. The secrets in two steps' env alone; the token in three steps' env alone.
+  const secretSteps = Object.entries(jobs).flatMap(([name, job]) =>
     (job.steps ?? []).filter((step) => JSON.stringify(step).includes("secrets.")).map((step) => ({ name, step }))
   )
-  const keyStep = keySteps[0]?.step ?? {}
-  if (
-    keySteps.length !== 1 || keySteps[0].name !== "sign"
-    || JSON.stringify(keyStep.env ?? {}) !== JSON.stringify({ RELEASE_LIST_SIGNING_KEY: keyExpression })
-    || keyStep.if !== isPublic || (keyStep.run ?? "").trim() !== signRun
-  ) {
-    found.push("5: a secret reaches another step than sign's one step that signs with the release's key")
+  // Each step given secrets, as its job, its env, its condition and what it runs.
+  const expectedSecretSteps = [
+    { name: "macos", env: secretsEnv(macosSecrets), if: isPublic, run: developerIdRun },
+    { name: "sign", env: secretsEnv(["RELEASE_LIST_SIGNING_KEY"]), if: isPublic, run: signRun }
+  ]
+  const actualSecretSteps = secretSteps.map(({ name, step }) => ({
+    name,
+    env: step.env ?? {},
+    if: step.if ?? null,
+    run: (step.run ?? "").trim()
+  }))
+  if (JSON.stringify(actualSecretSteps) !== JSON.stringify(expectedSecretSteps)) {
+    found.push("5: a secret reaches another step than sign's that signs the list and macos's that signs the app")
   }
   // GitHub reads a context's name in any case, and as secrets[...] or toJSON(secrets) as well as secrets.<name>.
-  if (secretsNamed(text) !== 1 || secretsNamed(stringsOf(workflow).join("\n")) !== 1) {
-    found.push("5: a secret is named outside that step's env")
+  const secretsGiven = macosSecrets.length + 1
+  if (secretsNamed(text) !== secretsGiven || secretsNamed(stringsOf(workflow).join("\n")) !== secretsGiven) {
+    found.push("5: a secret is named outside those steps' env")
   }
   if (JSON.stringify(workflow.env ?? {}).includes("secrets.")) {
     found.push("5: the workflow gives a secret to every step")
@@ -253,16 +304,21 @@ const problems = (text) => {
     found.push(`5: the token reaches other steps than the three that call GitHub's API: ${callers.join(" | ")}`)
   }
 
-  // 6. What is uploaded.
-  const runs = (jobs.files?.steps ?? []).map((step) => step.run ?? "").join("\n")
-  if (!runs.includes("infra/release/release-files.sh")) found.push("6: the files are not gathered by release-files.sh")
+  // 6. What is gathered, and what is uploaded.
+  const runsOf = (name) => (jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n")
+  const runs = runsOf("draft")
+  for (const name of ["files", "draft"]) {
+    if (!runsOf(name).includes("bash infra/release/release-files.sh . ")) {
+      found.push(`6: ${name} does not gather the files with release-files.sh`)
+    }
+  }
   if (!runs.includes("packages/engine/scripts/write-release-list.ts")) {
     found.push("6: the list is not written by its tool")
   }
   if (!runs.includes("--out \"$RUNNER_TEMP/release/release-list.unsigned.json\"")) {
     found.push("6: the list is not written among the release's files as its unsigned text")
   }
-  const upload = (jobs.files?.steps ?? []).filter((step) => (step.run ?? "").includes("infra/release/upload-draft.sh"))
+  const upload = (jobs.draft?.steps ?? []).filter((step) => (step.run ?? "").includes("infra/release/upload-draft.sh"))
   if (upload.length !== 1 || !upload[0].run.includes(" \"$RUNNER_TEMP/release\"/* >\"$RUNNER_TEMP/draft\"\n")) {
     found.push("6: not every gathered file is uploaded")
   }
@@ -274,7 +330,7 @@ const problems = (text) => {
   const sign = jobs.sign ?? {}
   const signSteps = sign.steps ?? []
   if (!hosted(sign)) found.push("8: sign runs on another runner than one GitHub hosts")
-  if (sign.needs !== "files") found.push("8: sign does not wait for files")
+  if (sign.needs !== "draft") found.push("8: sign does not wait for draft")
   const signUses = signSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
   if (
     JSON.stringify(signUses)
@@ -293,10 +349,10 @@ const problems = (text) => {
   const signRuns = signSteps.filter((step) => step.run !== undefined)
   if (
     JSON.stringify(signRuns.map((step) => step.run.trim())) !== JSON.stringify([checkRun, signRun, throwawayRun])
-    || signRuns[0].env?.SHA256 !== "${{ needs.files.outputs.list }}" || "if" in signRuns[0]
+    || signRuns[0].env?.SHA256 !== "${{ needs.draft.outputs.list }}" || "if" in signRuns[0]
   ) {
     found.push(
-      "8: sign runs more than sign-list.mjs, or signs a text it has not checked against the SHA-256 files gave"
+      "8: sign runs more than sign-list.mjs, or signs a text it has not checked against the SHA-256 draft gave"
     )
   }
   for (const [name, job] of Object.entries(jobs)) {
@@ -309,26 +365,26 @@ const problems = (text) => {
     found.push("8: sign does not sign with a throwaway key alone while the repository is private")
   }
 
-  // 9. The hand-off.
-  const files = jobs.files ?? {}
-  const fileSteps = files.steps ?? []
-  const given = artifact(files, "upload", "release-list-text")
+  // 9. The list's hand-off.
+  const draft = jobs.draft ?? {}
+  const draftSteps = draft.steps ?? []
+  const listText = artifact(draft, "upload", "release-list-text")
   if (
-    given.length !== 1 || given[0].with.path !== "${{ runner.temp }}/release/release-list.unsigned.json"
-    || files.outputs?.list !== "${{ steps.list.outputs.sha256 }}"
-    || !(fileSteps.find((step) => step.id === "list")?.run ?? "").includes(
+    listText.length !== 1 || listText[0].with.path !== "${{ runner.temp }}/release/release-list.unsigned.json"
+    || draft.outputs?.list !== "${{ steps.list.outputs.sha256 }}"
+    || !(draftSteps.find((step) => step.id === "list")?.run ?? "").includes(
       "sha256sum \"$RUNNER_TEMP/release/release-list.unsigned.json\""
     )
   ) {
-    found.push("9: files does not give the list's text and its SHA-256 to sign")
+    found.push("9: draft does not give the list's text and its SHA-256 to sign")
   }
   if (
-    files.outputs?.draft !== "${{ steps.upload.outputs.draft }}"
-    || !(fileSteps.find((step) => step.id === "upload")?.run ?? "").includes(
+    draft.outputs?.draft !== "${{ steps.upload.outputs.draft }}"
+    || !(draftSteps.find((step) => step.id === "upload")?.run ?? "").includes(
       "\necho \"draft=$(<\"$RUNNER_TEMP/draft\")\" >>\"$GITHUB_OUTPUT\""
     )
   ) {
-    found.push("9: files does not give the id of the draft it made")
+    found.push("9: draft does not give the id of the draft it made")
   }
   if (
     artifact(sign, "download", "release-list-text").length !== 1
@@ -339,13 +395,115 @@ const problems = (text) => {
   const uploadList = jobs["upload-list"] ?? {}
   const uploadRun = (uploadList.steps ?? []).filter((step) => (step.run ?? "").includes("upload-signed-list.sh"))
   if (
-    !hosted(uploadList) || JSON.stringify(uploadList.needs) !== JSON.stringify(["files", "sign"])
+    !hosted(uploadList) || JSON.stringify(uploadList.needs) !== JSON.stringify(["draft", "sign"])
     || artifact(uploadList, "download", "release-list-signed").length !== 1 || uploadRun.length !== 1
-    || uploadRun[0].env?.SHA256 !== "${{ needs.files.outputs.list }}"
-    || uploadRun[0].env?.DRAFT !== "${{ needs.files.outputs.draft }}"
+    || uploadRun[0].env?.SHA256 !== "${{ needs.draft.outputs.list }}"
+    || uploadRun[0].env?.DRAFT !== "${{ needs.draft.outputs.draft }}"
     || !uploadRun[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"")
   ) {
-    found.push("9: upload-list does not give files' draft the signed list, checked against the SHA-256 files gave")
+    found.push("9: upload-list does not give draft's draft the signed list, checked against the SHA-256 draft gave")
+  }
+
+  // 11. The macOS job.
+  const macos = jobs.macos ?? {}
+  const macosSteps = macos.steps ?? []
+  if (!hosted(macos, "macos")) found.push("11: macos runs on another runner than a macOS one GitHub hosts")
+  if (macos.needs !== "files" || macos.if !== hasMacos) {
+    found.push("11: macos runs other than after files, when files names a macOS archive")
+  }
+  const macosUses = macosSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
+  if (
+    JSON.stringify(macosUses) !== JSON.stringify([
+      "actions/checkout",
+      "actions/download-artifact",
+      "actions/upload-artifact",
+      "actions/upload-artifact"
+    ])
+  ) {
+    found.push(`11: macos uses other actions than checkout and the artifacts': ${macosUses.join(", ")}`)
+  }
+  const macosCheckout = macosSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
+  if (
+    macosCheckout["sparse-checkout"]
+      !== "infra/release/sign-mac.sh\ninfra/release/sign-mac-app.py\ninfra/release/mac-entitlements.txt\n"
+    || macosCheckout["sparse-checkout-cone-mode"] !== false || macosCheckout["persist-credentials"] !== false
+  ) {
+    found.push(
+      "11: macos checks out more than the signing scripts and their record, or keeps the token in Git's settings"
+    )
+  }
+  // What macos runs, in order: the check and unpacking, one signing step for each condition, the hand-off.
+  const macosRuns = macosSteps.filter((step) => step.run !== undefined)
+  const [unpack, signs, adHoc, give] = macosRuns
+  if (
+    macosRuns.length !== 4 || "if" in unpack || "if" in give
+    || !unpack.run.includes("| shasum --algorithm 256 --check --strict\n")
+    || unpack.run.trim().split("\n").at(-1) !==
+      "tar -xJf \"$RUNNER_TEMP/unsigned-archive/$NAME\" -C \"$RUNNER_TEMP/unsigned\""
+    || signs.run.trim() !== developerIdRun || signs.if !== isPublic
+    || adHoc.run.trim() !== adHocRun || adHoc.if !== isPrivate || JSON.stringify(adHoc).includes("secrets.")
+  ) {
+    found.push(
+      "11: macos signs other than once, an archive it has not checked, with the Developer ID only while public"
+    )
+  }
+  const notarization = artifact(macos, "upload", "macos-notarization")
+  if (
+    notarization.length !== 1 || notarization[0].if !== `\${{ !cancelled() && ${isPublic} }}`
+    || notarization[0].with.path !== "${{ runner.temp }}/signed/notary-*.json"
+    || macosSteps.indexOf(notarization[0]) !== macosSteps.indexOf(adHoc) + 1
+  ) {
+    found.push("11: macos does not keep Apple's answer and log whatever the answer")
+  }
+
+  // 12. The macOS archive's hand-off.
+  const files = jobs.files ?? {}
+  const fileSteps = files.steps ?? []
+  const unsigned = artifact(files, "upload", "macos-unsigned")
+  const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
+  if (
+    unsigned.length !== 1 || unsigned[0].if !== "steps.macos.outputs.name != ''"
+    || unsigned[0].with.path !== "${{ runner.temp }}/release/${{ steps.macos.outputs.name }}"
+    || files.outputs?.macos !== "${{ steps.macos.outputs.name }}"
+    || files.outputs?.["macos-sha256"] !== "${{ steps.macos.outputs.sha256 }}"
+    || !named.includes("archives=(\"$RUNNER_TEMP\"/release/xrio-browser-*-darwin-*.tar.xz)\n")
+    || !named.includes(
+      "\n  sum=$(sha256sum \"${archives[0]}\")\n  echo \"name=${archives[0]##*/}\" >>\"$GITHUB_OUTPUT\"\n"
+    )
+    || !named.includes("\n  echo \"sha256=${sum%% *}\" >>\"$GITHUB_OUTPUT\"\n")
+  ) {
+    found.push("12: files does not give macos the macOS archive it gathered, its name and its SHA-256")
+  }
+  if (
+    artifact(macos, "download", "macos-unsigned").length !== 1
+    || unpack?.env?.NAME !== "${{ needs.files.outputs.macos }}"
+    || unpack?.env?.SHA256 !== "${{ needs.files.outputs.macos-sha256 }}"
+    || artifact(macos, "upload", "macos-signed").length !== 1 ||
+    macos.outputs?.sha256 !== "${{ steps.give.outputs.sha256 }}"
+    || give?.id !== "give" || !give.run.includes("\necho \"sha256=${sum%% *}\" >>\"$GITHUB_OUTPUT\"")
+  ) {
+    found.push("12: macos does not take the archive files gave, or give draft the signed app and its SHA-256")
+  }
+  const gather = draftSteps.find((step) => step.id === "gather") ?? {}
+  if (
+    JSON.stringify(draft.needs) !== JSON.stringify(["files", "macos"]) || draft.if !== draftCondition
+    || gather.env?.GATHERED !== "${{ needs.files.outputs.sums }}"
+    || !(gather.run ?? "").includes("\n[[ $(<\"$RUNNER_TEMP/release/SHA256SUMS\") == \"$GATHERED\" ]] || {\n")
+  ) {
+    found.push("12: draft does not wait for files and macos, or uploads archives other than those files gathered")
+  }
+  const taken = artifact(draft, "download", "macos-signed")
+  const checked = draftSteps.find((step) =>
+    (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict")
+  )
+  const placed = draftSteps.find((step) => step.name === "Put the signed macOS archive in place")
+  const order = [gather, taken[0], checked, placed].map((step) => draftSteps.indexOf(step))
+  if (
+    taken.length !== 1 || [taken[0], checked, placed].some((step) => step?.if !== hasMacos)
+    || checked.env?.SHA256 !== "${{ needs.macos.outputs.sha256 }}"
+    || order.some((index, at) => index === -1 || (at > 0 && index <= order[at - 1]))
+  ) {
+    found.push("12: draft puts a macOS archive in place other than from the signed app macos gave, checked")
   }
   return found
 }
@@ -355,7 +513,7 @@ const problems = (text) => {
 // it, so that a quote or an escape hides nothing: the key's name, and every
 // secret read at once.
 const keyForms = [
-  [/RELEASE_LIST_SIGNING_KEY/iu, "names the signing key"],
+  ...["RELEASE_LIST_SIGNING_KEY", ...macosSecrets].map((name) => [new RegExp(name, "iu"), `names ${name}`]),
   [/toJSON\s*\(\s*secrets\s*\)/iu, "reads every secret with toJSON(secrets)"]
 ]
 // Whether a job of the parsed <workflow> passes every secret on, by a key
@@ -412,19 +570,23 @@ const edits = [
     "      # To upload the signed list to the draft release.\n      contents: write",
     "      contents: write\n      id-token: write"
   ],
-  ["3", `    if: ${isPublic}`, "    if: always()"],
-  ["3", "    needs: files\n", ""],
+  ["3", `    needs: draft\n    if: ${isPublic}`, "    needs: draft\n    if: always()"],
+  ["3", "    name: an attestation of each archive\n    needs: draft\n", "    name: an attestation of each archive\n"],
   [
     "3",
     "      - name: Write SHA256SUMS",
     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - name: Write SHA256SUMS"
   ],
   ["3", ">\"$RUNNER_TEMP/SHA256SUMS\"", ">\"$RUNNER_TEMP/SHA256SUMS\" && bash infra/x.sh"],
-  ["3", `        if: ${isPrivate}\n`, ""],
+  [
+    "3",
+    `      - name: Say why no attestation is made\n        if: ${isPrivate}\n`,
+    "      - name: Say why no attestation is made\n"
+  ],
   ["4", attestPin, "actions/attest@v4"],
   [
     "5",
-    "          SUMS: ${{ needs.files.outputs.sums }}",
+    "          SUMS: ${{ needs.draft.outputs.sums }}",
     "          SUMS: ${{ needs.files.outputs.sums }}\n          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}"
   ],
   [
@@ -443,11 +605,11 @@ const edits = [
     "          TAG: ${{ github.ref_name }}\n          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}\n        run: |\n          bash infra/release/upload-signed-list.sh"
   ],
   ["5", "  sign:\n", "  sign:\n    env:\n      OTHER: ${{ secrets.OTHER }}\n"],
-  ["5", "          SUMS: ${{ needs.files.outputs.sums }}", "          SUMS: ${{ toJSON(secrets) }}"],
-  ["5", "          SUMS: ${{ needs.files.outputs.sums }}", "          SUMS: \"${{ toJSON(\\x73ecrets) }}\""],
+  ["5", "          SUMS: ${{ needs.draft.outputs.sums }}", "          SUMS: ${{ toJSON(secrets) }}"],
+  ["5", "          SUMS: ${{ needs.draft.outputs.sums }}", "          SUMS: \"${{ toJSON(\\x73ecrets) }}\""],
   [
     "5",
-    "          SUMS: ${{ needs.files.outputs.sums }}",
+    "          SUMS: ${{ needs.draft.outputs.sums }}",
     "          SUMS: ${{ Secrets['RELEASE_LIST_SIGNING_KEY'] }}"
   ],
   [
@@ -468,20 +630,24 @@ const edits = [
   ["6", "\"$(<\"$RUNNER_TEMP/earlier\")\" \\", "\"\" \\"],
   [
     "8",
-    "    needs: files\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs",
-    "    needs: files\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs"
+    "    needs: draft\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs",
+    "    needs: draft\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs"
   ],
   [
     "8",
-    "  sign:\n    name: the release list, signed\n    needs: files\n",
+    "  sign:\n    name: the release list, signed\n    needs: draft\n",
     "  sign:\n    name: the release list, signed\n"
   ],
   ["8", "          sparse-checkout: infra/release/sign-list.mjs\n", "          sparse-checkout: infra/release\n"],
-  ["8", "          sparse-checkout-cone-mode: false\n", ""],
   [
     "8",
-    "      - name: Check the list's text against the SHA-256 files gave",
-    "      - run: pnpm install --frozen-lockfile\n      - name: Check the list's text against the SHA-256 files gave"
+    "          sparse-checkout: infra/release/sign-list.mjs\n          sparse-checkout-cone-mode: false\n",
+    "          sparse-checkout: infra/release/sign-list.mjs\n"
+  ],
+  [
+    "8",
+    "      - name: Check the list's text against the SHA-256 draft gave",
+    "      - run: pnpm install --frozen-lockfile\n      - name: Check the list's text against the SHA-256 draft gave"
   ],
   [
     "8",
@@ -494,7 +660,11 @@ const edits = [
     "        run: node infra/release/sign-list.mjs --throwaway"
   ],
   ["8", "sign-list.mjs --throwaway", "sign-list.mjs"],
-  ["8", "| sha256sum --check --strict", "| sha256sum --check --strict || true"],
+  [
+    "8",
+    "release-list.unsigned.json\" | sha256sum --check --strict",
+    "release-list.unsigned.json\" | sha256sum --check --strict || true"
+  ],
   ["9", "      list: ${{ steps.list.outputs.sha256 }}\n", ""],
   [
     "9",
@@ -506,27 +676,157 @@ const edits = [
     "          name: release-list-signed\n          path: ${{ runner.temp }}/release-list.json",
     "          name: release-list-other\n          path: ${{ runner.temp }}/release-list.json"
   ],
-  ["9", "    needs: [files, sign]\n", "    needs: files\n"],
+  ["9", "    needs: [draft, sign]\n", "    needs: files\n"],
   ["9", "\"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"", "\"$GITHUB_SHA\" \"$DRAFT\" \"\""],
   ["9", "\"$GITHUB_SHA\" \"$DRAFT\" \"$SHA256\"", "\"$GITHUB_SHA\" \"\" \"$SHA256\""],
   ["9", "      draft: ${{ steps.upload.outputs.draft }}\n", ""],
-  ["9", "          DRAFT: ${{ needs.files.outputs.draft }}", "          DRAFT: ${{ needs.files.outputs.list }}"],
+  ["9", "          DRAFT: ${{ needs.draft.outputs.draft }}", "          DRAFT: ${{ needs.draft.outputs.list }}"],
   ["9", "\n          echo \"draft=$(<\"$RUNNER_TEMP/draft\")\" >>\"$GITHUB_OUTPUT\"", ""],
   [
     "8",
-    "      - name: Check the list's text against the SHA-256 files gave\n",
-    "      - name: Check the list's text against the SHA-256 files gave\n        continue-on-error: true\n"
+    "      - name: Check the list's text against the SHA-256 draft gave\n",
+    "      - name: Check the list's text against the SHA-256 draft gave\n        continue-on-error: true\n"
   ],
   ["8", "  upload-list:\n", "  upload-list:\n    continue-on-error: true\n"],
   [
     "8",
-    "      - name: Check the list's text against the SHA-256 files gave\n",
-    "      - name: Check the list's text against the SHA-256 files gave\n        if: github.run_attempt == 0\n"
+    "      - name: Check the list's text against the SHA-256 draft gave\n",
+    "      - name: Check the list's text against the SHA-256 draft gave\n        if: github.run_attempt == 0\n"
   ],
   [
     "9",
-    "    needs: [files, sign]\n    runs-on: ubuntu-24.04",
-    "    needs: [files, sign]\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
+    "    needs: [draft, sign]\n    runs-on: ubuntu-24.04",
+    "    needs: [draft, sign]\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
+  ],
+  [
+    "2",
+    "      # To check out the tagged commit while the repository is private.\n      contents: read",
+    "      contents: write"
+  ],
+  [
+    "2",
+    "      # To check out the signing scripts while the repository is private.\n      contents: read",
+    "      contents: read\n      actions: write"
+  ],
+  [
+    "5",
+    "          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}\n",
+    "          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}\n          RELEASE_LIST_SIGNING_KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}\n"
+  ],
+  ["5", "          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}\n", ""],
+  ["5", "          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}\n", "          KEY: ${{ secrets.NOTARY_API_KEY }}\n"],
+  [
+    "5",
+    "        if: github.event.repository.visibility == 'public'\n        env:\n          MACOS_CERTIFICATE_P12",
+    "        env:\n          MACOS_CERTIFICATE_P12"
+  ],
+  [
+    "5",
+    "        run: bash infra/release/sign-mac.sh developer-id",
+    "        run: bash infra/release/x.sh && bash infra/release/sign-mac.sh developer-id"
+  ],
+  [
+    "5",
+    "      - name: Sign the app ad hoc, in a rehearsal\n",
+    "      - name: Sign the app ad hoc, in a rehearsal\n        env:\n          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}\n"
+  ],
+  [
+    "5",
+    "          NAME: ${{ needs.files.outputs.macos }}\n",
+    "          NAME: ${{ needs.files.outputs.macos }}\n          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}\n"
+  ],
+  ["5", "  macos:\n", "  macos:\n    env:\n      P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}\n"],
+  ["11", "    runs-on: macos-15\n", "    runs-on: [self-hosted, macOS, arm64]\n"],
+  ["11", "    if: needs.files.outputs.macos != ''\n    runs-on: macos-15", "    runs-on: macos-15"],
+  [
+    "11",
+    "            infra/release/mac-entitlements.txt\n          sparse-checkout-cone-mode: false\n",
+    "            infra/release/mac-entitlements.txt\n            infra/release/test-sign-mac.sh\n          sparse-checkout-cone-mode: false\n"
+  ],
+  [
+    "11",
+    "          persist-credentials: false\n          sparse-checkout: |\n            infra/release/sign-mac.sh",
+    "          sparse-checkout: |\n            infra/release/sign-mac.sh"
+  ],
+  [
+    "11",
+    "      - name: Check the archive against the SHA-256 files gave, and unpack it\n",
+    "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n      - name: Check the archive against the SHA-256 files gave, and unpack it\n"
+  ],
+  ["11", "| shasum --algorithm 256 --check --strict\n", "| shasum --algorithm 256 --check --strict || true\n"],
+  [
+    "11",
+    "      - name: Sign the app ad hoc, in a rehearsal\n        if: github.event.repository.visibility != 'public'\n",
+    "      - name: Sign the app ad hoc, in a rehearsal\n"
+  ],
+  [
+    "11",
+    "        run: bash infra/release/sign-mac.sh ad-hoc",
+    "        run: bash infra/release/sign-mac.sh developer-id"
+  ],
+  [
+    "8",
+    "      - name: Sign the app ad hoc, in a rehearsal\n",
+    "      - name: Sign the app ad hoc, in a rehearsal\n        continue-on-error: true\n"
+  ],
+  [
+    "11",
+    "        if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}\n",
+    "        if: github.event.repository.visibility == 'public'\n"
+  ],
+  [
+    "11",
+    "          path: ${{ runner.temp }}/signed/notary-*.json\n",
+    "          path: ${{ runner.temp }}/signed/notary-log.json\n"
+  ],
+  [
+    "12",
+    "            echo \"sha256=${sum%% *}\" >>\"$GITHUB_OUTPUT\"\n          fi",
+    "            echo \"sha256=0000\" >>\"$GITHUB_OUTPUT\"\n          fi"
+  ],
+  [
+    "12",
+    "          archives=(\"$RUNNER_TEMP\"/release/xrio-browser-*-darwin-*.tar.xz)\n",
+    "          archives=(/opt/xrio/releases/\"$GITHUB_REF_NAME\"/xrio-browser-*-darwin-*.tar.xz)\n"
+  ],
+  [
+    "12",
+    "          path: ${{ runner.temp }}/release/${{ steps.macos.outputs.name }}\n",
+    "          path: ${{ runner.temp }}/release/*.tar.xz\n"
+  ],
+  ["12", "      macos-sha256: ${{ steps.macos.outputs.sha256 }}\n", ""],
+  [
+    "12",
+    "          SHA256: ${{ needs.files.outputs.macos-sha256 }}\n",
+    "          SHA256: ${{ needs.files.outputs.sums }}\n"
+  ],
+  ["12", "      sha256: ${{ steps.give.outputs.sha256 }}\n", ""],
+  ["12", "    needs: [files, macos]\n", "    needs: files\n"],
+  ["12", "    if: ${{ !cancelled() && needs.files.result == 'success' && (", "    if: ${{ !cancelled() && ("],
+  [
+    "12",
+    " || needs.macos.result == 'skipped') }}",
+    " || needs.macos.result == 'skipped' || needs.macos.result == 'failure') }}"
+  ],
+  [
+    "12",
+    "          [[ $(<\"$RUNNER_TEMP/release/SHA256SUMS\") == \"$GATHERED\" ]] || {",
+    "          [[ -n \"$GATHERED\" ]] || {"
+  ],
+  [
+    "12",
+    "      - name: Check the signed app against the SHA-256 macos gave\n        if: needs.files.outputs.macos != ''\n",
+    "      - name: Check the signed app against the SHA-256 macos gave\n"
+  ],
+  [
+    "12",
+    "          SHA256: ${{ needs.macos.outputs.sha256 }}\n",
+    "          SHA256: ${{ needs.files.outputs.macos-sha256 }}\n"
+  ],
+  [
+    "12",
+    "      - name: Put the signed macOS archive in place\n        if: needs.files.outputs.macos != ''\n",
+    "      - name: Put the signed macOS archive in place\n        if: always()\n"
   ]
 ]
 
@@ -566,6 +866,8 @@ const workflowWith = ({ job = "", variable = "          KEY: plain" }) =>
 // Each slip fails rule 10; another secret, and none, pass it.
 const slips = [
   { variable: "          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}" },
+  ...macosSecrets.map((name) => ({ variable: `          KEY: \${{ secrets.${name} }}` })),
+  { variable: "          KEY: ${{ secrets['notary_api_key'] }}" },
   { variable: "          KEY: ${{ secrets['release_list_signing_key'] }}" },
   { variable: "          KEY: \"${{ secrets.RELEASE_LIST_\\x53IGNING_KEY }}\"" },
   { variable: "          ALL: ${{ toJSON( secrets ) }}" },
@@ -591,6 +893,6 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its nine rules, and each of ${edits.length} edits breaks the one it is written to; `
-    + `no other of ${others.length} workflows reaches the signing key, and each of ${slips.length} slips is found\n`
+  `release.yml holds its eleven rules, and each of ${edits.length} edits breaks the one it is written to; `
+    + `no other of ${others.length} workflows reaches one of its six secrets, and each of ${slips.length} slips is found\n`
 )

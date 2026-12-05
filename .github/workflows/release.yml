@@ -23,6 +23,14 @@ name: Release
 # release's key signs nothing while the repository is private. The first
 # list it signs is that of the first release made once the repository is
 # public, while that release is still a draft.
+#
+# A macOS archive is released signed. The job macos signs its app on a
+# runner GitHub hosts, and, while the repository is public, signs it with
+# the Developer ID certificate and has Apple notarize it, by
+# infra/release/sign-mac.sh; that job alone holds the certificate and the
+# notary key. Before then, a rehearsal signs the app ad hoc and sends
+# nothing to Apple. The draft's macOS archive, its SHA-256 and the list
+# are then those of the signed app.
 # test-release-workflow.mjs holds the workflow to these rules.
 on:
   push:
@@ -46,14 +54,165 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The build's files, checked against the tagged commit, with SHA256SUMS
-  # and the release list, uploaded to a draft release. It runs on our own
-  # runner, which mounts the folder the build was packed into. The job's
-  # token goes to the two scripts that call GitHub's API, in their env, and
-  # to actions/checkout through its input, which defaults to it and which
-  # persist-credentials: false keeps out of Git's settings.
+  # The build's files, gathered and checked against the tagged commit on our
+  # own runner, which mounts the folder the build was packed into, before
+  # anything is signed. A macOS archive goes to the job macos as the run's
+  # artifact, with its name and SHA-256 as this job's outputs. The job's
+  # token goes to actions/checkout alone, through its input, which defaults
+  # to it and which persist-credentials: false keeps out of Git's settings.
   files:
+    name: the release's files, gathered and checked
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    permissions:
+      # To check out the tagged commit while the repository is private.
+      contents: read
+    outputs:
+      sums: ${{ steps.gather.outputs.sums }}
+      macos: ${{ steps.macos.outputs.name }}
+      macos-sha256: ${{ steps.macos.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - name: Gather the release's files
+        id: gather
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ $TAG =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || {
+            echo "::error::The tag $TAG is not browser-<version> or browser-<version>-<n>."
+            exit 1
+          }
+          bash infra/release/release-files.sh . "${BASH_REMATCH[1]}" "/opt/xrio/releases/$TAG" \
+            "$RUNNER_TEMP/release" "$RUNNER_TEMP/notes.md" >/dev/null
+          {
+            echo "sums<<SHA256SUMS"
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            echo SHA256SUMS
+          } >>"$GITHUB_OUTPUT"
+      # The archive of the platform darwin-<processor>, by its name as
+      # release-files.sh checked it, or none.
+      - name: Find the macOS archive
+        id: macos
+        run: |
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/release/xrio-browser-*-darwin-*.tar.xz)
+          ((${#archives[@]} <= 1)) || {
+            echo "::error::The release holds ${#archives[@]} macOS archives; the job macos signs one."
+            exit 1
+          }
+          if ((${#archives[@]} == 1)); then
+            sum=$(sha256sum "${archives[0]}")
+            echo "name=${archives[0]##*/}" >>"$GITHUB_OUTPUT"
+            echo "sha256=${sum%% *}" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Give the macOS archive to the job macos
+        if: steps.macos.outputs.name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-unsigned
+          path: ${{ runner.temp }}/release/${{ steps.macos.outputs.name }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # The macOS archive's app signed, on a runner GitHub hosts and discards
+  # after the job, never on our own runners, which keep what a job leaves
+  # for the next one and run every pull request's code. It takes the archive
+  # from the run's artifact, checks it against the SHA-256 files gave, and
+  # runs nothing of the repository's but sign-mac.sh, the script it runs,
+  # sign-mac-app.py, and the record of entitlements they read; the signing
+  # scripts sign-mac-app.py imports are Chromium's, from the archive. The
+  # certificate and the notary key are named in one step, which runs only
+  # while the repository is public; before then, a rehearsal signs ad hoc
+  # and sends nothing to Apple. Apple's answer and its log are kept as the
+  # run's artifact whatever the answer. The job's token reads the
+  # repository, to check out those three files, and writes nothing.
+  macos:
+    name: the macOS app, signed
+    needs: files
+    if: needs.files.outputs.macos != ''
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      # To check out the signing scripts while the repository is private.
+      contents: read
+    outputs:
+      sha256: ${{ steps.give.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            infra/release/sign-mac.sh
+            infra/release/sign-mac-app.py
+            infra/release/mac-entitlements.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-unsigned
+          path: ${{ runner.temp }}/unsigned-archive
+      - name: Check the archive against the SHA-256 files gave, and unpack it
+        env:
+          NAME: ${{ needs.files.outputs.macos }}
+          SHA256: ${{ needs.files.outputs.macos-sha256 }}
+        run: |
+          [[ $NAME =~ ^xrio-browser-[0-9.]+-darwin-[a-z0-9]+\.tar\.xz$ && $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::The files job gave no macOS archive's name and SHA-256."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/unsigned-archive/$NAME" | shasum --algorithm 256 --check --strict
+          mkdir "$RUNNER_TEMP/unsigned"
+          tar -xJf "$RUNNER_TEMP/unsigned-archive/$NAME" -C "$RUNNER_TEMP/unsigned"
+      - name: Sign the app with the Developer ID, and have Apple notarize it
+        if: github.event.repository.visibility == 'public'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: bash infra/release/sign-mac.sh developer-id "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+      - name: Sign the app ad hoc, in a rehearsal
+        if: github.event.repository.visibility != 'public'
+        run: bash infra/release/sign-mac.sh ad-hoc "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+      - name: Keep Apple's answer and log
+        if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-notarization
+          path: ${{ runner.temp }}/signed/notary-*.json
+          if-no-files-found: warn
+          retention-days: 90
+      # As a tar file, which keeps the bundle's links and modes, as the
+      # artifact's zip file would not, and none of macOS's own metadata.
+      - name: Give the signed app to the job draft
+        id: give
+        run: |
+          apps=("$RUNNER_TEMP"/signed/*.app)
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -cf "$RUNNER_TEMP/macos-signed.tar" -C "$RUNNER_TEMP/signed" "${apps[0]##*/}"
+          sum=$(shasum --algorithm 256 "$RUNNER_TEMP/macos-signed.tar")
+          echo "sha256=${sum%% *}" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed
+          path: ${{ runner.temp }}/macos-signed.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # The release's files, with SHA256SUMS and the release list, uploaded to a
+  # draft release, once the macOS app is signed, or at once when the release
+  # holds no macOS archive. It runs on our own runner, which mounts the
+  # folder the build was packed into, and gathers the files from it again,
+  # checked against the SHA-256s files gave. The job's token goes to the two
+  # scripts that call GitHub's API, in their env, and to actions/checkout
+  # through its input.
+  draft:
     name: the release's files, uploaded to a draft release
+    needs: [files, macos]
+    if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     runs-on: [self-hosted, linux, x64, xrio-bench]
     timeout-minutes: 30
     permissions:
@@ -74,6 +233,7 @@ jobs:
         id: gather
         env:
           TAG: ${{ github.ref_name }}
+          GATHERED: ${{ needs.files.outputs.sums }}
         run: |
           [[ $TAG =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || {
             echo "::error::The tag $TAG is not browser-<version> or browser-<version>-<n>."
@@ -81,11 +241,39 @@ jobs:
           }
           bash infra/release/release-files.sh . "${BASH_REMATCH[1]}" "/opt/xrio/releases/$TAG" \
             "$RUNNER_TEMP/release" "$RUNNER_TEMP/notes.md" >"$RUNNER_TEMP/build-arguments"
+          [[ $(<"$RUNNER_TEMP/release/SHA256SUMS") == "$GATHERED" ]] || {
+            echo "::error::The release's archives are not those the files job gathered and gave the job macos."
+            exit 1
+          }
           {
             echo "sums<<SHA256SUMS"
             cat "$RUNNER_TEMP/release/SHA256SUMS"
             echo SHA256SUMS
           } >>"$GITHUB_OUTPUT"
+      - name: Take the signed macOS app
+        if: needs.files.outputs.macos != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signed
+          path: ${{ runner.temp }}/macos-signed
+      - name: Check the signed app against the SHA-256 macos gave
+        if: needs.files.outputs.macos != ''
+        env:
+          SHA256: ${{ needs.macos.outputs.sha256 }}
+        run: |
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::The job macos gave no SHA-256 of the signed app."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/macos-signed/macos-signed.tar" | sha256sum --check --strict
+      # So that no draft holds a macOS archive whose app is not signed.
+      - name: Put the signed macOS archive in place
+        if: needs.files.outputs.macos != ''
+        env:
+          MACOS: ${{ needs.files.outputs.macos }}
+        run: |
+          echo "::error::$MACOS is released signed, and this workflow does not yet pack the signed app into its archive."
+          exit 1
       # Its release's tag and the list's id go in earlier, empty with no release published.
       - name: Fetch the list of the newest published release
         env:
@@ -144,7 +332,7 @@ jobs:
   # still a draft, so that it is not published.
   attest:
     name: an attestation of each archive
-    needs: files
+    needs: draft
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -156,7 +344,7 @@ jobs:
     steps:
       - name: Write SHA256SUMS
         env:
-          SUMS: ${{ needs.files.outputs.sums }}
+          SUMS: ${{ needs.draft.outputs.sums }}
         run: printf '%s\n' "$SUMS" >"$RUNNER_TEMP/SHA256SUMS"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -165,7 +353,7 @@ jobs:
   # The list's text signed, on a runner GitHub hosts and discards after the
   # job, never on our own runners, which keep what a job leaves for the next
   # one and run every pull request's code. It takes the text from the run's
-  # artifact and checks it against the SHA-256 files gave, and runs nothing
+  # artifact and checks it against the SHA-256 draft gave, and runs nothing
   # of the repository's but sign-list.mjs, which takes Node's own modules
   # alone: the runner's Node, with no install. The release's key is named in
   # one step, which runs only while the repository is public; before then,
@@ -174,7 +362,7 @@ jobs:
   # script, and writes nothing.
   sign:
     name: the release list, signed
-    needs: files
+    needs: draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -190,12 +378,12 @@ jobs:
         with:
           name: release-list-text
           path: ${{ runner.temp }}/text
-      - name: Check the list's text against the SHA-256 files gave
+      - name: Check the list's text against the SHA-256 draft gave
         env:
-          SHA256: ${{ needs.files.outputs.list }}
+          SHA256: ${{ needs.draft.outputs.list }}
         run: |
           [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
-            echo "::error::The files job gave no SHA-256 of the list's text."
+            echo "::error::The draft job gave no SHA-256 of the list's text."
             exit 1
           }
           echo "$SHA256  $RUNNER_TEMP/text/release-list.unsigned.json" | sha256sum --check --strict
@@ -216,15 +404,15 @@ jobs:
 
   # The signed list, uploaded to the draft beside the text it signs, by a
   # job of its own on a runner GitHub hosts, which can write the repository
-  # and holds no key. upload-signed-list.sh uploads to the draft files made,
-  # by its id, and refuses a list that carries another text than the one
-  # files wrote, and a draft whose release-list.unsigned.json is another
-  # text; the list's signature is verified by check-draft.sh before anyone
-  # publishes the release. The job's token goes to that script alone, in its
-  # env, and to actions/checkout through its input.
+  # and holds no key. upload-signed-list.sh uploads to the draft the job
+  # draft made, by its id, and refuses a list that carries another text than
+  # the one draft wrote, and a draft whose release-list.unsigned.json is
+  # another text; the list's signature is verified by check-draft.sh before
+  # anyone publishes the release. The job's token goes to that script alone,
+  # in its env, and to actions/checkout through its input.
   upload-list:
     name: the signed list, uploaded to the draft release
-    needs: [files, sign]
+    needs: [draft, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -242,8 +430,8 @@ jobs:
       - name: Upload the signed list to the draft release
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DRAFT: ${{ needs.files.outputs.draft }}
-          SHA256: ${{ needs.files.outputs.list }}
+          DRAFT: ${{ needs.draft.outputs.draft }}
+          SHA256: ${{ needs.draft.outputs.list }}
           TAG: ${{ github.ref_name }}
         run: |
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
