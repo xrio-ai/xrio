@@ -47,22 +47,9 @@ main([key.success])
 EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
-# mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names
-# it, as when temporary storage is full: sort once it has read its input,
-# and awk only where it reads the saved releases, as the check's lookup of the
-# newest published release does. Each is resolved before PATH holds the
-# stand-ins.
-for tool in mv sort awk; do
-  when=":"
-  [[ $tool != sort ]] || when="cat >/dev/null"
-  only=true
-  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
-  [[ $tool != awk ]] || only='[[ ${!#} == */saved ]]'
-  # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]] && %s; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
-    "$tool" "$only" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
-done
-chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort" "$work/bin/awk"
+chmod +x "$work/bin/curl" "$work/bin/gh"
+# mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names it.
+bash "$here/fixtures/stand-ins.sh" "$work/bin" mv sort awk
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -420,7 +407,7 @@ refused "gives $archive other executable than the list's writer reads from the f
 signed_list "$tag" none
 refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
 # The lookup of that release failing stops the check, rather than taking the list as a first release's.
-FAKE_TOOL_FAILS="awk" refused "the newest published release in $work/saved cannot be read" \
+FAKE_TOOL_FAILS=awk FAKE_TOOL_FAILS_ON='*/saved' refused "the newest published release in $work/saved cannot be read" \
   "a list of its build alone, with the lookup of the release published before failing"
 signed_list "$tag"
 rm "$work/earlier-list.json"

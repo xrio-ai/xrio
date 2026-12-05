@@ -19,17 +19,8 @@ fail() {
 mkdir "$work/bin"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
-# awk and sort as the system's, each failing where FAKE_TOOL_FAILS names it,
-# as when temporary storage is full: sort once it has read its input. Each
-# is resolved before PATH holds the stand-ins.
-for tool in awk sort; do
-  when=":"
-  [[ $tool != sort ]] || when="cat >/dev/null"
-  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
-    "$tool" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
-  chmod +x "$work/bin/$tool"
-done
+# awk and sort as the system's, each failing where FAKE_TOOL_FAILS names it.
+bash "$here/fixtures/stand-ins.sh" "$work/bin" awk sort
 printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
 # A release as GitHub lists it: a tag, whether it is a draft, when it was
 # published, and its files, the <n>th file's id <base> + <n>.
