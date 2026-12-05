@@ -115,7 +115,8 @@ const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
  * system does, links followed, and fetches nothing unless it is the default
  * build's own executable, which then stands for it. `pinned` is the build
  * this release pins, given where the step is taken for it alone: where the
- * default is another build, it fetches nothing (`Replaced`); otherwise the
+ * default, as the step reads it first, is another build, it fetches nothing
+ * (`Replaced`); otherwise the
  * database there is judged against the pin's build time before the list is
  * read (`LocationDatabaseFetch.asNewAt`), so that a database as new needs no
  * list, a pin that names no database skips the step, and the list's must be

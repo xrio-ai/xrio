@@ -371,8 +371,11 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * refused as the fetch refuses it, and replaced, where it is not as new, by
  * the one the list gives the pinned build, taken only where its SHA-256,
  * length and build time are the pin's (`PinnedBuild.isPinnedDatabase`). Where
- * another command has made another build the default meanwhile, it fetches
- * nothing, and says so: the database it fetches is the pinned build's alone.
+ * another command has made another build the default by the time the step
+ * reads the default, it fetches nothing, and says so: the database it
+ * fetches is the pinned build's alone. A default changed after that read is
+ * not seen, and the pinned build's database is fetched, as it would be had
+ * the other command run after this one.
  * The list is the one the browser's step read, or, where that read none, is
  * read then, as that step reads it, only where the database needs it. A pin
  * that names no database skips the step, and says so. It says what the step

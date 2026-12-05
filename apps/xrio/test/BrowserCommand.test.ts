@@ -2968,6 +2968,41 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("keeps a database as new as the pin says beside a lock no install can take over, with no list named", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild, database: { packed } }])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed)
+      )
+      const { directory, file, files, home } = yield* databaseSetUp
+      assert.strictEqual((yield* installAt(home, directory, list, pin)).code, 0)
+      // Left by a fetch that cannot be told to have ended: written under another boot or PID namespace, or, off Linux,
+      // any.
+      const lock = `${dirname(file)}/.dbip-city-lite.mmdb.lock`
+      const theirs = `${spawnSync("true").pid}\nanother ${place ?? ""}\n`
+      yield* fileSystem.writeFileString(lock, theirs)
+      const ran = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        pinnedAlreadyLine(directory, library)
+          + `The location database at ${file}, built 2025-10-04, is as new as the one of Xrio Browser ${library}'s `
+          + "release\n"
+      )
+      assert.strictEqual(yield* fileSystem.readFileString(lock), theirs)
+      assert.deepStrictEqual(yield* files(), [
+        ".dbip-city-lite.mmdb.json",
+        ".dbip-city-lite.mmdb.lock",
+        "dbip-city-lite.mmdb"
+      ])
+      assert.strictEqual(databaseAsks(asked).length, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("keeps the database there when the pinned database's download fails its checks", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -3190,7 +3225,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
 })
 
 /** What a fetch records beside the database `bytes` it put in place: its SHA-256. */
-const recordOf = (bytes: Uint8Array) => `${JSON.stringify({ sha256: sha256(Buffer.from(bytes)) })}\n`
+const recordTextOf = (bytes: Uint8Array) => `${JSON.stringify({ sha256: sha256(Buffer.from(bytes)) })}\n`
 
 // Not on Windows, as the database's other cases are not.
 describe.skipIf(process.platform === "win32")("LocationDatabaseFetch.asNewAt", () => {
@@ -3204,7 +3239,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseFetch.asNewAt", (
       yield* fileSystem.makeDirectory(folder, { recursive: true, mode: 0o700 })
       const first = databaseOf().bytes
       yield* fileSystem.writeFile(file, first)
-      yield* fileSystem.writeFileString(record, recordOf(first))
+      yield* fileSystem.writeFileString(record, recordTextOf(first))
       const newer = databaseOf(buildEpoch + day).bytes
       // As a fetch puts a newer database in place under its lock: the file first here, then its record.
       const judged = yield* OwnFiles.whileLocked(
@@ -3217,7 +3252,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseFetch.asNewAt", (
           const waiting = yield* Effect.forkChild(LocationDatabaseFetch.asNewAt(file, buildEpoch))
           // Long enough for a judgment that did not wait to read the newer file beside the older record.
           yield* Effect.sleep(Duration.millis(300))
-          yield* fileSystem.writeFileString(record, recordOf(newer))
+          yield* fileSystem.writeFileString(record, recordTextOf(newer))
           return waiting
         })
       ).pipe(Effect.flatMap(Fiber.join))
