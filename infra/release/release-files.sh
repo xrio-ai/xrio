@@ -60,7 +60,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/release-names.sh"
 notice=$repository/apps/xrio/$notice_name
 
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$version is not a version of four numbers"
+[[ $version =~ ^${version_number}$ ]] || die "$version is not a version of four numbers"
 [[ -d $folder && ! -L $folder ]] || die "$folder is not a folder"
 [[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new folder"
 [[ ! -e $notes && ! -L $notes ]] || die "$notes exists already: name a new file"

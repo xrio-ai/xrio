@@ -109,7 +109,7 @@ if [[ ${1-} == save ]]; then
   if ! all_releases "$repository" "$work/releases.json" || ! release_lines "$work/releases.json" "$work/lines"; then
     die "the releases of $repository cannot be read"
   fi
-  pending=$(pending_draft <"$work/lines") || die "the releases of $repository cannot be read"
+  pending=$(pending_draft "$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
   cp -- "$work/lines" "$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
@@ -231,15 +231,13 @@ for archive in "${archives[@]}"; do
 done
 
 # 6: the signed list, read as an Engine reads it, on the newest published release's list.
-# <saved> is sorted, as as_saved held it at the start, so the last published line is the newest.
-newest_line=$(awk -F '\t' '$1 != "draft" { line = $0 } END { print line }' "$saved") ||
-  die "the newest published release in $saved cannot be read"
-IFS=$'\t' read -r _ earlier list <<<"$newest_line" || true
+newest=$(newest_published "$saved") || die "the newest published release in $saved cannot be read"
 earlier_list=()
-if [[ -n ${earlier-} ]]; then
-  [[ ${list-} =~ ^([0-9]+)\  ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
+if [[ -n $newest ]]; then
+  read -r earlier list <<<"$newest"
+  [[ $list != none ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
   github --fail --location --header "Accept: application/octet-stream" --output "$work/earlier-list.json" \
-    "$api/repos/$repository/releases/assets/${BASH_REMATCH[1]}" || die "the release-list.json of $earlier cannot be downloaded"
+    "$api/repos/$repository/releases/assets/$list" || die "the release-list.json of $earlier cannot be downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
 fi
 node "$root/packages/engine/scripts/check-draft-list.ts" \

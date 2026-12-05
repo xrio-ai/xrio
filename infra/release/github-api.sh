@@ -115,10 +115,21 @@ browser_lines() { # <releases>
   ' "$browser_tag" <"$1"
 }
 
-# The tag of the first draft among browser_lines' lines on standard input,
-# or nothing with none.
-pending_draft() {
-  awk -F '\t' '$1 == "draft" { print $2; exit }'
+# The tag of the first draft among browser_lines' lines in <lines>, or
+# nothing with none.
+pending_draft() { # <lines>
+  awk -F '\t' '$1 == "draft" { print $2; exit }' "$1"
+}
+
+# The newest published release among browser_lines' lines in <lines>, by
+# when it was published, as "<tag> <the id of its release-list.json, or
+# none>", or nothing with none published. A line with no time published is
+# no published release's. The id is the first word of the release's one
+# release-list.json: none without one, or with more than one, which
+# browser_lines joins with commas.
+newest_published() { # <lines>
+  awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' "$1" |
+    LC_ALL=C sort | tail -n 1 | cut -d ' ' -f 2-
 }
 
 # Reads every page of the releases of <owner/name> once, and prints two
@@ -133,15 +144,11 @@ pending_draft() {
 # before it, so this is the list the next is written on. Any step that
 # fails fails it, so that a failed read is never taken for no release.
 browser_releases() { # <owner/name> [<tag>]
-  local folder lines same pending newest
+  local folder same pending newest
   folder=$(mktemp -d) || return 1
-  # A list's id is the first word of the release's one release-list.json; none
-  # without one, or with more than one, which joins them with commas.
-  if ! all_releases "$1" "$folder/releases.json" || ! lines=$(browser_lines "$folder/releases.json") ||
+  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/lines" ||
     ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
-    ! pending=$(pending_draft <<<"$lines") ||
-    ! newest=$(awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' <<<"$lines" |
-      LC_ALL=C sort | tail -n 1); then
+    ! pending=$(pending_draft "$folder/lines") || ! newest=$(newest_published "$folder/lines"); then
     rm -rf "$folder"
     return 1
   fi
@@ -153,5 +160,5 @@ browser_releases() { # <owner/name> [<tag>]
   else
     echo none
   fi
-  [[ -z $newest ]] || echo "${newest#* }"
+  [[ -z $newest ]] || echo "$newest"
 }

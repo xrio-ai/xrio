@@ -447,6 +447,18 @@ FAKE_RELEASES=$(R_DRAFT=none releases | sed 's/"release-list.json","updated_at":
   save
 FAKE_RELEASES=$(releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
   refused "$earlier, the newest published release, has no release-list.json" "a newest published release without its list"
+# Nor is one written on a newest published release with two files of that
+# name, as earlier-list.sh refuses one.
+two_lists() { # <releases JSON>
+  node -e '
+    const releases = JSON.parse(process.argv[1])
+    for (const release of releases) if (release.tag_name === process.argv[2]) release.assets.push({ ...release.assets[0], id: 501 })
+    console.log(JSON.stringify(releases))
+  ' "$1" "$earlier"
+}
+FAKE_RELEASES=$(two_lists "$(R_DRAFT=none releases)") save
+FAKE_RELEASES=$(two_lists "$(releases)") \
+  refused "$earlier, the newest published release, has no release-list.json" "a newest published release with two lists"
 save
 
 # 7: read again at the end, from one answer.
