@@ -17,7 +17,16 @@ import { Guard, Relay } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:https"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
-import { addresses, evaluate, listenOn, makeCertificate, serveEcho, startAsTheEngine, until } from "./Fixtures.ts"
+import {
+  addresses,
+  evaluate,
+  listenOn,
+  makeCertificate,
+  serveEcho,
+  startAsTheEngine,
+  until,
+  withAddressesShown
+} from "./Fixtures.ts"
 import { serveIceLitePeer, serveTurnServer } from "./IceServers.ts"
 import { machineHere, machineRunsHere } from "./Machine.ts"
 import { answered, question } from "./resolver.ts"
@@ -236,7 +245,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
         )
         assert.isTrue(
           gathered.some((candidate) => candidate.includes(" typ relay ")),
-          `No relay candidate was gathered: ${JSON.stringify(gathered)}`
+          `No relay candidate was gathered: ${withAddressesShown(JSON.stringify(gathered))}`
         )
         assert.isAbove(turn.seen.allocations, 0, "The TURN server granted no allocation")
         assert.include(

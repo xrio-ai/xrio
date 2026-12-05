@@ -14,7 +14,7 @@ import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
 import { endsOf, key as connectionKey } from "../reference/Connection.ts"
-import { shownAddress } from "./Capture.ts"
+import { interfaceAddresses, shownAddress } from "./Capture.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -74,6 +74,9 @@ const writtenIpv4 = /(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g
 /** What may be an IPv6 address as text writes it; `isIpv6Written` tells. */
 const maybeIpv6 = /(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi
 
+/** An IPv4 address written as IPv6, as `::ffff:192.168.1.20`. */
+const writtenMappedIpv4 = /(?<![\w:])::ffff:(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/gi
+
 /** Whether `candidate`, found by `maybeIpv6`, is an address: shortened by `::`, or of eight groups. */
 const isIpv6Written = (candidate: string) => candidate.includes("::") || candidate.split(":").length === 8
 
@@ -85,15 +88,15 @@ export const addressesIn = (text: string): ReadonlyArray<string> => [
 
 /**
  * `text` with each address `addressesIn` would find in it written as
- * `shownAddress` writes it, for a failure's message or a log line: on
- * macOS, a candidate or an SDP holds the Mac's own addresses, which a log
- * should not.
+ * `shownAddress` writes it, with `own` as the machine's own addresses, for
+ * a failure's message or a log line: on macOS, a candidate or an SDP holds
+ * the Mac's own addresses, which a log should not. An IPv4 address
+ * written as IPv6 first, so that it is judged whole, by its IPv4 address.
  */
-export const withAddressesShown = (text: string) =>
-  text.replace(writtenIpv4, shownAddress).replace(
-    maybeIpv6,
-    (candidate) => isIpv6Written(candidate) ? shownAddress(candidate) : candidate
-  )
+export const withAddressesShown = (text: string, own: ReadonlySet<string> = interfaceAddresses()) =>
+  text.replace(writtenMappedIpv4, (address) => shownAddress(address, own))
+    .replace(maybeIpv6, (candidate) => isIpv6Written(candidate) ? shownAddress(candidate, own) : candidate)
+    .replace(writtenIpv4, (address) => shownAddress(address, own))
 
 /**
  * What the tests type into a page's spell-checked field. The space at the

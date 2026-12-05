@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Cause, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
+import { Cause, Clock, Deferred, Duration, Effect, Fiber, FileSystem, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { BlockList, isIPv6 } from "node:net"
+import { networkInterfaces } from "node:os"
 import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 import type { Endpoint } from "./Sockets.ts"
@@ -126,11 +127,30 @@ ownNetwork.addSubnet("192.168.0.0", 16, "ipv4")
 ownNetwork.addSubnet("fc00::", 7, "ipv6")
 ownNetwork.addSubnet("fe80::", 10, "ipv6")
 
-/** `address` for a failure's message: the machine's own network's as `<local network>`. */
-export const shownAddress = (address: string) => {
-  const bare = address.replace(/%.*$/, "")
+/**
+ * The addresses of this machine's interfaces but its loopback's, whatever
+ * their scope: a global address of the machine's names it as much as a
+ * private one does.
+ */
+export const interfaceAddresses = (): ReadonlySet<string> =>
+  new Set(
+    Object.values(networkInterfaces()).flatMap((entries) =>
+      (entries ?? []).filter((entry) => !entry.internal).map((entry) => entry.address.toLowerCase().replace(/%.*$/, ""))
+    )
+  )
+
+/**
+ * `address` for a failure's message or a log line: one of the machine's own
+ * network or of `own`, by default its interfaces' addresses, as `<local
+ * network>`. An IPv4 address written as IPv6, as `::ffff:192.168.1.20`, is
+ * judged by the IPv4 address in it.
+ */
+export const shownAddress = (address: string, own: ReadonlySet<string> = interfaceAddresses()) => {
+  const bare = address.replace(/%.*$/, "").toLowerCase()
+  const judged = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare)?.[1] ?? bare
+  if (own.has(bare) || own.has(judged)) return "<local network>"
   try {
-    return ownNetwork.check(bare, isIPv6(bare) ? "ipv6" : "ipv4") ? "<local network>" : address
+    return ownNetwork.check(judged, isIPv6(judged) ? "ipv6" : "ipv4") ? "<local network>" : address
   } catch {
     return address
   }
@@ -200,6 +220,42 @@ export const reportedCounts = (message: string): Counts | undefined => {
 
 /** How long `stop` waits for tcpdump's counts, and for it to read every packet its filter took before the stop. */
 const countsBound = Duration.seconds(5)
+
+/** How long `catchUp` waits between two asks while tcpdump has not caught up. */
+const askInterval = Duration.millis(100)
+
+/**
+ * Waits until tcpdump has read every packet its filter had taken when it
+ * was first asked, and gives both counts: `ask` asks it for its counts and
+ * gives them, or fails, within the time it is given, which is what is left
+ * of `bound` from the first ask on. Fails once `bound` has passed with
+ * tcpdump behind, so that no count given after it is taken as caught up.
+ */
+export const catchUp = Effect.fn("Capture.catchUp")(function*<E, R>(
+  ask: (within: Duration.Duration) => Effect.Effect<Counts, E, R>,
+  bound: Duration.Duration
+) {
+  const started = yield* Clock.currentTimeMillis
+  const left = Effect.map(
+    Clock.currentTimeMillis,
+    (now) => Duration.millis(Math.max(0, Duration.toMillis(bound) - (now - started)))
+  )
+  const first = yield* ask(bound)
+  let latest = first
+  while (latest.captured < first.received) {
+    yield* Effect.sleep(askInterval)
+    const within = yield* left
+    if (Duration.isZero(within)) break
+    latest = yield* ask(within)
+  }
+  if (latest.captured < first.received) {
+    return yield* new CommandError({
+      message: `The capture read ${latest.captured} of the ${first.received} packets its filter had taken ` +
+        `when it was stopped, within ${Duration.format(bound)}`
+    })
+  }
+  return { taken: first.received, read: latest.captured }
+})
 
 /**
  * Captures, until the scope closes or `stop`, every packet on every
@@ -286,43 +342,22 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   if (started._tag === "None") {
     return yield* new CommandError({ message: `tcpdump did not start: ${messages.join("; ")}` })
   }
-  /**
-   * Asks tcpdump, the child of the `sudo` the capture started, for its
-   * counts, and gives them once it has written them, within `countsBound`.
-   */
-  const askCounts = Effect.fn("Capture.askCounts")(function*() {
-    const tcpdump = (yield* output("pgrep", ["-P", String(handle.pid), "-x", "tcpdump"])).trim()
+  // tcpdump itself, the child of the `sudo` the capture started, which its
+  // counts are asked of: the same process for the capture's life.
+  const tcpdump = (yield* output("pgrep", ["-P", String(handle.pid), "-x", "tcpdump"])).trim()
+  /** Asks tcpdump for its counts, and gives them once it has written them, within `within`. */
+  const askCounts = Effect.fn("Capture.askCounts")(function*(within: Duration.Duration) {
     const reported = reports.length
     yield* output("sudo", ["-n", "kill", "-INFO", tcpdump])
     const answered = yield* Effect.sleep("50 millis").pipe(
       Effect.repeat({ until: () => reports.length > reported }),
-      Effect.timeoutOption(countsBound)
+      Effect.timeoutOption(within)
     )
     const counts = reports.at(-1)
     if (answered._tag === "None" || counts === undefined) {
-      return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(countsBound)}` })
+      return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(within)}` })
     }
     return counts
-  })
-  /**
-   * Waits until tcpdump has read every packet its filter had taken when it
-   * was first asked, within `countsBound`, and gives both counts.
-   */
-  const caughtUp = Effect.gen(function*() {
-    const first = yield* askCounts()
-    let latest = first
-    const deadline = Date.now() + Duration.toMillis(countsBound)
-    while (latest.captured < first.received && Date.now() < deadline) {
-      yield* Effect.sleep("100 millis")
-      latest = yield* askCounts()
-    }
-    if (latest.captured < first.received) {
-      return yield* new CommandError({
-        message: `The capture read ${latest.captured} of the ${first.received} packets its filter had taken ` +
-          `when it was stopped, within ${Duration.format(countsBound)}`
-      })
-    }
-    return { taken: first.received, read: latest.captured }
   })
   const read = Effect.fn("Capture.read")(function*(accepted: ReadonlyArray<number>) {
     return (yield* output("tcpdump", ["-r", file, "-n", "-k", "NPD"], accepted)).split("\n")
@@ -333,7 +368,7 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
     // tcpdump reads up to, saying so and exiting with 1.
     packets: read([0, 1]),
     stop: Effect.gen(function*() {
-      const counted = yield* caughtUp
+      const counted = yield* catchUp(askCounts, countsBound)
       yield* Effect.logInfo(
         `The capture read ${counted.read} packets, every one of the ${counted.taken} its filter had taken ` +
           "when it was stopped"

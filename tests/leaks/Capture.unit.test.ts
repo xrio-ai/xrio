@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Duration, Effect, Schema } from "effect"
 import {
   type CapturedPacket,
   capturedPacket,
+  catchUp,
+  type Counts,
   describedSent,
   droppedIn,
   listenerKey,
@@ -12,6 +14,7 @@ import {
   sentFor,
   shownAddress
 } from "./Capture.ts"
+import { CommandError } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
@@ -271,4 +274,51 @@ describe("reportedCounts", () => {
       assert.deepStrictEqual(reportedCounts(line), { captured, received, dropped })
     }
   )
+})
+
+describe("catchUp", () => {
+  /**
+   * An ask that gives `answers` in turn, the last again once they run out,
+   * each after its delay in milliseconds, and fails where that delay is
+   * past the time it is given.
+   */
+  const scripted = (answers: ReadonlyArray<readonly [number, Counts]>) => {
+    let next = 0
+    return (within: Duration.Duration) => {
+      const [delay, counts] = answers[Math.min(next++, answers.length - 1)] ??
+        [0, { captured: 0, received: 0, dropped: 0 }]
+      return Effect.sleep(Duration.millis(delay)).pipe(
+        Effect.as(counts),
+        Effect.timeoutOption(within),
+        Effect.flatMap((answered) =>
+          answered._tag === "Some" ? Effect.succeed(answered.value) : Effect.fail("no counts within the time given")
+        )
+      )
+    }
+  }
+  const counts = (captured: number, received: number): Counts => ({ captured, received, dropped: 0 })
+
+  it.live("waits while tcpdump reads its backlog, and gives both counts once it has caught up", () =>
+    Effect.gen(function*() {
+      const caught = yield* catchUp(
+        scripted([[10, counts(5, 10)], [10, counts(8, 12)], [10, counts(11, 15)]]),
+        Duration.seconds(2)
+      )
+      assert.deepStrictEqual(caught, { taken: 10, read: 11 })
+    }))
+
+  it.live("fails where tcpdump would say it caught up only after the bound", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(
+        catchUp(scripted([[10, counts(5, 10)], [400, counts(10, 12)]]), Duration.millis(300))
+      )
+      assert.strictEqual(failure, "no counts within the time given")
+    }))
+
+  it.live("fails where tcpdump is still behind once the bound has passed", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(catchUp(scripted([[10, counts(5, 10)]]), Duration.millis(300)))
+      assert.instanceOf(failure, CommandError)
+      assert.include(failure instanceof CommandError ? failure.message : "", "read 5 of the 10 packets")
+    }))
 })

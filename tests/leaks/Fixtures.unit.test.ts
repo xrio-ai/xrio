@@ -53,7 +53,7 @@ describe("withAddressesShown", () => {
       "c=IN IP4 0.0.0.0",
       "a=fingerprint:sha-256 5B:79:FB:FD:10:50:90:4C:01:F2:A3:B9"
     ].join("\n")
-    assert.deepStrictEqual(withAddressesShown(sdp).split("\n"), [
+    assert.deepStrictEqual(withAddressesShown(sdp, new Set()).split("\n"), [
       candidate("<local network>"),
       candidate("<local network>"),
       candidate("<local network>"),
@@ -65,8 +65,32 @@ describe("withAddressesShown", () => {
     ])
   })
 
+  it("hides the machine's own addresses whatever their scope, and an IPv4 address written as IPv6 by the one in it", () => {
+    // Global addresses, as if they were this machine's interfaces'.
+    const own = new Set(["2001:db8:5::20", "203.0.113.20"])
+    const sdp = [
+      candidate("2001:db8:5::20"),
+      candidate("203.0.113.20"),
+      candidate("::ffff:192.168.1.20"),
+      candidate("::ffff:203.0.113.20"),
+      candidate("::ffff:203.0.113.21"),
+      candidate("2001:db8:5::21")
+    ].join("\n")
+    assert.deepStrictEqual(withAddressesShown(sdp, own).split("\n"), [
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("::ffff:203.0.113.21"),
+      candidate("2001:db8:5::21")
+    ])
+  })
+
   it.prop("hides any private IPv4 address in a candidate", [Byte, Byte, Byte], ([second, third, fourth]) => {
-    assert.strictEqual(withAddressesShown(candidate(`10.${second}.${third}.${fourth}`)), candidate("<local network>"))
+    assert.strictEqual(
+      withAddressesShown(candidate(`10.${second}.${third}.${fourth}`), new Set()),
+      candidate("<local network>")
+    )
   })
 })
 
