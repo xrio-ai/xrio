@@ -20,15 +20,14 @@
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Console, Effect, FileSystem, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { basename } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
+import { fieldsOf, openedOf, passedLine, rawOf, readFile, refused, runCheck } from "./ListCheck.ts"
 import {
   type Archive,
   archiveOf,
@@ -37,19 +36,6 @@ import {
   readArchive,
   readDatabase
 } from "./ReleaseListWriter.ts"
-
-/** A draft's list is refused before its release is published, and why. */
-class DraftListRefused extends Schema.TaggedError<DraftListRefused>()("DraftListRefused", {
-  message: Schema.String
-}) {}
-
-const refused = (message: string) => new DraftListRefused({ message })
-
-const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
-
-/** `value` as an object's fields, or none where it is no object. */
-export const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
-  Option.getOrElse(decodeRecord(value), () => ({}))
 
 /**
  * Why `listed`, a record of the newest build as the list gives it, is not
@@ -108,9 +94,6 @@ const newestProblem = (
   return recordProblem("Its newest build's location database", database.name, newest.locationDatabase, database.record)
 }
 
-/** The list a verified text holds, as JSON, with every field the Engine's decoder leaves out. */
-export const rawOf = (text: string): Record<string, unknown> => JSON.parse(text)
-
 /**
  * Why `read`, the draft's list, was not written on `earlier`, the list of
  * the release published before it, or none: an Engine that kept `earlier`
@@ -134,23 +117,6 @@ const earlierProblem = (read: ReleaseList.Verified, earlier: ReleaseList.Verifie
     ? undefined
     : "It is not the earlier list with one build added first: a build or field of the earlier list was changed, "
       + "left out or added"
-}
-
-/**
- * `served`, a list as it is served, as an Engine reads it, or why it is
- * refused: no longer than an Engine reads (`ReleaseList.maxListBytes`), and
- * opened by a key this release trusts (`ReleaseList.opened`).
- */
-export const openedOf = (what: string, served: Uint8Array, keys: ReadonlyArray<ReleaseKeys.TrustedKey>) => {
-  if (served.length > ReleaseList.maxListBytes) {
-    return Result.fail(
-      `${what} is ${served.length} bytes long, past the ${ReleaseList.maxListBytes} an Engine reads`
-    )
-  }
-  return Result.mapError(
-    ReleaseList.opened(served, keys),
-    (problem) => `${what} is refused, as an Engine refuses it: ${problem}`
-  )
 }
 
 /** What `checkedList` checks. */
@@ -223,13 +189,6 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
   return problem === undefined ? read.success : yield* refused(problem)
 }, Effect.scoped)
 
-const readFile = (path: string) =>
-  Effect.flatMap(
-    FileSystem.FileSystem,
-    (fileSystem) =>
-      fileSystem.readFile(path).pipe(Effect.mapError((error) => refused(`${path} cannot be read: ${error.message}`)))
-  )
-
 const run = Effect.fn("checkDraftList")(function*(input: {
   readonly downloadsAt: string
   readonly earlier: Option.Option<string>
@@ -244,7 +203,7 @@ const run = Effect.fn("checkDraftList")(function*(input: {
       ? Effect.succeed(archive.success)
       : Effect.fail(refused(`${argument}: ${archive.failure}`))
   })
-  const { list, signedBy } = yield* checkedList({
+  const read = yield* checkedList({
     served: yield* readFile(input.list),
     earlier: Option.isSome(input.earlier) ? yield* readFile(input.earlier.value) : undefined,
     unsigned: yield* readFile(input.unsigned),
@@ -253,8 +212,8 @@ const run = Effect.fn("checkDraftList")(function*(input: {
     locationDatabase: input.locationDatabase
   })
   return yield* Console.log(
-    `${input.list} passed: signed by ${signedBy.join(", ")}, issued ${new Date(list.issuedAt).toISOString()}, `
-      + `its newest build ${list.builds[0]?.version} naming the ${archives.length} archives and the location database`
+    `${passedLine(input.list, read)}, its newest build ${read.list.builds[0]?.version} naming the `
+      + `${archives.length} archives and the location database`
   )
 })
 
@@ -289,15 +248,4 @@ const command = Command.make("check-draft-list", {
  * its own; a refusal is printed, and the process exits 1.
  */
 export const main = (keys?: ReadonlyArray<ReleaseKeys.TrustedKey>) =>
-  Command.run(command, { version: "0.0.0" }).pipe(
-    Effect.catchTag("DraftListRefused", (error) =>
-      Effect.andThen(
-        Console.error(`check-draft-list: ${error.message}`),
-        Effect.sync(() => {
-          process.exitCode = 1
-        })
-      )),
-    (effect) => keys === undefined ? effect : Effect.provideService(effect, ReleaseKeys.Trusted, keys),
-    Effect.provide(NodeServices.layer),
-    NodeRuntime.runMain
-  )
+  runCheck("check-draft-list", Command.run(command, { version: "0.0.0" }), keys)

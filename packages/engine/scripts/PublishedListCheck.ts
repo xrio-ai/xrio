@@ -18,21 +18,12 @@
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Console, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { fieldsOf, openedOf, rawOf } from "./DraftListCheck.ts"
+import { fieldsOf, openedOf, passedLine, rawOf, readFile, refused, runCheck } from "./ListCheck.ts"
 import { downloadsAtProblem } from "./ReleaseListWriter.ts"
-
-/** A published release's list is not served from the branch, and why. */
-class PublishedListRefused extends Schema.TaggedError<PublishedListRefused>()("PublishedListRefused", {
-  message: Schema.String
-}) {}
-
-const refused = (message: string) => new PublishedListRefused({ message })
 
 /**
  * What of `newest`, the newest build as the list's text gives it, is not a
@@ -124,13 +115,6 @@ export const checkedPublished = Effect.fn("PublishedListCheck.checkedPublished")
     : yield* refused(`An Engine that kept the list the branch serves now refuses it: ${refusal}`)
 })
 
-const readFile = Effect.fn("PublishedListCheck.readFile")(function*(path: string) {
-  const fileSystem = yield* FileSystem.FileSystem
-  return yield* fileSystem.readFile(path).pipe(
-    Effect.mapError((error) => refused(`${path} cannot be read: ${error.message}`))
-  )
-})
-
 const run = Effect.fn("checkPublishedList")(function*(input: {
   readonly unsigned: string
   readonly version: string
@@ -138,17 +122,14 @@ const run = Effect.fn("checkPublishedList")(function*(input: {
   readonly branch: Option.Option<string>
   readonly list: string
 }) {
-  const { list, signedBy } = yield* checkedPublished({
+  const read = yield* checkedPublished({
     served: yield* readFile(input.list),
     unsigned: yield* readFile(input.unsigned),
     version: input.version,
     downloadsAt: input.downloadsAt,
     branch: Option.isSome(input.branch) ? yield* readFile(input.branch.value) : undefined
   })
-  return yield* Console.log(
-    `${input.list} passed: signed by ${signedBy.join(", ")}, issued ${new Date(list.issuedAt).toISOString()}, `
-      + `its newest build ${input.version}`
-  )
+  return yield* Console.log(`${passedLine(input.list, read)}, its newest build ${input.version}`)
 })
 
 const command = Command.make("check-published-list", {
@@ -178,15 +159,4 @@ const command = Command.make("check-published-list", {
  * its own; a refusal is printed, and the process exits 1.
  */
 export const main = (keys?: ReadonlyArray<ReleaseKeys.TrustedKey>) =>
-  Command.run(command, { version: "0.0.0" }).pipe(
-    Effect.catchTag("PublishedListRefused", (error) =>
-      Effect.andThen(
-        Console.error(`check-published-list: ${error.message}`),
-        Effect.sync(() => {
-          process.exitCode = 1
-        })
-      )),
-    (effect) => keys === undefined ? effect : Effect.provideService(effect, ReleaseKeys.Trusted, keys),
-    Effect.provide(NodeServices.layer),
-    NodeRuntime.runMain
-  )
+  runCheck("check-published-list", Command.run(command, { version: "0.0.0" }), keys)
