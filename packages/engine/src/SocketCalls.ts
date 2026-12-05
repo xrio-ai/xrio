@@ -153,8 +153,8 @@ export interface WindowsCalls {
 
 /**
  * The calls could not be made ready: the system's library could not be
- * opened, or a call made while they are made ready failed or threw, as the
- * read of the account this process runs as on Windows.
+ * opened, or a call made while they are made ready failed or threw, such
+ * as the read of the account this process runs as on Windows.
  */
 export class SocketCallsUnavailable extends Schema.TaggedError<SocketCallsUnavailable>()("SocketCallsUnavailable", {
   reason: Schema.String
