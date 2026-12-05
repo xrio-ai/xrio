@@ -1833,8 +1833,10 @@ const notUtf8 = Symbol("not UTF-8")
  * made, and the path can be written without it. Windows reads an ordinary
  * path's `..` by the path's text before it looks up any entry, so there
  * `new\..` reaches the folder above whether `new` exists or not, and is
- * never among the parts still missing. Only a missing entry counts as
- * missing; any other failure of the system's is the path's refusal.
+ * among the parts still missing only where the folder it leads to by the
+ * text is missing too, as `new\gone\..\other` with `new` missing is. Only a
+ * missing entry counts as missing; any other failure of the system's is the
+ * path's refusal.
  */
 const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   const paths = yield* Path.Path
@@ -2043,6 +2045,15 @@ const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resol
 })
 
 /**
+ * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\` before
+ * it, that is `.` or `..`, if one is: Windows reads such a path as written,
+ * so either is a name there, which no folder can have, and not the folder
+ * itself or the one above, as an ordinary path's is.
+ */
+const dotInExtended = (path: string) =>
+  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(win32.sep).find((part) => part === "." || part === "..") : undefined
+
+/**
  * The refusal of `path` for `part`, one of its parts, whose name ends in a
  * period or a space (`refuseAnotherName`, `openOnWindows`).
  */
@@ -2062,8 +2073,9 @@ const anotherName = (path: string, part: string) =>
  * which, as the system resolves it, ends in a period or a space, by that
  * part's name, before any list or owner is read (`refuseAnotherName`), and
  * one with a part still missing that ends so, as written, by its name,
- * before anything is made (`anotherName`). Each missing part of the path is
- * made, from the top down, private in the call that makes it
+ * before anything is made (`anotherName`), as is a path in the extended form
+ * with a `.` or `..` part (`dotInExtended`). Each missing part of the path
+ * is made, from the top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
  * one that was there before. A part that is a link or a junction to nothing
@@ -2079,6 +2091,14 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
+  const dot = dotInExtended(directory)
+  if (dot !== undefined) {
+    return yield* new StorageUnavailable({
+      path: directory,
+      reason: `its part ${JSON.stringify(dot)} is a name in a path given in its extended form, which Windows reads as `
+        + "written, and no folder can have it: name the folder without it"
+    })
+  }
   for (;;) {
     // Refused for a `..` among the parts still missing.
     const { missing, resolved: reached } = yield* existingPart(directory)

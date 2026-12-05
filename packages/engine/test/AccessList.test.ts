@@ -30,14 +30,13 @@ const parsed = (text: string) => {
 describe("AccessList.parse", () => {
   it("reads the lists a hosted Windows runner gave, its folders' and its files'", () => {
     const folder = parsed(`D:PAI(A;OICI;RC;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;${user})`)
-    const passedOnWhole = { objectInherit: true, containerInherit: true, noPropagate: false }
+    const passedOn = { objectInherit: true, containerInherit: true, noPropagate: false }
     assert.deepStrictEqual(folder.entries, [
       {
         type: "A",
         inheritOnly: false,
         inherited: false,
-        passedOnWhole: true,
-        ...passedOnWhole,
+        ...passedOn,
         rights: 0x20000,
         trustee: "OW"
       },
@@ -45,8 +44,7 @@ describe("AccessList.parse", () => {
         type: "A",
         inheritOnly: false,
         inherited: false,
-        passedOnWhole: true,
-        ...passedOnWhole,
+        ...passedOn,
         rights: 0x1f01ff,
         trustee: "SY"
       },
@@ -54,8 +52,7 @@ describe("AccessList.parse", () => {
         type: "A",
         inheritOnly: false,
         inherited: false,
-        passedOnWhole: true,
-        ...passedOnWhole,
+        ...passedOn,
         rights: 0x1f01ff,
         trustee: user
       }
@@ -81,9 +78,10 @@ describe("AccessList.parse", () => {
     assert.deepStrictEqual(AccessList.parse("D:NO_ACCESS_CONTROL"), { entries: undefined, protected: false })
   })
 
-  it("reads an entry with a condition, whose parentheses are its own", () => {
+  it("reads an entry with a condition, whose parentheses are its own, and keeps the condition", () => {
     const list = parsed(`D:(XA;;FR;;;WD;(@User.Department == "x"))(A;;FA;;;${user})`)
     assert.deepStrictEqual(list.entries?.map((entry) => entry.trustee), ["WD", user])
+    assert.deepStrictEqual(list.entries?.map((entry) => entry.condition), [`(@User.Department == "x")`, undefined])
   })
 
   it("reads nothing it does not know, so that no entry is taken for less than it gives", () => {
@@ -194,7 +192,6 @@ describe("AccessList.parse, for every list", () => {
           type: entry.type,
           inheritOnly: entry.flags.includes("IO"),
           inherited: entry.flags.includes("ID"),
-          passedOnWhole: entry.flags.includes("OI") && entry.flags.includes("CI") && !entry.flags.includes("NP"),
           objectInherit: entry.flags.includes("OI"),
           containerInherit: entry.flags.includes("CI"),
           noPropagate: entry.flags.includes("NP"),
@@ -661,10 +658,23 @@ describe("AccessList.entryProblem", () => {
     const lacking = parsed(`D:AI(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
     assert.include(
       AccessList.entryProblem(lacking, toFile, user),
-      `not the entries the folder passes on to it for ${user}`
+      `lacks the entries the folder passes on to it for ${user}`
     )
     const lessRight = parsed(`D:AI(A;ID;FR;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`)
-    assert.include(AccessList.entryProblem(lessRight, toFile, user), "as one taken from another folder may")
+    assert.include(AccessList.entryProblem(lessRight, toFile, user), "holds entries the folder does not pass on to it")
+  })
+
+  it("refuses an entry whose conditional entry holds under another condition than the one the folder passes on", () => {
+    const conditional = parsed(`D:PAI(A;OICI;FA;;;${user})(XA;OICI;FR;;;SY;(@User.Project == "a"))(A;OICI;RC;;;OW)`)
+    const toConditional = AccessList.passedOn(conditional.entries ?? [], "File")
+    const same = parsed(`D:AI(A;ID;FA;;;${user})(XA;ID;FR;;;SY;(@User.Project == "a"))(A;ID;RC;;;OW)`)
+    assert.isUndefined(AccessList.entryProblem(same, toConditional, user))
+    const other = parsed(`D:AI(A;ID;FA;;;${user})(XA;ID;FR;;;SY;(@User.Project == "b"))(A;ID;RC;;;OW)`)
+    assert.include(
+      AccessList.entryProblem(other, toConditional, user),
+      "holds entries the folder does not pass on to it"
+    )
+    assert.include(AccessList.entryProblem(other, toConditional, user), "lacks the entries the folder passes on to it")
   })
 
   it("refuses an entry its folder's list would leave private, where it grants another account a right", () => {

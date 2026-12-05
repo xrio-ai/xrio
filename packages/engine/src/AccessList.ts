@@ -21,13 +21,13 @@ import * as FolderOwner from "./FolderOwner.ts"
  * another account may already have reached it or what it holds, and its
  * owner may have changed what it holds and put it back. It uses such a
  * folder only when it is already private in the one form a folder it makes
- * is given (`folderListProblem`), with each entry within holding exactly
- * the list the folder passes on to it (`entryProblem`), and otherwise refuses it, saying
- * in words what is not private and what a private folder's list is, for the
- * user to name another folder or make this one private once they have
- * checked what it holds (`refusalOf`). An owner may read and change its entry's
- * list whatever the list says, so the owner of a state directory or a
- * browser directory, and of the folder it is in, is read too
+ * is given (`folderListProblem`), with each entry within holding exactly the
+ * list the folder passes on to it (`entryProblem`), and otherwise refuses
+ * it, saying in words what is not private and what a private folder's list
+ * is, for the user to name another folder or make this one private once they
+ * have checked what it holds (`refusalOf`). An owner may read and change its
+ * entry's list whatever the list says, so the owner of a state directory or
+ * a browser directory, and of the folder it is in, is read too
  * (`ownerProblem`), through `node:ffi`, and must be this user, the system or
  * the administrators. The private list gives any other owner of what the
  * folder holds nothing but reading the list (OWNER RIGHTS). A folder's list
@@ -50,18 +50,14 @@ export interface Entry {
   readonly inheritOnly: boolean
   /** Whether it was taken from the folder above its entry (`ID` among its flags), not given to the entry itself. */
   readonly inherited: boolean
-  /**
-   * Whether a folder passes it on to every file and folder made within it,
-   * at any depth: it is passed on to files and to folders, and not to their
-   * entries alone.
-   */
-  readonly passedOnWhole: boolean
   /** Whether a folder passes it on to the files made in it (`OI`). */
   readonly objectInherit: boolean
   /** Whether a folder passes it on to the folders made in it (`CI`). */
   readonly containerInherit: boolean
   /** Whether what it is passed on to passes it on no further (`NP`). */
   readonly noPropagate: boolean
+  /** The condition under which an entry of a conditional type (`XA`, `XD`) holds, as written. */
+  readonly condition?: string
   /** The rights it gives or takes, as a mask. */
   readonly rights: number
   /** Whom it is about: a security identifier, as `S-1-5-18`, or an alias of one, as `SY`. */
@@ -264,14 +260,21 @@ const entryOf = (text: string): Entry | undefined => {
     type,
     inheritOnly: flagNames.includes("IO"),
     inherited: flagNames.includes("ID"),
-    passedOnWhole: flagNames.includes("OI") && flagNames.includes("CI") && !flagNames.includes("NP"),
     objectInherit: flagNames.includes("OI"),
     containerInherit: flagNames.includes("CI"),
     noPropagate: flagNames.includes("NP"),
     rights: mask,
-    trustee
+    trustee,
+    ...(condition.length > 0 ? { condition: condition.join(";") } : {})
   }
 }
+
+/**
+ * Whether a folder passes `entry` on to every file and folder made within
+ * it, at any depth: it is passed on to files (`OI`) and to folders (`CI`),
+ * and not to their entries alone (`NP`).
+ */
+const passedOnWhole = (entry: Entry) => entry.objectInherit && entry.containerInherit && !entry.noPropagate
 
 /** Rights written as a number or as two-letter names, as a mask, or `undefined` for a name not known. */
 const rightsOf = (text: string): number | undefined => {
@@ -357,7 +360,7 @@ const givesAll = (entry: Entry) => (entry.rights & genericAll) !== 0 || (entry.r
  * leave its owner its rights and get refused as it is read.
  */
 export const passOnProblem = (list: AccessList, user: string): string | undefined => {
-  const passedOn = (list.entries ?? []).filter((entry) => entry.type === "A" && entry.passedOnWhole)
+  const passedOn = (list.entries ?? []).filter((entry) => entry.type === "A" && passedOnWhole(entry))
   if (!passedOn.some((entry) => namesUser(entry.trustee, user) && givesAll(entry))) {
     return "this user could not open again what is made in it, since it passes on no grant of every right to this "
       + "user to all it holds"
@@ -450,10 +453,10 @@ export const passedOn = (entries: ReadonlyArray<Entry>, kind: EntryKind): Readon
     const holding: Entry = {
       type: entry.type,
       trustee: entry.trustee,
+      ...(entry.condition === undefined ? {} : { condition: entry.condition }),
       inherited: true,
       rights: asFileRights(entry.rights),
       inheritOnly: false,
-      passedOnWhole: false,
       objectInherit: false,
       containerInherit: false,
       noPropagate: false
@@ -469,13 +472,12 @@ export const passedOn = (entries: ReadonlyArray<Entry>, kind: EntryKind): Readon
       ...holding,
       rights: entry.rights,
       objectInherit: entry.objectInherit,
-      containerInherit: true,
-      passedOnWhole: entry.objectInherit
+      containerInherit: true
     }
     return (entry.rights & genericRights) === 0 ? [onward] : [holding, { ...onward, inheritOnly: true }]
   })
 
-/** `entry` as one compared with another: its type, its flags, its rights and whom it is about. */
+/** `entry` as one compared with another: its type, its flags, its rights, whom it is about and its condition. */
 const entryKey = (entry: Entry) =>
   [
     entry.type,
@@ -485,7 +487,8 @@ const entryKey = (entry: Entry) =>
     entry.containerInherit,
     entry.noPropagate,
     entry.rights,
-    identifierOf(entry.trustee)
+    identifierOf(entry.trustee),
+    entry.condition ?? ""
   ].join(";")
 
 /**
@@ -493,8 +496,9 @@ const entryKey = (entry: Entry) =>
  * to `user`, a security identifier, as all a private folder holds must be,
  * or `undefined` when it is: private to this user (`problemOf`), and with
  * exactly the entries `passed`, which the folder passes on to it
- * (`passedOn`): the same accounts with the same rights, each inherited,
- * nothing more and nothing less. An entry marked inherited is not therefore
+ * (`passedOn`): the same accounts with the same rights, under the same
+ * conditions where an entry has one, each inherited, nothing more and
+ * nothing less. An entry marked inherited is not therefore
  * the folder's: a file moved in from another folder of the same volume keeps
  * the entries it took there, a deny of this user's reading among them, so
  * that the Engine could not use what it accepted; and an entry of its own may
@@ -525,12 +529,12 @@ export const entryProblem = (list: AccessList, passed: ReadonlyArray<Entry>, use
     [...new Set(entries.map((entry) => named(identifierOf(entry.trustee))))].join(", ")
   const differences = [
     ...(extra.some((entry) => entry.type.endsWith("D"))
-      ? ["an entry that denies, which the folder passes on to nothing"]
+      ? ["holds an entry that denies, which the folder passes on to nothing"]
       : []),
-    ...(extra.length === 0 ? [] : [`entries the folder does not pass on to it, for ${accounts(extra)}`]),
-    ...(missing.length === 0 ? [] : [`not the entries the folder passes on to it for ${accounts(missing)}`])
+    ...(extra.length === 0 ? [] : [`holds entries the folder does not pass on to it, for ${accounts(extra)}`]),
+    ...(missing.length === 0 ? [] : [`lacks the entries the folder passes on to it for ${accounts(missing)}`])
   ]
-  return `its access list holds ${differences.join(", and ")}, as one taken from another folder may, ${ending}`
+  return `its access list ${differences.join(", and ")}, ${ending}`
 }
 
 /**
@@ -832,19 +836,27 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
   if (entries.length === 0) return { _tag: "Judged", problem: undefined } satisfies Walk
   const identifier = yield* user
   const passing = passedAtDepth((yield* read(folder)).entries ?? [])
-  // The kind of each entry, by the path cacls names it by. A path the console's code page cannot write, which
-  // cacls then names otherwise, is held to the list of either kind, each of which the folder passes on.
-  const kinds = new Map(
-    entries.map((entry) =>
-      [
-        win32.join(folder, entry.parentPath.slice(extended.length), entry.name),
-        entry.isDirectory() ? "Folder" : "File"
+  // Each entry's kind and depth, by its path as `readdir` gave it, which cacls names it by unless the console's
+  // code page cannot write it.
+  const listed = new Map(
+    entries.map((entry) => {
+      const within = entry.parentPath.slice(extended.length)
+      return [
+        win32.join(folder, within, entry.name),
+        {
+          kind: entry.isDirectory() ? "Folder" : "File",
+          depth: within.split(win32.sep).filter((part) => part !== "").length + 1
+        } as const
       ] as const
-    )
+    })
   )
-  // How many separators lie between the folder and an entry within it, which a code page writes as they are.
-  const base = folder.endsWith(win32.sep) ? folder.slice(0, -1) : folder
-  const depthOf = (path: string) => path.split(win32.sep).length - base.split(win32.sep).length
+  const judged = new Set<string>()
+  const problemAt = (path: string, list: AccessList) => {
+    const { kind, depth } = listed.get(path) ?? { kind: "File", depth: 1 }
+    const problem = entryProblem(list, passing(depth, kind), identifier)
+    return problem === undefined ? undefined : `${path} within it: ${problem}: check what it holds, then remove it, or `
+      + "let it take its access list from the folder alone, and run again"
+  }
   let found: string | undefined
   let unparsed: string | undefined
   const unread: Array<string> = []
@@ -861,16 +873,10 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
       unparsed = printed.path
       return false
     }
-    const depth = depthOf(printed.path)
-    const kind = kinds.get(printed.path)
-    const problem = kind === undefined
-      ? entryProblem(list, passing(depth, "File"), identifier) &&
-        entryProblem(list, passing(depth, "Folder"), identifier)
-      : entryProblem(list, passing(depth, kind), identifier)
-    if (problem !== undefined) {
-      found = `${printed.path} within it: ${problem}: check what it holds, then remove it, or let it take its access `
-        + "list from the folder alone, and run again"
-    }
+    // A path no entry `readdir` gave has, as one the code page wrote otherwise, is judged below by its own.
+    if (!listed.has(printed.path)) return true
+    judged.add(printed.path)
+    found = problemAt(printed.path, list)
     return found === undefined
   }))
   if (unparsed !== undefined) {
@@ -894,22 +900,37 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
       }`
     })
   }
-  return Result.isFailure(ran) ? yield* ran.failure : { _tag: "Judged", problem: undefined } satisfies Walk
+  if (Result.isFailure(ran)) return yield* ran.failure
+  // Each entry whose path cacls named otherwise, as one the console's code page cannot write, read by its own path
+  // and held to its own kind; one removed meanwhile, as a running Engine removes what it caches, is passed over.
+  for (const path of listed.keys()) {
+    if (judged.has(path)) continue
+    const own = yield* Effect.result(read(path))
+    if (Result.isFailure(own)) {
+      if ((yield* present(path)) === undefined) continue
+      return yield* own.failure
+    }
+    const problem = problemAt(path, own.success)
+    if (problem !== undefined) return { _tag: "Judged", problem } satisfies Walk
+  }
+  return { _tag: "Judged", problem: undefined } satisfies Walk
 })
 
 /**
  * Why an entry within the folder at `folder`, at any depth, is not one a
  * private folder may hold, or `undefined` when none is: the first one found,
  * named by its path, with what to do. Each entry is first judged by its name
- * and kind, with no list read (`nameOrKindProblem`); then each entry's list is
- * read in one run of `cacls <folder>\* /T /S`, which ends at the first entry
- * not private or not holding exactly what the folder passes on to it at its
- * depth (`entryProblem`, `passedOn`), however many the folder holds, and a line of
- * its output that is not an entry's list is a failure, so that no entry goes
- * unjudged. A walk that stops at an entry within the folder (`stoppedAt`) is
- * made again, up to ten times in all, since a running Engine may remove or
- * rename what it holds while a client walks it; then it fails, naming the
- * entry.
+ * and kind, with no list read (`nameOrKindProblem`); then each entry's list
+ * is read in one run of `cacls <folder>\* /T /S`, which ends at the first
+ * entry not private or not holding exactly what the folder passes on to it
+ * at its depth (`entryProblem`, `passedOn`), however many the folder holds,
+ * and a line of its output that is not an entry's list is a failure, so that
+ * no entry goes unjudged; an entry whose path cacls names otherwise, as one
+ * the console's code page cannot write, is read on its own, by its path as
+ * `readdir` gave it, and held to its own kind. A walk that stops at an entry
+ * within the folder (`stoppedAt`) is made again, up to ten times in all,
+ * since a running Engine may remove or rename what it holds while a client
+ * walks it; then it fails, naming the entry.
  */
 export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(folder: string) {
   for (let walk = 1;; walk++) {

@@ -533,9 +533,63 @@ describe("the Engine's private files", () => {
         // Windows reads a .. by the path's text, before it looks up any entry, so up from a folder not made yet.
         const throughUp = yield* Storage.openStateDirectory(`${parent}\\gone\\..\\other`)
         assert.strictEqual(throughUp, join(parent, "other"))
+        // Where the folder it leads to by the text is missing too, the .. is among the parts still missing, refused.
+        const upFromMissing = `${parent}\\missing\\gone\\..\\other`
+        const refused = yield* Effect.flip(Storage.openStateDirectory(upFromMissing))
+        assert.strictEqual(refused.path, upFromMissing)
+        assert.include(refused.reason, `it goes up from ${join(parent, "missing", "gone")}, which does not exist`)
         assert.deepStrictEqual(readdirSync(parent).toSorted(), ["new", "other"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     15_000
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses by name a . or a .. in a path given in its extended form, which Windows reads as a name, making nothing",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        // Each ends, refused, well before the case's limit.
+        for (const part of [".", ".."]) {
+          const given = `${win32.toNamespacedPath(parent)}\\new\\${part}\\state`
+          const refused = yield* Effect.flip(Storage.openStateDirectory(given))
+          assert.strictEqual(refused.path, given)
+          assert.include(
+            refused.reason,
+            `its part ${JSON.stringify(part)} is a name in a path given in its extended form`
+          )
+          assert.deepStrictEqual(readdirSync(parent), [], part)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    15_000
+  )
+
+  it.effect.runIf(onWindows)(
+    "reads on its own an entry whose name the console's code page cannot write, and holds it to its own kind",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const directory = yield* Storage.openStateDirectory(join(parent, "state"))
+        // A name in a script the hosted runner's code page lacks, so that cacls names it otherwise than readdir.
+        writeFileSync(join(directory, "\u0437\u0430\u043c\u0435\u0442\u043a\u0438"), "x")
+        yield* Storage.openStateDirectory(directory)
+        // A folder whose list is what a file takes, made in a folder whose entries go no further than what it holds,
+        // then moved in: it passes on nothing to what is made in it, which the folder's own list would.
+        const elsewhere = yield* Storage.openStateDirectory(join(parent, "elsewhere"))
+        icacls(
+          elsewhere,
+          "/grant:r",
+          `*${yield* AccessList.user}:(OI)(CI)(NP)F`,
+          "*S-1-5-18:(OI)(CI)(NP)F",
+          "*S-1-3-4:(OI)(CI)(NP)(RC)"
+        )
+        const made = join(elsewhere, "\u043a\u044d\u0448")
+        mkdirSync(made)
+        const moved = join(directory, "\u043a\u044d\u0448")
+        renameSync(made, moved)
+        const refused = yield* Effect.flip(Storage.openStateDirectory(directory))
+        assert.strictEqual(refused.path, directory)
+        assert.include(refused.reason, `${moved} within it: its access list`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
   it.effect.runIf(onWindows)(
