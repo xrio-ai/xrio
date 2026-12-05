@@ -112,9 +112,9 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * a warning, the level `xrio` writes, and so why it installed nothing where
  * the install failed, an attempt that cannot be recorded among them; where
  * a build that stands for it was the default already, or another install
- * made one so meanwhile, it says nothing. Gives the version of the build it made, or
- * found, the default, where it stands for `update`'s, whoever installed it,
- * or none where it installed nothing.
+ * made one so meanwhile, it says nothing. Gives the version of the build it
+ * made, or found, the default, where it stands for `update`'s, whoever
+ * installed it, or none where it installed nothing.
  */
 const install = Effect.fn("AutoUpdate.install")(
   function*(directory: string, stateDirectory: string, update: ReleaseCheck.Update) {

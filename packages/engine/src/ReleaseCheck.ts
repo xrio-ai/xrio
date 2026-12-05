@@ -82,10 +82,11 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * the next claim comes when it is due however long it takes. An Engine
    * that closes interrupts it, and so does the check's end once Storage
    * finds a newer Engine's version of the database (`run`), with no warning:
-   * a newer release's Engine on the state directory checks for itself. What it did, or why it did nothing, is its own to say; a
-   * failure of it is warned of, and the check goes on. It may need the
-   * state directory as the Engine's Storage opened it, which the check
-   * gives it, to keep there which builds it began under a claim.
+   * a newer release's Engine on the state directory checks for itself. What
+   * it did, or why it did nothing, is its own to say; a failure of it is
+   * warned of, and the check goes on. It may need the state directory as
+   * the Engine's Storage opened it, which the check gives it, to keep there
+   * which builds it began under a claim.
    */
   readonly autoUpdate?: ((update: Update) => Effect.Effect<string | undefined, never, R>) | undefined
 }
