@@ -16,17 +16,20 @@
 //    env, and no secret anywhere else; the job's token is named only in the
 //    push jobs, in a step's env or the download's input, and never in a
 //    command;
-// 6. take checks the archive before it keeps it, for 3 days; each push job
-//    finds the tag's run, downloads its artifact, checks it again as a
-//    release's, logs in and pushes, in that order, and logs out whatever
-//    happened;
+// 6. take checks the archive before it keeps it, for 3 days, and keeps it
+//    only on a tag's push or while the repository is private, read as
+//    private, so that a request on a public repository keeps nothing; each
+//    push job finds the tag's run, downloads its artifact, checks it again
+//    as a release's, logs in and pushes, in that order, and logs out
+//    whatever happened;
 // 7. one run at a time for an image, none in progress cancelled;
 // 8. every step runs under bash with pipefail, and none chooses another
 //    shell, so that a check that fails inside a pipeline fails its step;
 // 9. each push job pushes latest only when tag-run.sh found its release the
 //    newest stable one, in a concurrency group of its registry's that every
-//    version shares, none in progress cancelled; and docker-hub runs after
-//    ghcr and pushes only the archive ghcr pushed.
+//    version shares, registry-<job>, which no run's group, image-<name>, can
+//    be, none in progress cancelled; and docker-hub runs after ghcr and
+//    pushes only the archive ghcr pushed.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
@@ -203,6 +206,9 @@ const rules = {
     )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
     if (check < 0 || keep < 0 || check > keep) problems.push("order: take keeps an archive it has not checked")
+    if (take?.steps?.[keep]?.if !== "github.event_name == 'push' || github.event.repository.private == true") {
+      problems.push(`order: take keeps its artifact if ${take?.steps?.[keep]?.if}`)
+    }
     const kept = take?.steps?.[keep]?.with ?? {}
     if (kept["retention-days"] !== 3 || kept.name !== "xrio-image-${{ env.IMAGE_NAME }}") {
       problems.push("order: take keeps its artifact otherwise than for 3 days under its name")
@@ -264,7 +270,7 @@ const rules = {
     const problems = []
     const { ghcr, "docker-hub": dockerHub } = workflow.jobs ?? {}
     for (const [name, job] of [["ghcr", ghcr], ["docker-hub", dockerHub]]) {
-      if (!same(job?.concurrency, { group: `image-push-${name}`, "cancel-in-progress": false })) {
+      if (!same(job?.concurrency, { group: `registry-${name}`, "cancel-in-progress": false })) {
         problems.push(`registries: ${name}'s pushes of different versions may overlap`)
       }
       const push = stepNamed(job, "Push the image")
@@ -442,8 +448,8 @@ const edits = [
     "tokens",
     "Docker Hub's token in the push step",
     replace(
-      "          LATEST: ${{ steps.run.outputs.latest }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
-      "          LATEST: ${{ steps.run.outputs.latest }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
+      "          LATEST: ${{ steps.run.outputs.latest }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest stable release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
+      "          LATEST: ${{ steps.run.outputs.latest }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest stable release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
     )
   ],
   [
@@ -481,6 +487,24 @@ const edits = [
     )
   ],
   ["order", "an artifact kept 90 days", replace("retention-days: 3", "retention-days: 90")],
+  [
+    "order",
+    "an artifact kept on a public repository's request",
+    replace("        if: github.event_name == 'push' || github.event.repository.private == true\n", "")
+  ],
+  [
+    "order",
+    "no artifact kept on a tag's push",
+    replace(
+      "        if: github.event_name == 'push' || github.event.repository.private == true\n",
+      "        if: github.event.repository.private == true\n"
+    )
+  ],
+  [
+    "order",
+    "an artifact kept unless the repository says it is public",
+    replace("github.event.repository.private == true\n", "github.event.repository.visibility != 'public'\n")
+  ],
   [
     "order",
     "take's check that cannot fail",
@@ -550,20 +574,25 @@ const edits = [
   [
     "registries",
     "ghcr's pushes of different versions at once",
-    replace("      group: image-push-ghcr\n", "      group: image-push-ghcr-${{ github.event.release.tag_name }}\n")
+    replace("      group: registry-ghcr\n", "      group: registry-ghcr-${{ github.event.release.tag_name }}\n")
   ],
   [
     "registries",
     "docker-hub's push cancelled by the next",
     replace(
-      "      group: image-push-docker-hub\n      cancel-in-progress: false\n",
-      "      group: image-push-docker-hub\n      cancel-in-progress: true\n"
+      "      group: registry-docker-hub\n      cancel-in-progress: false\n",
+      "      group: registry-docker-hub\n      cancel-in-progress: true\n"
     )
   ],
   [
     "registries",
     "ghcr in no group",
-    replace("    concurrency:\n      group: image-push-ghcr\n      cancel-in-progress: false\n", "")
+    replace("    concurrency:\n      group: registry-ghcr\n      cancel-in-progress: false\n", "")
+  ],
+  [
+    "registries",
+    "ghcr in a group a request named push-ghcr shares",
+    replace("      group: registry-ghcr\n", "      group: image-push-ghcr\n")
   ],
   [
     "registries",

@@ -291,8 +291,9 @@ describe("build.sh save", () => {
  * `package`, run from a copy of build.sh with a stand-in for
  * infra/packages/pack.sh beside it, whose pack_package logs the arguments it
  * is given one to a line and packs nothing, so that the cases assert what
- * the package's build would be given. pack_package builds and packs for real
- * in infra/packages/test-check-packed.sh.
+ * the package's build would be given. pack_package builds and packs the
+ * xrio package for real, with a release list and without one, in
+ * infra/packages/test-check-command.sh.
  */
 describe("build.sh package", () => {
   let folder = ""

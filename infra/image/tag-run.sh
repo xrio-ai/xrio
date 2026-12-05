@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Finds, for a published release's tag, the run of image.yml that took and
 # checked its image on the tag's push, and prints, as lines for
-# GITHUB_OUTPUT, that run's ID, the version the tag names, and whether that
-# version is the newest of the repository's published releases:
+# GITHUB_OUTPUT, that run's ID, the version the tag names, and whether its
+# release is the repository's newest stable release:
 #
 #   tag-run.sh <owner/name> <tag> <commit>
 #
