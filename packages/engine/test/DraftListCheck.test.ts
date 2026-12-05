@@ -13,7 +13,7 @@ import { checkedList, type CheckOptions } from "../scripts/DraftListCheck.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { buildEpoch } from "./MaxMindDb.ts"
-import { archiveIn, databaseIn, firstBuild } from "./ReleaseFiles.ts"
+import { archiveIn, databaseIn, firstBuild, macExecutable } from "./ReleaseFiles.ts"
 import { makeTestKey, signedList, testKey } from "./ReleaseSigning.ts"
 
 const at = "https://github.com/o/r/releases/download/browser-150.0.7800.12/"
@@ -24,8 +24,16 @@ const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes
 const folder = mkdtempSync(join(tmpdir(), "draft-list-"))
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 const archivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-linux-x64.tar.xz", { version: "150.0.7800.12" })
+// Signed, as the release gives it, with an identifier of its own.
+const macBuild = "00112233aabbccdd"
+const macArchivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-darwin-arm64.tar.xz", {
+  version: "150.0.7800.12",
+  build: macBuild,
+  macOS: true
+})
 const databasePath = databaseIn(folder)
 const archive = { name: basename(archivePath), bytes: readFileSync(archivePath) }
+const macArchive = { name: basename(macArchivePath), bytes: readFileSync(macArchivePath) }
 const database = { name: basename(databasePath), bytes: readFileSync(databasePath) }
 
 /** A file's record as the list's writer gives it, under `at`. */
@@ -250,6 +258,23 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       })
       yield* refuses(`gives ${database.name} other size than the list's writer reads from the file`, {
         served: signed(draftList(newest({ database: { size: database.bytes.length + 1 } })))
+      })
+    }))
+
+  it.effect("passes a macOS archive's download whose executable is its app's, and refuses one that names chrome", () =>
+    Effect.gen(function*() {
+      const archives = [
+        { platform: "linux-x64", path: archivePath },
+        { platform: "darwin-arm64", path: macArchivePath }
+      ]
+      const macRecord = { ...recordOf(macArchive), executable: macExecutable, build: macBuild, personaSchema: 1 }
+      assert.strictEqual(
+        yield* check({ served: signed(draftList(newest({ others: { "darwin-arm64": macRecord } }))), archives }),
+        "passed"
+      )
+      yield* refuses(`download for darwin-arm64 gives ${macArchive.name} other executable than`, {
+        served: signed(draftList(newest({ others: { "darwin-arm64": { ...macRecord, executable: "chrome" } } }))),
+        archives
       })
     }))
 
