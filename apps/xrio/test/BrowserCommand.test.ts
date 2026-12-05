@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
+import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -1540,12 +1541,14 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
         yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
         const named = `${scratch}/${folder}/chrome`
         yield* fileSystem.symlink(browser, named)
+        // In its folder as the system resolves it, as the Engine launches it: `//` is one separator.
+        const launched = `${yield* systemPath(`${scratch}/${folder}`)}/chrome`
         const ran = yield* xrio([...args, "--browser", named], { connection })
         assert.strictEqual(ran.code, 0, ran.stderr)
-        assert.strictEqual(ran.stdout, `${named}\n`)
+        assert.strictEqual(ran.stdout, `${launched}\n`)
         const json = yield* xrio([...args, "--browser", named, "--json"], { connection })
         assert.strictEqual(json.code, 0, json.stderr)
-        assert.strictEqual(readPath(json.stdout.trim()).data.path, named)
+        assert.strictEqual(readPath(json.stdout.trim()).data.path, launched)
       }
       // A tab, which a line would otherwise carry raw, written as its escape, and the path itself in JSON's text.
       const tabbed = `${scratch}/https\t:reader:PASSWORD4471@example.test`

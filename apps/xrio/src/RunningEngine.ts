@@ -207,11 +207,7 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
       })
     )
   )
-  yield* settingsVerdict(
-    yield* EngineAsked.ask(found),
-    yield* comparable(reads, found.key, Option.some(options)),
-    found.url
-  )
+  yield* settingsVerdict(yield* EngineAsked.ask(found), comparable(reads, found.key, Option.some(options)), found.url)
   return yield* XrioClient.make({ url: found.url, key: found.key }).pipe(
     Effect.provide(direct),
     Effect.mapError((error) => new EngineNotReached({ reason: error.message }))

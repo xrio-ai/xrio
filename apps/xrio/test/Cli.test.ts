@@ -670,7 +670,9 @@ describe("xrio's settings", () => {
         ["stateDirectory", "locationDatabase", "browser"].map((key) =>
           JSON.parse(shownRow(shown.stdout, key).value ?? "")
         ),
-        [`${folder}/state`, `${folder}/../db.mmdb`, `${folder}/out/chrome`]
+        // The location database as the system reads it from the file's folder, which the Engine opens; the browser
+        // is resolved as it is launched, and the state directory as Storage opens it.
+        [`${folder}/state`, `${yield* systemPath(dirname(folder))}/db.mmdb`, `${folder}/out/chrome`]
       )
       const ran = yield* xrio(["fetch", "https://example.com/", ...noBrowser, "--config", file], {
         env: { XRIO_STATE_DIRECTORY: undefined },

@@ -28,10 +28,6 @@ import {
 
 const key = Redacted.make("A".repeat(43))
 
-/** `comparable`, with the file system it resolves the path settings by. */
-const comparableOf = (...args: Parameters<typeof comparable>) =>
-  comparable(...args).pipe(Effect.provide(NodeServices.layer))
-
 const proxy = "http://user-session-1:secret@proxy.test:8080"
 const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 
@@ -86,7 +82,7 @@ describe("comparable", () => {
         ["--max-age", "5", "--echo-endpoint", "https://echo.test/trace-token", "--allow", "10.0.0.1"],
         { XRIO_PROXY: proxy, XRIO_WEBHOOK_SECRET: webhookSecret }
       )
-      const settings = yield* comparableOf(reads, key, Option.none())
+      const settings = comparable(reads, key, Option.none())
       assert.strictEqual(settings.form, 1)
       // One test pins which settings there are (`settingKinds`); every one of them but the state directory is here.
       assert.sameMembers(
@@ -131,7 +127,7 @@ describe("comparable", () => {
       const expected = (name: string, value: unknown) =>
         createHmac("sha256", Redacted.value(key)).update(`${settingsDigestLabel}\0${name}\0${JSON.stringify(value)}`)
           .digest("base64url")
-      const settings = yield* comparableOf(reads, key, Option.none())
+      const settings = comparable(reads, key, Option.none())
       assert.deepStrictEqual(settings.values["echoEndpoint"], { digest: expected("echoEndpoint", values.echoEndpoint) })
       assert.deepStrictEqual(settings.values["allow"], { digest: expected("allow", ["10.0.0.1"]) })
     }))
@@ -159,16 +155,8 @@ describe("comparable", () => {
 
   it.effect("gives allow one digest whatever the order of its entries, as the Guard reads them", () =>
     Effect.gen(function*() {
-      const one = yield* comparableOf(
-        yield* readsFor(["--allow", "10.0.0.1", "--allow", "192.168.1.0/24"]),
-        key,
-        Option.none()
-      )
-      const other = yield* comparableOf(
-        yield* readsFor([], { XRIO_ALLOW: "192.168.1.0/24,10.0.0.1" }),
-        key,
-        Option.none()
-      )
+      const one = comparable(yield* readsFor(["--allow", "10.0.0.1", "--allow", "192.168.1.0/24"]), key, Option.none())
+      const other = comparable(yield* readsFor([], { XRIO_ALLOW: "192.168.1.0/24,10.0.0.1" }), key, Option.none())
       assert.isTrue(isDigest(one.values["allow"]))
       assert.deepStrictEqual(one.values["allow"], other.values["allow"])
       // The digest is of the list sorted by code unit, as the cache's key sorts it.
@@ -182,10 +170,10 @@ describe("comparable", () => {
     Effect.gen(function*() {
       const url = "https://resolver.test/dns-query"
       const reads = yield* readsFor(["--echo-endpoint", url, "--name-resolver", url])
-      const settings = yield* comparableOf(reads, key, Option.none())
+      const settings = comparable(reads, key, Option.none())
       assert.isTrue(isDigest(settings.values["echoEndpoint"]))
       assert.notDeepEqual(settings.values["echoEndpoint"], settings.values["nameResolver"])
-      const other = yield* comparableOf(reads, Redacted.make("B".repeat(43)), Option.none())
+      const other = comparable(reads, Redacted.make("B".repeat(43)), Option.none())
       assert.notDeepEqual(other.values["echoEndpoint"], settings.values["echoEndpoint"])
       assert.deepStrictEqual(other.values["maxAge"], settings.values["maxAge"])
     }))
@@ -193,7 +181,7 @@ describe("comparable", () => {
 
 /** The settings `comparable` gives for the command line `args` and the variables `env`. */
 const backendOf = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.flatMap(readsFor(args, env), (reads) => comparableOf(reads, key, Option.none()))
+  Effect.map(readsFor(args, env), (reads) => comparable(reads, key, Option.none()))
 
 describe("comparable's Search Backend", () => {
   it.effect("tells an Engine of another backend, or of none, from the command's, by a digest that names no backend", () =>
@@ -216,23 +204,19 @@ describe("comparable's browser", () => {
       const reads = yield* readsFor(["--browser", "chrome"])
       // As `engineOptionsFor` gives them for a browser named alone that `PATH` found at `executable`: launched there.
       const at = (executable: string) =>
-        Effect.map(
-          comparableOf(reads, key, Option.some(engineOptions(valuesOf(reads), executable))),
-          (settings) => settings.values["browser"]
-        )
-      const usual = yield* at("/usr/bin/chrome")
-      assert.isTrue(isDigest(usual))
-      assert.notDeepEqual(usual, yield* at("/opt/other/chrome"))
-      assert.deepStrictEqual(yield* at("/usr/bin/chrome"), usual)
-      assert.strictEqual((yield* comparableOf(reads, key, Option.none())).values["browser"], null)
+        comparable(reads, key, Option.some(engineOptions(valuesOf(reads), executable))).values["browser"]
+      assert.isTrue(isDigest(at("/usr/bin/chrome")))
+      assert.notDeepEqual(at("/usr/bin/chrome"), at("/opt/other/chrome"))
+      assert.deepStrictEqual(at("/usr/bin/chrome"), at("/usr/bin/chrome"))
+      assert.strictEqual(comparable(reads, key, Option.none()).values["browser"], null)
     }))
 })
 
 /** The digest `comparable` gives the collector headers `headers`, given in `XRIO_OTLP_HEADERS`. */
 const headersDigest = (headers: string) =>
-  readsFor([], { XRIO_OTLP_HEADERS: headers }).pipe(
-    Effect.flatMap((reads) => comparableOf(reads, key, Option.none())),
-    Effect.map((settings) => settings.values["otlpHeaders"])
+  Effect.map(
+    readsFor([], { XRIO_OTLP_HEADERS: headers }),
+    (reads) => comparable(reads, key, Option.none()).values["otlpHeaders"]
   )
 
 describe("comparable's digests of a record", () => {
@@ -248,21 +232,18 @@ describe("comparable's digests of a record", () => {
     Effect.gen(function*() {
       const reads = yield* readsFor([])
       const pinned = (value: Record<string, string>) =>
-        Effect.map(
-          comparableOf(
-            {
-              ...reads,
-              pinnedModes: { ...reads.pinnedModes, value: Schema.decodeUnknownSync(Playbook.PinnedModes)(value) }
-            },
-            key,
-            Option.none()
-          ),
-          (settings) => settings.values["playbooks.pinnedModes"]
-        )
-      const one = yield* pinned({ "a.test": "headed", "b.test": "headless" })
+        comparable(
+          {
+            ...reads,
+            pinnedModes: { ...reads.pinnedModes, value: Schema.decodeUnknownSync(Playbook.PinnedModes)(value) }
+          },
+          key,
+          Option.none()
+        ).values["playbooks.pinnedModes"]
+      const one = pinned({ "a.test": "headed", "b.test": "headless" })
       assert.isTrue(isDigest(one))
-      assert.deepStrictEqual(yield* pinned({ "b.test": "headless", "a.test": "headed" }), one)
-      assert.notDeepEqual(yield* pinned({ "a.test": "headless", "b.test": "headed" }), one)
+      assert.deepStrictEqual(pinned({ "b.test": "headless", "a.test": "headed" }), one)
+      assert.notDeepEqual(pinned({ "a.test": "headless", "b.test": "headed" }), one)
     }))
 })
 
@@ -284,9 +265,9 @@ const refuses = (args: ReadonlyArray<string>, env: Readonly<Record<string, strin
 describe("the webhooks' secret, compared", () => {
   it.effect("is a digest only of a secret the contract takes, and null when none is set", () =>
     Effect.gen(function*() {
-      const set = yield* comparableOf(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
+      const set = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
       assert.isTrue(isDigest(set.values["webhookSecret"]))
-      assert.isNull((yield* comparableOf(yield* readsFor([]), key, Option.none())).values["webhookSecret"])
+      assert.isNull(comparable(yield* readsFor([]), key, Option.none()).values["webhookSecret"])
       // A secret out of the contract's form is refused as the settings are read, so no digest is made of it.
       for (const text of [`whsec_${Buffer.alloc(16, 8).toString("base64")}`, "not a secret"]) {
         assert.isTrue(yield* refuses([], { XRIO_WEBHOOK_SECRET: text }), text)
@@ -296,9 +277,9 @@ describe("the webhooks' secret, compared", () => {
   it.effect("names webhookSecret where a running Engine's differs, and no part of either secret", () =>
     Effect.gen(function*() {
       const other = `whsec_${Buffer.alloc(32, 9).toString("base64")}`
-      const ours = yield* comparableOf(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
-      const theirs = yield* comparableOf(yield* readsFor([], { XRIO_WEBHOOK_SECRET: other }), key, Option.none())
-      const unset = yield* comparableOf(yield* readsFor([]), key, Option.none())
+      const ours = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: webhookSecret }), key, Option.none())
+      const theirs = comparable(yield* readsFor([], { XRIO_WEBHOOK_SECRET: other }), key, Option.none())
+      const unset = comparable(yield* readsFor([]), key, Option.none())
       for (const engine of [theirs, unset]) {
         const differing = differingSettings(ours, engine)
         assert.deepStrictEqual(differing, ["webhookSecret"])
@@ -393,8 +374,8 @@ describe("engineVariables", () => {
       )
       const engine = yield* readsFor([], { ...caller, ...engineVariables(Option.none(), reads) })
       assert.deepStrictEqual(
-        yield* comparableOf(engine, key, Option.none()),
-        yield* comparableOf(reads, key, Option.none())
+        comparable(engine, key, Option.none()),
+        comparable(reads, key, Option.none())
       )
       assert.strictEqual(valuesOf(engine).locationDatabase, `${workingDirectory}/relative/location.mmdb`)
     }))
@@ -423,10 +404,7 @@ const cacheWithDefault = (version: string, cache?: string) =>
 
 /** The browser as `comparable` gives it of `reads`, for an Engine run with them. */
 const browserOf = (reads: Reads) =>
-  Effect.map(
-    comparableOf(reads, key, Option.some(engineOptions(valuesOf(reads), "/stand-in"))),
-    (settings) => settings.values["browser"]
-  )
+  comparable(reads, key, Option.some(engineOptions(valuesOf(reads), "/stand-in"))).values["browser"]
 
 describe.skipIf(process.platform === "win32")("comparable's default build", () => {
   it.effect("is one value whichever build is the default, and two for two browser directories", () =>
@@ -442,13 +420,13 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       )
       const after = yield* readsFor([], { XDG_CACHE_HOME: first })
       assert.notStrictEqual(Option.getOrUndefined(before.browser.value), Option.getOrUndefined(after.browser.value))
-      assert.deepStrictEqual(yield* browserOf(after), yield* browserOf(before))
+      assert.deepStrictEqual(browserOf(after), browserOf(before))
       // Another cache folder's browser directory, with a default of its own: another value.
       const other = yield* readsFor([], { XDG_CACHE_HOME: yield* cacheWithDefault(madeFor) })
-      assert.notDeepEqual(yield* browserOf(other), yield* browserOf(before))
+      assert.notDeepEqual(browserOf(other), browserOf(before))
       // A browser a setting names is its path, whichever file that is.
       const named = yield* readsFor(["--browser", "/stand-in"], { XDG_CACHE_HOME: first })
-      assert.notDeepEqual(yield* browserOf(named), yield* browserOf(before))
+      assert.notDeepEqual(browserOf(named), browserOf(before))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("is one browser directory's however its path is written, and follows a link moved to another", () =>
@@ -459,16 +437,16 @@ describe.skipIf(process.platform === "win32")("comparable's default build", () =
       const before = yield* readsFor([], { XDG_CACHE_HOME: first })
       // One folder, written with a `.` in its path, and through a link to it.
       const dotted = yield* readsFor([], { XDG_CACHE_HOME: `${first}/.` })
-      assert.deepStrictEqual(yield* browserOf(dotted), yield* browserOf(before))
+      assert.deepStrictEqual(browserOf(dotted), browserOf(before))
       const links = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
       const link = join(links, "cache")
       symlinkSync(first, link)
-      assert.deepStrictEqual(yield* browserOf(yield* readsFor([], { XDG_CACHE_HOME: link })), yield* browserOf(before))
+      assert.deepStrictEqual(browserOf(yield* readsFor([], { XDG_CACHE_HOME: link })), browserOf(before))
       // The link moved to another cache folder, whose browser directory has a default of its own: that one's.
       unlinkSync(link)
       symlinkSync(second, link)
       const moved = yield* readsFor([], { XDG_CACHE_HOME: link })
-      assert.notDeepEqual(yield* browserOf(moved), yield* browserOf(before))
-      assert.deepStrictEqual(yield* browserOf(moved), yield* browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
+      assert.notDeepEqual(browserOf(moved), browserOf(before))
+      assert.deepStrictEqual(browserOf(moved), browserOf(yield* readsFor([], { XDG_CACHE_HOME: second })))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
