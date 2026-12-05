@@ -37,10 +37,13 @@ RUN printf 'APT::Snapshot "%s";\n' "${UBUNTU_SNAPSHOT}" > /etc/apt/apt.conf.d/50
 
 # Node.js and the xrio package. The package declares no dependencies and no
 # install script, so npm installs its files alone; only Node itself is copied
-# into the image, without npm, which nothing there runs.
+# into the image, with its LICENSE and without npm, which nothing there runs.
+# NODE_LICENSE_SHA256 is that LICENSE's, from the download NODE_SHA256 pins,
+# so that check-image.sh can tell the image holds that file.
 FROM base AS node
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+ARG NODE_LICENSE_SHA256=8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c
 ARG XRIO_PACKAGE_SHA256
 ADD https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz /tmp/node.tar.gz
 COPY xrio.tgz /tmp/xrio.tgz
@@ -50,6 +53,7 @@ RUN set -eu; \
   echo "${XRIO_PACKAGE_SHA256}  /tmp/xrio.tgz" | sha256sum -c -; \
   mkdir /opt/node; \
   tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner; \
+  echo "${NODE_LICENSE_SHA256}  /opt/node/LICENSE" | sha256sum -c -; \
   npm install --global --prefix /opt/xrio --ignore-scripts --no-audit --no-fund /tmp/xrio.tgz; \
   /opt/xrio/bin/xrio --version
 
@@ -84,6 +88,9 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=node /opt/node/bin/node /usr/local/bin/node
+# Node.js's license, which also gives the licenses of the code Node.js builds
+# into its executable, as OpenSSL, ICU and V8.
+COPY --from=node /opt/node/LICENSE /licenses/node/LICENSE
 COPY --from=node /opt/xrio /opt/xrio
 COPY --from=browser /opt/xrio/browser /opt/xrio/browser
 COPY --from=browser /opt/xrio/dbip-city-lite.mmdb /opt/xrio/dbip-city-lite.mmdb
