@@ -2190,18 +2190,24 @@ export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*
 })
 
 /**
- * The browser directory an Engine run with `reads` installs in
- * (`autoUpdate`) and reads its last install from (`GET /v1/engine`): where
- * no setting names the browser, the folder of the default file
- * `readSettings` found the default build by, as the system resolved it,
- * which is what the Engine and a command compare (`comparable`), so that a
- * link to it moved while the Engine runs changes neither; otherwise the
- * browser directory the settings name, or its default (`browserDirectoryOf`).
+ * The default file of the build an Engine run with `reads` starts on, where
+ * it runs the build this release runs by default: where no setting names
+ * the browser and `readSettings` found the default build by that file, as
+ * the system resolved it. This is the one case in which the Engine installs
+ * a build (`autoUpdate`) and gives the build `autoUpdate` last made the
+ * default, whichever Engine made it (`GET /v1/engine`), so that what is
+ * installed and what is reported cannot come apart. None where a setting
+ * names the browser, which then wins over the default, and where no
+ * default build was found.
  */
-export const engineBrowserDirectory = Effect.fn("Settings.engineBrowserDirectory")(function*(
-  reads: Pick<Reads, "browser" | "browserDirectory">
-) {
-  return reads.browser.defaultFile === undefined
-    ? yield* browserDirectoryOf(reads.browserDirectory.value)
-    : dirname(reads.browser.defaultFile)
-})
+export const defaultBuildFile = (reads: Pick<Reads, "browser">): Option.Option<string> =>
+  Option.fromNullishOr(reads.browser.defaultFile)
+
+/**
+ * The browser directory an Engine started on the default build named by
+ * `defaultFile` (`defaultBuildFile`) installs in and reads its last install
+ * from: that file's folder, as the system resolved it when the settings
+ * were read, which is what the Engine and a command compare (`comparable`),
+ * so that a link to it moved while the Engine runs changes neither.
+ */
+export const engineBrowserDirectory = (defaultFile: string): string => dirname(defaultFile)

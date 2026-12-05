@@ -18,7 +18,7 @@ import { createHash } from "node:crypto"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import { printableLine } from "./Output.ts"
-import { describeSource, engineBrowserDirectory, type Reads } from "./Settings.ts"
+import { defaultBuildFile, describeSource, engineBrowserDirectory, type Reads } from "./Settings.ts"
 
 /** The start of the name of each attempt file in the state directory (`begin`). */
 const attemptStart = ".auto-update-attempt-"
@@ -161,8 +161,8 @@ const install = Effect.fn("AutoUpdate.install")(
  * The Engine's options `options`, of an Engine that `xrio serve` runs with
  * the settings `reads`, with `autoUpdate` given to its release check
  * (`ReleaseCheck.ReleaseCheckOptions.autoUpdate`) where the setting is on
- * and no setting names the browser it runs, which is then the build this
- * release runs by default: one installed in the browser directory, where
+ * and the Engine runs the build this release runs by default
+ * (`defaultBuildFile`): one installed in the browser directory, where
  * `install` installs the next. Where a setting names the browser, it says
  * in a warning that this Engine installs nothing, and gives `options` as
  * they were. The release check is on wherever `autoUpdate` is, as the
@@ -170,19 +170,24 @@ const install = Effect.fn("AutoUpdate.install")(
  */
 export const withAutoUpdate = Effect.fn("AutoUpdate.withAutoUpdate")(function*(
   options: Engine.EngineOptions,
-  reads: Pick<Reads, "autoUpdate" | "browser" | "browserDirectory">
+  reads: Pick<Reads, "autoUpdate" | "browser">
 ) {
   const { releaseCheck } = options
   if (!reads.autoUpdate.value || releaseCheck === undefined) return options
-  const { browser } = reads
-  if (browser.source._tag !== "Default") {
-    yield* Effect.logWarning(
-      `autoUpdate installs nothing for this Engine: ${describeSource(browser.names, browser.source)} names the `
-        + "browser it runs, which wins over the build xrio installs"
-    )
+  const defaultFile = defaultBuildFile(reads)
+  if (Option.isNone(defaultFile)) {
+    // A setting names the browser; or, where none does, no default build was found, and there is no setting to
+    // name, which `xrio serve` refuses to start with.
+    const { browser } = reads
+    if (browser.source._tag !== "Default") {
+      yield* Effect.logWarning(
+        `autoUpdate installs nothing for this Engine: ${describeSource(browser.names, browser.source)} names the `
+          + "browser it runs, which wins over the build xrio installs"
+      )
+    }
     return options
   }
-  const directory = yield* engineBrowserDirectory(reads)
+  const directory = engineBrowserDirectory(defaultFile.value)
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >()
