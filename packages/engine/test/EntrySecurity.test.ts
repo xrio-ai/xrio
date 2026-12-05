@@ -494,8 +494,9 @@ describe.runIf(process.platform === "win32")("EntrySecurity on Windows", () => {
       const own = yield* EntrySecurity.entryOf(folder)
       assert.strictEqual(own?.kind, "Folder")
       assert.isTrue(own?.list.protected)
-      assert.deepStrictEqual(
-        own?.list.entries?.map((entry) => [entry.type, entry.flags, entry.account]),
+      // In the order Windows keeps them, which may differ from the order the list was written in.
+      assert.sameDeepMembers(
+        own?.list.entries?.map((entry) => [entry.type, entry.flags, entry.account]) ?? [],
         [[0, 3, identifier], [0, 3, "S-1-5-18"], [0, 3, "S-1-3-4"]]
       )
       // Names outside the console's code page and outside the Basic Multilingual Plane, each read by its own path.
