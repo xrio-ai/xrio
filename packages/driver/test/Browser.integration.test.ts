@@ -26,7 +26,10 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
  */
 const crashesProcesses = process.env["XRIO_BROWSER_VARIANT"] !== "asan"
 
-/** Whether the browser is Xrio Browser, asked on Linux alone, where the cases of what only it does run. */
+/**
+ * Whether the browser is Xrio Browser, asked on Linux, where every case of
+ * what only it does runs; on macOS, `xrioBrowserOnMac`.
+ */
 const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
 
 /**
@@ -84,25 +87,21 @@ const processesOf = Effect.fn("Browser.processesOf")(function*(userDataDir: stri
  * The user data directory of a launch of the browser at `path`, once a page's
  * renderer has answered, so that it runs when the processes are read.
  */
-const launchedWithPage = Effect.fn("Browser.launchedWithPage")(function*(path: string) {
+const userDataDirOfLaunch = Effect.fn("Browser.userDataDirOfLaunch")(function*(path: string) {
   const { connection, userDataDir } = yield* Browser.launch(options(path))
   const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
   yield* page.send("Runtime.evaluate", { expression: "1" })
   return userDataDir
 })
 
-/** The command line of process `id`, or "" once it has ended. */
-const commandLineOf = (id: number) =>
-  spawnSync("ps", ["-ww", "-o", "command=", "-p", String(id)], { encoding: "utf8" }).stdout
-
 /**
- * The core size limit of process `id`, soft then hard, while its command line
- * names `userDataDir`; undefined once it no longer does. macOS gives another
- * process's limits to a debugger alone, so `lldb`, as root, attaches to it
- * and calls `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. Attached, it
- * reads the command line again, while the process cannot end, and calls
- * nothing in a process that took the id after the browser's had ended; that
- * process is still held while the line is read, a stated limit.
+ * The core size limit of process `id`, soft then hard, or undefined when its
+ * command line no longer names `userDataDir`. macOS gives another process's
+ * limits to a debugger alone, so `lldb`, as root, attaches to the process and
+ * calls `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. Attached, it reads
+ * the command line again, and calls nothing in a process whose command line
+ * no longer names `userDataDir`. It cannot attach to a process that a signal
+ * has stopped.
  */
 const coreLimitOnMac = (id: number, userDataDir: string) => {
   const getrlimit =
@@ -121,31 +120,58 @@ const coreLimitOnMac = (id: number, userDataDir: string) => {
     `script ${JSON.stringify(userDataDir)} in line and lldb.debugger.HandleCommand(${JSON.stringify(getrlimit)})`,
     "-o",
     "detach"
-  ], { encoding: "utf8" })
+  ], { encoding: "utf8", timeout: 60_000 })
   const limit = /\(\[0\] = (\d+), \[1\] = (\d+)\)/.exec(read.stdout)
   if (limit !== null) return `${limit[1]} ${limit[2]}`
-  return commandLineOf(id).includes(userDataDir) ? `unread: ${read.stderr.trim()}` : undefined
+  return Launcher.processField(id, "command")?.includes(userDataDir) === true
+    ? `unread: ${read.stderr.trim()}`
+    : undefined
 }
 
 /**
  * On macOS, each process whose command line names `userDataDir`, as every
- * process of a browser using it does: its id, its type, whether it is one of
- * the helpers the AperitifHelpers feature runs, and its core size limit,
- * soft then hard (`coreLimitOnMac`).
+ * process of a browser using it does: its id, its parent, its type, and
+ * whether it is one of the helpers the AperitifHelpers feature runs.
  */
-const processesOnMac = (userDataDir: string) =>
-  Effect.sync(() =>
-    spawnSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }).stdout.split("\n").flatMap((line) => {
-      const [, id, commandLine] = /^\s*(\d+) (.*)$/.exec(line) ?? []
-      if (id === undefined || commandLine === undefined || !commandLine.includes(userDataDir)) return []
-      const type = /--type=(\S+)/.exec(commandLine)?.[1]
-        ?? (/\/chrome_crashpad_handler( |$)/.test(commandLine) ? "crashpad-handler" : "browser")
-      const core = coreLimitOnMac(Number(id), userDataDir)
-      // A process that ended between the listing and its reading.
-      if (core === undefined) return []
-      return [{ id: Number(id), type, aperitif: commandLine.includes(" Helper (Aperitif"), core }]
-    })
-  )
+const listedOnMac = (userDataDir: string) =>
+  spawnSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n").flatMap((line) => {
+    const [, id, parent, commandLine] = /^\s*(\d+)\s+(\d+) (.*)$/.exec(line) ?? []
+    if (id === undefined || parent === undefined || commandLine?.includes(userDataDir) !== true) return []
+    const type = /--type=(\S+)/.exec(commandLine)?.[1]
+      ?? (/\/chrome_crashpad_handler( |$)/.test(commandLine) ? "crashpad-handler" : "browser")
+    return [{ id: Number(id), parent: Number(parent), type, aperitif: commandLine.includes(" Helper (Aperitif") }]
+  })
+
+/**
+ * On macOS, what `listedOnMac` gives of `userDataDir`'s processes, each with
+ * its core size limit, soft then hard (`coreLimitOnMac`). The reading attaches
+ * to each process as root, so no process's id may pass to another process
+ * while it runs. All of it is one synchronous step, in which this process,
+ * which started the browser, collects no child, so the browser keeps its id.
+ * The browser is read first, then stopped while the others are read, so that
+ * it collects none of its helpers, which keep their ids whether they end or
+ * not; it goes on when the reading ends, however it ends. Crashpad's handlers,
+ * whose parent is the system's, end only after the browser does, or when
+ * another process signals one: a stated limit.
+ */
+const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string) {
+  return yield* Effect.try(() => {
+    const browser = listedOnMac(userDataDir).find(({ parent, type }) => parent === process.pid && type === "browser")
+    if (browser === undefined) return []
+    const browserCore = coreLimitOnMac(browser.id, userDataDir) ?? "unread"
+    process.kill(browser.id, "SIGSTOP")
+    try {
+      const others = listedOnMac(userDataDir).filter(({ id }) => id !== browser.id).flatMap((found) => {
+        const core = coreLimitOnMac(found.id, userDataDir)
+        // A Crashpad handler that another process ended since the listing.
+        return core === undefined ? [] : [{ ...found, core }]
+      })
+      return [{ ...browser, core: browserCore }, ...others]
+    } finally {
+      process.kill(browser.id, "SIGCONT")
+    }
+  })
+})
 
 /**
  * What a launch of the browser at `path` logs of its network service's
@@ -335,7 +361,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
     "starts every process with a core size limit of 1 byte",
     () =>
       Effect.gen(function*() {
-        const userDataDir = yield* launchedWithPage(executablePath ?? "")
+        const userDataDir = yield* userDataDirOfLaunch(executablePath ?? "")
         const processes: ReadonlyArray<{ readonly type: string; readonly core: string }> = process.platform === "darwin"
           ? yield* processesOnMac(userDataDir)
           : yield* processesOf(userDataDir)
@@ -360,7 +386,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const withAperitif = yield* browserScript(
           `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@" '--enable-features=${features}'`
         )
-        const processes = yield* processesOnMac(yield* launchedWithPage(withAperitif))
+        const processes = yield* processesOnMac(yield* userDataDirOfLaunch(withAperitif))
         const helpers = processes.filter(({ type }) => type !== "browser" && type !== "crashpad-handler")
         assert.includeMembers(helpers.map(({ type }) => type), ["gpu-process", "utility", "renderer"])
         assert.deepStrictEqual(helpers.filter(({ aperitif }) => !aperitif), [])
