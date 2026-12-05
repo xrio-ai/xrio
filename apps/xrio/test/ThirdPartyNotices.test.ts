@@ -6,9 +6,9 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
-import { parseSync } from "rolldown/experimental"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { parseSync } from "rolldown/utils"
 import {
   embeddedPackages,
   type EmbeddedRecord,
@@ -398,7 +398,15 @@ describe("writeThirdPartyNotices", () => {
         // As tldts's build of several packages names its sibling's sources and its own.
         { sources: [`../../../${kept.name}/src/domain.ts`, "../../src/suffix-trie.ts", "../../index.ts"] },
         // The same, under a sourceRoot.
-        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] }
+        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] },
+        // A query or a fragment that names the host's own package names no
+        // file, and hides no package.
+        {
+          sources: [
+            `../../../${kept.name}/src/domain.ts?input=/node_modules/${kept.host}/index.js`,
+            `../../../${kept.name}/src/domain.ts#/node_modules/${kept.host}/index.js`
+          ]
+        }
       ]
       for (const map of maps) {
         const { files, modules } = sibling(map)
@@ -418,27 +426,41 @@ describe("writeThirdPartyNotices", () => {
       const tree = sourceTrees.find((candidate) => candidate.host === "pdfjs-dist")
       assert.isDefined(tree, "pdf.js's source tree is not named")
       const external = `${tree.root}./external/`
-      /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources`, with `files`. */
-      const embedding = (version: string, sources: ReadonlyArray<string>, files: Files = {}) => ({
+      /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources` under `sourceRoot`, with `files`. */
+      const embedding = (version: string, sources: ReadonlyArray<string>, files: Files = {}, sourceRoot?: string) => ({
         files: stored(tree.host, version, "Apache-2.0", {
           LICENSE: "Apache\n",
           "wasm/LICENSE_PDFJS_QCMS": "MIT License, as pdf.js.qcms gives it\n",
           "build/worker.mjs": "export {}\n//# sourceMappingURL=worker.mjs.map\n",
-          "build/worker.mjs.map": JSON.stringify({ sources }),
+          "build/worker.mjs.map": JSON.stringify({ sourceRoot, sources }),
           ...files
         }),
         modules: (root: string) => [storedModule(root, tree.host, version, "build/worker.mjs")]
       })
-      const named = embedding(tree.hostVersion, [
+      const workerSources = [
         `${external}qcms/qcms.js`,
         `${external}brotli/decode.js`,
         `${external}qcms/qcms_utils.js`,
         // pdf.js's own code, and webpack's runtime, which need no notice of their own.
         `${tree.root}./src/core/worker.js`,
         `${tree.root}webpack/bootstrap`
-      ])
+      ]
+      const named = embedding(tree.hostVersion, workerSources)
       const { result, text } = yield* notices(named.files, named.modules)
       assert.strictEqual(result._tag, "Success")
+      // The same map with its namespace moved into a sourceRoot that ends in
+      // no slash, each source keeping the slash after it, as the source map
+      // format reads to the same files.
+      const namespace = tree.root.slice(0, -1)
+      const rooted = embedding(
+        tree.hostVersion,
+        workerSources.map((source) => source.slice(namespace.length)),
+        {},
+        namespace
+      )
+      const rootedNotices = yield* notices(rooted.files, rooted.modules)
+      assert.strictEqual(rootedNotices.result._tag, "Success")
+      assert.strictEqual(rootedNotices.text, text)
       const listedHost = `${tree.host} ${tree.hostVersion}`
       const brotli = `brotli, embedded in ${listedHost} as external/brotli/decode.js`
       const qcms = `pdf.js.qcms, embedded in ${listedHost} as external/qcms/qcms.js`
@@ -555,8 +577,8 @@ describe("writeThirdPartyNotices", () => {
         assert.instanceOf(elsewhere, NoticesProblem)
         assert.include(
           elsewhere?.message,
-          `names ${map.sourceRoot ?? ""}${
-            map.sources[0]
+          `names ${map.sources[0]}${
+            map.sourceRoot === undefined ? "" : ` under its sourceRoot ${map.sourceRoot}`
           }, which is in no package, and sourceTrees names no tree of other's, so whose it is cannot be told`
         )
       }
@@ -851,34 +873,123 @@ describe("the copyright lines this test reads", () => {
   })
 })
 
+/** A part of a path, or of a URL's path, `..` among them, that neither escapes. */
+const Segment = Schema.String.check(Schema.isPattern(/^(?:\.\.|[a-z0-9_-]{1,8})$/))
+const Segments = Schema.Array(Segment).check(Schema.isMaxLength(4))
+const SomeSegments = Schema.NonEmptyArray(Segment).check(Schema.isMaxLength(4))
+/** A file's name, which ends a source. */
+const FileName = Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,8}\.js$/))
+/** A query or a fragment, of any text but whitespace. */
+const Suffix = Schema.String.check(Schema.isPattern(/^[?#]\S{0,12}$/))
+/** How a map gives its sourceRoot: as a URL, as a path from the map's folder, or as an absolute path. */
+const RootForm = Schema.Literals(["url", "relative", "absolute"])
+type RootForm = typeof RootForm.Type
+
+/** A sourceRoot of the form `form`, of `segments`, with no `/` at its end. */
+const rootOf = (form: RootForm, segments: ReadonlyArray<string>) =>
+  form === "url" ? `webpack://bundle/${segments.join("/")}` : `${form === "absolute" ? "/" : ""}${segments.join("/")}`
+
+/** What `source` under `sourceRoot` resolves to, from a map in `folder`: its URL, or that it cannot be read. */
+const resolvedHref = (folder: URL, sourceRoot: string, source: string) => {
+  const location = sourceLocationOf(folder, sourceRoot, source)
+  return location._tag === "Url" ? location.resolved.href : location._tag
+}
+
 describe("sourceLocationOf and placeInTree", () => {
   const tree = sourceTrees.find((candidate) => candidate.host === "domutils")
+  /** The folder of a map, which a source given by a path is read from. */
+  const mapFolder = new URL("file:///project/node_modules/lib/dist/")
   it("place a source as the writer and the test of the dependencies both read it", () => {
     assert.isDefined(tree, "domutils's tree is not named")
     if (tree === undefined) return
     const commit = tree.root.slice(0, -1)
     /** Where `source` under `sourceRoot` lies in the tree. */
     const placed = (sourceRoot: string, source: string) => {
-      const location = sourceLocationOf(sourceRoot, source)
+      const location = sourceLocationOf(mapFolder, sourceRoot, source)
       return location._tag === "Url" ? placeInTree(tree, location.resolved) : location
     }
     // The root as TypeScript writes it, with and without its last slash, and
-    // with `./`, a query or a fragment.
+    // with `./`, a query, a fragment, or a slash that starts the source.
     for (
       const [sourceRoot, source] of [
         [`${commit}/src/`, "stringify.ts"],
         [`${commit}/src`, "stringify.ts"],
         [`${commit}/`, "./src/stringify.ts"],
-        [`${commit}/src/`, "stringify.ts?v=1#top"]
+        [`${commit}/src/`, "stringify.ts?v=1#top"],
+        ["", `${commit}/src/stringify.ts`]
       ] as const
     ) {
       assert.deepStrictEqual(placed(sourceRoot, source), { _tag: "Own", path: "src/stringify.ts" }, sourceRoot + source)
     }
     assert.deepStrictEqual(placed(`${commit}/src/`, "../vendor/decoder.ts"), { _tag: "Unplaced" })
     assert.deepStrictEqual(placed("https://example.com/", "src/stringify.ts"), { _tag: "Outside" })
-    assert.deepStrictEqual(placed("", "../src/stringify.ts"), { _tag: "Path" })
-    assert.deepStrictEqual(placed("", "webpack://[x/a.js"), { _tag: "Unreadable", url: "webpack://[x/a.js" })
+    assert.deepStrictEqual(placed("", "../src/stringify.ts"), { _tag: "Outside" })
+    assert.deepStrictEqual(placed("", "webpack://[x/a.js"), { _tag: "Unreadable" })
+    assert.deepStrictEqual(placed("webpack://[x/", "a.js"), { _tag: "Unreadable" })
   })
+
+  it("resolves a source by the URL rules, from its map's folder for a path", () => {
+    const cases: ReadonlyArray<readonly [sourceRoot: string, source: string, resolved: string]> = [
+      // A namespace in the root, each source keeping the slash after it, as
+      // the namespace before each source.
+      ["webpack://pdf.js", "/webpack/bootstrap", "webpack://pdf.js/webpack/bootstrap"],
+      ["", "webpack://pdf.js/webpack/bootstrap", "webpack://pdf.js/webpack/bootstrap"],
+      // A path, and a path's query, which names no file.
+      ["", "../../tldts-core/src/domain.ts", "file:///project/node_modules/tldts-core/src/domain.ts"],
+      [
+        "",
+        "../../tldts-core/src/domain.ts?input=/node_modules/lib/index.js",
+        "file:///project/node_modules/tldts-core/src/domain.ts"
+      ],
+      ["../..", "tldts-core/src/domain.ts", "file:///project/node_modules/tldts-core/src/domain.ts"],
+      ["/elsewhere", "src/a.ts", "file:///elsewhere/src/a.ts"],
+      ["", "file:///elsewhere/src/a.ts#top", "file:///elsewhere/src/a.ts"]
+    ]
+    for (const [sourceRoot, source, resolved] of cases) {
+      assert.strictEqual(resolvedHref(mapFolder, sourceRoot, source), resolved, `${source} under ${sourceRoot}`)
+    }
+  })
+
+  it.prop(
+    "resolves a source the same with a query or a fragment after it",
+    [Segments, RootForm, Segments, Schema.Boolean, Segments, FileName, Suffix],
+    ([folder, form, root, sourceIsUrl, inside, file, suffix]) => {
+      const folderUrl = pathToFileURL(resolve("/", ...folder))
+      const sourceRoot = rootOf(form, root)
+      const source = `${sourceIsUrl ? "webpack://other/" : ""}${[...inside, file].join("/")}`
+      const plain = resolvedHref(folderUrl, sourceRoot, source)
+      assert.notStrictEqual(plain, "Unreadable")
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, `${source}${suffix}`), plain)
+    }
+  )
+
+  it.prop(
+    "resolves a source the same under a root with or without its last slash",
+    [Segments, RootForm, SomeSegments, Segments, FileName],
+    ([folder, form, root, inside, file]) => {
+      const folderUrl = pathToFileURL(resolve("/", ...folder))
+      const sourceRoot = rootOf(form, root)
+      const source = [...inside, file].join("/")
+      assert.strictEqual(
+        resolvedHref(folderUrl, `${sourceRoot}/`, source),
+        resolvedHref(folderUrl, sourceRoot, source)
+      )
+    }
+  )
+
+  it.prop(
+    "resolves a source given by a path to the file the path names, as the same file given by a file URL",
+    [Segments, Schema.Literals(["none", "relative", "absolute"]), Segments, Schema.Boolean, Segments, FileName],
+    ([folder, form, root, absolute, inside, file]) => {
+      const folderPath = resolve("/", ...folder)
+      const folderUrl = pathToFileURL(folderPath)
+      const sourceRoot = form === "none" ? "" : rootOf(form, root)
+      const source = `${absolute ? "/" : ""}${[...inside, file].join("/")}`
+      const fileUrl = pathToFileURL(resolve(folderPath, sourceRoot, source)).href
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, source), fileUrl)
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, fileUrl), fileUrl)
+    }
+  )
 })
 
 describe("packageFolderOf", () => {
@@ -1198,12 +1309,14 @@ describe("the xrio command's dependencies", () => {
           const code = readFileSync(codeFile, "utf8")
           const reference = sourceMapReferenceOf(code)
           if (reference === undefined || reference._tag === "Unreadable") continue
+          const mapFile = reference._tag === "Inline" ? codeFile : join(dirname(codeFile), reference.path)
+          const mapFolder = pathToFileURL(dirname(mapFile))
           const map = Schema.decodeUnknownSync(SourceMap)(
-            reference._tag === "Inline" ? reference.json : readFileSync(join(dirname(codeFile), reference.path), "utf8")
+            reference._tag === "Inline" ? reference.json : readFileSync(mapFile, "utf8")
           )
           map.sources.forEach((source, index) => {
             // Placed as the writer places it.
-            const location = source === null ? undefined : sourceLocationOf(map.sourceRoot ?? "", source)
+            const location = source === null ? undefined : sourceLocationOf(mapFolder, map.sourceRoot ?? "", source)
             const place = location?._tag === "Url" ? placeInTree(tree, location.resolved) : undefined
             if (place?._tag !== "Own") return
             const content = map.sourcesContent?.[index]

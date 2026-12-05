@@ -621,32 +621,34 @@ interface Host {
   readonly version: string
 }
 
-/** Where a source map names one of its sources: by a path, or by a URL, or by a URL that cannot be read. */
+/** Where a source map names one of its sources: at a URL, a `file:` one for a file on this machine, or nowhere that can be read. */
 export type SourceLocation =
-  | { readonly _tag: "Path" }
-  /** `url` as the map gives it, joined to its root; `resolved`, the URL it resolves to, with no query or fragment. */
-  | { readonly _tag: "Url"; readonly url: string; readonly resolved: URL }
-  | { readonly _tag: "Unreadable"; readonly url: string }
+  /** The URL the source resolves to, with no query or fragment. */
+  | { readonly _tag: "Url"; readonly resolved: URL }
+  | { readonly _tag: "Unreadable" }
+
+/** `reference` with a `/` after it where it ends in none, so that what is resolved under it stays inside it. */
+const asFolder = (reference: string): string => reference.endsWith("/") ? reference : `${reference}/`
 
 /**
- * Where a map's source is, as the source map format reads it: a URL, when the
- * source is one itself, or when `sourceRoot` is one and the source follows it,
- * with a `/` between them where the root ends in none; a path otherwise. A URL
- * is resolved, its `.` and `..` segments included, and its query and fragment
- * dropped, since they name no file.
+ * The URL a map's source names, as the URL rules resolve it, the way a source
+ * map's readers do: the source is a reference resolved against its map's
+ * `sourceRoot`, read as a folder, which is itself resolved against the folder
+ * of the map, `folder`. So a source or a root that is a URL, as a bundler's
+ * own scheme (`webpack://`) or where a package's sources are published, is
+ * read as one, and one given by a path names a `file:` URL under the map's
+ * folder, `.` and `..` segments included either way. The query and the
+ * fragment are dropped, since they name no file. A root that ends in no `/` is
+ * read as the folder it names, and an empty one is the map's folder.
  */
-export const sourceLocationOf = (sourceRoot: string, source: string): SourceLocation => {
-  const url = hasScheme(source)
-    ? source
-    : hasScheme(sourceRoot)
-    ? `${sourceRoot}${sourceRoot.endsWith("/") ? "" : "/"}${source}`
-    : undefined
-  if (url === undefined) return { _tag: "Path" }
-  if (!URL.canParse(url)) return { _tag: "Unreadable", url }
-  const resolved = new URL(url)
+export const sourceLocationOf = (folder: URL, sourceRoot: string, source: string): SourceLocation => {
+  const mapFolder = asFolder(folder.href)
+  const root = sourceRoot === "" ? mapFolder : URL.parse(asFolder(sourceRoot), mapFolder)?.href
+  const resolved = root === undefined ? null : URL.parse(source, root)
+  if (resolved === null) return { _tag: "Unreadable" }
   resolved.search = ""
   resolved.hash = ""
-  return { _tag: "Url", url, resolved }
+  return { _tag: "Url", resolved }
 }
 
 /** Where a URL a map resolves to lies in a package's source tree. */
@@ -682,14 +684,14 @@ export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
  * by name, and the files of other projects' code in `host`'s own tree, each
  * with what `record` says of it.
  *
- * A source given by a path is resolved from the map's folder and read for the
- * package it is in, so that one outside the package's folder, as a build of
- * several packages names its siblings (`../../tldts-core/src/`), is that
- * package's; one in no package fails, since what the module holds of it
- * cannot be listed. A source given by a URL, as a bundler's own scheme
- * (`webpack://`) or where a package's sources are published, is resolved
- * (`sourceLocationOf`) and names a package by a `node_modules` folder in its
- * path. One in no package is placed by `host`'s tree at its version
+ * Each source is resolved to the URL it names (`sourceLocationOf`), and read
+ * for the package it is in by a `node_modules` folder in that URL's path. A
+ * file on this machine, as a source given by a path names, is that package's
+ * even outside the host's folder, as a build of several packages names its
+ * siblings (`../../tldts-core/src/`); one in no package fails, since what the
+ * module holds of it cannot be listed. Any other URL, as a bundler's own
+ * scheme (`webpack://`) or where a package's sources are published, that is
+ * in no package is placed by `host`'s tree at its version
  * (`record.trees`, `placeInTree`): a file the tree names as another
  * project's, or a file in a folder of `host`'s own code. Any other fails,
  * since whose code it names cannot be told: one outside the tree, as a later
@@ -712,28 +714,37 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     )
   )
   const root = sourceRoot ?? ""
+  const mapFolder = yield* path.toFileUrl(map.folder).pipe(
+    Effect.mapError((error) =>
+      new NoticesProblem({ message: `the folder of the source map of ${module} cannot be read: ${error.message}` })
+    )
+  )
   const tree = record.trees.find((candidate) => candidate.host === host.name && candidate.hostVersion === host.version)
-  const problem = (named: string, why: string) =>
-    new NoticesProblem({ message: `the source map of ${module} names ${named}, ${why}` })
   for (const source of sources) {
     if (source === null) continue
-    const location = sourceLocationOf(root, source)
-    if (location._tag === "Unreadable") return yield* problem(location.url, "which cannot be read as a URL")
+    // The source as the map gives it, with the root it is resolved against.
+    const named = root === "" ? source : `${source} under its sourceRoot ${root}`
+    const problem = (why: string) =>
+      new NoticesProblem({ message: `the source map of ${module} names ${named}, ${why}` })
+    const location = sourceLocationOf(mapFolder, root, source)
+    if (location._tag === "Unreadable") return yield* problem("which cannot be read as a URL")
+    const { resolved } = location
+    const onDisk = resolved.protocol === "file:"
     const folder = packageFolderOf(
-      location._tag === "Path" ? path.resolve(map.folder, root, source) : location.resolved.pathname
+      onDisk
+        ? yield* path.fromFileUrl(resolved).pipe(
+          Effect.mapError(() => problem(`which resolves to ${resolved.href}, which names no file on this machine`))
+        )
+        : resolved.pathname
     )
     if (folder !== undefined) {
       if (packageNameOf(folder) !== host.name) embedded.packages.push(packageNameOf(folder))
       continue
     }
-    if (location._tag === "Path") {
-      return yield* problem(source, "which is in no package, so what the module holds of it cannot be listed")
-    }
-    const { url } = location
+    if (onDisk) return yield* problem("which is in no package, so what the module holds of it cannot be listed")
     if (tree === undefined) {
       const namedAt = record.trees.filter((candidate) => candidate.host === host.name)
       return yield* problem(
-        url,
         namedAt.length === 0
           ? `which is in no package, and sourceTrees names no tree of ${host.name}'s, so whose it is cannot be told: read whose it is, and name ${host.name}'s tree in sourceTrees`
           : `which is in no package, and sourceTrees names ${host.name}'s tree only as ${
@@ -743,16 +754,14 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
           } has it: read the files of ${nameAndVersion(host)} again, and name its tree in sourceTrees`
       )
     }
-    const place = placeInTree(tree, location.resolved)
+    const place = placeInTree(tree, resolved)
     if (place._tag === "Outside") {
       return yield* problem(
-        url,
         `which is in no package and not under ${tree.root}, where sourceTrees names ${host.name}'s files, so whose it is cannot be told`
       )
     }
     if (place._tag === "Unplaced") {
       return yield* problem(
-        url,
         `which is outside ${
           nameAndVersion(host)
         }'s own code and not named as another project's: read whose it is and its license, and name it in sourceTrees`
