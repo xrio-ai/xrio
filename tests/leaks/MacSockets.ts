@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect } from "effect"
+import { basename } from "node:path"
+import { output } from "./Command.ts"
+import { isNamed } from "./MacBrowser.ts"
+import { type Endpoint, isLoopback, type ListeningSocket, type Membership } from "./Sockets.ts"
+
+/** A process as `ps -axo pid=,ppid=,comm=` lists it: its ID, its parent's, and its executable's name. */
+export interface ListedProcess {
+  readonly pid: number
+  readonly parent: number
+  readonly name: string
+}
+
+/** The processes `ps -axo pid=,ppid=,comm=` lists, one on each line, the executable's path last. */
+export const listedProcesses = (text: string): ReadonlyArray<ListedProcess> =>
+  text.split("\n").flatMap((line) => {
+    const parts = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+    return parts === null ? [] : [{ pid: Number(parts[1]), parent: Number(parts[2]), name: basename(parts[3] ?? "") }]
+  })
+
+/** `root` and its descendants among `processes`, root first. */
+export const descendants = (processes: ReadonlyArray<ListedProcess>, root: number): ReadonlyArray<ListedProcess> => {
+  const found = processes.filter((process) => process.pid === root)
+  for (let index = 0; index < found.length; index++) {
+    const parent = found[index]?.pid
+    found.push(...processes.filter((process) => process.parent === parent && process.pid !== root))
+  }
+  return found
+}
+
+/** A socket as `lsof -F` gives it: the process, the protocol, the local end, the remote end of a connected one, and a TCP socket's state. */
+export interface OpenSocket {
+  readonly pid: number
+  readonly process: string
+  readonly protocol: "tcp" | "udp"
+  readonly local: Endpoint
+  readonly remote?: Endpoint
+  readonly state?: string
+}
+
+/** An end as `lsof -n -P` writes it: `<address>:<port>`, `*` for the any-address, an IPv6 address in brackets. */
+const endOf = (written: string, ipv6: boolean): Endpoint => {
+  const colon = written.lastIndexOf(":")
+  const address = written.slice(0, colon).replace(/^\[(.*)\]$/, "$1")
+  return { address: address === "*" ? (ipv6 ? "::" : "0.0.0.0") : address, port: Number(written.slice(colon + 1)) }
+}
+
+/**
+ * The TCP and UDP sockets in `lsof -n -P -i -T s -F pctPnT`'s output: a
+ * field on each line, its letter first; a process's fields, then those of
+ * each of its sockets, each socket's starting with its descriptor's `f`.
+ */
+export const openSockets = (text: string): ReadonlyArray<OpenSocket> => {
+  const sockets: Array<OpenSocket> = []
+  let pid = 0
+  let process = ""
+  let socket: { type?: string; protocol?: string; name?: string; state?: string } | undefined
+  const close = () => {
+    if (socket?.name === undefined || (socket.protocol !== "TCP" && socket.protocol !== "UDP")) return
+    const ipv6 = socket.type === "IPv6"
+    const [local = "", remote] = socket.name.split("->")
+    sockets.push({
+      pid,
+      process,
+      protocol: socket.protocol === "TCP" ? "tcp" : "udp",
+      local: endOf(local, ipv6),
+      ...(remote === undefined ? {} : { remote: endOf(remote, ipv6) }),
+      ...(socket.state === undefined ? {} : { state: socket.state })
+    })
+  }
+  for (const line of text.split("\n")) {
+    const value = line.slice(1)
+    switch (line[0]) {
+      case "p":
+        close()
+        socket = undefined
+        pid = Number(value)
+        break
+      case "c":
+        process = value
+        break
+      case "f":
+        close()
+        socket = {}
+        break
+      case "t":
+        if (socket !== undefined) socket.type = value
+        break
+      case "P":
+        if (socket !== undefined) socket.protocol = value
+        break
+      case "n":
+        if (socket !== undefined) socket.name = value
+        break
+      case "T":
+        if (socket !== undefined && value.startsWith("ST=")) socket.state = value.slice(3)
+        break
+    }
+  }
+  close()
+  return sockets
+}
+
+/**
+ * The sockets among `sockets` that any host may send to, as `Sockets.ts`
+ * reads them on Linux: UDP sockets that are not connected, and TCP sockets
+ * that listen.
+ */
+export const listeningAmong = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArray<ListeningSocket> =>
+  sockets.flatMap((socket) =>
+    (socket.protocol === "udp" && socket.remote === undefined) ||
+      (socket.protocol === "tcp" && socket.state === "LISTEN")
+      ? [{ process: `${socket.process} ${socket.pid}`, protocol: socket.protocol, local: socket.local }]
+      : []
+  )
+
+/**
+ * The sockets among `sockets` connected to a host off the loopback, TCP or
+ * UDP: a connected UDP socket that sends nothing makes no packet, so only
+ * its listing shows it.
+ */
+export const connectedAmong = (
+  sockets: ReadonlyArray<OpenSocket>
+): ReadonlyArray<OpenSocket & { readonly remote: Endpoint }> =>
+  sockets.flatMap((socket) =>
+    socket.remote === undefined || isLoopback(socket.remote.address) ? [] : [{ ...socket, remote: socket.remote }]
+  )
+
+/**
+ * The processes of the browser whose process is `root`, among `processes`:
+ * it and its descendants, and the helpers of `executables` that macOS has
+ * given to PID 1, as Crashpad's handler, which detaches itself at launch. A
+ * Mac that runs the check alone runs no other browser's.
+ */
+export const browserProcesses = (
+  processes: ReadonlyArray<ListedProcess>,
+  root: number,
+  executables: ReadonlySet<string>
+): ReadonlyArray<ListedProcess> => {
+  const found = descendants(processes, root)
+  const pids = new Set(found.map((process) => process.pid))
+  return [
+    ...found,
+    ...processes.filter((process) =>
+      process.parent === 1 && !pids.has(process.pid) && isNamed(process.name, executables)
+    )
+  ]
+}
+
+/**
+ * The TCP and UDP sockets of the browser whose process is `root`, as
+ * `browserProcesses` finds its processes, from `ps` and `lsof`, which reads
+ * the sockets of the user's own processes. `lsof` exits with 1 when it
+ * finds none, as when every process has exited meanwhile.
+ */
+export const macSockets = Effect.fn("MacSockets.macSockets")(function*(root: number, executables: ReadonlySet<string>) {
+  const processes = browserProcesses(
+    listedProcesses(yield* output("ps", ["-axo", "pid=,ppid=,comm="])),
+    root,
+    executables
+  )
+  return yield* socketsOf(processes.map((process) => process.pid))
+})
+
+/** The TCP and UDP sockets of the processes `pids`, from `lsof`, none for none. */
+export const socketsOf = Effect.fn("MacSockets.socketsOf")(function*(pids: ReadonlyArray<number>) {
+  if (pids.length === 0) return []
+  return openSockets(
+    yield* output("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+  )
+})
+
+/**
+ * The groups `netstat -g -n` lists in its IPv4 and IPv6 sections: after
+ * each section's title and header, a line for each group, its address
+ * first and its interface last. macOS lists them by interface, not by
+ * process, and once for a group however many processes joined it.
+ */
+export const listedMemberships = (text: string): ReadonlyArray<Membership> => {
+  const memberships: Array<Membership> = []
+  let inSection = false
+  for (const line of text.split("\n")) {
+    if (/^IPv[46] Multicast Group Memberships/.test(line)) inSection = true
+    else if (/Multicast Group Memberships/.test(line)) inSection = false
+    else if (inSection && line.trim() !== "" && !line.startsWith("Group")) {
+      const fields = line.trim().split(/\s+/)
+      const group = fields[0]
+      const device = fields.at(-1)
+      if (group !== undefined && device !== undefined && fields.length >= 2) memberships.push({ device, group })
+    }
+  }
+  return memberships
+}
+
+/** The multicast groups joined on this Mac, from `netstat -g -n`. */
+export const macMemberships = Effect.fn("MacSockets.macMemberships")(function*() {
+  return listedMemberships(yield* output("netstat", ["-g", "-n"]))
+})

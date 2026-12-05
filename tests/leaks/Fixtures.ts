@@ -19,13 +19,28 @@ export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSe
   message: Schema.String
 }) {}
 
-/** The addresses `network.sh` gives the namespace, by role. */
-export const addresses = {
-  /** The exit's own source addresses, which only the upstream proxy connects from. */
-  exit: { v4: "127.0.0.3", v6: "2001:db8:e::1" },
-  echo: { v4: "127.0.0.4", v6: "2001:db8:f::4" },
-  stun: { v4: "127.0.0.5", v6: "2001:db8:f::5" }
-} as const
+/**
+ * The addresses of the test's servers, by role: on Linux, those `network.sh`
+ * gives the namespace; on macOS, the loopback's own, each server on a port
+ * of its own, since giving the loopback more addresses would change the
+ * Mac's network settings.
+ */
+export const addresses = process.platform === "darwin"
+  ? {
+    /**
+     * The exit's source addresses, the loopback's, which every local client
+     * connects from too: no check can tell the exit by its address there.
+     */
+    exit: { v4: "127.0.0.1", v6: "::1" },
+    echo: { v4: "127.0.0.1", v6: "::1" },
+    stun: { v4: "127.0.0.1", v6: "::1" }
+  } as const
+  : {
+    /** The exit's own source addresses, which only the upstream proxy connects from. */
+    exit: { v4: "127.0.0.3", v6: "2001:db8:e::1" },
+    echo: { v4: "127.0.0.4", v6: "2001:db8:f::4" },
+    stun: { v4: "127.0.0.5", v6: "2001:db8:f::5" }
+  } as const
 
 /** The interfaces whose addresses are not the machine's: the exit's and the targets'. */
 const notTheMachine = new Set(["exit0", "far0"])
