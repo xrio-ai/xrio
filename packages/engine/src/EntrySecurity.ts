@@ -2,6 +2,7 @@
 import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
 import { win32 } from "node:path"
+import * as FolderOwner from "./FolderOwner.ts"
 import * as NodeFfi from "./NodeFfi.ts"
 
 // On Windows, an entry's kind, the number of its names and its access list,
@@ -220,18 +221,6 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(function
   return "found" in read ? read.found : yield* new EntryUnreadable({ path, reason: read.failure })
 })
 
-/**
- * Why the security functions cannot be read on Node `version`, which has no
- * `node:ffi`: the reason a refusal gives, naming the release needed.
- */
-const withoutFfi = (version: string) =>
-  NodeFfi.needed(
-    "on Windows, xrio",
-    version,
-    "it reads the access lists of the state directory, the browser directory and all they hold through Node's "
-      + "node:ffi, which this Node does not have"
-  )
-
 /** The security functions, opened once a process. */
 let opened: SecurityFunctions | undefined
 
@@ -239,7 +228,9 @@ let opened: SecurityFunctions | undefined
 const functionsFor = Effect.fn("EntrySecurity.functionsFor")(function*(path: string) {
   if (opened !== undefined) return opened
   const module = NodeFfi.load()
-  if (!hasFfi(module)) return yield* new EntryUnreadable({ path, reason: withoutFfi(process.versions.node) })
+  if (!hasFfi(module)) {
+    return yield* new EntryUnreadable({ path, reason: FolderOwner.withoutFfi(process.versions.node) })
+  }
   const { dlopen, toBuffer } = module
   const functions = yield* Effect.try({
     try: (): SecurityFunctions => ({

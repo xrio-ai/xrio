@@ -106,9 +106,9 @@ describe("the Node release xrio starts on", () => {
             assert.strictEqual(ran.stdout, "")
             assert.strictEqual(
               ran.stderr,
-              `xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node ${release}: it reads who owns the `
-                + "state directory, the browser directory and the folders they are in through Node's node:ffi, which "
-                + "this Node does not have, since an owner may change a folder's access list whatever the list says.\n"
+              `xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node ${release}: it reads the access `
+                + "lists of the state directory, the browser directory and all they hold, and who owns them and the "
+                + "folders they are in, through Node's node:ffi, which this Node does not have.\n"
             )
           }
         }

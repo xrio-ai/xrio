@@ -3615,15 +3615,22 @@ const skipLines: {
 }
 
 describe.runIf(process.platform === "win32")("the browser directory's setting on Windows", () => {
-  it.effect("refuses a . or a .. in a path given in its extended form before the setting is resolved, making nothing", () =>
+  it.effect("keeps a . or a .. in a path given in its extended form as written, for the open to refuse, making nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       for (const part of [".", ".."]) {
         const directory = `${win32.toNamespacedPath(parent)}\\new\\${part}\\browsers`
+        // The setting's resolution, refused, gives the path as written, not one with the part read away, which the
+        // browser directory's open then refuses by that part.
         const shown = yield* xrio(["config", "show", "--browser-directory", directory])
-        assert.notStrictEqual(shown.code, 0, part)
-        assert.include(shown.stderr, `its part ${JSON.stringify(part)} is a name in a path given in its extended form`)
+        assert.strictEqual(shown.code, 0, shown.stderr)
+        assert.include(shown.stdout, JSON.stringify(directory), part)
+        const refused = yield* Effect.flip(Storage.openStateDirectory(directory, { refuseShared: true }))
+        assert.include(
+          refused.reason,
+          `its part ${JSON.stringify(part)} is a name in a path given in its extended form`
+        )
         assert.deepStrictEqual(readdirSync(parent), [], part)
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
