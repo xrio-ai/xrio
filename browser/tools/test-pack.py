@@ -26,7 +26,7 @@ import time
 import unittest
 from pathlib import Path, PurePosixPath
 
-TOOL =Path(__file__).resolve().parent / "pack.py"
+TOOL = Path(__file__).resolve().parent / "pack.py"
 _spec = importlib.util.spec_from_file_location("pack", TOOL)
 pack = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pack)
@@ -194,6 +194,13 @@ BUILT = {
 BINARIES = {"chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "libffmpeg.so"}
 
 
+def first_on_path(test, path):
+    """Puts PATH first on PATH until TEST ends."""
+    before = os.environ["PATH"]
+    os.environ["PATH"] = f"{path}:{before}"
+    test.addCleanup(os.environ.__setitem__, "PATH", before)
+
+
 def files_of(archive):
     with tarfile.open(archive, "r:xz") as tar:
         return {member.name: member for member in tar if member.isfile()}
@@ -209,9 +216,7 @@ class PackTest(unittest.TestCase):
 
     def on_path(self, path):
         """Puts PATH first on PATH until the test ends."""
-        before = os.environ["PATH"]
-        os.environ["PATH"] = f"{path}:{before}"
-        self.addCleanup(os.environ.__setitem__, "PATH", before)
+        first_on_path(self, path)
 
     def strip_first(self, *commands):
         """Puts first on PATH a stand-in for strip, which runs once every file
@@ -671,6 +676,7 @@ v8_context_snapshot.bin: %(VersionDir)s\\
 Extensions\\*.*: %(VersionDir)s\\Extensions\\
 locales\\*.pak: %(VersionDir)s\\Locales
 Logo.png: %(VersionDir)s\\VisualElements\\
+SmallLogo.png: %(VersionDir)s\\VisualElements\\
 MEIPreload\\manifest.json: %(VersionDir)s\\MEIPreload\\
 
 [HIDPI]
@@ -700,16 +706,16 @@ ARCHIVE_OPTIONS = (
 
 # What the stand-in Windows build makes, with what gn names among chrome's
 # runtime dependencies, and what an archive holds of it: the list's files in
-# the sections the step takes, less d3dcompiler_47.dll. Logo.png, which only
-# the installer's own targets make, and snapshot_blob.bin, which the step
-# does not take with the context snapshot, are not in it; nor are the
+# the sections the step takes, less what the packer leaves out, the shader
+# compiler and the Start tile's two images. snapshot_blob.bin, which the step
+# does not take with the context snapshot, is not in it; nor are the
 # libraries of ANGLE linked in, the debugger's files, or the symbols.
 WINDOWS_MADE = {
     "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
     "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin",
     "ffmpeg.dll", "dxcompiler.dll", "libEGL.dll", "libGLESv2.dll", "locales/en-US.pak", "locales/fr.pak",
     "MEIPreload/manifest.json", "elevation_service.exe", "chrome.exe.pdb", "d3dcompiler_47.dll", "dbghelp.dll",
-    "dbgcore.dll", "msdia140.dll",
+    "dbgcore.dll", "msdia140.dll", "Logo.png", "SmallLogo.png",
 }
 WINDOWS_EXPECTED = {
     "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
@@ -722,7 +728,7 @@ WINDOWS_EXPECTED = {
 class WindowsFixture(Fixture):
     """A Windows build's output directory, as build.sh --target-os win leaves
     it: what WINDOWS_MADE names, Microsoft's ten files that gn gen copies,
-    Logo.png, toolchain.ninja with the installer's archive step and the
+    toolchain.ninja with the installer's archive step and the
     runtime dependencies it names, and build.sh's record; with the stand-in
     installer list in the checkout, and the Linux stand-ins of Fixture left
     beside it. The stand-in gn fails, since packing a Windows build runs
@@ -736,7 +742,7 @@ class WindowsFixture(Fixture):
         (self.tools / "gn").write_text("#!/bin/sh\necho 'gn runs for a Windows build' >&2\nexit 1\n")
         self.out = self.src / "out/xrio-win-release"
         self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
-        for name in WINDOWS_MADE | set(MICROSOFT_TEN) | {"Logo.png"}:
+        for name in WINDOWS_MADE | set(MICROSOFT_TEN):
             self.write(self.out / name, f"MZ {name}".encode())
         for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
             self.write(self.out / name, data)
@@ -808,13 +814,26 @@ class WindowsPackTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         self.fixture = WindowsFixture(self.root)
-        before = os.environ["PATH"]
-        os.environ["PATH"] = f"{self.fixture.tools}:{before}"
-        self.addCleanup(os.environ.__setitem__, "PATH", before)
+        first_on_path(self, self.fixture.tools)
 
-    def test_the_list_is_chromiums_installer_list_less_d3dcompiler_with_the_library_and_build_file(self):
-        self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll"})
+    def list_paths(self):
+        """What `pack.py --list` prints of the fixture's build, its status,
+        and what it prints as its error."""
+        printed, error = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            status = pack.main(["--list", str(self.fixture.src), str(self.fixture.out)])
+        return printed.getvalue().splitlines(), status, error.getvalue()
+
+    def test_the_list_is_chromiums_installer_list_less_what_the_packer_names_with_the_library_and_build_file(self):
+        self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll", "Logo.png", "SmallLogo.png"})
         self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+
+    def test_leaves_out_the_start_tiles_images_though_the_build_makes_them(self):
+        packed = set(files_of(self.fixture.pack()))
+        for name in ("Logo.png", "SmallLogo.png"):
+            with self.subTest(name=name):
+                self.assertTrue((self.fixture.out / name).is_file())
+                self.assertNotIn(name, packed)
 
     def test_a_packed_windows_archive_holds_none_of_microsofts_ten_files(self):
         self.assertEqual(set(pack.MICROSOFT_FILES), set(MICROSOFT_TEN))
@@ -832,19 +851,23 @@ class WindowsPackTest(unittest.TestCase):
         Fixture.write(self.fixture.out / "Extensions/d3dcompiler_47.dll", b"MZ copied")
         self.fixture.write_list([f"{name}: %(VersionDir)s\\" for name in named])
         self.fixture.write_windows_deps(WINDOWS_MADE | set(MICROSOFT_TEN) | {"Extensions/d3dcompiler_47.dll"})
+        expected = f"the build's list takes files of Microsoft's toolchain: {sorted(named + ['Extensions/d3dcompiler_47.dll'])}"
+        # Refused before any file is copied, so not even the scratch folder
+        # beside the archive is made; and --list prints none of them.
         before = set(self.root.iterdir())
         with self.assertRaises(pack.PackError) as refused:
             self.fixture.pack()
-        expected = sorted(named + ["Extensions/d3dcompiler_47.dll"])
-        self.assertIn(f"files of Microsoft's toolchain: {expected}", str(refused.exception))
+        self.assertEqual(str(refused.exception), expected)
         self.assertEqual(set(self.root.iterdir()), before)
+        printed, status, error = self.list_paths()
+        self.assertEqual((printed, status, error), ([], 1, f"pack.py: {expected}\n"))
 
     def test_refuses_one_of_microsofts_files_by_its_name_in_any_case(self):
         (self.fixture.out / "dbghelp.dll").unlink()
         Fixture.write(self.fixture.out / "DbgHelp.dll", b"MZ copied")
         self.fixture.write_list(["dbghelp.dll: %(VersionDir)s\\"])
         self.fixture.write_windows_deps(WINDOWS_MADE - {"dbghelp.dll"} | {"DbgHelp.dll"})
-        with self.assertRaisesRegex(pack.PackError, r"files of Microsoft's toolchain: \['DbgHelp.dll'\]"):
+        with self.assertRaisesRegex(pack.PackError, r"takes files of Microsoft's toolchain: \['DbgHelp.dll'\]"):
             self.fixture.pack()
 
     def test_takes_the_sections_the_archive_step_is_given(self):
@@ -890,9 +913,20 @@ class WindowsPackTest(unittest.TestCase):
                     self.fixture.pack()
 
     def test_refuses_a_file_the_list_and_the_runtime_dependencies_name_that_the_folder_lacks(self):
-        (self.fixture.out / "ffmpeg.dll").unlink()
-        with self.assertRaisesRegex(pack.PackError, "has no ffmpeg.dll, which this build makes"):
-            self.fixture.pack()
+        # One the list names alone, and one a wildcard of it matches.
+        for name in ("ffmpeg.dll", "locales/fr.pak"):
+            with self.subTest(name=name):
+                data = (self.fixture.out / name).read_bytes()
+                (self.fixture.out / name).unlink()
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"has no {name}, which this build makes"):
+                        self.fixture.pack()
+                    printed, status, error = self.list_paths()
+                    self.assertEqual((printed, status), ([], 1))
+                    self.assertIn(f"has no {name}, which this build makes", error)
+                finally:
+                    Fixture.write(self.fixture.out / name, data)
+                    os.utime(self.fixture.out / name, (1_000_000_000, 1_000_000_000))
 
     def test_refuses_a_build_without_chrome_dll_or_the_english_locale(self):
         for name in ("chrome.dll", "locales/en-US.pak"):
@@ -922,11 +956,9 @@ class WindowsPackTest(unittest.TestCase):
                     self.fixture.pack()
 
     def test_lists_what_it_takes_from_a_windows_build_by_its_paths_there(self):
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            status = pack.main(["--list", str(self.fixture.src), str(self.fixture.out)])
+        printed, status, _ = self.list_paths()
         self.assertEqual(status, 0)
-        self.assertEqual(printed.getvalue().splitlines(), sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
+        self.assertEqual(printed, sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
 
     def test_reports_chrome_exe_as_it_was_built(self):
         printed = io.StringIO()
@@ -974,6 +1006,11 @@ class CheckTest(unittest.TestCase):
         archive = archive_of(self.root / "a.tar.xz", {"chrome": (self.root / "unstripped").read_bytes()})
         with self.assertRaisesRegex(pack.PackError, r"binaries with a symbol table: \['chrome'\]"):
             pack.check(archive, ["chrome"])
+
+    def test_refuses_an_archive_holding_a_file_of_microsofts_toolchain_by_its_name(self):
+        archive = archive_of(self.root / "a.tar.xz", {"a.pak": b"a", "Extensions/DbgHelp.dll": b"MZ copied"})
+        with self.assertRaisesRegex(pack.PackError, r"holds files of Microsoft's toolchain: \['Extensions/DbgHelp.dll'\]"):
+            pack.check(archive, ["a.pak", "Extensions/DbgHelp.dll"])
 
     def test_refuses_a_link(self):
         archive = self.root / "a.tar.xz"

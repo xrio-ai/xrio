@@ -141,3 +141,10 @@ third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb
 . third_party/blink/renderer/core/timezone/timezone_controller.cc 270c78bfd0332ed53e21db79b02abac8cc1209a5 tests/parity/SessionTimezone.test.ts
 . chrome/installer/linux/common/installer.py a665f75dc61afd4cd23ac9a11ddbfbb23c097ccf browser/tools/pack.py
 . chrome/installer/linux/common/installer.py a665f75dc61afd4cd23ac9a11ddbfbb23c097ccf browser/tools/fixtures/installer.py
+. chrome/installer/mini_installer/BUILD.gn 39cbdeb5f067ba57b65bb903ff36b9f96c4d8631 browser/tools/pack.py
+. chrome/installer/mini_installer/BUILD.gn 39cbdeb5f067ba57b65bb903ff36b9f96c4d8631 browser/tools/test-pack.py
+. chrome/installer/mini_installer/chrome.release 33e8546206ba676150dd5d8c7bf57d3b5e2f36e1 browser/tools/test-pack.py
+. chrome/tools/build/win/create_installer_archive.py 0b57a2f1d2c5b8f88d18cbaf9e54d1b7420ba5e5 browser/tools/pack.py
+. chrome/tools/build/win/create_installer_archive.py 0b57a2f1d2c5b8f88d18cbaf9e54d1b7420ba5e5 browser/tools/test-pack.py
+. chrome/app/main_dll_loader_win.cc 9d457efe7dac46fb0bd46a6b0838f966516156f5 browser/tools/pack.py
+. ui/gl/init/gl_initializer_win.cc 9824b147746246117d558141603b4358423c175a browser/tools/pack.py
