@@ -479,8 +479,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   // the browser's, another launch of the same browser among them, in that
   // minute, fails it, a stated limit. It removes nothing, so a failure leaves
   // the report it found in ~/Library/Logs/DiagnosticReports, as the failure's
-  // evidence: one of the browser the case launched, with no user's data, but
-  // for such another program's.
+  // evidence: a report of the browser the case launched, with no user's data,
+  // unless another program whose name starts with the browser's wrote it.
   it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin" || !crashesProcesses)(
     "leaves the system's crash reporter no report of a crashed browser",
     () =>
