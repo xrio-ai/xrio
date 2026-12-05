@@ -560,7 +560,8 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
   const blink::RendererPreferences chrome;
   xrio::SessionSettings::ApplyRendererPreferences(*context, preferences);
   EXPECT_TRUE(preferences.webrtc_proxy_carries_udp);
-  EXPECT_EQ(preferences.system_font_family_name, chrome.system_font_family_name);
+  EXPECT_EQ(preferences.system_font_family_name,
+            chrome.system_font_family_name);
   EXPECT_EQ(preferences.should_antialias_text, chrome.should_antialias_text);
   EXPECT_EQ(preferences.hinting, chrome.hinting);
   EXPECT_EQ(preferences.subpixel_rendering, chrome.subpixel_rendering);

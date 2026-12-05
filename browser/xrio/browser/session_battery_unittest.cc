@@ -168,8 +168,7 @@ TEST_F(SessionBatteryTest, ASessionWithoutAPersonaReadsTheHostBattery) {
   xrio::SessionSettings::Attach(
       context, std::make_unique<xrio::SessionSettings>(
                    std::nullopt, std::nullopt, std::nullopt, std::nullopt));
-  auto page =
-      TestWebContents::Create(&context, SiteInstance::Create(&context));
+  auto page = TestWebContents::Create(&context, SiteInstance::Create(&context));
   NavigationSimulator::NavigateAndCommitFromBrowser(
       page.get(), GURL("https://session.test/"));
   auto monitor = BindBatteryMonitor(page->GetPrimaryMainFrame());
