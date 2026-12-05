@@ -276,28 +276,28 @@ describe("reportedCounts", () => {
   )
 })
 
-describe("catchUp", () => {
-  /**
-   * An ask that gives `answers` in turn, the last again once they run out,
-   * each after its delay in milliseconds, and fails where that delay is
-   * past the time it is given.
-   */
-  const scripted = (answers: ReadonlyArray<readonly [number, Counts]>) => {
-    let next = 0
-    return (within: Duration.Duration) => {
-      const [delay, counts] = answers[Math.min(next++, answers.length - 1)] ??
-        [0, { captured: 0, received: 0, dropped: 0 }]
-      return Effect.sleep(Duration.millis(delay)).pipe(
-        Effect.as(counts),
-        Effect.timeoutOption(within),
-        Effect.flatMap((answered) =>
-          answered._tag === "Some" ? Effect.succeed(answered.value) : Effect.fail("no counts within the time given")
-        )
+/**
+ * An ask that gives `answers` in turn, the last again once they run out,
+ * each after its delay in milliseconds, and fails where that delay is
+ * past the time it is given.
+ */
+const scripted = (answers: ReadonlyArray<readonly [number, Counts]>) => {
+  let next = 0
+  return (within: Duration.Duration) => {
+    const [delay, counts] = answers[Math.min(next++, answers.length - 1)] ??
+      [0, { captured: 0, received: 0, dropped: 0 }]
+    return Effect.sleep(Duration.millis(delay)).pipe(
+      Effect.as(counts),
+      Effect.timeoutOption(within),
+      Effect.flatMap((answered) =>
+        answered._tag === "Some" ? Effect.succeed(answered.value) : Effect.fail("no counts within the time given")
       )
-    }
+    )
   }
-  const counts = (captured: number, received: number): Counts => ({ captured, received, dropped: 0 })
+}
+const counts = (captured: number, received: number): Counts => ({ captured, received, dropped: 0 })
 
+describe("catchUp", () => {
   it.live("waits while tcpdump reads its backlog, and gives both counts once it has caught up", () =>
     Effect.gen(function*() {
       const caught = yield* catchUp(

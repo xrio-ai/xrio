@@ -99,6 +99,13 @@ export const withAddressesShown = (text: string, own: ReadonlySet<string> = inte
     .replace(writtenIpv4, (address) => shownAddress(address, own))
 
 /**
+ * The name a leak test looks up itself, so that the machine's witnesses are
+ * seen to read a lookup: on Linux the namespace's resolvers must record it,
+ * and on macOS the system log must name the test's own lookup of it.
+ */
+export const controlName = "control.leak.test"
+
+/**
  * What the tests type into a page's spell-checked field. The space at the
  * end finishes the last word, which is what makes Chromium check spelling.
  */

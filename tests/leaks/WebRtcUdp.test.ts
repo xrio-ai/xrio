@@ -29,14 +29,17 @@ import {
   addresses,
   addressesIn,
   addressLines,
+  controlName,
   evaluate,
   LeakSetupError,
   machineAddresses,
   makeCertificate,
   startAsTheEngine,
+  type Started,
   withAddressesShown
 } from "./Fixtures.ts"
-import { machineHere, machineRunsHere } from "./Machine.ts"
+import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
+import { asFindings, poll } from "./Poll.ts"
 import { described } from "./Sockets.ts"
 import { serveSocks5Exit } from "./Socks5Exit.ts"
 import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } from "./Stun.ts"
@@ -126,71 +129,149 @@ const fieldsOf = (candidate: string) => {
 }
 
 /** The name the test looks up itself, so that the machine's witnesses are seen to read a lookup. */
-const controlName = "control.leak.test"
+/** What both cases stand up: the machine's witnesses, after their controls, the STUN server, both exits and a Relay. */
+const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
+  const machine = yield* machineHere()
+  yield* machine.controls(controlName)
+  const stun = yield* serveAnsweringStun()
+  const exit = yield* serveSocks5Exit()
+  const withoutUdp = yield* serveSocks5Exit(false)
+  const relay = yield* Relay.make().pipe(
+    Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
+  )
+  const { pin } = yield* makeCertificate()
+  return { machine, stun, exit, withoutUdp, relay, pin }
+})
+
+/**
+ * Runs `use` with a browser started as the Engine starts it, in a scope of
+ * its own, under `machine`'s watch from before it starts until it has
+ * exited, and its sockets that listen off the loopback or are connected to
+ * a host off it read every 250 milliseconds while it runs: fails on any of
+ * them, or on anything the watch saw but the test's own control lookup.
+ */
+const runWatched = Effect.fn("WebRtcUdp.runWatched")(function*<A, E, R>(
+  machine: Machine,
+  pin: string,
+  use: (started: Started) => Effect.Effect<A, E, R>
+) {
+  const watch = yield* machine.watch
+  const { used, sockets } = yield* Effect.scoped(Effect.gen(function*() {
+    const started = yield* startAsTheEngine({ pin })
+    const listening = yield* poll(machine.listening(started.pid))
+    const connecting = yield* poll(machine.connected(started.pid))
+    const result = yield* use(started)
+    return {
+      used: result,
+      sockets: { listened: asFindings(yield* listening.stop), connected: asFindings(yield* connecting.stop) }
+    }
+  }))
+  assert.deepStrictEqual(sockets, { listened: [], connected: [] }, "The browser's sockets reached off the loopback")
+  assert.deepStrictEqual(yield* watch.stop([controlName]), machine.quiet, "The machine's witnesses saw the browser")
+  return used
+})
+
+/**
+ * Opens a Session through `withoutUdp`, a source that carries no UDP, as
+ * the Engine makes one, with a Persona where the browser presents Personas
+ * and otherwise with none, in the browser `started`, and holds what its
+ * page reads to the policy as it is: no candidate, no STUN at all, and no
+ * UDP socket of the browser's off the loopback.
+ */
+const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
+  machine: Machine,
+  { connection, pid, version }: Started,
+  relay: Effect.Success<ReturnType<typeof Relay.make>>,
+  withoutUdp: { readonly port: number },
+  stun: ReadonlyArray<string>
+) {
+  const before = stun.length
+  const plain = yield* relay.open({
+    _tag: "ProxySource",
+    url: `socks5://user-session-plain:secret@127.0.0.1:${withoutUdp.port}`
+  })
+  assert.isFalse(
+    yield* plain.carriesUdp({ host: addresses.stun.v4, port: stunPort }),
+    "The source that carries no UDP was said to"
+  )
+  const page = yield* Page.open(
+    yield* BrowserContext.make(connection, {
+      proxyServer: plain.proxyServer,
+      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+    })
+  )
+  const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
+  const udp = yield* machine.udpSockets(pid)
+  yield* evaluate(page, "window.closePeer()")
+  assert.strictEqual(read.state, "complete")
+  assert.deepStrictEqual(read.candidates.map((text) => withAddressesShown(text)), [])
+  assert.strictEqual(stun.length, before, "STUN was reached without UDP through the source")
+  assert.deepStrictEqual(udp.map(described), [])
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
   it.effect.skipIf(!machineRunsHere || !SessionPool.presentsPersonasOn(process.platform))(
-    "a Session's WebRTC UDP goes through a Proxy Source that carries it, and its .local host candidate reveals no address of the machine",
+    "a Session's WebRTC UDP goes through a Proxy Source that carries it, its .local host candidate reveals no address of the machine, and a Session after it whose source carries none sends no UDP",
     () =>
       Effect.gen(function*() {
-        const machine = yield* machineHere()
-        yield* machine.controls(controlName)
-        const stun = yield* serveAnsweringStun()
-        const exit = yield* serveSocks5Exit()
-        const relay = yield* Relay.make().pipe(
-          Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
-        )
-        const { pin } = yield* makeCertificate()
-        const watch = yield* machine.watch
-        const { connection, pid, version } = yield* startAsTheEngine({ pin })
-        const probe = { host: addresses.stun.v4, port: stunPort }
+        const { machine, stun, exit, withoutUdp, relay, pin } = yield* setUp()
+        yield* runWatched(machine, pin, (started) =>
+          Effect.gen(function*() {
+            const { connection, pid, version } = started
+            // Through the source that carries UDP, as the Engine opens a Session.
+            const carrying = yield* relay.open({
+              _tag: "ProxySource",
+              url: `socks5://user-session-udp:secret@127.0.0.1:${exit.port}`
+            })
+            assert.isTrue(
+              yield* carrying.carriesUdp({ host: addresses.stun.v4, port: stunPort }),
+              "The source that carries UDP was said not to"
+            )
+            const page = yield* Page.open(
+              yield* BrowserContext.make(connection, {
+                proxyServer: carrying.proxyServer,
+                session: { ...windowsSession(version), proxyCarriesUdp: true }
+              })
+            )
+            const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
+            const udp = yield* machine.udpSockets(pid)
+            yield* evaluate(page, "window.closePeer()")
+            yield* Effect.logInfo(`What the page read: ${withAddressesShown(JSON.stringify(read))}`)
 
-        // Through the source that carries UDP, as the Engine opens a Session.
-        const carrying = yield* relay.open({
-          _tag: "ProxySource",
-          url: `socks5://user-session-udp:secret@127.0.0.1:${exit.port}`
-        })
-        assert.isTrue(yield* carrying.carriesUdp(probe), "The source that carries UDP was said not to")
-        const page = yield* Page.open(
-          yield* BrowserContext.make(connection, {
-            proxyServer: carrying.proxyServer,
-            session: { ...windowsSession(version), proxyCarriesUdp: true }
-          })
-        )
-        const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
-        const udp = yield* machine.udpSockets(pid)
-        yield* evaluate(page, "window.closePeer()")
-        yield* Effect.logInfo(`What the page read: ${withAddressesShown(JSON.stringify(read))}`)
+            assert.strictEqual(read.state, "complete")
+            const fields = read.candidates.map(fieldsOf)
+            const hosts = fields.filter((candidate) => candidate.type === "host")
+            const reflexive = fields.filter((candidate) => candidate.type === "srflx")
+            // One host candidate, on IPv4's any-address network, behind a name.
+            assert.lengthOf(hosts, 1, withAddressesShown(JSON.stringify(read.candidates)))
+            assert.match(hosts[0]?.address ?? "", localName)
+            assert.strictEqual(hosts[0]?.protocol, "udp")
+            // The exit's address, learned by STUN through the source, with no related address.
+            assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
+              [addresses.exit.v4, "0.0.0.0 0"]
+            ])
+            // No address of the machine's anywhere a page reads one.
+            const machineOwn = machineAddresses()
+            const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
+            assert.deepStrictEqual(
+              shown.filter((address) => machineOwn.has(address)).map((text) => withAddressesShown(text)),
+              []
+            )
+            for (const statistic of read.statistics) {
+              assert.isFalse(machineOwn.has(statistic.address ?? ""), withAddressesShown(JSON.stringify(statistic)))
+            }
+            // STUN saw the exit alone, and the exit relayed IPv4 alone.
+            assert.isNotEmpty(stun)
+            assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
+            assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
+            assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])
+            // The browser listens on nothing off the loopback.
+            assert.deepStrictEqual(udp.map(described), [])
 
-        assert.strictEqual(read.state, "complete")
-        const fields = read.candidates.map(fieldsOf)
-        const hosts = fields.filter((candidate) => candidate.type === "host")
-        const reflexive = fields.filter((candidate) => candidate.type === "srflx")
-        // One host candidate, on IPv4's any-address network, behind a name.
-        assert.lengthOf(hosts, 1, withAddressesShown(JSON.stringify(read.candidates)))
-        assert.match(hosts[0]?.address ?? "", localName)
-        assert.strictEqual(hosts[0]?.protocol, "udp")
-        // The exit's address, learned by STUN through the source, with no related address.
-        assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
-          [addresses.exit.v4, "0.0.0.0 0"]
-        ])
-        // No address of the machine's anywhere a page reads one.
-        const machineOwn = machineAddresses()
-        const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
-        assert.deepStrictEqual(shown.filter((address) => machineOwn.has(address)).map(withAddressesShown), [])
-        for (const statistic of read.statistics) {
-          assert.isFalse(machineOwn.has(statistic.address ?? ""), withAddressesShown(JSON.stringify(statistic)))
-        }
-        // STUN saw the exit alone, and the exit relayed IPv4 alone.
-        assert.isNotEmpty(stun)
-        assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
-        assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
-        assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])
-        // The browser listens on nothing off the loopback; and the machine
-        // looked up nothing, sent nothing and joined no group, but for the
-        // test's own control lookup.
-        assert.deepStrictEqual(udp.map(described), [])
-        assert.deepStrictEqual(yield* watch.stop([controlName]), machine.quiet)
+            // Then, in the same browser, a Session through a source that
+            // carries no UDP: nothing of the first Session's UDP reaches it.
+            yield* readsNoUdp(machine, started, relay, withoutUdp, stun)
+          }))
       }).pipe(Effect.scoped),
     { timeout: 120_000 }
   )
@@ -199,40 +280,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
     "a Session whose Proxy Source carries no UDP gathers no candidate and sends no STUN",
     () =>
       Effect.gen(function*() {
-        const machine = yield* machineHere()
-        yield* machine.controls(controlName)
-        const stun = yield* serveAnsweringStun()
-        const withoutUdp = yield* serveSocks5Exit(false)
-        const relay = yield* Relay.make().pipe(
-          Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
-        )
-        const { pin } = yield* makeCertificate()
-        const watch = yield* machine.watch
-        const { connection, pid, version } = yield* startAsTheEngine({ pin })
-        const probe = { host: addresses.stun.v4, port: stunPort }
-
-        // The policy as it is: no candidate, and no STUN. The Session is made
-        // as the Engine makes one: with a Persona where the browser presents
-        // Personas, and otherwise with none.
-        const plain = yield* relay.open({
-          _tag: "ProxySource",
-          url: `socks5://user-session-plain:secret@127.0.0.1:${withoutUdp.port}`
-        })
-        assert.isFalse(yield* plain.carriesUdp(probe), "The source that carries no UDP was said to")
-        const plainPage = yield* Page.open(
-          yield* BrowserContext.make(connection, {
-            proxyServer: plain.proxyServer,
-            ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
-          })
-        )
-        const plainRead = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(plainPage, gather))
-        const udp = yield* machine.udpSockets(pid)
-        yield* evaluate(plainPage, "window.closePeer()")
-        assert.strictEqual(plainRead.state, "complete")
-        assert.deepStrictEqual(plainRead.candidates.map(withAddressesShown), [])
-        assert.deepStrictEqual(stun, [], "STUN was reached without UDP through the source")
-        assert.deepStrictEqual(udp.map(described), [])
-        assert.deepStrictEqual(yield* watch.stop([controlName]), machine.quiet)
+        const { machine, stun, withoutUdp, relay, pin } = yield* setUp()
+        yield* runWatched(machine, pin, (started) => readsNoUdp(machine, started, relay, withoutUdp, stun))
       }).pipe(Effect.scoped),
     { timeout: 120_000 }
   )

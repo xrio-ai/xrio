@@ -54,7 +54,7 @@ import {
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
 
 /** How a witness fails to read what it reads: a command, a fixture or a file. */
-type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
+export type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
 
 /** What the witnesses need from the test's layer. */
 type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
@@ -80,8 +80,9 @@ interface Watch {
 }
 
 /**
- * How the phone-home check watches the machine its browsers run on, beyond
- * each browser's NetLog and its Session's proxy: which names are looked up,
+ * How the leak tests and the phone-home check watch the machine their
+ * browsers run on, beyond each browser's own reports and its Session's
+ * proxy: which names are looked up,
  * which packets leave, which sockets listen and which multicast groups are
  * joined. Linux's runs in a network namespace that only the test uses, so
  * its witnesses read the whole namespace; macOS's reads the whole Mac, and
@@ -121,9 +122,10 @@ export interface Machine {
 }
 
 /**
- * Whether the check runs here: on Linux, in the namespace `network.sh`
- * gives it; on macOS, where `tcpdump` runs through `sudo` without a
- * password, as on a build machine whose user has it; nowhere else.
+ * Whether the leak tests and the phone-home check run here: on Linux, in
+ * the namespace `network.sh` gives them; on macOS, where `tcpdump` runs
+ * through `sudo` without a password, as on a build machine whose user has
+ * it; nowhere else.
  */
 export const machineRunsHere = process.platform === "linux" ||
   (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0)

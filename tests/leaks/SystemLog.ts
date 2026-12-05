@@ -4,9 +4,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CommandError } from "./Command.ts"
 
 /**
- * A name lookup mDNSResponder starts for a process. macOS's log hides the
- * name as `<private>` but writes a hash of it, the same for every process
- * that asks for that name, by which a lookup is told from another.
+ * A name lookup mDNSResponder starts for a process, or a browse for a
+ * service type, as the system makes one for a browser's discovery of cast
+ * devices. macOS's log hides the name or the type as `<private>` but writes
+ * a hash of it, the same for every process that asks for it, by which a
+ * lookup is told from another.
  */
 export interface Lookup {
   readonly _tag: "Lookup"

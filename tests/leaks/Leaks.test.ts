@@ -14,6 +14,7 @@ import {
   addresses,
   addressesIn,
   addressLines,
+  controlName,
   machineAddresses,
   readUntil,
   serveEcho,
@@ -22,7 +23,8 @@ import {
   typed,
   withAddressesShown
 } from "./Fixtures.ts"
-import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere } from "./Machine.ts"
+import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere, type WitnessError } from "./Machine.ts"
+import { asFindings, poll } from "./Poll.ts"
 import { described } from "./Sockets.ts"
 
 /** The names pages use, each resolved by the exit alone, from its table. */
@@ -37,9 +39,6 @@ const names = {
   /** Another site, whose prefetch Chromium makes in an isolated network context of its own. */
   crossSitePrefetch: "prefetch.other.test"
 }
-
-/** The name the namespace's resolvers must see once, from the test itself, so the DNS check can fail. */
-const controlName = "control.leak.test"
 
 /**
  * The names the leak page gives a peer connection as its peer's candidates,
@@ -183,7 +182,7 @@ interface Control {
    */
   readonly evidence?: (
     pid: number
-  ) => Effect.Effect<boolean, unknown, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
+  ) => Effect.Effect<boolean, WitnessError, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
 }
 
 const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLocalIps: true }
@@ -198,8 +197,9 @@ type Route = { readonly _tag: "ProxySource"; readonly exitPort: number } | { rea
  * browser presents Personas and otherwise with none, or on the Direct route.
  * Types into the page's spell-checked field and starts a presentation first.
  * Returns what WebRTC gathered, the browser's UDP sockets off the loopback
- * while the page's peer connection was open, as `machine` reads them, and how
- * Chromium handled the page's prefetch. A control's evidence is waited for
+ * while the page's peer connection was open, as `machine` reads them, how
+ * Chromium handled the page's prefetch, and its sockets that listened off the
+ * loopback or were connected to a host off it at any reading while it ran. A control's evidence is waited for
  * before the peer closes.
  */
 const visit = Effect.fn("Leaks.visit")(
@@ -220,6 +220,10 @@ const visit = Effect.fn("Leaks.visit")(
       webRtcPolicy: control.webRtcPolicy,
       settings
     })
+    // Its sockets that listen off the loopback, and those connected to a
+    // host off it, read every 250 milliseconds while it runs.
+    const listening = yield* poll(machine.listening(pid))
+    const connecting = yield* poll(machine.connected(pid))
     const relay = yield* Relay.Relay
     const { proxyServer } = yield* relay.open(
       route._tag === "Direct"
@@ -296,7 +300,13 @@ const visit = Effect.fn("Leaks.visit")(
         until: "load"
       })
     }
-    return { ...reading, udp, prefetches }
+    return {
+      ...reading,
+      udp,
+      prefetches,
+      listened: asFindings(yield* listening.stop),
+      connected: asFindings(yield* connecting.stop)
+    }
   },
   Effect.scoped
 )
@@ -313,7 +323,7 @@ const revealedBy = (gathered: { readonly candidates: ReadonlyArray<string>; read
   const machine = machineAddresses()
   return addressesIn([...gathered.candidates, ...addressLines(gathered.sdp)].join("\n"))
     .filter((address) => machine.has(address))
-    .map(shownAddress)
+    .map((address) => shownAddress(address))
 }
 
 /**
@@ -421,9 +431,13 @@ layer(
         )
         assert.deepStrictEqual(stun, { v4: 0, v6: 0 }, "WebRTC sent STUN packets outside the proxy")
         assert.strictEqual(proxied.state, "complete", "ICE gathering did not complete")
-        assert.deepStrictEqual(proxied.candidates.map(withAddressesShown), [], "WebRTC gathered candidates")
         assert.deepStrictEqual(
-          addressLines(proxied.sdp).map(withAddressesShown),
+          proxied.candidates.map((text) => withAddressesShown(text)),
+          [],
+          "WebRTC gathered candidates"
+        )
+        assert.deepStrictEqual(
+          addressLines(proxied.sdp).map((text) => withAddressesShown(text)),
           ["c=IN IP4 0.0.0.0"],
           "The SDP holds other addresses"
         )
@@ -437,6 +451,11 @@ layer(
         )
         yield* Effect.logInfo(`The page's candidates by name: ${JSON.stringify(proxied.remoteCandidateOutcomes)}`)
         assert.deepStrictEqual(proxied.udp.map(described), [], "The browser held UDP sockets off the loopback")
+        assert.deepStrictEqual(
+          { listened: proxied.listened, connected: proxied.connected },
+          { listened: [], connected: [] },
+          "The browser's sockets reached off the loopback"
+        )
         // No name resolved on the machine, no packet sent from it, and no
         // multicast group joined, as discovery of cast devices would do, but
         // the test's own control lookup. On macOS also: no browse for cast

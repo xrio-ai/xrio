@@ -156,8 +156,9 @@ export const described = ({ local, process, remote }: UdpSocket) =>
 
 /**
  * A process's type, from the `--type` and `--utility-sub-type` switches in
- * its `/proc/<pid>/cmdline`: `browser` without them. Chromium's child
- * processes rewrite it as one line, its switches separated by spaces, not NULs.
+ * its command line, its `/proc/<pid>/cmdline` on Linux or as `ps` lists it
+ * on macOS: `browser` without them. Chromium's child processes rewrite
+ * theirs as one line, its switches separated by spaces, not NULs.
  */
 export const processType = (cmdline: string) => {
   const switches = cmdline.split(/[\0 ]/)
