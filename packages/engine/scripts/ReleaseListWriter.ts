@@ -79,7 +79,7 @@ export const archiveOf = (argument: string): Result.Result<Archive, string> => {
  * with no query or fragment to be dropped by that. The reason never quotes
  * the URL, which may hold a credential.
  */
-const downloadsAtProblem = (value: string): string | undefined => {
+export const downloadsAtProblem = (value: string): string | undefined => {
   const url = URL.parse(value)
   if (url === null) return "Expected an absolute URL"
   return ReleaseList.releaseUrlProblem(url)
@@ -89,7 +89,7 @@ const downloadsAtProblem = (value: string): string | undefined => {
 }
 
 /** One archive as the list gives it: the platform it is for, its build's version and its download. */
-interface ArchiveRead {
+export interface ArchiveRead {
   readonly platform: string
   readonly version: string
   readonly download: ReleaseList.Download
@@ -322,7 +322,7 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
 })
 
 /** What the location database at `path` gives the list (`readLocationDatabase`), read from a copy made in `copiesIn`. */
-const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
+export const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
   path: string,
   downloadsAt: string,
   copiesIn: string
@@ -331,7 +331,7 @@ const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
 }, Effect.scoped)
 
 /** What `archive` gives its download in the list (`readCopy`), read from a copy made in `copiesIn` and removed after. */
-const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
+export const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
   archive: Archive,
   downloadsAt: string,
   copiesIn: string

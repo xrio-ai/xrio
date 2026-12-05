@@ -30,7 +30,8 @@
   "scripts": {
     "generate:chrome-locales": "node scripts/generate-chrome-locales.ts",
     "generate:gpu-architectures": "node scripts/generate-gpu-architectures.ts",
-    "write-release-list": "node scripts/write-release-list.ts"
+    "write-release-list": "node scripts/write-release-list.ts",
+    "check-draft-list": "node scripts/check-draft-list.ts"
   },
   "dependencies": {
     "@effect/sql-sqlite-node": "catalog:",
