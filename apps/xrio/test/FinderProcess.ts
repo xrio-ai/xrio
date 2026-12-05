@@ -54,7 +54,7 @@ const client = Command.make("client", { settings: settingsFlags }, ({ settings: 
       ? Option.some(yield* engineOptionsFor(settings, settings.browser.value))
       : Option.none()
     yield* Console.log(
-      JSON.stringify({ url: engine.url, pid: engine.pid, settings: comparable(reads, engine.key, browser) })
+      JSON.stringify({ url: engine.url, pid: engine.pid, settings: yield* comparable(reads, engine.key, browser) })
     )
   }).pipe(Effect.catch((error) => Console.log(JSON.stringify({ refused: error._tag })))))
 

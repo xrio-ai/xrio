@@ -14,6 +14,7 @@ import {
   ReleaseList,
   SessionPool,
   Site,
+  Storage,
   Telemetry
 } from "@xrio-dev/engine"
 import {
@@ -1854,6 +1855,36 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string")
 
 /**
+ * The settings, by their key in `xrio.yaml`, whose value is a path, which
+ * `comparable` takes as the system resolves it (`resolvedPath`): `browser`,
+ * as the file an Engine launches, `browserDirectory` and `locationDatabase`.
+ * So one folder or file written two ways, as with a `.` or through a link, is
+ * one value, and a link moved to another is that one's. The state directory
+ * is a path too, and no Engine's setting: the finder finds the Engine by it,
+ * as Storage resolves it. `SettingsPaths.test.ts` finds every path setting by
+ * how it reads a relative path, so that a new one is placed here or not on
+ * purpose.
+ */
+export const resolvedPaths: ReadonlySet<string> = new Set(["browser", "browserDirectory", "locationDatabase"])
+
+/**
+ * `path` as the system resolves it, where it reaches (`Storage.systemPath`):
+ * each link followed and each `..` read as `realpath(3)` reads them, and on
+ * Windows its letters in the case its folders have, then the parts not made
+ * yet as written. A path the system cannot resolve, as one through a link to
+ * nothing, is taken as written, as an Engine given the same text takes it.
+ */
+const resolvedPath = (path: string) => Storage.systemPath(path).pipe(Effect.orElseSucceed(() => path))
+
+/** A path setting's `value`, a path or an option of one, as the system resolves it (`resolvedPath`). */
+const resolvedValue = (value: unknown) =>
+  typeof value === "string"
+    ? resolvedPath(value)
+    : Option.isOption(value) && Option.isSome(value) && typeof value.value === "string"
+    ? Effect.map(resolvedPath(value.value), Option.some)
+    : Effect.succeed(value)
+
+/**
  * Every setting `reads` holds but the state directory, by its key in
  * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser
  * is the executable an Engine run with `engine` launches (`browserFileOf`),
@@ -1875,18 +1906,21 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * a secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
  * to its order is taken sorted (`unordered`), so that two orders of it are
- * one value. The Engine answers with its own; a client computes its own the
- * same way, with the key it holds, and compares the two key by key, so that
- * it tells whether the Engine runs with its settings while the answer names
- * no path, URL or secret. Not the client's settings sent for the Engine to
- * compare: a client has no need to send them, credentials among them, as
- * the proxy's, even to an Engine that has proven it holds the key.
+ * one value; and a path as the system resolves it when this runs
+ * (`resolvedPaths`), so that two ways of writing one file are one value, as
+ * the default build's file is. The Engine answers with its own; a client
+ * computes its own the same way, with the key it holds, and compares the two
+ * key by key, so that it tells whether the Engine runs with its settings
+ * while the answer names no path, URL or secret. Not the client's settings
+ * sent for the Engine to compare: a client has no need to send them,
+ * credentials among them, as the proxy's, even to an Engine that has proven
+ * it holds the key.
  */
-export const comparable = (
+export const comparable = Effect.fn("Settings.comparable")(function*(
   reads: Reads,
   key: Redacted.Redacted,
   engine: Option.Option<Engine.EngineOptions>
-): EngineSettings => {
+) {
   const { defaultFile } = reads.browser
   // An object, which no path's text is, so that no browser a setting names can stand for the default.
   const browser = Option.map(
@@ -1897,10 +1931,16 @@ export const comparable = (
   for (const read of engineReads(reads)) {
     const name = keyText(read.names.key)
     const value = read === reads.browser ? browser : read.value
-    values[name] = settingValue(key, name, unordered.has(name) && isTextList(value) ? value.toSorted() : value)
+    const compared = unordered.has(name) && isTextList(value)
+      ? value.toSorted()
+      : resolvedPaths.has(name)
+      ? yield* resolvedValue(value)
+      : value
+    values[name] = settingValue(key, name, compared)
   }
-  return { form: engineSettingsForm, values }
-}
+  const settings: EngineSettings = { form: engineSettingsForm, values }
+  return settings
+})
 
 /** The Proxy Source the settings name, if any. */
 export const proxySourceOf = (settings: Settings): Option.Option<SessionPool.ProxySource> =>

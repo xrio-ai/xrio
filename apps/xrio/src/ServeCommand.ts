@@ -295,7 +295,7 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         port: input.port,
         key,
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
-        settings: comparable(reads, key, Option.some(options)),
+        settings: yield* comparable(reads, key, Option.some(options)),
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is.
         lastAutoUpdate,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
