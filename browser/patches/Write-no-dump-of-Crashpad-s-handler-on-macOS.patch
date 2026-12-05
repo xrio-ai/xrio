@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 07:31:34 +0000
+Subject: Write no dump of Crashpad's handler on macOS
+
+The patch "Write no dump of Crashpad's handler" keeps Crashpad's handler
+unmonitored on Linux alone. On macOS, Chromium's client monitors it in
+every build that is not Google Chrome's stable, beta or dev channel, so
+Xrio Browser's handler started a second handler and became its client,
+outside the processes that tell their handler to write nothing: measured
+on macOS 27.2.1, a SIGABRT to the handler of a release build without
+this left pending/<id>.dmp in the launch's crash database while the
+browser ran.
+
+ShouldMonitorCrashHandlerExpensively now returns false on macOS too, so
+no second handler starts. A crashing handler ends by its signal, under
+the core size limit the browser sets and its handler inherits. macOS's
+own crash reporter then records it, as it does any program that handles
+none of its own crashes: on macOS 27.2.1, a report in the user's
+~/Library/Logs/DiagnosticReports with the handler's threads' stacks and
+registers, the instruction bytes where it stopped and a summary of its
+memory regions, and none of its memory's contents.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "writes no crash dump while a Session is open"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../app/chrome_crash_reporter_client_mac.mm   | 33 ++++---------------
+ 1 file changed, 7 insertions(+), 26 deletions(-)
+
+diff --git a/chrome/app/chrome_crash_reporter_client_mac.mm b/chrome/app/chrome_crash_reporter_client_mac.mm
+index fd615c86084730bee69c4db74e4ea52c02397e72..f458fffbba134420906b7668e3d5bb3cb7ba6278 100644
+--- a/chrome/app/chrome_crash_reporter_client_mac.mm
++++ b/chrome/app/chrome_crash_reporter_client_mac.mm
+@@ -8,12 +8,9 @@
+ 
+ #include "base/apple/scoped_cftyperef.h"
+ #include "base/path_service.h"
+-#include "base/rand_util.h"
+ #include "base/strings/sys_string_conversions.h"
+-#include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "components/policy/policy_constants.h"
+-#include "components/version_info/version_info.h"
+ 
+ bool ChromeCrashReporterClient::ReportingIsEnforcedByPolicy(
+     bool* breakpad_enabled) {
+@@ -31,27 +28,11 @@
+ }
+ 
+ bool ChromeCrashReporterClient::ShouldMonitorCrashHandlerExpensively() {
+-  // This mechanism dedicates a process to be crashpad_handler's own
+-  // crashpad_handler. In Google Chrome, scale back on this in the more stable
+-  // channels. Other builds are of more of a developmental nature, so always
+-  // enable the additional crash reporting.
+-  double probability;
+-  switch (chrome::GetChannel()) {
+-    case version_info::Channel::STABLE:
+-      probability = 0.01;
+-      break;
+-
+-    case version_info::Channel::BETA:
+-      probability = 0.1;
+-      break;
+-
+-    case version_info::Channel::DEV:
+-      probability = 0.25;
+-      break;
+-
+-    default:
+-      return true;
+-  }
+-
+-  return base::RandDouble() < probability;
++  // Xrio Browser writes no crash dumps. With monitoring, Crashpad's handler
++  // starts a second handler and becomes its client, outside the processes
++  // that tell their handler to write nothing, so a crash of the first would
++  // leave a dump of its memory in the crash database while the browser runs.
++  // Unmonitored, a crashing handler ends by its signal, under the browser's
++  // core size limit.
++  return false;
+ }
