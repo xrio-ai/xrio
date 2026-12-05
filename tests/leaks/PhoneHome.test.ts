@@ -63,16 +63,6 @@ const missingName = "missing.example.com"
  */
 const absentName = "absent.example.com"
 
-/**
- * Whether the peer connection control runs here. It leaves a browser
- * listening on the any-address, and joined to the mDNS group, for about ten
- * seconds: in Linux's namespace that reaches nothing, but on a Mac it is on
- * the Mac's own network, where no socket of a test's may be reachable. So on
- * macOS it does not run, and the sockets witness stands there without a
- * control.
- */
-const peerConnectionControlRunsHere = process.platform !== "darwin"
-
 /** The name the test itself looks up, which the machine's lookup witness must see, so that it can fail. */
 const controlName = "control.leak.test"
 
@@ -474,8 +464,7 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * them with the browser, as it does trustd's; a group another
  * process holds, such as mDNS's, which the browser's join adds nothing to in
  * `netstat`'s listing; and a group another process joins during the watch,
- * which fails the check. And the sockets witness has no control on macOS,
- * as `peerConnectionControlRunsHere` says.
+ * which fails the check.
  */
 layer(
   Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })), Layer.provideMerge(NodeServices.layer)),
@@ -707,34 +696,32 @@ layer(
       // hides, and listens on the any-address. On macOS, mDNSResponder
       // already holds that group, so the join adds nothing `netstat` lists:
       // there, the machine's controls show its group witness can fail.
-      if (peerConnectionControlRunsHere) {
-        const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
-          const watch = yield* machine.watch
-          const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
-            Effect.flatMap(
-              openRegularPage(connection, regularUrl),
-              (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
-            ), {
-            webRtcPolicy: "default",
-            watch: (listened) =>
-              Effect.gen(function*() {
-                return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
-                  (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
-              })
-          })
-          return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
-        }))
-        assert.isNotEmpty(sent, "No packet left the machine")
+      const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
+        const watch = yield* machine.watch
+        const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
+          Effect.flatMap(
+            openRegularPage(connection, regularUrl),
+            (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
+          ), {
+          webRtcPolicy: "default",
+          watch: (listened) =>
+            Effect.gen(function*() {
+              return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
+                (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
+            })
+        })
+        return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
+      }))
+      assert.isNotEmpty(sent, "No packet left the machine")
+      assert.isNotEmpty(
+        peer.listened.found,
+        `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
+      )
+      if (machine.seesEveryJoin) {
         assert.isNotEmpty(
-          peer.listened.found,
-          `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
+          groups.found,
+          `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
         )
-        if (machine.seesEveryJoin) {
-          assert.isNotEmpty(
-            groups.found,
-            `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
-          )
-        }
       }
     }).pipe(Effect.scoped), { timeout: 180_000 })
 })
