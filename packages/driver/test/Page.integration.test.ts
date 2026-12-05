@@ -685,11 +685,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             second: 0
           }
         )
-        // The second, and both together.
+        // The second, a scroll bar hidden or not, and both together.
         assert.deepStrictEqual(drawsOf(changesOf("6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`), viewport), {
           draws: 1,
           second: 1
         })
+        assert.deepStrictEqual(
+          drawsOf(
+            changesOf("6 resize 1 1 1 1", "7 1 1 1 1", "7 resize 1920 993 1920 1", "8 1920 993 1920 1"),
+            viewport
+          ),
+          { draws: 1, second: 1 }
+        )
         assert.deepStrictEqual(
           drawsOf(changesOf(`3 ${own}`, "6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`, "8 1920 993 1920 1"), viewport),
           { draws: 2, second: 1 }
@@ -711,7 +718,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         // Any other size or ratio, at one pixel or its own, and a read of one pixel with no event before it.
         for (
           const refused of [
-            ["6 resize 1 1 1 1", "7 1 1 1 1", `7 ${own}`],
+            ["6 resize 1 1 2 1", "7 1 1 2 1", `7 ${own}`],
             ["6 resize 1 1 0 2", "7 1 1 0 2", `7 ${own}`],
             ["6 resize 1920 992 1905 1"],
             ["6 resize 1920 993 1900 1"],
@@ -1003,9 +1010,9 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
  * one, that size read again in the frame, and a `resize` in which it reads
  * them as before, before the page's next frame. At its own size, the page's
  * width without a scroll bar reads as before or as the whole viewport's,
- * since the browser hides the scroll bar as it draws; at one pixel by one,
- * that pixel less the scroll bar's width. A read at its own size on a frame
- * between draws is no draw.
+ * since the browser hides the scroll bar as it draws, and at one pixel by one
+ * likewise, as that pixel less the scroll bar's width or as the whole pixel.
+ * A read at its own size on a frame between draws is no draw.
  */
 const drawsOf = (
   changes: ReadonlyArray<Change>,
@@ -1016,7 +1023,7 @@ const drawsOf = (
     (read.clientWidth === viewport.clientWidth || read.clientWidth === viewport.width)
   const onePixel = ({ read }: Change) =>
     read.width === 1 && read.height === 1 && read.ratio === viewport.ratio &&
-    read.clientWidth === Math.max(0, 1 - (viewport.width - viewport.clientWidth))
+    (read.clientWidth === Math.max(0, 1 - (viewport.width - viewport.clientWidth)) || read.clientWidth === 1)
   let draws = 0
   let second = 0
   let index = 0
