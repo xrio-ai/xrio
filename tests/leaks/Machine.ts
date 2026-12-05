@@ -343,8 +343,10 @@ const startBrowse = Effect.fn("Machine.startBrowse")(function*() {
   const handle = yield* spawner.spawn(
     ChildProcess.make("dns-sd", ["-B", controlServiceType], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   )
+  // dns-sd ends by the signal, whose exit the spawner gives as a failure:
+  // that an exit is given at all is what shows it ended.
   const ended = handle.kill({ killSignal: "SIGTERM" }).pipe(
-    Effect.andThen(handle.exitCode),
+    Effect.andThen(Effect.exit(handle.exitCode)),
     Effect.timeoutOption(browseEndBound)
   )
   yield* Effect.addFinalizer(() => Effect.ignore(ended))
