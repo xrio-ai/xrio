@@ -121,6 +121,7 @@ const appArmorProblems = (text: string): ReadonlyArray<string> => {
   const withoutAddedSha256 = createHash("sha256").update(profile.replaceAll(addedAppArmorRule, "")).digest("hex")
   return [
     // `# include`, with a space, is a comment to AppArmor's parser; `#include` is not, and fails here.
+    // AppArmor 5.0.2's `apparmor_parser -p` drops the first as a comment and expands the second.
     ...(header.length > 0 && header.every((line) => /^#(?: |$)/u.test(line))
       ? []
       : ["its first lines, up to its first empty line, are not comments alone"]),
