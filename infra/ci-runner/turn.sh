@@ -64,9 +64,11 @@ turn_prepare() {
 
 # Takes the queue's lock, by a descriptor it opens into its caller's local
 # `queue_lock`. With `turn_lock_seconds` set, it waits at most that long, so
-# that a caller with a bound of its own keeps to it. Otherwise it fails, with
-# the descriptor closed and why in `turn_why`. Both `turn_ask` and `turn_try`
-# take the lock through it, so that the two wait alike.
+# that a caller with a bound of its own keeps to it; without it, it waits as
+# long as the lock is held. Where it cannot open the lock, or take it in time,
+# it fails, with no descriptor left open and why in `turn_why`. Both
+# `turn_ask` and `turn_try` take the lock through it, so that the two wait
+# alike.
 turn_lock_queue() {
   if ! exec {queue_lock}<"$turn_dir/queue.lock"; then
     turn_why="$turn_dir holds no turns"

@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Tests turn.sh's turns in a folder of its own, with three turns: what it
 # gives, in what order, the reservation of a suite that needs two, the bound
-# on a try's and an ask's wait for the queue's lock, and that a runner, which
-# opens nothing there for writing, takes turns and the reservation all the
-# same from a folder and files it cannot write.
+# on a try's and an ask's wait for the queue's lock, why an ask made no
+# ticket, and that a runner, which opens nothing there for writing, takes
+# turns and the reservation all the same from a folder and files it cannot
+# write.
 # Each holder is a process of the test's own, which holds its turns, or the
 # queue's lock, until the test removes its file, or a caller the test waits
 # for; the cleanup removes those files and waits for every holder.
@@ -133,11 +134,11 @@ rm -f "$work"/took-* "$work"/why-*
 # A caller with a bound of its own waits for the queue's lock with flock's own
 # bound at turn_lock_seconds, when it tries and when it asks, gives up no
 # sooner, and says why it got nothing; an ask that gives up makes no ticket.
-# A function in the caller's place of flock writes down what it is given and
-# runs the real one, so the lock is contended for real. A process of the
-# test's own holds the lock until the test removes hold-lock, so a wait with
-# no bound ends only then, and fails here as a wait for the outcome that
-# timed out.
+# A function that stands in for flock in the caller writes down what it is
+# given and runs the real one, so the lock is contended for real. A process
+# of the test's own holds the lock until the test removes hold-lock, so a
+# wait with no bound ends only then, and fails here as a wait for the outcome
+# that timed out.
 touch "$work/hold-lock"
 (
   exec {lock}<"$turn_dir/queue.lock"
@@ -154,9 +155,9 @@ wait_until test -e "$work/locked"
   # Prints what a call of $@ gave, and says so where it took less than the
   # bound.
   timed() {
-    local start=${EPOCHREALTIME/./} outcome=$1 waited
+    local start=${EPOCHREALTIME/[.,]/} outcome=$1 waited
     if "$@"; then outcome+=": got it"; else outcome+=": $turn_why"; fi
-    waited=$((${EPOCHREALTIME/./} - start))
+    waited=$((${EPOCHREALTIME/[.,]/} - start))
     ((waited >= turn_lock_seconds * 1000000)) || outcome+=", after only $waited us"
     echo "$outcome"
   }
