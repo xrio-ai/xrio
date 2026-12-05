@@ -38,6 +38,33 @@ const build = (...args: ReadonlyArray<string>) => {
   return { status: ran.status, stderr: ran.stderr }
 }
 
+// Git without the machine's or the user's settings, so that no excludes file
+// or other setting of theirs changes what a repository made here holds.
+const gitEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+/** Runs git in `repository`, as a user of its own, and returns what it printed. */
+const gitIn = (repository: string, ...args: ReadonlyArray<string>) => {
+  const ran = spawnSync(
+    "git",
+    [
+      "-C",
+      repository,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      ...args
+    ],
+    { encoding: "utf8", env: gitEnvironment }
+  )
+  assert.strictEqual(ran.status, 0, ran.stderr)
+  return ran.stdout.trim()
+}
+// Resolved before `PATH` changes, so that no stand-in is ever taken for them.
+const realBash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim()
+const realMkdir = spawnSync("bash", ["-c", "command -v mkdir"], { encoding: "utf8" }).stdout.trim()
+
 /** Waits, 50 ms at a time and 10 s at most, until `done` holds. */
 const waitFor = async (done: () => boolean, what: string, tries = 200): Promise<void> => {
   if (done()) return
@@ -79,41 +106,21 @@ describe("build.sh image", () => {
  * a stand-in for the commit's `infra/packages/pack.sh`, committed there, that
  * "packs" the package's folder as a listing of each file and its text, and a
  * stand-in for `pnpm` first on `PATH` that logs where it ran and what it was
- * asked. So each case reads which files the package, the Dockerfile and
- * start.sh came from. Git runs without the machine's or the user's settings,
- * so that no excludes file or other setting of theirs changes what the
- * checkout holds.
+ * asked, and a stand-in for `mkdir`, which waits, once it made the folder
+ * a case names, until a signal ends it. So each case reads which files the
+ * package, the Dockerfile and start.sh came from, and what is left after a
+ * failure or a signal.
  */
 describe("build.sh context", () => {
   const inputs = { archive: "the browser's archive", database: "the database" }
   // The database's download, the gzip file a release list names, as its bytes.
   const download = gzipSync(inputs.database)
   const downloadSum = createHash("sha256").update(download).digest("hex")
-  const gitEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
   let folder = ""
   let first = ""
   const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
   const inTree = (...names: ReadonlyArray<string>) => pathOf("tree", ...names)
 
-  const gitIn = (repository: string, ...args: ReadonlyArray<string>) => {
-    const ran = spawnSync(
-      "git",
-      [
-        "-C",
-        repository,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        ...args
-      ],
-      { encoding: "utf8", env: gitEnvironment }
-    )
-    assert.strictEqual(ran.status, 0, ran.stderr)
-    return ran.stdout.trim()
-  }
   /** Writes each file, by its path in the tree, with its text. */
   const writeTree = (files: Record<string, string>) => {
     for (const [path, text] of Object.entries(files)) {
@@ -155,6 +162,11 @@ describe("build.sh context", () => {
     writeFileSync(
       pathOf("bin", "pnpm"),
       "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$*\" >> \"$LOGS/pnpm\"\nif [ -n \"${PNPM_WAITS:-}\" ]; then : > \"$LOGS/waiting\"; sleep 30; fi\n",
+      { mode: 0o755 }
+    )
+    writeFileSync(
+      pathOf("bin", "mkdir"),
+      `#!/bin/sh\n"${realMkdir}" "$@" || exit\nfor last; do :; done\nif [ "$last" = "\${MKDIR_WAITS:-}" ]; then : > "$LOGS/waiting"; sleep 30; fi\n`,
       { mode: 0o755 }
     )
     writeFileSync(pathOf("browser.tar.xz"), inputs.archive)
@@ -232,8 +244,12 @@ describe("build.sh context", () => {
     // The workspace installed by the commit's lockfile, in the export, which is gone afterwards.
     const [installed, ...more] = read("logs", "pnpm").trimEnd().split("\n")
     assert.deepStrictEqual(more, [])
-    assert.match(installed ?? "", /\/\.xrio-image-context\.[^/]+\/source install --frozen-lockfile$/)
-    assert.strictEqual(read("logs", "pack").split("\n")[0], `${installed?.split(" ")[0]}/apps/xrio`)
+    assert.strictEqual(installed, `${pathOf("context", ".export", "source")} install --frozen-lockfile`)
+    // The package's folder and the folder it packs into, and nothing more without a release list.
+    assert.deepStrictEqual(read("logs", "pack").trimEnd().split("\n"), [
+      pathOf("context", ".export", "source", "apps", "xrio"),
+      pathOf("context", ".export")
+    ])
     assert.deepStrictEqual(leftBeside(), ["context"])
   })
 
@@ -334,19 +350,39 @@ describe("build.sh context", () => {
     assert.deepStrictEqual(leftBeside(), [])
   })
 
-  it("removes its folder and the context when it is ended by a signal", async () => {
-    const ran = spawn("bash", contextArgs(), {
+  /**
+   * Runs context as the leader of a process group of its own, waits until a
+   * stand-in says it is waiting, and ends the group with SIGTERM, as an
+   * interrupt from a terminal reaches every process of its group: the status
+   * context ended with.
+   */
+  const endedBySignal = async (environment: Record<string, string>) => {
+    const ran = spawn(realBash, contextArgs(), {
       cwd: folder,
       detached: true,
-      env: environmentWith({ PNPM_WAITS: "1" }),
+      env: environmentWith(environment),
       stdio: "ignore"
     })
     const ended = new Promise<number | null>((resolve) => ran.on("close", (code) => resolve(code)))
-    await waitFor(() => readdirSync(pathOf("logs")).includes("waiting"), "pnpm's stand-in did not start")
-    assert.deepStrictEqual(leftBeside().length, 2, "the context and its folder exist while it runs")
-    // As an interrupt from a terminal reaches every process of its group.
+    await waitFor(() => readdirSync(pathOf("logs")).includes("waiting"), "the stand-in did not start waiting")
+    // A group of the test's own child alone: never 0, which would be the test's own group.
+    assert.isAbove(ran.pid ?? 0, 0)
     process.kill(-(ran.pid ?? 0), "SIGTERM")
-    assert.strictEqual(await ended, 143)
+    return ended
+  }
+
+  it("removes the context when a signal ends it while it installs the export", async () => {
+    assert.strictEqual(await endedBySignal({ PNPM_WAITS: "1" }), 143)
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("removes the context when a signal ends it while mkdir makes it", async () => {
+    assert.strictEqual(await endedBySignal({ MKDIR_WAITS: "context" }), 143)
+    assert.deepStrictEqual(leftBeside(), [])
+  })
+
+  it("removes the context when a signal ends it while mkdir makes the export's folder", async () => {
+    assert.strictEqual(await endedBySignal({ MKDIR_WAITS: pathOf("context", ".export") }), 143)
     assert.deepStrictEqual(leftBeside(), [])
   })
 
@@ -389,15 +425,16 @@ describe("build.sh context", () => {
     writeFileSync(pathOf("context", "kept"), "kept")
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 1)
-    assert.include(stderr, "cannot be made, or exists")
+    assert.include(stderr, "context exists")
     assert.deepStrictEqual(readdirSync(pathOf("context")), ["kept"])
     assert.isFalse(packed())
   })
 })
 
 /**
- * `save`, run from a copy of build.sh with a stand-in for check-image.sh
- * beside it and a stand-in for `docker` first on `PATH`, each logging its
+ * `save`, run from a copy of build.sh in a Git repository made here, whose
+ * commit holds a stand-in for check-image.sh, with a stand-in for `docker`
+ * first on `PATH` whose image's label names that commit, each logging its
  * arguments one to a line, so that the cases assert each call's exact words.
  * No container runs and nothing is saved by Docker. check-image.sh has its
  * own test, CheckImage.unit.test.ts; the two joined for real, on a built
@@ -405,10 +442,12 @@ describe("build.sh context", () => {
  * build server instead, where an image is saved for a release: there a good
  * image is saved, and one check-image.sh refuses is not.
  */
+// The image's ID and the commit its label names, in the one call save reads them by.
+const inspectFormat = "{{.Id}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}"
+
 describe("build.sh save", () => {
-  // Resolved before `PATH` changes, so that no stand-in is ever taken for it.
-  const realBash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim()
   const id = `sha256:${"a".repeat(64)}`
+  let commit = ""
   let folder = ""
   const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
   const end = "--end of call--"
@@ -420,16 +459,22 @@ describe("build.sh save", () => {
     writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
     writeFileSync(
       pathOf("tree", "infra", "image", "check-image.sh"),
-      `printf '%s\\n' check-image.sh "$@" '${end}' >> "$LOG"\nexit "\${CHECK_STATUS:-0}"\n`
+      `printf '%s\\n' "the commit's check-image.sh" "$@" '${end}' >> "$LOG"\nexit "\${CHECK_STATUS:-0}"\n`
     )
+    gitIn(pathOf("tree"), "init", "--quiet")
+    gitIn(pathOf("tree"), "add", "--all")
+    gitIn(pathOf("tree"), "commit", "--quiet", "--message", "a commit")
+    commit = gitIn(pathOf("tree"), "rev-parse", "HEAD")
     writeFileSync(
       pathOf("bin", "docker"),
       [
         "#!/usr/bin/env bash",
         `printf '%s\\n' docker "$@" '${end}' >> "$LOG"`,
-        `if [[ $# == 5 && $1 == image && $2 == inspect && $3 == --format && $4 == '{{.Id}}' ]]; then`,
+        `if [[ $# == 5 && $1 == image && $2 == inspect && $3 == --format && $4 == ${
+          JSON.stringify(inspectFormat)
+        } ]]; then`,
         `  [[ -z \${DOCKER_NO_IMAGE:-} ]] || { echo "Error: No such image: $5" >&2; exit 1; }`,
-        `  echo '${id}'; exit 0`,
+        `  echo "${id} $LABEL"; exit 0`,
         "fi",
         "if [[ $# == 4 && $1 == save && $2 == --output ]]; then",
         `  printf 'part of %s' "$4" > "$3"`,
@@ -461,7 +506,13 @@ describe("build.sh save", () => {
       ],
       {
         encoding: "utf8",
-        env: { ...process.env, ...env, LOG: pathOf("log"), PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}` }
+        env: {
+          ...gitEnvironment,
+          LABEL: commit,
+          ...env,
+          LOG: pathOf("log"),
+          PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
+        }
       }
     )
     let logged = ""
@@ -473,7 +524,9 @@ describe("build.sh save", () => {
     const calls = logged.split(`${end}\n`).filter((call) => call !== "").map((call) => call.trimEnd().split("\n"))
     return { status: ran.status, stderr: ran.stderr, calls }
   }
-  const inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", "xrio:test"]
+  const inspect = ["docker", "image", "inspect", "--format", inspectFormat, "xrio:test"]
+  /** The call of the commit's check-image.sh, which names the packed package by its path in `folder`. */
+  const checked = () => ["the commit's check-image.sh", id, pathOf("xrio.tgz")]
 
   it("checks the image by its ID, and only then saves that ID, readable by every user", () => {
     const dir = pathOf("images", "v0.1.0")
@@ -482,7 +535,7 @@ describe("build.sh save", () => {
     assert.strictEqual(status, 0, stderr)
     assert.deepStrictEqual(calls, [
       inspect,
-      ["check-image.sh", id, pathOf("xrio.tgz")],
+      checked(),
       ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
     ])
     assert.strictEqual(readFileSync(join(dir, "xrio-image.tar"), "utf8"), `the archive of ${id}`)
@@ -495,8 +548,8 @@ describe("build.sh save", () => {
   it("saves nothing, and makes no folder, when check-image.sh does not pass the image", () => {
     const { calls, status, stderr } = save(pathOf("v0.1.0"), { CHECK_STATUS: "1" })
     assert.strictEqual(status, 1)
-    assert.include(stderr, "check-image.sh did not pass xrio:test")
-    assert.deepStrictEqual(calls, [inspect, ["check-image.sh", id, pathOf("xrio.tgz")]])
+    assert.include(stderr, `check-image.sh of ${commit} did not pass xrio:test`)
+    assert.deepStrictEqual(calls, [inspect, checked()])
     assert.throws(() => statSync(pathOf("v0.1.0")))
   })
 
@@ -527,13 +580,34 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(calls, [inspect])
     assert.throws(() => statSync(pathOf("v0.1.0")))
   })
-})
+  it("checks the image with the check-image.sh of the commit its label names, not the checkout's", () => {
+    writeFileSync(
+      pathOf("tree", "infra", "image", "check-image.sh"),
+      `printf '%s\\n' "the checkout's check-image.sh" '${end}' >> "$LOG"\nexit 1\n`
+    )
+    gitIn(pathOf("tree"), "commit", "--quiet", "--all", "--message", "a later commit")
+    const { calls, status, stderr } = save(pathOf("v0.1.0"))
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(calls.slice(0, 2), [inspect, checked()])
+  })
 
-/**
- * `package`, run from a copy of build.sh with a stand-in for
- * infra/packages/pack.sh beside it, whose pack_package logs the arguments it
- * is given one to a line and packs nothing, so that the cases assert what
- * the package's build would be given. pack_package builds and packs the
- * xrio package for real, with a release list and without one, in
- * infra/packages/test-check-command.sh.
- */
+  it("refuses an image whose label names no commit, before it makes the folder", () => {
+    for (const label of ["<no value>", "HEAD", commit.slice(0, 12)]) {
+      rmSync(pathOf("log"), { force: true })
+      const { calls, status, stderr } = save(pathOf("v0.1.0"), { LABEL: label })
+      assert.strictEqual(status, 1, label)
+      assert.include(stderr, `names '${label}' in its label org.opencontainers.image.revision, not a commit`)
+      assert.deepStrictEqual(calls, [inspect])
+      assert.throws(() => statSync(pathOf("v0.1.0")))
+    }
+  })
+
+  it("refuses an image whose commit the checkout does not hold, and leaves no folder", () => {
+    const missing = "0123456789abcdef0123456789abcdef01234567"
+    const { calls, status, stderr } = save(pathOf("v0.1.0"), { LABEL: missing })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, `does not hold the commit ${missing}`)
+    assert.deepStrictEqual(calls, [inspect])
+    assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+})

@@ -3,7 +3,8 @@
 # Builds the xrio image from a commit of this repository, in two steps,
 # which may run on different machines: context needs a Git checkout that
 # holds the commit, pnpm and the package registry, and image Docker; and
-# saves a built image for the image workflow, with Docker.
+# saves a built image for the image workflow, with Docker and a Git checkout
+# that holds the image's commit.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
@@ -14,13 +15,13 @@
 # checkout's own files hold: the image's label names <commit>, and the image
 # workflow compares only that label with the commit it runs on, so the
 # package, the Dockerfile and start.sh must all be that commit's. It exports
-# the commit into a folder of its own beside <dir>, installs its workspace
-# there by the commit's lockfile (pnpm install --frozen-lockfile), and builds
-# and packs the xrio package there, as the commit's infra/packages/pack.sh
-# does. With --release-list, the package's build is given the release's
-# list, from which it pins the release's build of Xrio Browser, as a
-# release's package does and the image workflow asks of a tag's image. The
-# folder is removed on every exit, and <dir> too when context fails.
+# the commit into <dir>/.export, installs its workspace there by the
+# commit's lockfile (pnpm install --frozen-lockfile), and builds and packs
+# the xrio package there, as the commit's infra/packages/pack.sh does, then
+# removes the export. With --release-list, the package's build is given the
+# release's list, from which it pins the release's build of Xrio Browser, as
+# a release's package does and the image workflow asks of a tag's image.
+# When context fails, or a signal ends it, it removes <dir>.
 #
 # The context holds the commit's Dockerfile and start.sh, the image's entry
 # point; the packed xrio package, xrio.tgz, which save is given; the
@@ -41,12 +42,15 @@
 # legacy builder, the one the image has been built with, gives --cpu-shares,
 # as --cpu-shares 2, to the containers its steps run in.
 #
-# save runs check-image.sh, beside this script, on <image> and the packed
-# package it was built from, and only if that passes makes <dir>, which must
-# not exist, and saves the image there with docker save as xrio-image.tar,
-# readable by every user, as .github/workflows/image.yml takes it from the
-# build server's ~/xrio/ci/images/<name>/. It checks and saves the image by
-# its ID, and leaves no folder when either fails.
+# save reads the commit <image>'s label org.opencontainers.image.revision
+# names, exports it from this checkout as context does, into <dir>/.export,
+# and runs that commit's check-image.sh on <image> and the packed package it
+# was built from, the context's xrio.tgz: the image is that commit's, so its
+# checks are too. Only if they pass does it save the image in <dir>, which
+# must not exist, with docker save as xrio-image.tar, readable by every
+# user, as .github/workflows/image.yml takes it from the build server's
+# ~/xrio/ci/images/<name>/. It checks and saves the image by its ID, and
+# leaves no folder when either fails or a signal ends it.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -89,15 +93,35 @@ copy_checked() {
   fi
 }
 
-# The folder context works in and the context it makes, removed on every exit
-# the shell sees, the context only when it is not whole: an interrupt or a
+# The folders this run made, removed on every exit the shell sees unless it
+# keeps them; and the one it is making, which mkdir may have made before a
+# signal ends it, removed only while empty. An interrupt, a hangup or a
 # termination is made an exit, so that the EXIT trap runs for it too.
-work=""
-made=""
-whole=""
-remove_work() {
-  if [[ -n $work ]]; then rm -rf -- "$work"; fi
-  if [[ -n $made && -z $whole ]]; then rm -rf -- "$made"; fi
+made=()
+making=""
+remove_made() {
+  local folder
+  # Expanded so, since bash 3.2, macOS's own, refuses an empty array's
+  # "${a[@]}" under set -u.
+  for folder in ${made[@]+"${made[@]}"}; do rm -rf -- "$folder"; done
+  if [[ -n $making ]]; then rmdir -- "$making" 2> /dev/null || true; fi
+}
+remove_made_on_exit() {
+  trap remove_made EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+# Makes the folder $1, which must not exist, as one that remove_made removes:
+# it is named before mkdir runs, so that a signal while mkdir runs leaves
+# nothing either.
+make_folder() {
+  [[ ! -e $1 && ! -L $1 ]] || die "$1 exists"
+  making=$1
+  mkdir -- "$1" || die "$1 cannot be made"
+  made+=("$1")
+  making=""
 }
 
 # Exports the commit $1 of the Git checkout at $root into the folder $2, as
@@ -143,19 +167,17 @@ context() {
   done
   [[ -f $archive ]] || die "$archive is not a file"
   [[ -f $download ]] || die "$download is not a file"
-  trap remove_work EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  mkdir -- "$dir" || die "$dir cannot be made, or exists"
-  made=$dir
-  # Beside the context, on the same file system, rather than in a shared
-  # temporary folder: the export and its installed workspace are large.
-  work="$(mktemp -d "$(dirname -- "$dir")/.xrio-image-context.XXXXXX")" || die "no folder to export the commit into"
-  # Whole, since the install runs in the export.
-  work="$(cd "$work" && pwd)"
+  remove_made_on_exit
+  make_folder "$dir"
+  # Inside the context, on its file system rather than in a shared temporary
+  # folder, since the export and its installed workspace are large, and
+  # removed before the context is whole. Its path is whole, since the
+  # install runs in the export.
+  local work
+  work="$(cd "$dir" && pwd)/.export"
   local source="$work/source"
-  mkdir -- "$source"
+  make_folder "$work"
+  make_folder "$source"
   export_commit "$commit" "$source"
   (cd "$source" && pnpm install --frozen-lockfile > "$work/install.log" 2>&1) || {
     cat "$work/install.log" >&2
@@ -181,7 +203,8 @@ context() {
     "BROWSER_ARCHIVE_SHA256=$archive_sum" \
     "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
     "LOCATION_DATABASE_DOWNLOAD_SHA256=$download_sum" > "$dir/build-args"
-  whole=yes
+  rm -rf -- "$work"
+  made=()
 }
 
 image() {
@@ -200,28 +223,39 @@ image() {
 
 save() {
   (($# == 3)) || usage
-  local image=$1 package=$2 dir=$3 id
+  local image=$1 package=$2 dir=$3 read id revision
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
-  # The image by its ID, checked and saved, so that a tag moved between the
-  # two cannot save another image than the one the check passed.
-  id="$(docker image inspect --format '{{.Id}}' "$image")" || die "Docker has no image $image"
+  # The image's ID and the commit its label names, read in one call, so that
+  # a tag moved between two reads cannot pair one image's ID with another's
+  # commit; the image is then checked and saved by that ID.
+  read="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" ||
+    die "Docker has no image $image"
+  id=${read%% *}
+  revision=${read#* }
   [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Docker gave $image the ID '$id', not sha256:<64 hexadecimal digits>"
-  bash "$here/check-image.sh" "$id" "$package" || die "check-image.sh did not pass $image ($id), so nothing was saved"
-  mkdir -- "$dir" || die "$dir cannot be made, or exists"
+  [[ $revision =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+    die "$image ($id) names '$revision' in its label org.opencontainers.image.revision, not a commit"
+  remove_made_on_exit
+  make_folder "$dir"
+  # The image is the commit's, whatever this checkout holds, so the commit's
+  # own check-image.sh checks it, against the commit's files.
+  local work="$dir/.export"
+  make_folder "$work"
+  export_commit "$revision" "$work"
+  bash "$work/infra/image/check-image.sh" "$id" "$package" ||
+    die "check-image.sh of $revision did not pass $image ($id), so nothing was saved"
+  rm -rf -- "$work"
   local partial="$dir/xrio-image.tar.partial"
-  if ! docker save --output "$partial" "$id"; then
-    rm -f -- "$partial"
-    rmdir -- "$dir"
-    die "docker save did not save $image ($id), so nothing was saved"
-  fi
+  docker save --output "$partial" "$id" || die "docker save did not save $image ($id), so nothing was saved"
   # The runner's own user in its container reads them, whatever the umask
   # here.
   chmod 0644 -- "$partial"
   chmod 0755 -- "$dir"
   # Under its name only once whole, so that a run never takes a part.
   mv -- "$partial" "$dir/xrio-image.tar"
-  echo "build.sh: $image ($id) passed check-image.sh and is saved as $dir/xrio-image.tar"
+  made=()
+  echo "build.sh: $image ($id) passed check-image.sh of $revision and is saved as $dir/xrio-image.tar"
 }
 
 (($# >= 1)) || usage
