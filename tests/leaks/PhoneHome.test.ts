@@ -300,6 +300,41 @@ const askComponents = Effect.fn("PhoneHome.askComponents")(function*(page: Page.
   return answers
 })
 
+/**
+ * A file shared through `navigator.share()`, as source text: an HTML file,
+ * a type Web Share permits and Safe Browsing's file type policies mark for a
+ * full check, so that Chromium checks the sharing page's URL with Safe
+ * Browsing before it hands the file to the system's share picker.
+ */
+const shareFile =
+  `navigator.share({ files: [new File(["<!doctype html><title>Shared</title>"], "shared.html", { type: "text/html" })] })`
+
+/**
+ * How long the share is waited for, after which it reads `pending`: longer
+ * than the two seconds Chromium gives its Safe Browsing check, so that the
+ * check has ended either way.
+ */
+const shareAnswerBound = Duration.seconds(5)
+
+/** The histogram in which Chromium counts Web Share's Safe Browsing checks, by result. */
+const webShareChecks = "WebShare.SafeBrowsingCheck.Result"
+
+/**
+ * Shares `shareFile` from `page`, made the active page first and with user
+ * activation, as the browser requires, and gives how the share ended, as
+ * `answerWithin` reads it, and the browser's count of Web Share's Safe
+ * Browsing checks, by result, once it has.
+ */
+const share = Effect.fn("PhoneHome.share")(function*(connection: Connection.Connection, page: Page.Page) {
+  yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+  const asked = `(${answerWithin})(() => ${shareFile}, ${Duration.toMillis(shareAnswerBound)})`
+  const answer = yield* Schema.decodeUnknownEffect(Schema.String)(yield* evaluate(page, asked, true))
+  const { histograms } = yield* connection.send("Browser.getHistograms", { query: webShareChecks })
+  const checks = (histograms.find((histogram) => histogram.name === webShareChecks)?.buckets ?? [])
+    .map(({ low, count }) => ({ result: low, count }))
+  return { answer, checks }
+})
+
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
   requests.some((request) => request.session === session && request.path === "/setup.exe")
@@ -344,9 +379,10 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
   const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
   const components = yield* askComponents(page)
+  const shared = yield* share(connection, page)
   const download = yield* downloadEnd(page, evaluate(page, `document.getElementById("download").click()`))
   yield* until(downloaded(requests, session), "the executable's download")
-  return { ...discovered, prompted, started, pdfText, components, download }
+  return { ...discovered, prompted, started, pdfText, components, shared, download }
 })
 
 /**
