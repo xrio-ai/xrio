@@ -583,6 +583,14 @@ void SessionContextHandler::CreateSessionContext(
         Response::InvalidParams("proxyCarriesUdp: requires proxyServer"));
     return;
   }
+  // The protocol lets a Session leave its Persona out so that it can present
+  // the machine itself; until its settings hold without one, it is refused
+  // rather than made with a Persona's values missing.
+  if (!persona) {
+    callback->sendFailure(Response::InvalidParams(
+        "persona: a Session without a Persona is not supported yet"));
+    return;
+  }
   auto decoded = DecodePersona(base::Value(std::move(*persona)));
   if (!decoded.has_value()) {
     callback->sendFailure(Response::InvalidParams(

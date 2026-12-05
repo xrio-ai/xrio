@@ -15,8 +15,11 @@ experimental domain Xrio
   # with Target.disposeBrowserContext.
   command createSessionContext
     parameters
-      # The Persona, as JSON.
-      object persona
+      # The Persona, as JSON. The browser refuses a call without one for now,
+      # with an error that names this parameter, and creates no context. It
+      # is to let a Session present the machine itself, keeping Chrome's own
+      # values for everything a Persona sets, with the rest of these settings.
+      optional object persona
       # Proxy server for all of the context's traffic, as in
       # Target.createBrowserContext. Without one, traffic goes direct.
       optional string proxyServer
