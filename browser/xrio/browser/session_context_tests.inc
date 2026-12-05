@@ -91,23 +91,25 @@ media::mojom::PredictionFeatures DecodedVideo() {
 class SeededBrowserContext final : public TestBrowserContext {
  public:
   std::unique_ptr<media::VideoDecodePerfHistory> CreateVideoDecodePerfHistory()
-      override {
-    auto history = std::make_unique<media::VideoDecodePerfHistory>(
-        std::make_unique<media::InMemoryVideoDecodeStatsDBImpl>(
-            /*seed_db_provider=*/nullptr));
-    media::mojom::PredictionTargets targets;
-    targets.frames_decoded = 1000;
-    targets.frames_dropped = 500;
-    targets.frames_power_efficient = 0;
-    base::RunLoop saved;
-    history->GetSaveCallback().Run(ukm::kInvalidSourceId,
-                                   /*is_top_frame=*/true, DecodedVideo(),
-                                   targets, /*player_id=*/1,
-                                   saved.QuitClosure());
-    saved.Run();
-    return history;
-  }
+      override;
 };
+
+std::unique_ptr<media::VideoDecodePerfHistory>
+SeededBrowserContext::CreateVideoDecodePerfHistory() {
+  auto history = std::make_unique<media::VideoDecodePerfHistory>(
+      std::make_unique<media::InMemoryVideoDecodeStatsDBImpl>(
+          /*seed_db_provider=*/nullptr));
+  media::mojom::PredictionTargets targets;
+  targets.frames_decoded = 1000;
+  targets.frames_dropped = 500;
+  targets.frames_power_efficient = 0;
+  base::RunLoop saved;
+  history->GetSaveCallback().Run(ukm::kInvalidSourceId,
+                                 /*is_top_frame=*/true, DecodedVideo(), targets,
+                                 /*player_id=*/1, saved.QuitClosure());
+  saved.Run();
+  return history;
+}
 
 // Whether the context's decode history finds the video smooth, and power
 // efficient.
@@ -121,16 +123,27 @@ std::pair<bool, bool> DecodePerfInfo(BrowserContext& context) {
 // Records the defaults a network context is given.
 class RecordingNetworkContext final : public network::TestNetworkContext {
  public:
-  void SetUserAgent(const std::string& user_agent) override {
-    user_agents.push_back(user_agent);
-  }
-  void SetAcceptLanguage(const std::string& accept_language) override {
-    accept_languages.push_back(accept_language);
-  }
+  RecordingNetworkContext();
+  ~RecordingNetworkContext() override;
+
+  void SetUserAgent(const std::string& user_agent) override;
+  void SetAcceptLanguage(const std::string& accept_language) override;
 
   std::vector<std::string> user_agents;
   std::vector<std::string> accept_languages;
 };
+
+RecordingNetworkContext::RecordingNetworkContext() = default;
+RecordingNetworkContext::~RecordingNetworkContext() = default;
+
+void RecordingNetworkContext::SetUserAgent(const std::string& user_agent) {
+  user_agents.push_back(user_agent);
+}
+
+void RecordingNetworkContext::SetAcceptLanguage(
+    const std::string& accept_language) {
+  accept_languages.push_back(accept_language);
+}
 
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
  public:
