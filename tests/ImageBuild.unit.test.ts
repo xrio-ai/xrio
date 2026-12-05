@@ -7,12 +7,13 @@
  * files hold, with the commit and each input's SHA-256 as the Dockerfile's
  * arguments and the location database unpacked from its gzip download; it
  * refuses a commit the checkout does not hold, a folder that is not the top
- * of a Git checkout, a browser archive or a database download that is not a
- * file, an input whose copy has another SHA-256, a download that is not gzip,
- * a sum not of 64 lowercase hexadecimal digits, a commit not given by its full
- * name, and a folder that exists; it removes its export,
- * and the context it did not finish, when it fails or a signal ends it, and
- * leaves the folder another run made first. `image` refuses a context whose
+ * of a Git checkout, a browser archive, a database download or a release list
+ * that is not a file, an option other than --release-list, an input whose
+ * copy has another SHA-256, a download that is not gzip, a sum not of 64
+ * lowercase hexadecimal digits, a commit not given by its full name, and a
+ * folder that exists; it removes its export, and the context it did not
+ * finish, when it fails or a signal ends it, and leaves the folder another
+ * run made first. `image` refuses a context whose
  * build arguments it cannot read, before it runs Docker. `save`, against
  * stand-ins for Docker and check-image.sh, saves an image only once the check
  * passed it, and leaves no folder when a signal ends it.
@@ -212,7 +213,7 @@ describe("build.sh context", () => {
     archive?: string
     archiveSum?: string
     download?: string
-    databaseSum?: string
+    downloadSum?: string
     extra?: ReadonlyArray<string>
   }
   const contextArgs = (overrides: Overrides = {}) => [
@@ -223,7 +224,7 @@ describe("build.sh context", () => {
     overrides.archive ?? "browser.tar.xz",
     overrides.archiveSum ?? sha256(inputs.archive),
     overrides.download ?? "database.mmdb.gz",
-    overrides.databaseSum ?? downloadSum,
+    overrides.downloadSum ?? downloadSum,
     ...(overrides.extra ?? [])
   ]
   const environmentWith = (more: Record<string, string>) => ({
@@ -418,14 +419,14 @@ describe("build.sh context", () => {
 
   it("refuses a database download that is not gzip, and leaves nothing", () => {
     writeFileSync(pathOf("database.mmdb.gz"), inputs.database)
-    const { status, stderr } = contextWith({ databaseSum: sha256(inputs.database) })
+    const { status, stderr } = contextWith({ downloadSum: sha256(inputs.database) })
     assert.strictEqual(status, 1)
     assert.include(stderr, "does not unpack as gzip")
     assert.deepStrictEqual(leftBeside(), [])
   })
 
   it("refuses an input whose SHA-256 is not the one given, and keeps no copy of it", () => {
-    const { status, stderr } = contextWith({ databaseSum: sha256("another database") })
+    const { status, stderr } = contextWith({ downloadSum: sha256("another database") })
     assert.strictEqual(status, 1)
     assert.include(stderr, `has the SHA-256 ${downloadSum}, not ${sha256("another database")}`)
     assert.deepStrictEqual(leftBeside(), [])
@@ -442,7 +443,8 @@ describe("build.sh context", () => {
   })
 
   // copy_checked refuses such a path too, but only once the workspace is
-  // installed and the package packed, so each case asks that no stand-in ran.
+  // installed and the package packed, so each case asks that neither the pnpm
+  // nor the pack.sh stand-in ran.
   it("refuses a browser archive that is not a file, before it installs or packs anything", () => {
     mkdirSync(pathOf("archive-folder"))
     for (const archive of ["missing.tar.xz", "archive-folder"]) {
