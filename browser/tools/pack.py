@@ -1137,14 +1137,18 @@ def llvm_strip(src):
 
 def strip_in_place(path, name, stripping, src, scratch):
     """Strips PATH, the copy of NAME, as STRIPPING says, with the checkout
-    whose src is SRC, writing the stripped file in SCRATCH, outside the
-    copies, where it can take the place of no other copy: refused if it is
-    not a stripped binary once it has run."""
-    stripped = scratch / "stripped"
+    whose src is SRC, writing the stripped file in a folder of its own in
+    SCRATCH, outside the copies, where it can take the place of no other
+    copy, and under PATH's own name, since llvm-strip signs a Mach-O file
+    the linker signed again by the name of the file it writes: refused if it
+    is not a stripped binary once it has run."""
+    folder = Path(tempfile.mkdtemp(dir=scratch))
+    stripped = folder / path.name
     result = subprocess.run([*stripping.command(src), "-o", str(stripped), str(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PackError(f"strip failed for {name}: {result.stderr.strip()}")
     os.replace(stripped, path)
+    folder.rmdir()
     if read_with(stripping.reader, path) is not False:
         raise PackError(f"{name} is no {stripping.stripped} once stripped")
 

@@ -1520,6 +1520,24 @@ class MacPackTest(unittest.TestCase):
         ):
             self.fixture.pack()
 
+    def test_strips_each_mach_o_file_into_a_file_of_its_own_name(self):
+        # llvm-strip signs a Mach-O file the linker signed again by the name
+        # of the file it writes, so that name must be the file's own.
+        strip = self.fixture.src / pack.LLVM_STRIP
+        real = strip.with_name("llvm-strip.real")
+        strip.rename(real)
+        log = self.root / "strip.log"
+        strip.write_text(
+            f"#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$4\")\" \"$(basename \"$5\")\" >> '{log}'\n"
+            f"exec '{real}' \"$@\"\n"
+        )
+        strip.chmod(0o755)
+        self.fixture.pack()
+        written = [line.split("\t") for line in log.read_text().splitlines()]
+        self.assertEqual(len(written), len(MAC_BINARIES))
+        for output, given in written:
+            self.assertEqual(output, given)
+
     def test_keeps_a_file_named_as_a_binarys_stripped_copy_as_it_was_built(self):
         name = "Chromium.app/Contents/MacOS/Chromium.stripped"
         self.fixture.rebuilt(name, b"left beside the browser by a strip by hand")
