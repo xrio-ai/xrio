@@ -816,9 +816,13 @@ describe.skipIf(executablePath === undefined)("xrio serve", () => {
           PATH: `${first}${delimiter}${second}${delimiter}${process.env["PATH"] ?? ""}`
         })
         assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        // The file's folder as the system resolves it, as the Engine names it: on macOS the temporary folder is behind
+        // a link.
         assert.include(
           ran.stderr,
-          `Could not start the browser at ${join(first, "xrio-named-browser")}: PermissionDenied`
+          `Could not start the browser at ${
+            join(yield* fileSystem.realPath(first), "xrio-named-browser")
+          }: PermissionDenied`
         )
         assert.strictEqual(ran.stdout, "")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
