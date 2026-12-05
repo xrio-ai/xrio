@@ -130,9 +130,9 @@ const bodyOf = (read: Buffer) => {
  * An answer read as its bytes come, `add`ed chunk by chunk: `sofar` gives
  * what `bodyOf` gives of all of them, and `whole` whether the body its
  * `Content-Length` gives has come. It keeps the head alone and counts the
- * body's bytes, so that a read of an answer of 60 MB takes time and memory in
- * proportion to it, where reading all it has again at each chunk would take
- * both in proportion to its square.
+ * body's bytes, so that a read of an answer of 60 MB takes time, and
+ * allocates, in proportion to it, where reading all it has again at each
+ * chunk would do both in proportion to its square.
  */
 const answerRead = () => {
   let head: Buffer | undefined = Buffer.alloc(0)
