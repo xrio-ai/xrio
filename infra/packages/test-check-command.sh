@@ -10,9 +10,12 @@
 # nested or not; the third-party notices, a worker script, the character
 # maps' license, the LICENSE or the NOTICE, one Persona or the whole library
 # missing, or a file beside a Persona named like one; the NOTICE without its
-# text, or the character maps' license without it or with Adobe's copyright
-# lines alone; a folder of pdf.js's data that the package leaves out, its
-# standard fonts, its ICC profile or its WebAssembly decoders; the location
+# text, the third-party notices cut to their heading, or without each
+# package's `License:` line, or with no text under each license or notice
+# file's heading; the character maps' license without its text, or with
+# Adobe's copyright lines alone; a folder of pdf.js's data that the package
+# leaves out, its standard fonts, its ICC profile or its WebAssembly
+# decoders; the location
 # database's notice missing, or without DB-IP's credit or its license's link;
 # a string of the code, in a template or in quotes, or a line of the skill
 # file, that names a script or a folder of the repository, with Windows'
@@ -166,6 +169,9 @@ cases=(
   'flat-test||the package holds a file it may not: package/dist/test.js|touch dist/test.js'
   'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
   'notices-missing||the package lacks package/THIRD_PARTY_NOTICES.txt|rm THIRD_PARTY_NOTICES.txt'
+  "notices-heading||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|awk '/^=+\$/ { exit } { print }' THIRD_PARTY_NOTICES.txt > cut && mv cut THIRD_PARTY_NOTICES.txt"
+  "notices-no-license-line||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|sed -i '/^License: /d' THIRD_PARTY_NOTICES.txt"
+  "notices-no-text||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|awk '/^---- .+ ----\$/ { skip = 1; print; next } /^=+\$/ { skip = 0 } !skip' THIRD_PARTY_NOTICES.txt > cut && mv cut THIRD_PARTY_NOTICES.txt"
   'worker-missing||the package lacks package/dist/Worker.js|rm dist/Worker.js'
   'cmaps-license-missing||the package lacks package/cmaps/LICENSE|rm cmaps/LICENSE'
   "cmaps-license-empty||the package's cmaps/LICENSE is not|: > cmaps/LICENSE"

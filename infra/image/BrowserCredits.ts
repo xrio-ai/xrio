@@ -10,12 +10,23 @@
  * `check-image.sh` runs it so, with the image's own Node.js reading it from
  * standard input, on the image's `resources.pak`.
  *
- * The pack is Chromium's format 5: a header of its version, its encoding and
- * the counts of its resources and aliases; then, for each resource and one
- * more that marks the end of the last, its ID and the offset of its data.
- * Chromium stores a resource compressed with gzip as gzip's stream, and one
- * compressed with Brotli after two bytes of its own, 0x1e 0x9b, and six of
- * the resource's size.
+ * The pack is Chromium's format 5: a header of its version, its text
+ * encoding and the counts of its resources and aliases; then, for each
+ * resource and one more that marks the end of the last, its ID and the
+ * offset of its data; then, for each alias, its ID and the index of the
+ * resource it names; then the resources' data. A pack is read only as far as
+ * Chromium's own loader of one reads it, `DataPack::LoadImpl` and the
+ * `SanityCheckFileAndRegisterResources` it calls, in
+ * ui/base/resource/data_pack.cc, and refused for what that refuses: a header
+ * cut short or of another version; a text encoding other than binary, UTF-8
+ * or UTF-16; tables of resources and aliases that do not fit in it; an
+ * offset past its end, or before the one of the entry above it; and an alias
+ * that names no resource of the table. And for one thing more, which
+ * Chromium's writer of a pack never does: an offset inside the header or
+ * the tables, which would read them as a resource's data. Chromium stores a
+ * resource compressed with gzip as gzip's stream, and one compressed with
+ * Brotli after two bytes of its own, 0x1e 0x9b, and six of the resource's
+ * size.
  *
  * @module
  */
@@ -35,6 +46,10 @@ const componentEntry =
 
 const headerSize = 12
 const tableEntrySize = 6
+const aliasSize = 4
+
+/** The text encodings a pack's header may name: binary, UTF-8 and UTF-16, as Chromium numbers them. */
+const textEncodings: ReadonlySet<number> = new Set([0, 1, 2])
 
 /** A resource's bytes as the browser reads them, its compression undone; throws what zlib throws. */
 const contentOf = (data: Buffer): Buffer => {
@@ -51,15 +66,28 @@ const contentOf = (data: Buffer): Buffer => {
 export const creditsProblem = (pack: Uint8Array): string | undefined => {
   const bytes = Buffer.from(pack.buffer, pack.byteOffset, pack.byteLength)
   if (bytes.length < headerSize || bytes.readUInt32LE(0) !== 5) return "it is not a resource pack of format 5"
+  const encoding = bytes.readUInt8(4)
+  if (!textEncodings.has(encoding)) return `its text encoding ${encoding} is none of binary, UTF-8 and UTF-16`
   const count = bytes.readUInt16LE(8)
-  if (bytes.length < headerSize + (count + 1) * tableEntrySize) return "it ends inside its table of resources"
+  const aliases = bytes.readUInt16LE(10)
+  const aliasTable = headerSize + (count + 1) * tableEntrySize
+  const dataStart = aliasTable + aliases * aliasSize
+  if (bytes.length < dataStart) return "it ends inside its tables of resources and aliases"
   const offsetOf = (index: number) => bytes.readUInt32LE(headerSize + index * tableEntrySize + 2)
-  // Every resource's bounds before any is read, so that a pack cut or
-  // broken after the page is refused as one cut or broken before it is.
-  for (let index = 0; index < count; index++) {
-    if (offsetOf(index) > offsetOf(index + 1) || offsetOf(index + 1) > bytes.length) {
-      return `its resource ${index} lies outside it`
+  // Every entry's bounds, and their order, before any resource is read, so
+  // that a pack cut or broken after the page is refused as one cut or broken
+  // before it is.
+  for (let index = 0; index <= count; index++) {
+    if (offsetOf(index) < dataStart || offsetOf(index) > bytes.length) {
+      return `the offset of its entry ${index} lies outside its data`
     }
+  }
+  for (let index = 0; index < count; index++) {
+    if (offsetOf(index) > offsetOf(index + 1)) return `its entry ${index + 1} starts before its entry ${index}`
+  }
+  for (let index = 0; index < aliases; index++) {
+    const named = bytes.readUInt16LE(aliasTable + index * aliasSize + 2)
+    if (named >= count) return `its alias ${index} names the entry ${named}, which is no resource of it`
   }
   for (let index = 0; index < count; index++) {
     let content: Buffer

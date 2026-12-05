@@ -24,7 +24,9 @@
 #     each npm package it bundles, the location database's credit, and
 #     cmaps/LICENSE, Adobe's, for pdf.js's character maps; the packed package
 #     must hold each of these, with text in it, cmaps/LICENSE wherever it
-#     holds the maps;
+#     holds the maps, and its THIRD_PARTY_NOTICES.txt must list at least one
+#     bundled package with its license's text, as check-command.sh holds of
+#     it too, before Docker is asked anything;
 #   - the browser: its credits, which it shows at chrome://credits, in its
 #     resources.pak, with a component's license, as BrowserCredits.ts, beside
 #     this script, finds them;
@@ -59,6 +61,8 @@ unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 readonly here root
+# shellcheck source=infra/packages/license-files.sh source-path=SCRIPTDIR/../..
+source "$root/infra/packages/license-files.sh"
 (($# == 2)) || {
   echo "usage: check-image.sh <image> <packed xrio package>" >&2
   exit 2
@@ -109,6 +113,20 @@ logs_of() {
   docker logs "$1" 2>&1
 }
 
+# The packed package, before the image is compared with it: it holds at
+# least the license and notice files every build of it has, and the
+# character maps' license wherever it holds the maps, and its third-party
+# notices list a bundled package with its license.
+mkdir "$work/packed"
+tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
+required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
+[[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
+for file in "${required[@]}"; do
+  [[ -f $work/packed/package/$file && -s $work/packed/package/$file ]] ||
+    fail "$packed holds no package/$file, or it is empty, which the xrio package holds"
+done
+check_third_party_notices "$packed" || fail "$packed is not a package the image may be compared with"
+
 user="$(docker image inspect --format '{{.Config.User}}' "$image")"
 [[ $user =~ ^([0-9]+)(:[0-9]+)?$ && ${BASH_REMATCH[1]} != 0 ]] ||
   fail "the image runs as '$user', not as a user named by a number other than 0"
@@ -139,17 +157,8 @@ in_image "echo '$node_license  /licenses/node/LICENSE' | sha256sum -c --quiet -"
 holds /licenses/LOCATION_DATABASE_NOTICE.txt "$root/apps/xrio/LOCATION_DATABASE_NOTICE.txt" \
   "apps/xrio/LOCATION_DATABASE_NOTICE.txt as this checkout holds it"
 
-# The packed package's license and notice files, at any depth, which hold
-# at least those every build of it has, and the character maps' license
-# wherever it holds the maps.
-mkdir "$work/packed"
-tar -xzf "$packed" -C "$work/packed" --no-same-owner 2> /dev/null || fail "$packed cannot be unpacked"
-required=(LICENSE NOTICE THIRD_PARTY_NOTICES.txt LOCATION_DATABASE_NOTICE.txt)
-[[ ! -e $work/packed/package/cmaps ]] || required+=(cmaps/LICENSE)
-for file in "${required[@]}"; do
-  [[ -f $work/packed/package/$file && -s $work/packed/package/$file ]] ||
-    fail "$packed holds no package/$file, or it is empty, which the xrio package holds"
-done
+# Each of the packed package's license and notice files, at any depth, as
+# the image holds it.
 mapfile -t notices < <(cd "$work/packed/package" && find . -type f \( -name 'LICENSE*' -o -name '*NOTICE*' \) | LC_ALL=C sort)
 package=/opt/xrio/lib/node_modules/xrio-dev
 for notice in "${notices[@]#./}"; do
