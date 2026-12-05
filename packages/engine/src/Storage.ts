@@ -1997,9 +1997,6 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   if (onWindows) return yield* openOnWindows(directory, options)
   const fileSystem = yield* FileSystem.FileSystem
   let resolved = yield* realPathOf(directory)
-  // A folder made here holds nothing of anyone's, since `mkdir` makes it private, so only one that was there before
-  // is refused as shared.
-  const existed = resolved !== undefined
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
     yield* existingPart(directory)
@@ -2013,7 +2010,9 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   }
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
-  if (options.refuseShared === true && existed) yield* refuseShared(resolved, info.mode)
+  // Whether or not it was there at the look: another process of this user may make it, open to others, between the
+  // look and `mkdir`, which then makes nothing. One `mkdir` made is private under any umask, and passes.
+  if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
   yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
   return resolved
 })

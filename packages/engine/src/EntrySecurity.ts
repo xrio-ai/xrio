@@ -265,24 +265,23 @@ const contentsOf = (kernel: SecurityFunctions["kernel"], handle: bigint, limit: 
 /**
  * What the entry at `path`, absolute, is, read through `functions` from one
  * handle opened for its security and attributes, and for its data where
- * `limit` is given, by any sharing, so
- * that no other process's open is refused meanwhile; with no link or junction
- * at `path` followed, so that what is read is the entry's own; and by its
- * extended path, `\\?\` before it, which Windows does not normalize, so that
- * a name that ends in a period or a space is opened as named. Its owner and
- * its list come from one `GetSecurityInfo` on that handle, so that they are
- * one entry's. A file is opened as any account opens one, so that a deny of
- * reading its list holds against this user; a folder can only be opened
- * with backup semantics, which for an account whose backup privilege is
- * enabled, as an administrator's elevated process may have, reads its list
- * whatever it says. A file that opens only so is refused, as one whose list
- * this user may not read. Where `limit` is given, the handle also reads
- * data, and a regular file's bytes come from it (`contentsOf`), so that what
- * is judged of the entry and what is read of it are one file's. `undefined`
- * where nothing is there: an entry
- * that could not be opened and that the system says is not there
- * (`missing`); one that could not be opened and is still there, or of which
- * that cannot be read, is refused.
+ * `limit` is given, by any sharing, so that no other process's open is
+ * refused meanwhile; with no link or junction at `path` followed, so that
+ * what is read is the entry's own; and by its extended path, `\\?\` before
+ * it, which Windows does not normalize, so that a name that ends in a period
+ * or a space is opened as named. Its owner and its list come from one
+ * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
+ * opened as any account opens one, so that a deny of reading its list holds
+ * against this user; a folder can only be opened with backup semantics,
+ * which for an account whose backup privilege is enabled, as an
+ * administrator's elevated process may have, reads its list whatever it
+ * says. A file that opens only so is refused, as one whose list this user
+ * may not read. Where `limit` is given, the handle also reads data, and a
+ * regular file's bytes come from it (`contentsOf`), so that what is judged
+ * of the entry and what is read of it are one file's. `undefined` where
+ * nothing is there: an entry that could not be opened and that the system
+ * says is not there (`missing`); one that could not be opened and is still
+ * there, or of which that cannot be read, is refused.
  */
 export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   functions: SecurityFunctions,

@@ -2,8 +2,8 @@
 // On Windows, each small file of `xrio`'s own is read through one handle on
 // the entry at its name, which gives its list with its bytes. These cases
 // change the name in the gap a reader that opened the name twice had, by
-// wrapping Node's own `lstat` and `open`, which such a reader called and
-// which the one-handle reader does not call on Windows.
+// wrapping Node's own `lstat` and `open` of the plain path, which such a
+// reader called before reading the name and the one-handle reader does not.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-dev/engine"
@@ -84,8 +84,10 @@ describe.runIf(process.platform === "win32")("xrio's own small files on Windows,
       }
       const found = yield* Effect.exit(BrowserBuilds.current(directory, releaseRuns))
       hooks.beforeLstat = undefined
-      // The one open finds nothing at the name and calls no Node `lstat` of it, so nothing is put there and none is
-      // the default. Where a reader made that call, the file put there was read with no judgment of its list.
+      // The one open finds nothing at the name. Its one `lstat` comes after that, of the extended path, `\\?\` before
+      // it, which the wrap does not match, and only tells an entry gone from one still there, which it would refuse,
+      // not read: none is the default. Where a reader made an `lstat` of the plain path before reading the name, the
+      // file put there was read with no judgment of its list.
       assert.isFalse(hooks.ran)
       assert.isTrue(Exit.isSuccess(found) && Option.isNone(found.value), String(found))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

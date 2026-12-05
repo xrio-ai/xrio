@@ -394,6 +394,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.strictEqual((yield* fileSystem.stat(own)).mode & 0o777, 0o770)
     }).pipe(Effect.scoped))
 
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a folder another process makes open to others between the look and its making, leaving it as it is",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = path.join(folder, "browsers")
+        // Missing at the look; just before it is made, another process of this user makes it, open to others, so the
+        // making, of every missing part, makes nothing.
+        const racing = FileSystem.make({
+          ...fileSystem,
+          makeDirectory: (made, options) =>
+            Effect.andThen(
+              Effect.andThen(fileSystem.makeDirectory(made), fileSystem.chmod(made, 0o777)),
+              fileSystem.makeDirectory(made, options)
+            )
+        })
+        const refused = yield* Effect.flip(
+          Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
+            Effect.provideService(FileSystem.FileSystem, racing)
+          )
+        )
+        assert.include(refused.reason, "other users may write in it")
+        assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o777)
+      }).pipe(Effect.scoped)
+  )
+
   it.effect("refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
