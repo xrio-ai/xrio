@@ -918,9 +918,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.strictEqual(yield* last("framed"), "scrolled framed 120")
         assert.isUndefined(yield* last("frame"))
         assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
-        // A box the page puts under the pointer at the first notch, which moved nothing: at most one notch reaches it.
+        // A box the page puts under the pointer as the first notch comes. Which box that notch scrolls is the browser's
+        // order: the page's viewport, when the browser chose it before the page's handler put the box in, or the box
+        // itself, when after. The wheel keeps to the box the first notch moved: after the viewport, one notch at most
+        // reaches the swapped box; after the swapped box, it goes to its end, and the page does not move. The next case
+        // takes the second order every time.
+        const beforeSwap = (yield* logged(page)).length
         yield* scroll("#swapping", 0, 600)
-        assert.include([undefined, "scrolled swapped 120 0"], yield* last("swapped"))
+        const swapLines = (yield* logged(page)).slice(beforeSwap).filter((line) =>
+          line.startsWith("scrolled page ") || line.startsWith("scrolled swapped ")
+        )
+        if (swapLines[0]?.startsWith("scrolled swapped ") === true) {
+          assert.deepStrictEqual(swapLines.filter((line) => line.startsWith("scrolled page ")), [], swapLines.join(","))
+          assert.strictEqual(yield* last("swapped"), "scrolled swapped 600 0", swapLines.join(","))
+        } else {
+          assert.match(swapLines[0] ?? "", /^scrolled page /, swapLines.join(","))
+          assert.include([undefined, "scrolled swapped 120 0"], yield* last("swapped"), swapLines.join(","))
+        }
         // A box beside it that scrolls itself sideways, and a frame beside it that scrolls itself down, all the while,
         // do not stop the wheel.
         yield* scroll("#long", 0, 360)
@@ -1042,6 +1056,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         yield* scroll("#zoomed-standard-frame", 0, 600)
         assert.strictEqual(yield* last("zoomed-standard"), "scrolled zoomed-standard 120 120")
         assert.deepStrictEqual(yield* scrolledTo(page), zoomedStandardInView)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps the wheel to a box the page put under the pointer before its first notch, to the box's end",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-scrolling-more`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const hand = yield* instant(page)
+        const scroll = (y: number) =>
+          Input.scroll(hand, world, {
+            x: Input.ScrollDistance.make(0),
+            y: Input.ScrollDistance.make(y),
+            notch: Input.WheelNotch.make(120),
+            over: { selector: "#swapping" }
+          })
+        // The block in view, by a scroll of nothing, and its page's scroll logged, two frames on.
+        yield* scroll(0)
+        yield* world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        // The page's own handler puts the box in at a wheel event of its own, before the first notch: the second
+        // order of the case above, which a run there takes only when the browser chooses the first notch's box late.
+        yield* page.send("Runtime.evaluate", {
+          expression: `document.getElementById("swapping").dispatchEvent(new WheelEvent("wheel")), 1`
+        })
+        const before = (yield* logged(page)).length
+        yield* scroll(600)
+        const lines = (yield* logged(page)).slice(before).filter((line) =>
+          line.startsWith("scrolled page ") || line.startsWith("scrolled swapped ")
+        )
+        // Each notch on the box, read a frame after it, to its end, and the page still.
+        assert.deepStrictEqual(lines, [
+          "scrolled swapped 120 0",
+          "scrolled swapped 240 0",
+          "scrolled swapped 360 0",
+          "scrolled swapped 480 0",
+          "scrolled swapped 600 0"
+        ])
       })
   )
 
