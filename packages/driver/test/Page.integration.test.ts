@@ -573,7 +573,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "captures the whole page cut to its widest and tallest, the sizes the page reads unchanged",
+    "captures the whole page cut to its widest and tallest, each draw in one of the browser's two orders",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
@@ -592,6 +592,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         for (const [path, sizes] of pages) {
           yield* Page.navigate(page, `${server.origin}${path}`, { maxWait })
           const { viewport } = viewportOf(yield* Page.content(page))
+          // The draws the page saw by now, each in one of its two orders and
+          // nothing else, as `drawsOf` says, once it has drawn two more frames.
+          const drawsSoFar = Effect.gen(function*() {
+            yield* twoFrames(page)
+            const draws = drawsOf(viewportOf(yield* Page.content(page)).changes, viewport)
+            return typeof draws === "string" ? assert.fail(`${path}: ${draws}`) : draws.draws
+          })
+          // A capture draws the page once, and a second time only where its
+          // first image missed the cut, which at a whole device pixel ratio it
+          // never does: so twice at most for a page that is cut, at a
+          // fractional ratio.
+          const drawsPerCapture = ["/very-tall", "/very-wide"].includes(path) && !Number.isInteger(viewport.ratio)
+            ? 2
+            : 1
           const data = yield* Page.screenshot(page, { format: "png", wholePage })
           const size = Png.sizeOfBase64(data)
           // Its height is taken to grow with the viewport's width from how it
@@ -611,20 +625,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           assert.isAtLeast(size?.height ?? 0, pixels(drawnHeight, wholePage.maxHeight) - 1, path)
           // The largest image, as one message of the browser's and one string here, is far within a string's limit.
           assert.isBelow(data.length, constants.MAX_STRING_LENGTH / 10, path)
+          const first = yield* drawsSoFar
+          assert.isAtLeast(first, 1, path)
+          assert.isAtMost(first, drawsPerCapture, path)
           // A second whole page, for a second draw.
           yield* Page.screenshot(page, { format: "png", wholePage })
-          yield* Effect.sleep("200 millis")
-          // Each draw in one of its two orders, and nothing else, as
-          // `drawsOf` says: two draws for the two captures of a page that
-          // fits the cut, drawn once each, and up to four for one cut, which
-          // a capture can draw again to meet the cut.
-          const draws = drawsOf(viewportOf(yield* Page.content(page)).changes, viewport)
-          if (typeof draws === "string") {
-            assert.fail(`${path}: ${draws}`)
-          } else {
-            assert.isAtLeast(draws.draws, 2, path)
-            assert.isAtMost(draws.draws, ["/very-tall", "/very-wide"].includes(path) ? 4 : 2, path)
-          }
+          const second = (yield* drawsSoFar) - first
+          assert.isAtLeast(second, 1, path)
+          assert.isAtMost(second, drawsPerCapture, path)
         }
       })
   )
@@ -643,12 +651,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         }
         assert.deepStrictEqual(drawsOf(viewportOf(yield* Page.content(page)).changes, viewport), {
           draws: steps,
-          second: steps
+          secondOrder: steps
         })
         // The same draw, by the same two steps, at a page that hears each event.
-        const { before, since } = yield* listening(page, server.origin)
+        const { settled, since } = yield* listening(page, server.origin)
         yield* atOnePixelThenBack(page)
-        const drawn = listensDrawOf(yield* since, before)
+        const drawn = listensDrawOf(yield* since, settled)
         assert.strictEqual(drawn.order, "second", drawn.heard)
       })
   )
@@ -665,30 +673,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           drawsOf(changesOf("4 resize 1920 993 1920 1", "5 1920 993 1920 1", `9 ${own}`), viewport),
           {
             draws: 2,
-            second: 0
+            secondOrder: 0
           }
         )
         // The second, a scroll bar hidden or not, and both together.
         assert.deepStrictEqual(drawsOf(changesOf("6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`), viewport), {
           draws: 1,
-          second: 1
+          secondOrder: 1
         })
         assert.deepStrictEqual(
           drawsOf(
             changesOf("6 resize 1 1 1 1", "7 1 1 1 1", "7 resize 1920 993 1920 1", "8 1920 993 1920 1"),
             viewport
           ),
-          { draws: 1, second: 1 }
+          { draws: 1, secondOrder: 1 }
         )
         assert.deepStrictEqual(
           drawsOf(changesOf(`3 ${own}`, "6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`, "8 1920 993 1920 1"), viewport),
-          { draws: 2, second: 1 }
+          { draws: 2, secondOrder: 1 }
         )
-        // A second frame at one pixel, the read in the frame of the event or
-        // two on, the own size's event a frame late, or without a read between.
+        // The second with more than one frame at one pixel, each with its read.
+        assert.deepStrictEqual(
+          drawsOf(changesOf("6 resize 1 1 0 1", "7 1 1 0 1", "8 1 1 0 1", "9 1 1 0 1", `9 ${own}`), viewport),
+          { draws: 1, secondOrder: 1 }
+        )
+        // A run of reads at one pixel broken by a frame without one or by
+        // another size, the read in the frame of the event or two on, the own
+        // size's event a frame late, or without a read between.
         for (
           const refused of [
-            ["6 resize 1 1 0 1", "7 1 1 0 1", "8 1 1 0 1", `8 ${own}`],
+            ["6 resize 1 1 0 1", "7 1 1 0 1", "9 1 1 0 1", `9 ${own}`],
+            ["6 resize 1 1 0 1", "7 1 1 0 1", "8 1920 993 1920 1", "9 1 1 0 1", `9 ${own}`],
             ["6 resize 1 1 0 1", "6 1 1 0 1", `6 ${own}`],
             ["6 resize 1 1 0 1", "8 1 1 0 1", `8 ${own}`],
             ["6 resize 1 1 0 1", "7 1 1 0 1", `8 ${own}`],
@@ -699,7 +714,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           assert.isString(drawsOf(changesOf(...refused), viewport), refused.join(";"))
         }
         // A page of `listens`, 1,920 by 993 at a ratio of 1, its visual viewport 1,905 wide, matching no query.
-        const before = {
+        const settled = {
           sizes: [1_920, 993, 1, 1_905, 993],
           matches: [
             "(max-width: 10px) false",
@@ -707,24 +722,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             "(prefers-reduced-motion: reduce) false"
           ]
         }
-        assert.strictEqual(listensDrawOf(heardOwn(5, 1_920), before).order, "first")
-        assert.strictEqual(listensDrawOf([...heardOnePixel(5), ...heardOwn(6)], before).order, "second")
-        assert.strictEqual(listensDrawOf([...heardOnePixel(5, "1 1"), ...heardOwn(6, 1_920)], before).order, "second")
-        // A frame between, two frames at one pixel, a draw's events split over frames, a query's result as before
-        // at one pixel, a visual viewport wider than that pixel, an event short or one more.
+        assert.strictEqual(listensDrawOf(heardOwn(5, 1_920), settled).order, "first")
+        assert.strictEqual(listensDrawOf([...heardOnePixel(5), ...heardOwn(6)], settled).order, "second")
+        assert.strictEqual(listensDrawOf([...heardOnePixel(5, "1 1"), ...heardOwn(6, 1_920)], settled).order, "second")
+        // The second with frames between, which the page logs nothing of.
+        assert.strictEqual(listensDrawOf([...heardOnePixel(5), ...heardOwn(8)], settled).order, "second")
+        // Events at one pixel twice, its own size first, a draw's events split over frames, a query's result as
+        // before at one pixel, a visual viewport wider than that pixel, a window other than one pixel by one, its
+        // own size's height or ratio otherwise in either event, an event short, one more, or a second draw.
         for (
           const refused of [
-            [...heardOnePixel(5), ...heardOwn(7)],
             [...heardOnePixel(5), ...heardOnePixel(6), ...heardOwn(7)],
+            [...heardOwn(5), ...heardOnePixel(6)],
             [...heardOwn(5).slice(0, 2), ...heardOwn(6).slice(2)],
             [...heardOnePixel(5, "0 0", "false"), ...heardOwn(6)],
             [...heardOnePixel(5, "2 1"), ...heardOwn(6)],
+            [...otherwise(heardOnePixel(5), 0, "resize 1 1 1", "resize 2 1 1"), ...heardOwn(6)],
+            [...otherwise(heardOnePixel(5), 1, "resize 1 1 1", "resize 1 1 2"), ...heardOwn(6)],
+            otherwise(heardOwn(5), 0, "1920 993 1 ", "1920 992 1 "),
+            otherwise(heardOwn(5), 1, "1920 993 1 ", "1920 993 2 "),
+            otherwise(heardOwn(5), 1, "1905 993", "1905 992"),
             heardOwn(5).slice(1),
             [...heardOwn(5), "5 change (prefers-reduced-motion: reduce) false"],
             [...heardOwn(5), ...heardOwn(9)]
           ]
         ) {
-          assert.strictEqual(listensDrawOf(refused, before).order, "neither", refused.join(";"))
+          assert.strictEqual(listensDrawOf(refused, settled).order, "neither", refused.join(";"))
         }
         // Any other size or ratio, at one pixel or its own, and a read of one pixel with no event before it.
         for (
@@ -748,15 +771,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const { before, since } = yield* listening(page, server.origin)
+        const { settled, since } = yield* listening(page, server.origin)
         yield* Page.screenshot(page, { format: "png" })
-        yield* Effect.sleep("200 millis")
+        yield* twoFrames(page)
         assert.deepStrictEqual(yield* since, [])
         yield* Page.screenshot(page, { format: "png", wholePage: { maxWidth: 4_096, maxHeight: 16_384 } })
-        yield* Effect.sleep("200 millis")
+        yield* twoFrames(page)
         // The draw's events in one of their two orders, and nothing else, as
         // `listensDrawOf` says.
-        const drawn = listensDrawOf(yield* since, before)
+        const drawn = listensDrawOf(yield* since, settled)
         assert.include(["first", "second"], drawn.order, drawn.heard)
       })
   )
@@ -963,7 +986,9 @@ const viewportOf = (html: string): { readonly viewport: Read; readonly changes: 
  * between them, as on a loaded machine: the second is sent once the page has
  * drawn its first frame at one pixel, which a promise in the page's isolated
  * world, made before the first step, waits for. Sent on the first's answer
- * alone, the second now and then reaches the page before that frame. Ends
+ * alone, the second now and then reaches the page before that frame. The
+ * page may draw more frames at one pixel before the second step reaches it,
+ * as `drawsOf` allows. Ends
  * once the page has drawn two more frames, the `resize` at its own size
  * coming with the first.
  */
@@ -972,14 +997,26 @@ const atOnePixelThenBack = Effect.fn("atOnePixelThenBack")(function*(page: Page.
   yield* world.evaluate(
     "globalThis.atOnePixel = new Promise((done) => { const frame = () => innerWidth === 1 ? done() : requestAnimationFrame(frame); requestAnimationFrame(frame) }), 0"
   )
+  // A device scale factor of 0 overrides none: the page keeps its own ratio, as in the browser's own step.
   yield* page.send("Emulation.setDeviceMetricsOverride", { width: 1, height: 1, deviceScaleFactor: 0, mobile: false })
   yield* world.evaluate("globalThis.atOnePixel")
   yield* page.send("Emulation.clearDeviceMetricsOverride", {})
+  yield* twoFrames(page)
+})
+
+/**
+ * Once the page has drawn two more frames, waited on in its isolated world,
+ * which sends the page no event: what a draw fires at the page comes with
+ * its next frame, after the command that drew it has answered; the second
+ * frame is margin.
+ */
+const twoFrames = Effect.fn("twoFrames")(function*(page: Page.Page) {
+  const world = yield* IsolatedWorld.make(page)
   yield* world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 })
 
 /** What a page of `listens` read once settled: its sizes, as its `resize` events write them, and each query with what it matched. */
-interface Heard {
+interface Settled {
   readonly sizes: ReadonlyArray<number>
   readonly matches: ReadonlyArray<string>
 }
@@ -1013,14 +1050,14 @@ const listening = Effect.fn("listening")(function*(page: Page.Page, origin: stri
     "(prefers-reduced-motion: reduce)"
   ])
   const loaded = (yield* read("heard")).length
-  const before: Heard = { sizes: sizes.split(" ").map(Number), matches }
-  return { before, since: Effect.map(read("heard"), (events) => events.slice(loaded)) }
+  const settledAs: Settled = { sizes: sizes.split(" ").map(Number), matches }
+  return { settled: settledAs, since: Effect.map(read("heard"), (events) => events.slice(loaded)) }
 })
 
 /**
  * Whether `heard`, what a page of `listens` heard in one frame, is a draw's
- * events: a `resize` at its window and one at its `visualViewport`, reading
- * the same sizes, which `sizesFit`, and exactly `changes`, each a query and
+ * events: a `resize` at its window and one at its `visualViewport`, each
+ * reading sizes that `sizesFit`, and exactly `changes`, each a query and
  * what it then matched, in any order.
  */
 const isListensDraw = (
@@ -1032,35 +1069,37 @@ const isListensDraw = (
   const read = resizes.map((event) => event.replace(/^[^\d]+/, ""))
   return heard.length === resizes.length + changes.length &&
     resizes.map((event) => event.replace(/ [\d. ]+$/, "")).toSorted().join(";") === "resize;visualViewport resize" &&
-    read[0] === read[1] && sizesFit((read[0] ?? "").split(" ").map(Number)) &&
+    read.every((sizes) => sizesFit(sizes.split(" ").map(Number))) &&
     heard.filter((event) => event.startsWith("change ")).map((event) => event.replace(/^change /, "")).toSorted()
         .join(";") === changes.toSorted().join(";")
 }
 
 /**
  * Which of the two orders `Page.screenshot` gives `events`, what a page of
- * `listens` that read `before` once settled heard of one whole-page draw,
+ * `listens` that read `settled` once settled heard of one whole-page draw,
  * came in, or `neither`, with the events as one line for a failure's
  * message. In the first, in one of its frames: a `resize` at its window and
- * one at its `visualViewport`, both
- * reading the window's sizes and ratio as before, and the visual viewport's
- * height as before and its width as before or as the window's, the scroll
- * bar hidden as the browser draws; and a `change` of each query whose result
- * differs at one pixel by one, its result as before. In the second, those
- * same events come in the frame after one where the two `resize` events read
- * the window one pixel by one at the same ratio, the visual viewport each
- * side between none and that pixel, and each such `change` the query's
- * result at that size, which matches both. The order of the events within a
- * frame is the browser's, and is not held.
+ * one at its `visualViewport`, each reading the window's sizes and ratio as
+ * before, and the visual viewport's height as before and its width as before
+ * or as the window's, the scroll bar hidden as the browser draws; and a
+ * `change` of each query whose result differs at one pixel by one, its
+ * result as before. In the second, a frame or more of the page's run between
+ * the browser's two steps: those same events come in a later frame than
+ * events in which the two `resize` events read the window one pixel by one
+ * at the same ratio, the visual viewport each side between none and that
+ * pixel, and each such `change` gives the query's result at that size, which
+ * matches both. The page logs no read of a frame, so the frames between the
+ * two are not seen. The order of the events within a frame is the browser's,
+ * and is not held.
  */
 const listensDrawOf = (
   events: ReadonlyArray<string>,
-  before: Heard
+  settled: Settled
 ): { readonly order: "first" | "second" | "neither"; readonly heard: string } => {
   const line = events.join(";")
-  const [width, height, ratio, visualWidth, visualHeight] = before.sizes
+  const [width, height, ratio, visualWidth, visualHeight] = settled.sizes
   // The queries a viewport of one pixel by one changes; the one of reduced motion changes with no size.
-  const changing = before.matches.filter((query) => !query.startsWith("(prefers-reduced-motion"))
+  const changing = settled.matches.filter((query) => !query.startsWith("(prefers-reduced-motion"))
   const frames: Array<{ readonly frame: number; readonly heard: Array<string> }> = []
   for (const event of events) {
     const [frame = "", ...rest] = event.split(" ")
@@ -1088,12 +1127,16 @@ const listensDrawOf = (
   if (first !== undefined && second === undefined && own(first.heard)) return { order: "first", heard: line }
   if (
     first !== undefined && second !== undefined && more.length === 0 && onePixel(first.heard) && own(second.heard) &&
-    second.frame === first.frame + 1
+    second.frame > first.frame
   ) {
     return { order: "second", heard: line }
   }
   return { order: "neither", heard: line }
 }
+
+/** `heard` with its event at `index` changed from `from` to `to`, for `listensDrawOf`'s own case. */
+const otherwise = (heard: ReadonlyArray<string>, index: number, from: string, to: string) =>
+  heard.map((event, at) => at === index ? event.replace(from, to) : event)
 
 /** What a page of `listens`, as `listensDrawOf`'s own case has it, hears in `frame` of a draw at its own size. */
 const heardOwn = (frame: number, visualWidth = 1_905) => [
@@ -1120,10 +1163,11 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
  * first change that fits neither. The browser draws a whole page in two
  * steps, a view of one pixel by one and then the page's own. In the first
  * order, both reach the page before its next frame: one `resize`, in which
- * the page reads its viewport and ratio as before. In the second, a frame of
- * the page's runs between them: a `resize` in which it reads one pixel by
- * one, that size read again in the frame, and a `resize` in which it reads
- * them as before, before the page's next frame. At its own size, the page's
+ * the page reads its viewport and ratio as before. In the second, a frame or
+ * more of the page's run between them: a `resize` in which it reads one pixel
+ * by one; that size read in each of the page's frames until the next step, a
+ * run with no other size in it; then a `resize` in which it reads them as
+ * before, before the next frame's read. At its own size, the page's
  * width without a scroll bar reads as before or as the whole viewport's,
  * since the browser hides the scroll bar as it draws, and at one pixel by one
  * likewise, as that pixel less the scroll bar's width or as the whole pixel.
@@ -1132,7 +1176,7 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
 const drawsOf = (
   changes: ReadonlyArray<Change>,
   viewport: Read
-): { readonly draws: number; readonly second: number } | string => {
+): { readonly draws: number; readonly secondOrder: number } | string => {
   const own = ({ read }: Change) =>
     read.width === viewport.width && read.height === viewport.height && read.ratio === viewport.ratio &&
     (read.clientWidth === viewport.clientWidth || read.clientWidth === viewport.width)
@@ -1142,25 +1186,35 @@ const drawsOf = (
     // when the two steps are sent by hand; the whole pixel where the browser
     // has hidden it, as it does as it draws.
     (read.clientWidth === Math.max(0, 1 - (viewport.width - viewport.clientWidth)) || read.clientWidth === 1)
+  // The end of the run of reads at one pixel that starts after `start`, one
+  // in each frame after the one before, from the frame after `start`'s.
+  const runFrom = (start: number) => {
+    let end = start + 1
+    for (let read = changes[end]; read?.resize === false && onePixel(read); read = changes[end]) {
+      if (read.frame !== (changes[end - 1]?.frame ?? Number.NaN) + 1) break
+      end += 1
+    }
+    return end
+  }
   let draws = 0
-  let second = 0
+  let secondOrder = 0
   let index = 0
   while (index < changes.length) {
-    const [change, onFrame, back] = changes.slice(index, index + 3)
+    const change = changes[index]
+    const end = change?.resize === true && onePixel(change) ? runFrom(index) : index
+    const back = changes[end]
     if (change !== undefined && own(change)) {
       draws += change.resize ? 1 : 0
       index += 1
     } else if (
-      change?.resize === true && onePixel(change) &&
-      onFrame?.resize === false && onePixel(onFrame) && onFrame.frame === change.frame + 1 &&
-      back?.resize === true && own(back) && back.frame === onFrame.frame
+      end > index + 1 && back?.resize === true && own(back) && back.frame === changes[end - 1]?.frame
     ) {
       draws += 1
-      second += 1
-      index += 3
+      secondOrder += 1
+      index = end + 1
     } else {
       return `change ${index + 1} of ${changes.length} fits neither order: ${changes.map(({ line }) => line).join(";")}`
     }
   }
-  return { draws, second }
+  return { draws, secondOrder }
 }

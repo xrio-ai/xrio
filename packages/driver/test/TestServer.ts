@@ -186,11 +186,11 @@ ${content}
 <script>
 const size = () => [innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(" ")
 const first = size()
-let frames = 0
-const changed = (what) => { document.getElementById("resized").textContent += frames + " " + what + ";" }
+let framesRun = 0
+const changed = (what) => { document.getElementById("resized").textContent += framesRun + " " + what + ";" }
 document.getElementById("viewport").textContent = first
 addEventListener("resize", () => changed("resize " + size()))
-const watch = () => { frames++; if (size() !== first) changed(size()); requestAnimationFrame(watch) }
+const watch = () => { framesRun++; if (size() !== first) changed(size()); requestAnimationFrame(watch) }
 requestAnimationFrame(watch)
 </script>`
 
@@ -205,9 +205,9 @@ requestAnimationFrame(watch)
  * first layout have reached it, it writes in `#settled` the same sizes and
  * what each query matches. It runs a frame loop, which keeps a whole-page
  * capture from laying it out at one pixel by one for a frame as a still
- * page now and then is. It is laid out at that size for a frame only where
- * one of its frames runs between the browser's two steps, a view of one
- * pixel by one and then its own, as on a loaded machine, and then hears each
+ * page now and then is. It is laid out at that size only where a frame or
+ * more of its own run between the browser's two steps, a view of one pixel
+ * by one and then its own, as on a loaded machine, and then hears each
  * event twice, as `Page.screenshot` says.
  */
 const listens = `<style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>
@@ -216,15 +216,15 @@ const listens = `<style>body { margin: 0 } p { position: absolute; top: 0; margi
 const queries = ["(max-width: 10px)", "(orientation: portrait)", "(prefers-reduced-motion: reduce)"]
 const lists = queries.map((query) => matchMedia(query))
 const sizes = () => [innerWidth, innerHeight, devicePixelRatio, visualViewport.width, visualViewport.height].join(" ")
-let frames = 0
-const heard = (what) => { document.getElementById("heard").textContent += frames + " " + what + ";" }
+let framesRun = 0
+const heard = (what) => { document.getElementById("heard").textContent += framesRun + " " + what + ";" }
 addEventListener("resize", () => heard("resize " + sizes()))
 visualViewport.addEventListener("resize", () => heard("visualViewport resize " + sizes()))
 for (const list of lists) list.addEventListener("change", () => heard("change " + list.media + " " + list.matches))
 addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => {
   document.getElementById("settled").textContent = [sizes(), ...lists.map((list) => list.media + " " + list.matches)].join(";")
 })))
-const frame = () => { frames++; requestAnimationFrame(frame) }
+const frame = () => { framesRun++; requestAnimationFrame(frame) }
 requestAnimationFrame(frame)
 </script>`
 
