@@ -11,7 +11,7 @@ import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Effect, FileSystem } from "effect"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { createServer } from "node:http"
+import { createServer, type ServerResponse } from "node:http"
 import { dirname } from "node:path"
 
 /** This machine's platform, as a list names a download's. */
@@ -209,6 +209,19 @@ export const listText = (builds: ReadonlyArray<Served>) =>
   })
 
 /**
+ * Answers with the file `body`, or, where it `stalls`, its first half and
+ * then nothing, holding the answer open.
+ */
+const send = (res: ServerResponse, body: Buffer, stalls: boolean | undefined) => {
+  res.writeHead(200, { "content-type": "application/gzip" })
+  if (stalls === true) {
+    res.write(body.subarray(0, Math.floor(body.length / 2)))
+    return
+  }
+  res.end(body)
+}
+
+/**
  * A server on 127.0.0.1, until the scope closes, whose `/releases.json`
  * is the list of `builds` (`listText`), with each path it was asked for.
  * The list is signed by the tests' key, which the tests' runs of `xrio`
@@ -230,13 +243,7 @@ export const releases = (builds: ReadonlyArray<Served>, signed: (text: string) =
         )?.database
         if (database !== undefined) {
           database.asked?.()
-          res.writeHead(200, { "content-type": "application/gzip" })
-          const body = database.sent ?? database.packed
-          if (database.stalls === true) {
-            res.write(body.subarray(0, Math.floor(body.length / 2)))
-            return
-          }
-          res.end(body)
+          send(res, database.sent ?? database.packed, database.stalls)
           return
         }
         const served = builds.findLast((each) => req.url === `/${fileOf(each)}`)
@@ -245,13 +252,7 @@ export const releases = (builds: ReadonlyArray<Served>, signed: (text: string) =
           return
         }
         served.asked?.()
-        res.writeHead(200, { "content-type": "application/gzip" })
-        const body = served.sent ?? served.archive
-        if (served.stalls === true) {
-          res.write(body.subarray(0, Math.floor(body.length / 2)))
-          return
-        }
-        res.end(body)
+        send(res, served.sent ?? served.archive, served.stalls)
       })
       server.listen(0, "127.0.0.1", () => {
         const address = server.address()

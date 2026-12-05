@@ -227,20 +227,24 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
    * has ended, said as `sayDatabaseStep` says it:
    * `madeDefault` says whether this update made a build the default, as it
    * did where another install made one current meanwhile, so that a browser
-   * a setting names no longer stands in for the default.
+   * a setting names no longer stands in for the default; `ownBuild` is the
+   * build this update installed and made the default, if any, so that the
+   * step is for that build alone, as `autoUpdate`'s is, and skipped where
+   * another install made another build the default meanwhile.
    */
-  const databaseStep = (madeDefault: boolean) =>
+  const databaseStep = (madeDefault: boolean, ownBuild?: LocationDatabaseStep.Build) =>
     LocationDatabaseStep.take({
       setting: reads.locationDatabase,
       directory,
       runnable,
       platform,
       namedBrowser: madeDefault ? undefined : namedFile,
+      installed: ownBuild,
       release: Effect.succeed({ list, listUrl })
     }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
-  /** Says `line`, what the browser's step did, then takes the database's step. */
-  const thenDatabase = (line: string, madeDefault: boolean) =>
-    Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault))
+  /** Says `line`, what the browser's step did, then takes the database's step (`databaseStep`). */
+  const thenDatabase = (line: string, madeDefault: boolean, ownBuild?: LocationDatabaseStep.Build) =>
+    Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault, ownBuild))
   /**
    * Says `message`, why the browser's step installed nothing, then takes the
    * database's step for the build kept, and ends with `notUpdated`.
@@ -344,7 +348,8 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
         + printableLine(done.executablePath)
         + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
-      true
+      true,
+      { version: next.version, build: usable.success.download.build }
     )
   }
 })

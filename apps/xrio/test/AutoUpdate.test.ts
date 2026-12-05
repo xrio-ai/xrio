@@ -275,6 +275,10 @@ const databaseOf = (epoch = buildEpoch) => {
 /** A database's build time, in whole seconds since 1970 UTC, as the day a line names it by. */
 const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
 
+/** What autoUpdate says where a close stops it once the library's build is the default, before its database. */
+const stoppedLine = `autoUpdate was stopped once Xrio Browser ${library} was the default, before its location `
+  + "database's step ended: xrio browser update fetches the database where the one there is not as new"
+
 /** The location database's default place in a folder of the test's own, with no file there yet. */
 const databaseFolder = Effect.map(
   Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
@@ -523,15 +527,78 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         )
         assert.strictEqual(Option.getOrUndefined(yield* lastInstall(directory))?.version, library)
         assert.isFalse(yield* fileSystem.exists(file))
-        assert.deepStrictEqual(logged.slice(1), [
-          `autoUpdate was stopped before it said what it did of the location database of Xrio Browser ${library}'s `
-          + "release: xrio browser update fetches it where the one there is not as new"
-        ])
+        assert.deepStrictEqual(logged.slice(1), [stoppedLine])
         assert.strictEqual(annotations[1]?.["version"], library)
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
     { timeout: 60_000 }
   )
+
+  it.live("says so where a close stops the install once its switch is made, though it never logged the install", () => {
+    const { annotations, layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      const fileSystem = yield* FileSystem.FileSystem
+      const { list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        database: { packed: databaseOf().packed }
+      }])
+      // The default file's rename is held once it is made, inside the switch a stop does not cut, so that the close
+      // comes while the install still holds the browser directory.
+      const reached = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const holding: FileSystem.FileSystem = {
+        ...fileSystem,
+        rename: (from, to) =>
+          to.endsWith(`/${defaultName}`)
+            ? Effect.andThen(
+              fileSystem.rename(from, to),
+              Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
+            )
+            : fileSystem.rename(from, to)
+      }
+      const file = yield* databaseFolder
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file)).pipe(
+        Effect.provideService(FileSystem.FileSystem, holding)
+      )
+      const state = yield* stateFolder
+      const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
+      yield* Deferred.await(reached)
+      // As the release check's close interrupts the install it handed, which ends once the switch is made.
+      const closing = yield* Effect.forkChild(Fiber.interrupt(installing))
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(closing)
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, library)
+      assert.isFalse(yield* fileSystem.exists(file))
+      assert.deepStrictEqual(logged, [stoppedLine])
+      assert.strictEqual(annotations[0]?.["version"], library)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
+
+  it.live("says nothing of the database where a close stops the install before its switch", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { directory } = yield* withDefault(older)
+      // The archive's answer is held open once asked for, so that the close comes while it downloads.
+      const archiveAsked = yield* Deferred.make<void>()
+      const { list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        stalls: true,
+        asked: () => Effect.runSync(Deferred.succeed(archiveAsked, undefined)),
+        database: { packed: databaseOf().packed }
+      }])
+      const file = yield* databaseFolder
+      const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory, false, file))
+      const state = yield* stateFolder
+      const installing = yield* Effect.forkChild(Effect.flatMap(updateOf(list, library), autoUpdateIn(options, state)))
+      yield* Deferred.await(archiveAsked)
+      yield* Fiber.interrupt(installing)
+      assert.strictEqual(Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version, older)
+      assert.deepStrictEqual(logged, [])
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  }, { timeout: 60_000 })
 
   it.effect("downloads nothing where the default stands for the build already, as another install made it", () => {
     const { layer, logged } = warnings()

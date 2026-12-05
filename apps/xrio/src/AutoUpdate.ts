@@ -127,6 +127,28 @@ const logDatabaseStep = (step: LocationDatabaseStep.Step, browser: Pick<Reads["b
       )
   })
 
+/**
+ * Says, where `installed` is the build this release runs by default in
+ * `directory`, as an install stopped by a close of the Engine leaves it once
+ * its switch is made, that its location database's step did not end, and
+ * names the command that takes it; says nothing where another build is the
+ * default, as where the switch was not made, or where the default cannot be
+ * read, as no Engine then starts on it.
+ */
+const stoppedOnceDefault = Effect.fn("AutoUpdate.stoppedOnceDefault")(
+  function*(directory: string, runnable: ReleaseList.Runnable, installed: LocationDatabaseStep.Build) {
+    const found = yield* BrowserBuilds.current(directory, runnable)
+    if (Option.isNone(found) || found.value.version !== installed.version || found.value.build !== installed.build) {
+      return
+    }
+    yield* Effect.logWarning(
+      `autoUpdate was stopped once Xrio Browser ${installed.version} was the default, before its location database's `
+        + "step ended: xrio browser update fetches the database where the one there is not as new"
+    ).pipe(Effect.annotateLogs({ version: installed.version }))
+  },
+  (effect) => Effect.ignore(effect)
+)
+
 /** The list's download of a build handed to install cannot be used, and why. */
 class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallable", {
   message: Schema.String
@@ -156,9 +178,11 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * `reads.locationDatabase`, and logs what that did (`logDatabaseStep`): a
  * database that cannot be fetched leaves the build installed, and where
  * another install made another build the default meanwhile, it fetches
- * nothing and says so. Where a close of the Engine stops the step, which no
- * later check takes again, since none hands a build once it is the default,
- * it says so and names the command that fetches the database. Gives the
+ * nothing and says so. Where a close of the Engine stops the install once
+ * its switch is made, or the step after it, which no later check takes
+ * again, since none hands a build once it is the default, it says so where
+ * no setting names the database, and names the command that fetches it
+ * (`stoppedOnceDefault`). Gives the
  * version of the build it made, or found, the default, where it stands for
  * `update`'s, whoever installed it, or none where it installed nothing.
  */
@@ -185,38 +209,39 @@ const install = Effect.fn("AutoUpdate.install")(
         undefined
       )
     }
-    const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-      madeDefaultBy: "autoUpdate"
-    })
-    if (done.madeCurrentByAnother) return done.current
-    yield* Effect.logWarning(
-      `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `
-        + `${printableLine(done.executablePath)}: xrio runs it from the next Engine that starts`
-    ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
+    const handed: LocationDatabaseStep.Build = { version, build: usable.success.download.build }
     const { locationDatabase } = reads
-    yield* LocationDatabaseStep.take({
-      setting: locationDatabase,
-      directory,
-      runnable,
-      platform,
-      // `withAutoUpdate` gives an install only where no setting names the browser.
-      namedBrowser: undefined,
-      installed: { version, build: usable.success.download.build },
-      release: Effect.succeed({ list, listUrl })
+    return yield* Effect.gen(function*() {
+      const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
+        madeDefaultBy: "autoUpdate"
+      })
+      if (done.madeCurrentByAnother) return done.current
+      yield* Effect.logWarning(
+        `autoUpdate installed Xrio Browser ${version}, which replaces ${replaces}, at `
+          + `${printableLine(done.executablePath)}: xrio runs it from the next Engine that starts`
+      ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
+      yield* LocationDatabaseStep.take({
+        setting: locationDatabase,
+        directory,
+        runnable,
+        platform,
+        // `withAutoUpdate` gives an install only where no setting names the browser.
+        namedBrowser: undefined,
+        installed: handed,
+        release: Effect.succeed({ list, listUrl })
+      }).pipe(
+        Effect.flatMap((step) => logDatabaseStep(step, reads.browser)),
+        Effect.annotateLogs({ version })
+      )
+      return done.current
     }).pipe(
-      Effect.flatMap((step) => logDatabaseStep(step, reads.browser)),
-      // A close of the Engine stops the step where it is, and nothing hands this build again once it is the default.
+      // A close of the Engine can stop the install once its switch is made, which a stop does not cut, as it frees
+      // the browser directory, or the database's step after it; and no check hands a build once it is the default,
+      // so nothing would take the step again.
       Effect.onInterrupt(() =>
-        locationDatabase.source._tag === "Default"
-          ? Effect.logWarning(
-            `autoUpdate was stopped before it said what it did of the location database of Xrio Browser ${version}'s `
-              + "release: xrio browser update fetches it where the one there is not as new"
-          )
-          : Effect.void
-      ),
-      Effect.annotateLogs({ version })
+        locationDatabase.source._tag === "Default" ? stoppedOnceDefault(directory, runnable, handed) : Effect.void
+      )
     )
-    return done.current
   },
   (effect, _directory, _stateDirectory, update) =>
     Effect.catch(

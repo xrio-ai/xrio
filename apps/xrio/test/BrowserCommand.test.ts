@@ -1275,6 +1275,50 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.strictEqual(databaseAsks(asked).length, 1)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("fetches no database where another install made another build the default after this update's", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      // The list gives each build a database of its own.
+      const { asked, list } = yield* releases([
+        {
+          version: older,
+          archive: yield* archiveOf(older),
+          database: { packed: databaseOf(buildEpoch - day).packed, file: "older.mmdb.gz" }
+        },
+        { version: library, archive: yield* archiveOf(library), database: { packed: databaseOf().packed } }
+      ])
+      const { directory, file, home } = yield* databaseSetUp
+      installedBefore(directory, older, { build: listedBuild, sha256: "a".repeat(64) })
+      // The default file as it names the older build, which another install writes again.
+      const olderDefault = yield* fileSystem.readFileString(`${directory}/${defaultFile}`)
+      // Once the update has made its build the default, another install makes the older one the default again,
+      // before the database's step reads which build is.
+      const ran = yield* xrio(["browser", "update", "--release-list", list, "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+        place: { workingDirectory: home, platform: process.platform, home },
+        fileSystem: (live) => ({
+          rename: (from, to) =>
+            to.endsWith(`/${defaultFile}`)
+              ? Effect.andThen(live.rename(from, to), live.writeFileString(to, olderDefault))
+              : live.rename(from, to)
+        })
+      })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        `Installed Xrio Browser ${library}, which replaces ${older}, at ${directory}/${library}/chrome; xrio runs it `
+          + "from the next Engine that starts\n"
+      )
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: The location database was not fetched: another install made Xrio Browser ${older} the default `
+          + "meanwhile, in place of the build this update installed\n"
+      )
+      // Neither build's database: the older build's is that other install's to fetch.
+      assert.deepStrictEqual(asked.filter((path) => path.endsWith(".mmdb.gz")), [])
+      assert.isFalse(yield* fileSystem.exists(file))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("replaces an older database and one the Engine cannot open, and keeps a newer one, downloading nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -2973,6 +3017,40 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
       assert.strictEqual(asked.length, 3)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("keeps a newer database an update fetched beside the pinned build, downloading nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(library)
+      // The list gives the pinned build a database a day newer than the one the pin names.
+      const newer = databaseOf(buildEpoch + day)
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive,
+        build: pinnedBuild,
+        database: { packed: newer.packed, buildEpoch: buildEpoch + day }
+      }])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(databaseOf().packed)
+      )
+      const { directory, file, home, update } = yield* databaseSetUp
+      const updated = yield* update(list)
+      assert.strictEqual(updated.code, 0, updated.stderr)
+      assert.strictEqual(databaseAsks(asked).length, 1)
+      // The pinned build is the default already, and the database there is newer than the pin's: both are kept.
+      const ran = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        pinnedAlreadyLine(directory, library)
+          + `The location database at ${file}, built 2025-10-05, is as new as the one of Xrio Browser ${library}'s `
+          + "release\n"
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(newer.bytes))
+      assert.strictEqual(databaseAsks(asked).length, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("reads the list for an older database beside a build installed already, and fails with none named", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -3406,8 +3484,8 @@ const skipLines: {
   },
   Replaced: {
     why: { _tag: "Replaced", version: later },
-    line: `xrio: The location database was not fetched: another xrio browser install or update made Xrio Browser `
-      + `${later} the default meanwhile, which is not the build this release pins\n`
+    line: `xrio: The location database was not fetched: another install made Xrio Browser ${later} the default `
+      + "meanwhile, which is not the build this release pins\n"
   },
   Moved: {
     why: { _tag: "Moved", version: later },

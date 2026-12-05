@@ -127,8 +127,7 @@ export const whySkipped = (
       + "does not give it",
     NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`,
     Replaced: ({ version }) =>
-      `another xrio browser install or update made Xrio Browser ${version} the default meanwhile, which is not the `
-      + "build this release pins",
+      `another install made Xrio Browser ${version} the default meanwhile, which is not the build this release pins`,
     Moved: ({ version }) =>
       `another install made Xrio Browser ${version} the default meanwhile, in place of the build this update installed`
   })
