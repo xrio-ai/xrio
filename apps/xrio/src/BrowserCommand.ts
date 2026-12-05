@@ -380,8 +380,9 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * another command has made another build the default by the time the step
  * reads the default, it fetches nothing, and says so: the database it
  * fetches is the pinned build's alone. A default changed after that read is
- * not seen, and the pinned build's database is fetched, as it would be had
- * the other command run after this one.
+ * not seen: the step goes on for the pinned build, keeping a database as
+ * new as the pin's, and any database it fetches is the pinned build's, as
+ * it would be had the other command run after this one.
  * The list is the one the browser's step read, or, where that read none, is
  * read then, as that step reads it, only where the database needs it. A pin
  * that names no database skips the step, and says so. It says what the step

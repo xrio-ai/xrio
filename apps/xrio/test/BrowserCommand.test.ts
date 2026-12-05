@@ -2982,8 +2982,8 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
       )
       const { directory, file, files, home } = yield* databaseSetUp
       assert.strictEqual((yield* installAt(home, directory, list, pin)).code, 0)
-      // Left by a fetch that cannot be told to have ended: written under another boot or PID namespace, or, off Linux,
-      // any.
+      // Left by a fetch that cannot be told to have ended: one written under another boot or PID namespace, or any
+      // lock off Linux.
       const lock = `${dirname(file)}/.dbip-city-lite.mmdb.lock`
       const theirs = `${spawnSync("true").pid}\nanother ${place ?? ""}\n`
       yield* fileSystem.writeFileString(lock, theirs)
