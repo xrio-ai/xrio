@@ -48,6 +48,9 @@ class BrowserInputsTest(unittest.TestCase):
             executable.parent.mkdir(parents=True, exist_ok=True)
             executable.write_text("#!/bin/sh\nexit 0\n")
             executable.chmod(0o755)
+        packaging = self.root / "Chromium Packaging/signing"
+        packaging.mkdir(parents=True)
+        (packaging / "pipeline.py").write_text("# Signing fixture\n")
 
     def system(self, name):
         """An environment in which `uname -s` says the build runs on `name`."""
@@ -248,6 +251,21 @@ class BrowserInputsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\n{identity} ",
                               result.stdout)
+
+    def test_mac_record_names_the_packaging_folder(self):
+        command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" release',
+                   "fixture", str(self.browser / "tools/common.sh"), str(self.root)]
+        environment = self.system("Darwin")
+        result = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [line.split(" ")[0] for line in result.stdout.splitlines()]
+        self.assertEqual(names[-2:], ["chrome_app", "chrome_packaging"])
+        # The release signs the app with the scripts and entitlements in that
+        # folder, so a build without it has no record.
+        shutil.rmtree(self.root / "Chromium Packaging")
+        result = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("chrome_packaging", result.stdout)
 
     def test_record_writers_propagate_hash_failure_without_errexit(self):
         writers = ("browser_native_tests_record", "chrome_build_record", "persona_validator_build_record")
