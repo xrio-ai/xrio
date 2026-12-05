@@ -350,8 +350,9 @@ const startLimit = 20_000
 
 /**
  * How long the child may take to read its control after it said it started,
- * which a busy machine slows too: on a hosted Windows runner the control's
- * read took 47 to 724 ms in 300 runs, while the start took up to 2,988 ms.
+ * which a busy machine slows too: on a hosted Windows runner, in 300 runs of
+ * the cases below, the control's read took 47 to 192 ms as the child measured
+ * it, while the child's start took up to 3,235 ms.
  */
 const controlLimit = 10_000
 
@@ -368,11 +369,14 @@ const readLimit = 2_000
 const controlMultiple = 10
 
 /**
- * The longest the helper below may take, given the limits above: the start's
- * bound, the control's, and the most the read after it may be given, the
- * multiple of the control's bound, with 5 s for the stand-ins and the close.
+ * The longest the helper below may give a process, given the limits above:
+ * the start's bound, the control's, and the most the read after it may be
+ * given, the multiple of the control's bound.
  */
-const caseLimit = startLimit + controlLimit + Math.max(readLimit, controlMultiple * controlLimit) + 5_000
+const longestBounds = startLimit + controlLimit + Math.max(readLimit, controlMultiple * controlLimit)
+
+/** A case's own limit: the helper's longest bounds, with 5 s for the stand-ins and the close. */
+const caseLimit = longestBounds + 5_000
 
 const startedLine = "started\n"
 
@@ -460,13 +464,15 @@ const readInAProcess = (controlUrl: string, url: string) =>
 
 /**
  * A Node process that writes `lines` at once, and then exits by itself, with
- * status 3 and no signal, 3 seconds after it starts, within a case's 5
- * seconds, so that a helper that loses its kill fails the case on the signal
- * instead of waiting for an exit that never comes.
+ * status 3 and no signal, 30 seconds after it starts: long after any kill a
+ * case below asserts, however late its lines reach the test, so that its own
+ * exit never comes first; and past a case's limit, so that a helper that
+ * loses its kill fails the case on that limit, and no process is left running
+ * should the helper lose its kill on the case's interruption too.
  */
 const writing = (lines: string) => [
   "-e",
-  `process.stdout.write(${JSON.stringify(lines)}); setTimeout(() => process.exit(3), 3_000)`
+  `process.stdout.write(${JSON.stringify(lines)}); setTimeout(() => process.exit(3), 30_000)`
 ]
 
 /**
@@ -573,8 +579,10 @@ describe("A follow's content type", () => {
     ["a quoted pair", `; a="${"\\\"".repeat(8_000)}`]
   ])(
     "of a long field that is not server-sent events, %s repeated, is refused in time of its length, through both clients",
-    ([, parameters]) =>
+    ([, parameters], { task }) =>
       Effect.gen(function*() {
+        // The case's own limit holds every bound the helper may give, so that it never ends a read inside its bound.
+        assert.isAtLeast(task.timeout, longestBounds)
         const controlEngine = yield* answering([bytes(`${eventStream},${parameters}`)], batchEnded)
         const { url } = yield* answering([bytes(`${eventStream}${parameters},`)], batchEnded)
         const read = yield* readInAProcess(controlEngine.url, url)
