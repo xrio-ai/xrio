@@ -194,10 +194,11 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
  * a file of two names, as the key file would be if a start stopped between
  * the link and the removal, or another start opened the folder meanwhile.
  */
-const publish = (partial: string, file: string) =>
-  process.platform === "win32"
-    ? WindowsMove.moveWithoutReplacing(partial, file)
-    : Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.link(partial, file))
+const publish = Effect.fn("KeyFile.publish")(function*(partial: string, file: string) {
+  if (process.platform === "win32") return yield* WindowsMove.moveWithoutReplacing(partial, file)
+  const fileSystem = yield* FileSystem.FileSystem
+  return yield* fileSystem.link(partial, file)
+})
 
 /** The name of a key being written: the key file's, a dot and a UUID, as `ensure` names it, and no other. */
 const isPartial = (name: string) =>

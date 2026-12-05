@@ -174,9 +174,12 @@ export class NodeWithoutFfi extends Schema.TaggedError<NodeWithoutFfi>()("NodeWi
   version: Schema.String
 }) {
   override get message() {
-    return `On ${this.system}, the Engine needs Node ${NodeFfi.firstRelease} or later, and this is Node ${this.version}: it learns ` +
-      "which user each connection to a Session's port comes from through Node's node:ffi, which this Node does " +
-      "not have, so that another user of the machine cannot use a Session's proxy"
+    return NodeFfi.needed(
+      `On ${this.system}, the Engine`,
+      this.version,
+      "it learns which user each connection to a Session's port comes from through Node's node:ffi, which this Node "
+        + "does not have, so that another user of the machine cannot use a Session's proxy"
+    )
   }
 }
 
@@ -259,9 +262,7 @@ interface Ffi {
   readonly getRawPointer: (buffer: Buffer) => bigint
 }
 
-const isFfi = (module: object | undefined): module is Ffi =>
-  module !== undefined && "dlopen" in module && typeof module.dlopen === "function" &&
-  "getRawPointer" in module && typeof module.getRawPointer === "function"
+const isFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module, "getRawPointer")
 
 /** `node:ffi`, where this Node has it. */
 const ffi = Effect.suspend(() => {

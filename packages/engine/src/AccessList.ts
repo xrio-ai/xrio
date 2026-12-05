@@ -22,9 +22,10 @@ import * as FolderOwner from "./FolderOwner.ts"
  * owner may have changed what it holds and put it back. It uses such a
  * folder only when it is already private in the one form a folder it makes
  * is given (`folderListProblem`), with each entry within taking its list
- * from the folder alone (`entryProblem`), and otherwise refuses it, giving
- * the `icacls` commands that make it private for the user to run once they
- * have checked what it holds. An owner may read and change its entry's
+ * from the folder alone (`entryProblem`), and otherwise refuses it, saying
+ * in words what is not private and what a private folder's list is, for the
+ * user to name another folder or make this one private once they have
+ * checked what it holds (`refusalOf`). An owner may read and change its entry's
  * list whatever the list says, so the owner of a state directory or a
  * browser directory, and of the folder it is in, is read too
  * (`ownerProblem`), through `node:ffi`, and must be this user, the system or
@@ -467,86 +468,35 @@ export const ownerProblemOf = (owner: string, user: string): string | undefined 
     : `it is owned by ${named(owner)}, another account, which may change its access list whatever the list says`
 
 /**
- * `text` as one argument of Windows PowerShell, in single quotes, within
- * which it expands nothing, `$` and the backtick included: each character
- * that ends such a string there, the typographic single quotes as well as
- * `'`, written twice, as PowerShell reads one of them.
+ * The one private form of a folder's access list, as a refusal says it in
+ * words (`folderListProblem`).
  */
-const powerShellQuoted = (text: string) => `'${text.replace(/['‘’‚‛]/gu, (quote) => quote.repeat(2))}'`
+const privateForm = "a private folder's access list gives this user every right, on the folder and passed on to all it "
+  + "holds; passes on to all it holds an OWNER RIGHTS entry that allows reading the list alone; may give the system "
+  + "and the administrators any right; names no other account; holds no entry that denies; and takes nothing from the "
+  + "folder above it"
 
 /**
- * The accounts that entries of `list` given to its folder itself, not taken
- * from above, allow (`A`) or deny (`D`) something, as `icacls` names an
- * account by its security identifier, `*S-1-...`, with those it cannot name
- * so, as the machine's own administrator account written `LA` where this
- * user, `user`, is another, apart.
+ * What a refusal of a folder that was already there says to do, since
+ * `xrio` changes none: name a folder that does not exist yet, which `xrio`
+ * makes private from the call that makes it, or make this one private, by
+ * the form in words (`privateForm`), and run again. It gives no commands:
+ * steps that are right for any list a folder may hold, in an order that
+ * never gives another account a right on the way, quoted for any name, serve
+ * only a folder a user made by hand, which they know better.
  */
-const ownAccounts = (list: AccessList, user: string, type: "A" | "D") => {
-  const trustees = new Set(
-    (list.entries ?? []).filter((entry) => !entry.inherited && entry.type.endsWith(type)).map((entry) =>
-      namesUser(entry.trustee, user) ? user : identifierOf(entry.trustee)
-    )
-  )
-  return {
-    named: [...trustees].filter((trustee) => trustee.startsWith("S-")),
-    unnamed: [...trustees].filter((trustee) => !trustee.startsWith("S-"))
-  }
-}
+const waysOn = "xrio changes no folder that was already there: name a folder that does not exist yet, and xrio "
+  + `makes it private, or check what this one holds, make it private and run again, where ${privateForm}`
 
 /**
- * The steps that give the folder at `folder`, whose own list is `list`, the
- * one private form for `user`, a security identifier, each of which takes a
- * right away from every account but this user and the system, or gives
- * none, on the folder and on what takes its list from it: this user's, the
- * system's and OWNER RIGHTS' grants set (`/grant:r`); what it takes from
- * above dropped (`/inheritance:r`); then each grant of its own to another
- * account removed (`/remove:g`), and each entry of its own that denies
- * (`/remove:d`), once no grant is left that a deny took from. Dropping its
- * own entries first, as `/reset` does, would let it take its parent's
- * grants to others, which a parent may pass on, before they were dropped.
- * The commands are Windows PowerShell's, each argument in single quotes
- * (`powerShellQuoted`), so that they run as printed whatever the folder's
- * name holds. An account `icacls` cannot name, as `LA` where it is not this
- * user, is named in `unnamed`, for its entries to be removed by hand.
+ * Why `xrio` does not use a folder whose own list is `list` as one private
+ * to `user`, a security identifier, or `undefined` when it may: what in its
+ * list is not the one private form (`folderListProblem`), and the ways on
+ * (`waysOn`).
  */
-const privateSteps = (folder: string, list: AccessList, user: string) => {
-  const path = powerShellQuoted(folder)
-  const grants = ownAccounts(list, user, "A")
-  const others = grants.named.filter((trustee) => !mayBeNamed(trustee, user))
-  const denies = ownAccounts(list, user, "D")
-  const accounts = (trustees: ReadonlyArray<string>) => trustees.map((trustee) => powerShellQuoted(`*${trustee}`))
-  const commands = [
-    `icacls ${path} /grant:r ${
-      accounts([`${user}:(OI)(CI)F`, `${system}:(OI)(CI)F`, `${ownerRights}:(OI)(CI)(RC)`]).join(" ")
-    }`,
-    `icacls ${path} /inheritance:r`,
-    ...(others.length === 0 ? [] : [`icacls ${path} /remove:g ${accounts(others).join(" ")}`]),
-    ...(denies.named.length === 0 ? [] : [`icacls ${path} /remove:d ${accounts(denies.named).join(" ")}`])
-  ]
-  const unnamed = [...new Set([...grants.unnamed.filter((trustee) => !mayBeNamed(trustee, user)), ...denies.unnamed])]
-  return { commands: commands.join("; "), unnamed }
-}
-
-/**
- * Why `xrio` does not use the folder at `folder`, whose own list is `list`,
- * as one private to `user`, a security identifier, or `undefined` when it
- * may: its list is not the one private form (`folderListProblem`), and
- * `xrio` changes no folder that was already there, so the reason gives the
- * commands that make it so (`privateSteps`), for the user to run in Windows
- * PowerShell once they have checked what it holds. They end the reason, so
- * that all after the colon that comes before them is what to run.
- */
-export const refusalOf = (folder: string, list: AccessList, user: string): string | undefined => {
+export const refusalOf = (list: AccessList, user: string): string | undefined => {
   const problem = folderListProblem(list, user)
-  if (problem === undefined) return undefined
-  const { commands, unnamed } = privateSteps(folder, list, user)
-  const byHand = unnamed.length === 0
-    ? ""
-    : `, remove from its access list, in its Security settings, each entry of its own for ${
-      unnamed.map((trustee) => trustee === "LA" ? "the machine's own administrator account (LA)" : trustee).join(", ")
-    }, which icacls cannot name`
-  return `${problem}, and xrio changes no folder that was already there: check what it holds${byHand}, then run in `
-    + `Windows PowerShell: ${commands}`
+  return problem === undefined ? undefined : `${problem}, and ${waysOn}`
 }
 
 /** How many of a program's last lines of output `runProgram` keeps for its failure. */
@@ -778,8 +728,8 @@ const walkWithin = Effect.fn("AccessList.walkWithin")(function*(folder: string) 
     }
     const problem = entryProblem(list, identifier)
     if (problem !== undefined) {
-      found = `${printed.path} within it: ${problem}: check what it holds, then give all the folder holds only what `
-        + `the folder passes on, in Windows PowerShell: icacls ${powerShellQuoted(win32.join(folder, "*"))} /reset /T`
+      found = `${printed.path} within it: ${problem}: check what it holds, then remove it, or let it take its access `
+        + "list from the folder alone, and run again"
     }
     return found === undefined
   }))
@@ -842,7 +792,7 @@ export const isMissing = (cause: unknown) => cause instanceof Error && "code" in
 /**
  * Fails, changing nothing, unless the folder at `folder`, which was already
  * there, is private to this account with all it holds: its own list in the
- * one private form, or the failure gives the commands that make it so
+ * one private form, or the failure says what in it is not, and the ways on
  * (`refusalOf`); then each entry within as a private folder may hold it
  * (`problemWithin`). As `chmod 0700` would make such a folder private on
  * Linux, but Windows lets any account open a file by its full path through
@@ -852,7 +802,7 @@ export const isMissing = (cause: unknown) => cause instanceof Error && "code" in
  * account owns among it.
  */
 export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(folder: string) {
-  const problem = refusalOf(folder, yield* read(folder), yield* user) ?? (yield* problemWithin(folder))
+  const problem = refusalOf(yield* read(folder), yield* user) ?? (yield* problemWithin(folder))
   return problem === undefined ? undefined : yield* new AccessListUnavailable({ path: folder, reason: problem })
 })
 

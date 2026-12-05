@@ -154,13 +154,16 @@ export const defaultLocationDatabase = (
  * beside the folder for caches, `xrio\Cache`, and not in it: there a folder
  * `xrio` opens private may hold nothing with an access list of its own, and
  * the browser directory and the location database's folder are each opened
- * so, so neither may hold the other. Nothing keeps a state directory from
- * holding it, as where `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder,
- * or where a state directory is named in the folder for caches. Removing
- * the Engine's state deletes `engine.db`, its `-wal` and `-shm` files and
- * `cache`, and nothing else, so it keeps a browser directory unless that is
- * `cache` or inside it. Joined as written, as the location database is.
- * Refused as the location database's default is (`UnusableFolder`).
+ * so, so neither may hold the other. On Linux and macOS nothing keeps a
+ * state directory from holding it, as where `XDG_CACHE_HOME` and
+ * `XDG_DATA_HOME` are one folder, or where a state directory is named in
+ * the folder for caches; on Windows a state directory that holds it is
+ * refused at its next open, since the browser directory has an access list
+ * of its own. Removing the Engine's state deletes `engine.db`, its `-wal`
+ * and `-shm` files and `cache`, and nothing else, so it keeps a browser
+ * directory unless that is `cache` or inside it. Joined as written, as the
+ * location database is. Refused as the location database's default is
+ * (`UnusableFolder`).
  */
 export const defaultBrowserDirectory = (
   platform: NodeJS.Platform,

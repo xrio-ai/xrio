@@ -750,8 +750,8 @@ const flaggedSettings = {
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,
-      description: "Where xrio browser update installs builds of Xrio Browser, private to this user on Linux and "
-        + "macOS; the one it installed for this release runs when no setting names a browser: by default "
+      description: "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it "
+        + "installed for this release runs when no setting names a browser: by default "
         + "xrio/browsers in ~/Library/Caches on macOS, xrio\\Browsers in LOCALAPPDATA, or in AppData\\Local "
         + "in the profile's folder, on Windows, and xrio/browsers in XDG_CACHE_HOME or ~/.cache on Linux"
         + relativePathClause

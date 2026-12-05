@@ -1944,8 +1944,8 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  *   reading of the list, and gives no one else any, and each entry
  *   within takes its list from the folder alone, with no entry of its own,
  *   no second name, no link and no name that ends in a period or a space
- *   (`AccessList.requirePrivate`). Any other is refused, with the `icacls`
- *   commands, for Windows PowerShell, that make it private, and left as it
+ *   (`AccessList.requirePrivate`). Any other is refused, saying in words
+ *   what is not private and what a private folder's list is, and left as it
  *   is.
  *
  * A path any part of which, as the system resolves it, ends in a period or
@@ -2032,22 +2032,29 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
 const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resolved: string) {
   if (!onWindows) return undefined
   const part = resolved.slice(win32.parse(resolved).root.length).split(win32.sep).find(AccessList.readAsAnotherName)
-  return part === undefined ? undefined : yield* new StorageUnavailable({
-    path: resolved,
+  return part === undefined ? undefined : yield* anotherName(resolved, part)
+})
+
+/**
+ * The refusal of `path` for `part`, one of its parts, whose name ends in a
+ * period or a space (`refuseAnotherName`, `openOnWindows`).
+ */
+const anotherName = (path: string, part: string) =>
+  new StorageUnavailable({
+    path,
     reason: `its part ${JSON.stringify(part)} ends in a period or a space, which Windows drops from a name it reads by `
       + "an ordinary path, so that its access list could be read of another folder: name a folder whose path has no "
       + "such part"
   })
-})
 
 /**
  * `openStateDirectory` on Windows. The folder it is in must be owned by
  * this user, the system or the administrators, and let no other account
  * add, rename or delete what it holds (`refuseSharedParent`), or the folder
  * is refused before anything is made or changed, and so is a path any
- * part of which, as the system resolves it, ends in a period or a space,
- * by that part's name, before any list or owner is read
- * (`refuseAnotherName`). Each missing part of the path is made, from the
+ * part of which, as the system resolves it or, for a part still missing,
+ * as written, ends in a period or a space, by that part's name, before any
+ * list or owner is read (`refuseAnotherName`). Each missing part of the path is made, from the
  * top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
@@ -2069,6 +2076,10 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     const { missing, resolved: reached } = yield* existingPart(directory)
     const [next] = missing
     if (next === undefined) break
+    // Made by an ordinary path, which drops such an end, a part would be made under another name, and found missing
+    // by its own again and again.
+    const unmade = missing.find(AccessList.readAsAnotherName)
+    if (unmade !== undefined) return yield* anotherName(directory, unmade)
     yield* refuseAnotherName(reached)
     yield* refuseSharedParent(reached, directory)
     const part = paths.join(reached, next)
@@ -2144,7 +2155,7 @@ const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolve
   const { list, user } = yield* Effect.all({ list: AccessList.read(resolved), user: AccessList.user }).pipe(
     Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
   )
-  const refusal = AccessList.refusalOf(resolved, list, user)
+  const refusal = AccessList.refusalOf(list, user)
   return refusal === undefined ? undefined : yield* new StorageUnavailable({ path: resolved, reason: refusal })
 })
 

@@ -18,7 +18,6 @@
     "./test/NewerEngine": "./test/NewerEngine.ts",
     "./test/OsRefusals": "./test/OsRefusals.ts",
     "./test/Paths": "./test/Paths.ts",
-    "./test/PrintedSteps": "./test/PrintedSteps.ts",
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/RequestIdentity": "./test/RequestIdentity.ts",
     "./test/Servers": "./test/Servers.ts",

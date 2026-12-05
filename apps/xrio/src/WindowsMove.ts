@@ -25,8 +25,7 @@ interface Ffi {
   ) => { readonly functions: { readonly MoveFileExW: MoveFunction } }
 }
 
-const hasFfi = (module: object | undefined): module is Ffi =>
-  module !== undefined && "dlopen" in module && typeof module.dlopen === "function"
+const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module)
 
 /** `MoveFileExW`, opened once a process. */
 let opened: MoveFunction | undefined
@@ -63,8 +62,11 @@ export const moveWithoutReplacing = Effect.fn("WindowsMove.moveWithoutReplacing"
       return yield* failure(
         "Unknown",
         to,
-        `on Windows, xrio needs Node ${NodeFfi.firstRelease} or later, and this is Node ${process.versions.node}: it `
-          + "places the key file through Node's node:ffi, which this Node does not have"
+        NodeFfi.needed(
+          "on Windows, xrio",
+          process.versions.node,
+          "it places the key file through Node's node:ffi, which this Node does not have"
+        )
       )
     }
     const { dlopen } = module

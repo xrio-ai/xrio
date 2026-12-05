@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { AccessList, FolderOwner, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { assertNoRightGained, printedCommands, runInPowerShell, statementsOf } from "@xrio-dev/engine/test/PrintedSteps"
 import { ConfigProvider, Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
 import {
@@ -79,29 +78,28 @@ const folder = Effect.flatMap(
 )
 
 describe("the Engine's private files", () => {
-  it.effect("makes a state directory this user made private on Linux, and on Windows once the commands its refusal gives have run", () =>
+  it.effect("makes a state directory this user made private on Linux, and on Windows once this user has made it private", () =>
     Effect.gen(function*() {
-      // A space, quotes, a dollar sign and a backtick, each of which PowerShell would read in a command's text.
-      const given = join(yield* folder, "it's $HOME `x \u2019state")
+      const given = join(yield* folder, "state")
       mkdirSync(given)
-      const notes = join(given, "notes")
-      writeFileSync(notes, "x")
       if (onWindows) {
         // Made as a user makes a folder, it takes its list from the folder above, and is left as it is.
-        const identifier = yield* AccessList.user
-        let lists = { folder: yield* AccessList.read(given), notes: yield* AccessList.read(notes) }
+        const before = yield* AccessList.read(given)
         const refused = yield* Effect.flip(Storage.openStateDirectory(given))
         assert.strictEqual(refused.path, given)
         assert.include(refused.reason, "no OWNER RIGHTS entry keeps it out")
-        assert.deepStrictEqual(yield* AccessList.read(given), lists.folder)
-        // As printed, in the shell they are written for, each step taking rights away from all but this user.
-        for (const statement of statementsOf(printedCommands(refused.reason))) {
-          runInPowerShell(statement)
-          const after = { folder: yield* AccessList.read(given), notes: yield* AccessList.read(notes) }
-          assertNoRightGained(lists.folder, after.folder, identifier, `the folder, after ${statement}`)
-          assertNoRightGained(lists.notes, after.notes, identifier, `what it holds, after ${statement}`)
-          lists = after
-        }
+        assert.include(refused.reason, "name a folder that does not exist yet, and xrio makes it private")
+        assert.include(refused.reason, "a private folder's access list gives this user every right")
+        assert.deepStrictEqual(yield* AccessList.read(given), before)
+        // Its user makes it private, by the form the refusal describes.
+        icacls(
+          given,
+          "/inheritance:r",
+          "/grant:r",
+          `*${yield* AccessList.user}:(OI)(CI)F`,
+          "*S-1-5-18:(OI)(CI)F",
+          "*S-1-3-4:(OI)(CI)(RC)"
+        )
       }
       const directory = yield* Storage.openStateDirectory(given)
       assert.isTrue(yield* isPrivate(directory))
@@ -121,7 +119,7 @@ describe("the Engine's private files", () => {
         const before = yield* AccessList.read(given)
         const refused = yield* Effect.flip(Storage.openStateDirectory(given))
         assert.include(refused.reason, `${users} (Users)`)
-        assert.include(refused.reason, `icacls '${given}' /grant:r`)
+        assert.include(refused.reason, "name a folder that does not exist yet")
         assert.deepStrictEqual(yield* AccessList.read(given), before)
         return
       }
@@ -375,7 +373,7 @@ describe("the Engine's private files", () => {
           const refused = yield* Effect.flip(refusal)
           assert.strictEqual(refused.path, directory)
           assert.include(refused.reason, "its access list holds an entry that denies")
-          assert.include(refused.reason, `icacls '${directory}' /grant:r`)
+          assert.include(refused.reason, "name a folder that does not exist yet")
         }
         assert.deepStrictEqual(yield* AccessList.read(directory), list)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -499,6 +497,30 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "refuses a state directory not made yet whose name ends in a period or a space, written either way, making nothing",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        // An ordinary path drops the end, and the extended form keeps it, so a make by the one would leave the other
+        // missing; each open ends, refused, well before the case's limit.
+        for (
+          const given of [
+            win32.toNamespacedPath(join(parent, "state.")),
+            join(parent, "state."),
+            join(parent, "state "),
+            join(parent, "work.", "state")
+          ]
+        ) {
+          const refused = yield* Effect.flip(Storage.openStateDirectory(given))
+          assert.strictEqual(refused.path, given)
+          assert.include(refused.reason, "ends in a period or a space", given)
+          assert.deepStrictEqual(readdirSync(parent), [], given)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    15_000
+  )
+
+  it.effect.runIf(onWindows)(
     "opens the default folder for builds and the location database's default folder, each private, neither in the other",
     () =>
       Effect.gen(function*() {
@@ -605,7 +627,7 @@ describe("the Engine's private files", () => {
         // Another account may already have read what it holds, so the look says how the user makes it private.
         const refused = yield* Effect.flip(Storage.findStateDirectory(given))
         assert.include(refused.reason, `${users} (Users)`)
-        assert.include(refused.reason, `icacls '${given}' /grant:r`)
+        assert.include(refused.reason, "name a folder that does not exist yet")
         yield* Effect.flip(Storage.openStateDirectory(given))
         assert.include((yield* Effect.flip(Storage.findStateDirectory(given))).reason, `${users} (Users)`)
         return

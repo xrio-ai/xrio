@@ -83,8 +83,7 @@ interface Ffi {
 }
 
 /** Whether `module`, `node:ffi` as this Node loads it, holds what the owner read uses: none where this Node has none. */
-export const hasFfi = (module: object | undefined): module is Ffi =>
-  module !== undefined && "dlopen" in module && typeof module.dlopen === "function"
+export const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module)
 
 /**
  * Why an owner cannot be read on Node `version`, as `process.versions.node`
@@ -93,9 +92,13 @@ export const hasFfi = (module: object | undefined): module is Ffi =>
  * refuses its state directory.
  */
 export const withoutFfi = (version: string) =>
-  `on Windows, xrio needs Node ${NodeFfi.firstRelease} or later, and this is Node ${version}: it reads who owns the `
-  + "state directory, the browser directory and the folders they are in through Node's node:ffi, which this Node "
-  + "does not have, since an owner may change a folder's access list whatever the list says"
+  NodeFfi.needed(
+    "on Windows, xrio",
+    version,
+    "it reads who owns the state directory, the browser directory and the folders they are in through Node's "
+      + "node:ffi, which this Node does not have, since an owner may change a folder's access list whatever the list "
+      + "says"
+  )
 
 /**
  * The owner functions `module`, `node:ffi` as loaded, opens from Windows'

@@ -17,7 +17,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(?:[^\\u0000\\uFFFD\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])+$",
-      "description": "Where xrio browser update installs builds of Xrio Browser, private to this user on Linux and macOS; the one it installed for this release runs when no setting names a browser: by default xrio/browsers in ~/Library/Caches on macOS, xrio\\Browsers in LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows, and xrio/browsers in XDG_CACHE_HOME or ~/.cache on Linux; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
+      "description": "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it installed for this release runs when no setting names a browser: by default xrio/browsers in ~/Library/Caches on macOS, xrio\\Browsers in LOCALAPPDATA, or in AppData\\Local in the profile's folder, on Windows, and xrio/browsers in XDG_CACHE_HOME or ~/.cache on Linux; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder"
     },
     "locationDatabase": {
       "type": "string",

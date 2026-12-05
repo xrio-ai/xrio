@@ -47,3 +47,19 @@ export const load = (): object | undefined => {
 
 /** The first Node release the packages take that has `node:ffi`, as its users write it. */
 export const firstRelease = "26.12.1"
+
+/**
+ * Whether `module`, `node:ffi` as this Node loads it, holds `dlopen` and each
+ * function `more` names: false where this Node has none. Each caller narrows
+ * by it to the signatures it opens a library by, which it does not read.
+ */
+export const offers = (module: object | undefined, ...more: ReadonlyArray<string>): boolean =>
+  module !== undefined && ["dlopen", ...more].every((name) => typeof Reflect.get(module, name) === "function")
+
+/**
+ * Why `who`, as "On Windows, the Engine" names it, cannot run on Node
+ * `version`, which has no `node:ffi`: the release it needs, then `use`, what
+ * it does through `node:ffi`, so that each refusal names the release alike.
+ */
+export const needed = (who: string, version: string, use: string) =>
+  `${who} needs Node ${firstRelease} or later, and this is Node ${version}: ${use}`

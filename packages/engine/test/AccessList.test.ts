@@ -16,7 +16,6 @@ import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
 import * as FolderOwner from "../src/FolderOwner.ts"
-import { assertNoRightGained, printedCommands, runInPowerShell, statementsOf } from "./PrintedSteps.ts"
 
 /** A user's security identifier, of the form Windows gives a local account's. */
 const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
@@ -545,63 +544,36 @@ describe("AccessList.ownerProblemOf", () => {
 })
 
 describe("AccessList.refusalOf", () => {
-  const folder = "C:\\Users\\a\\state"
-
   it("takes a folder whose list is the one private form, with the administrators named or not", () => {
-    assert.isUndefined(AccessList.refusalOf(folder, parsed(AccessList.privateList(user)), user))
+    assert.isUndefined(AccessList.refusalOf(parsed(AccessList.privateList(user)), user))
     // The machine's administrator account, which a list writes as LA, where this user is that account.
     const administrator = "S-1-5-21-3844424287-2097225502-1594716964-500"
     const list = parsed("D:PAI(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)")
-    assert.isUndefined(AccessList.refusalOf(folder, list, administrator))
+    assert.isUndefined(AccessList.refusalOf(list, administrator))
   })
 
-  it("refuses any other list, giving Windows PowerShell's commands that make the folder private, by what it holds", () => {
-    const quoted = `'${folder}'`
-    const steps = `check what it holds, then run in Windows PowerShell: icacls ${quoted} /grant:r '*${user}:(OI)(CI)F' `
-      + `'*S-1-5-18:(OI)(CI)F' '*S-1-3-4:(OI)(CI)(RC)'; icacls ${quoted} /inheritance:r`
+  it("refuses any other list, saying in words what is not private, the private form and the ways on, and no command", () => {
     for (
-      const [list, why, rest] of [
-        [`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;OICIIO;RC;;;OW)`, "no OWNER RIGHTS entry keeps it out", ""],
-        [`D:AI(A;ID;FA;;;${user})(A;OICIID;FR;;;BU)(A;ID;RC;;;OW)`, "S-1-5-32-545 (Users)", ""],
-        [`D:PAI(A;OICI;FA;;;${user})(A;OICI;WD;;;OW)`, "lets its owner change it", ""],
-        [`D:AI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)`, "takes entries from the folder above it", ""],
-        // Each grant of its own to another account removed, and each deny once no grant is left that it took from;
-        // what it takes from above goes with /inheritance:r.
-        [
-          `D:PAI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)(A;OICI;FR;;;BU)(A;OICIIO;GA;;;CO)(A;;FR;;;BA)(D;;SD;;;WD)`
-          + `(D;OICI;FW;;;${user})`,
-          "S-1-5-32-545 (Users)",
-          `; icacls ${quoted} /remove:g '*S-1-5-32-545' '*S-1-3-0'; icacls ${quoted} /remove:d '*S-1-1-0' '*${user}'`
-        ]
+      const [list, why] of [
+        [`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;OICIIO;RC;;;OW)`, "no OWNER RIGHTS entry keeps it out"],
+        [`D:AI(A;ID;FA;;;${user})(A;OICIID;FR;;;BU)(A;ID;RC;;;OW)`, "S-1-5-32-545 (Users)"],
+        [`D:PAI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)(D;;FR;;;LA)`, "an entry that denies"],
+        [`D:PAI(A;OICI;FA;;;${user})(A;OICI;WD;;;OW)`, "lets its owner change it"],
+        [`D:AI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)`, "takes entries from the folder above it"]
       ] as const
     ) {
-      const reason = AccessList.refusalOf(folder, parsed(list), user) ?? ""
+      const reason = AccessList.refusalOf(parsed(list), user) ?? ""
       assert.include(reason, why, list)
-      assert.include(reason, "xrio changes no folder that was already there", list)
-      assert.isTrue(reason.endsWith(`${steps}${rest}`), `${list}: ${reason}`)
+      assert.include(
+        reason,
+        "xrio changes no folder that was already there: name a folder that does not exist yet, and xrio makes it "
+          + "private, or check what this one holds, make it private and run again",
+        list
+      )
+      assert.include(reason, "a private folder's access list gives this user every right", list)
+      assert.notInclude(reason, "icacls", list)
     }
-    assert.include(AccessList.refusalOf(folder, { entries: undefined, protected: false }, user), "no access list")
-  })
-
-  it("names by hand a deny of the machine's administrator account, which icacls cannot name, unless it is this user", () => {
-    const list = parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)(D;;FR;;;LA)`)
-    const reason = AccessList.refusalOf(folder, list, user) ?? ""
-    assert.include(
-      reason,
-      "check what it holds, remove from its access list, in its Security settings, each entry of its own for the "
-        + "machine's own administrator account (LA), which icacls cannot name, then run in Windows PowerShell: "
-    )
-    assert.notInclude(reason, "/remove:d")
-    const administrator = "S-1-5-21-3844424287-2097225502-1594716964-500"
-    const own = parsed(`D:PAI(A;OICI;FA;;;LA)(A;OICI;RC;;;OW)(D;;FR;;;LA)`)
-    assert.isTrue(AccessList.refusalOf(folder, own, administrator)?.endsWith(`/remove:d '*${administrator}'`))
-  })
-
-  it("quotes the folder for Windows PowerShell, which expands nothing within single quotes, each quote written twice", () => {
-    const named = "C:\\Users\\a\\it's $HOME `x \u2019y"
-    const reason = AccessList.refusalOf(named, parsed(`D:AI(A;OICI;FA;;;${user})(A;OICI;RC;;;OW)`), user) ?? ""
-    assert.include(reason, "icacls 'C:\\Users\\a\\it''s $HOME `x \u2019\u2019y' /grant:r ")
-    assert.isTrue(reason.endsWith("icacls 'C:\\Users\\a\\it''s $HOME `x \u2019\u2019y' /inheritance:r"))
+    assert.include(AccessList.refusalOf({ entries: undefined, protected: false }, user), "no access list")
   })
 })
 
@@ -730,13 +702,11 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("takes a folder once the commands its refusal gives have run in Windows PowerShell, each taking rights away", () =>
+  it.effect("takes a folder once its user has made it, and what it holds, private, as the refusal says in words", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
-        // The folder above passes on reading to Authenticated Users, as one the open takes may.
-        icacls(parent, "/grant", "*S-1-5-11:(OI)(CI)(R)")
-        // A space, a quote, a dollar sign and a backtick, each of which PowerShell would read in a command's text.
-        const folder = join(parent, "it's $HOME `x")
+        // Made as a user makes a folder, it takes its list from the user's temporary folder.
+        const folder = join(parent, "state")
         const page = join(folder, "cache", "page")
         mkdirSync(join(folder, "cache"), { recursive: true })
         writeFileSync(page, "x")
@@ -744,38 +714,27 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         writeFileSync(key, "x")
         icacls(key, "/grant", "*S-1-5-11:(R)")
         const identifier = yield* AccessList.user
-        // A list of its own, taking nothing from above, that lets Users read and denies Everyone removing it: a
-        // first step that dropped its own entries would let it take Authenticated Users' reading from above.
+        const own = yield* Effect.flip(AccessList.requirePrivate(folder))
+        assert.include(own.reason, "no OWNER RIGHTS entry keeps it out")
+        assert.include(own.reason, "name a folder that does not exist yet")
+        assert.notInclude(own.reason, "icacls")
+        // Its user makes it private, as they choose to: here, the private form set and what it took from above dropped.
         icacls(
           folder,
           "/inheritance:r",
           "/grant:r",
           `*${identifier}:(OI)(CI)F`,
           "*S-1-5-18:(OI)(CI)F",
-          "*S-1-5-32-545:(OI)(CI)(R)"
+          "*S-1-3-4:(OI)(CI)(RC)"
         )
-        icacls(folder, "/deny", "*S-1-1-0:(DE)")
-        const own = yield* Effect.flip(AccessList.requirePrivate(folder))
-        assert.include(own.reason, "S-1-5-32-545 (Users)")
-        const statements = statementsOf(printedCommands(own.reason))
-        assert.strictEqual(statements.length, 4, own.reason)
-        let lists = { folder: yield* AccessList.read(folder), page: yield* AccessList.read(page) }
-        for (const statement of statements) {
-          runInPowerShell(statement)
-          const after = { folder: yield* AccessList.read(folder), page: yield* AccessList.read(page) }
-          assertNoRightGained(lists.folder, after.folder, identifier, `the folder, after ${statement}`)
-          assertNoRightGained(lists.page, after.page, identifier, `what it holds, after ${statement}`)
-          lists = after
-        }
-        assert.isUndefined(AccessList.folderListProblem(lists.folder, identifier))
-        assert.isUndefined(AccessList.problemOf(lists.page, identifier))
+        assert.isUndefined(AccessList.folderListProblem(yield* AccessList.read(folder), identifier))
+        assert.isUndefined(yield* problemAt(page))
         // What the folder holds takes its new list, but the key keeps its grant of its own, which is named.
         const within = yield* Effect.flip(AccessList.requirePrivate(folder))
         assert.include(within.reason, `${key} within it: other users may read it`)
-        const [reset, ...more] = statementsOf(printedCommands(within.reason))
-        assert.deepStrictEqual(more, [])
-        assert.strictEqual(reset, `icacls '${join(folder, "*").replaceAll("'", "''")}' /reset /T`)
-        runInPowerShell(reset ?? "")
+        assert.include(within.reason, "remove it, or let it take its access list from the folder alone, and run again")
+        assert.notInclude(within.reason, "icacls")
+        icacls(join(folder, "*"), "/reset", "/T")
         yield* AccessList.requirePrivate(folder)
       })
     ))
