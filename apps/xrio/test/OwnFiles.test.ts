@@ -59,7 +59,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
       const file = joinedAsWritten(yield* fileSystem.makeTempDirectoryScoped(), OwnFiles.scratchName("record"))
       yield* OwnFiles.writeSynced(file, new TextEncoder().encode("held\n"))
       assert.strictEqual(yield* fileSystem.readFileString(file), "held\n")
-      assert.strictEqual((yield* fileSystem.stat(file)).mode & 0o777, 0o600)
+      // Windows keeps no such mode for a file: Node reads 0666 for any file not marked read-only, whatever mode it was
+      // made with, and who may read it there is its access list's to say, which this case does not read. There the
+      // case holds the bytes and the refusal alone.
+      if (process.platform !== "win32") assert.strictEqual((yield* fileSystem.stat(file)).mode & 0o777, 0o600)
       const again = yield* Effect.flip(OwnFiles.writeSynced(file, new TextEncoder().encode("other\n")))
       assert.include(again.message, `${file} could not be written`)
       assert.strictEqual(yield* fileSystem.readFileString(file), "held\n")
