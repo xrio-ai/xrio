@@ -13,12 +13,12 @@
  * Engine's own library is in: a release reads its own schema alone, so a
  * library in another is one this Engine never loads, which an Engine that
  * reads that schema, as the one of the commit the archive was packed from,
- * checks instead. The packer takes the library's entries by
- * their version and schema alone, and CI's suites run a staged build with
- * the library of the commit they test in place of the stage's own, so
- * without this check nothing between packing and a user's install loads an
- * archive's own library: the first to would be every user's update, which
- * refuses the build. Nothing is started.
+ * checks instead. The packer takes the library's entries by their version
+ * and schema alone, and CI's suites run a staged build with the library of
+ * the commit they test in place of the stage's own, so without this check
+ * nothing between packing and a user's install loads an archive's own
+ * library: the first to would be every user's update, which refuses the
+ * build. Nothing is started.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -39,7 +39,9 @@ class BuildLibraryProblem extends Schema.TaggedError<BuildLibraryProblem>()("Bui
 const problem = (message: string) => new BuildLibraryProblem({ message })
 
 const decodeBuildFile = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ version: BuildVersion })))
-const decodeSchema = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ personaSchema: PersonaSchema })))
+const decodePersonaSchema = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ personaSchema: PersonaSchema }))
+)
 
 const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: string }) {
   const file = join(input.folder, buildFileName)
@@ -55,10 +57,12 @@ const run = Effect.fn("checkBuildLibrary")(function*(input: { readonly folder: s
     )
   )
   if (reads === undefined) {
-    return yield* problem("This Engine's own Persona library is in more than one Persona schema, so it reads none")
+    return yield* problem(
+      "This Engine's own Persona library gives no one Persona schema: it is empty, or its devices differ"
+    )
   }
   const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
-  const { personaSchema } = yield* decodeSchema(text).pipe(
+  const { personaSchema } = yield* decodePersonaSchema(text).pipe(
     Effect.mapError((error) =>
       problem(`${file} gives no Persona schema, and this Engine reads schema ${reads}: ${advice}: ${error.message}`)
     )

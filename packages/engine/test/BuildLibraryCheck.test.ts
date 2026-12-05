@@ -10,8 +10,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { personaLibraryVersion, runnableBuilds } from "../src/SessionPool.ts"
-import { type EntryJson, forVersion, libraryInto } from "./BuildFolder.ts"
+import { personaLibraryVersion } from "../src/SessionPool.ts"
+import { type EntryJson, forVersion, libraryInto, ownPersonaSchema } from "./BuildFolder.ts"
 
 const script = fileURLToPath(new URL("../scripts/check-build-library.ts", import.meta.url))
 
@@ -21,11 +21,7 @@ const version = Option.getOrThrow(
 )
 
 /** The Persona schema the Engine's own library is in, which the tests' archives give unless a case says otherwise. */
-const schema = Option.getOrThrow(
-  Option.fromNullishOr(
-    (await Effect.runPromise(runnableBuilds().pipe(Effect.provide(NodeServices.layer)))).personaSchema
-  )
-)
+const schema = await ownPersonaSchema()
 
 /** Another version of the same major, for which the Engine's library has no device. */
 const other = version.replace(/\d+$/u, (patch) => String(Number(patch) + 1))

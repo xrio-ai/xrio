@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect, FileSystem, Path } from "effect"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Effect, FileSystem, Option, Path } from "effect"
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { personaLibraryFolder } from "../src/Files.ts"
-import { buildLibraryFolder } from "../src/SessionPool.ts"
+import { buildLibraryFolder, runnableBuilds } from "../src/SessionPool.ts"
 
 /** A Persona library entry as JSON, which a test may change before a build carries it. */
 export type EntryJson = Record<string, unknown>
@@ -33,6 +34,18 @@ export const executableOfBuildCarrying = (change: (entry: EntryJson) => EntryJso
     libraryInto(folder, change)
     return join(folder, "chrome")
   })
+
+/**
+ * The one Persona schema the Engine's own library is in, which a test's
+ * archive gives unless the test says otherwise; it fails where its devices
+ * give none.
+ */
+export const ownPersonaSchema = async (): Promise<number> =>
+  Option.getOrThrow(
+    Option.fromNullishOr(
+      (await Effect.runPromise(runnableBuilds().pipe(Effect.provide(NodeServices.layer)))).personaSchema
+    )
+  )
 
 /** `entry` with its device for `browserVersion`. */
 export const forVersion = (browserVersion: string) => (entry: EntryJson): EntryJson => {

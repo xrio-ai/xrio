@@ -53,9 +53,10 @@
 #
 # It runs from a checkout of the repository with its packages installed
 # (pnpm install), for the list's and the libraries' checks; it needs curl,
-# node, sha256sum, tar and gh, which verifies the attestations and reads the token from GITHUB_TOKEN.
-# It talks to GitHub's REST API through github-api.sh, which keeps the token
-# out of curl's arguments; nothing printed holds it.
+# node, sha256sum, tar and gh, which verifies the attestations and reads the
+# token from GITHUB_TOKEN. It talks to GitHub's REST API through
+# github-api.sh, which keeps the token out of curl's arguments; nothing
+# printed holds it.
 set -euo pipefail
 
 die() {
@@ -255,6 +256,10 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
 # 7: each archive's library, loaded as this checkout's Engine loads it.
 for archive in "${archives[@]}"; do
   unpacked=$(mktemp -d -p "$work")
+  # A path with a colon before its first slash, as a relative <folder>
+  # named draft-05:00 gives, is a host's archive to GNU tar: from ./ on, no
+  # colon comes before a slash.
+  [[ $archive == /* ]] || archive=./$archive
   # PATH alone, so that no variable of the caller's, as TAR_OPTIONS, changes how it unpacks.
   env -i PATH="$PATH" tar -xf "$archive" -C "$unpacked" xrio-build.json personas 2>"$work/tar" ||
     die "${archive##*/} cannot be unpacked for its Persona library: $(<"$work/tar")"

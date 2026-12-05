@@ -51,11 +51,12 @@ export interface Contents {
    */
   readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
   /**
-   * Its Persona library, `personas`: the Engine's own, for its build's
-   * version, each entry passed through this; by default it carries none,
-   * which only the checks that load an archive's library read.
+   * How each entry of the Persona library it carries, `personas`, the
+   * Engine's own for its build's version, is changed; with none given it
+   * carries no library, which only the checks that load an archive's
+   * library read.
    */
-  readonly library?: (entry: EntryJson) => EntryJson
+  readonly carried?: (entry: EntryJson) => EntryJson
 }
 
 /**
@@ -84,9 +85,9 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     writeFileSync(`${tree}/${at}`, buildFile)
     entries.push(at)
   }
-  const library = contents.library
-  if (library !== undefined) {
-    libraryInto(tree, (entry) => library(forVersion(contents.version ?? archiveVersion)(entry)))
+  const carried = contents.carried
+  if (carried !== undefined) {
+    libraryInto(tree, (entry) => carried(forVersion(contents.version ?? archiveVersion)(entry)))
     entries.push("personas")
   }
   const chrome = contents.chrome ?? "runnable"
