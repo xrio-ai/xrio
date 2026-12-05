@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
-import { Guard, Relay } from "@xrio-dev/engine"
+import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Layer, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"
@@ -400,7 +400,11 @@ const serveExit = Effect.fn("PhoneHome.serveExit")(function*() {
   return { port, targets }
 })
 
-/** A Fresh Session through the exit as its Proxy Source, with a Windows Persona, as the Engine makes one. */
+/**
+ * A Fresh Session through the exit as its Proxy Source, as the Engine makes
+ * one: with a Windows Persona where the browser presents Personas, and
+ * otherwise, as on macOS, with none, the Session presenting the machine.
+ */
 const sessionContext = Effect.fn("PhoneHome.sessionContext")(
   function*({ connection, version }: Started, exitPort: number) {
     const relay = yield* Relay.Relay
@@ -408,7 +412,10 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
       _tag: "ProxySource",
       url: `http://user-session-phone-home:secret@127.0.0.1:${exitPort}`
     })
-    return yield* BrowserContext.make(connection, { proxyServer, session: windowsSession(version) })
+    return yield* BrowserContext.make(connection, {
+      proxyServer,
+      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+    })
   }
 )
 
