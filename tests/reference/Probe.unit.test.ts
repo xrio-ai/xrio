@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Schema } from "effect"
 import { runInNewContext } from "node:vm"
-import { askOnDeviceModel, askUserMedia, batteryState, fastestBatch } from "./Probe.ts"
+import { askOnDeviceModel, askUserMedia, batteryState, deepest, fastestBatch, readLimits } from "./Probe.ts"
 
 /** Asks through the probe's own source, with `getUserMedia` answering as `answer` does. */
 const ask = (answer: () => Promise<unknown>, bound: number): Promise<unknown> =>
@@ -9,7 +10,7 @@ const ask = (answer: () => Promise<unknown>, bound: number): Promise<unknown> =>
 
 /** The probe's own function `source`, as a page runs it. */
 const evaluated = (source: string): (...parameters: ReadonlyArray<unknown>) => unknown => {
-  const result: unknown = runInNewContext(source, { setTimeout })
+  const result: unknown = runInNewContext(source, { setTimeout, structuredClone })
   if (typeof result !== "function") throw new TypeError("The source is not a function")
   return (...parameters) => Reflect.apply(result, undefined, parameters)
 }
@@ -118,5 +119,50 @@ describe("fastestBatch", () => {
     let time = 0
     // 39 µs an access, as in the fastest batch of reads measured in memory, 3.9 ms for 100.
     assert.isAtLeast(Number(fastest(() => (time += 0.039), () => time)), 1)
+  })
+})
+
+/** An attempt that throws `error` above `limit`, as running out of stack would. */
+const failingAbove = (limit: number, error: () => Error) => (n: number) => {
+  if (n > limit) throw error()
+}
+
+describe("deepest", () => {
+  it("finds the largest depth that runs, for a RangeError and for a SyntaxError", () => {
+    for (const limit of [0, 1, 2, 37, 896, 1024, 15_509]) {
+      assert.strictEqual(evaluated(deepest)(failingAbove(limit, () => new RangeError("stack"))), limit)
+      assert.strictEqual(evaluated(deepest)(failingAbove(limit, () => new SyntaxError("stack"))), limit)
+    }
+  })
+
+  it("throws on any other error, which no stack gives", () => {
+    assert.throws(() => evaluated(deepest)(failingAbove(10, () => new TypeError("not a stack"))), "not a stack")
+  })
+
+  it("stops at 2^20 when nothing fails", () => {
+    assert.strictEqual(evaluated(deepest)(() => undefined), 1_048_576)
+  })
+})
+
+describe("readLimits", () => {
+  it("reads a depth for every shape, each where V8 runs out of stack", () => {
+    const limits = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Int))(evaluated(readLimits)())
+    assert.deepStrictEqual(Object.keys(limits), [
+      "array",
+      "parentheses",
+      "object",
+      "functionBodies",
+      "template",
+      "unary",
+      "arrayInParentheses",
+      "regexpGroups",
+      "structuredClone"
+    ])
+    for (const [name, depth] of Object.entries(limits)) {
+      assert.isAbove(depth, 100, name)
+      // Node runs a regular expression of 2^20 nested groups, where a
+      // browser runs out of stack far sooner, so only there may it reach the cap.
+      if (name !== "regexpGroups") assert.isBelow(depth, 1_048_576, `${name} runs out of stack`)
+    }
   })
 })

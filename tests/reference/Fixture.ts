@@ -121,7 +121,18 @@ const ScopeReading = Schema.Struct({
     battery: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
     connection: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
     unload: Schema.NullOr(Schema.Boolean),
-    xslt: Schema.NullOr(Schema.String)
+    xslt: Schema.NullOr(Schema.String),
+    limits: Schema.Struct({
+      array: Schema.Int,
+      parentheses: Schema.Int,
+      object: Schema.Int,
+      functionBodies: Schema.Int,
+      template: Schema.Int,
+      unary: Schema.Int,
+      arrayInParentheses: Schema.Int,
+      regexpGroups: Schema.Int,
+      structuredClone: Schema.Int
+    })
   })
 })
 

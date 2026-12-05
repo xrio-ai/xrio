@@ -137,16 +137,20 @@ export const flatten = (reading: Reading): Flat => {
 const json = (value: Value) => (value === undefined ? "undefined" : JSON.stringify(value))
 
 /**
- * Byte accounting the same browser reports a few bytes apart on different
- * hosts, with its tolerance in bytes: IndexedDB's usage, which varied by 2
- * bytes between two hosts' regular profiles, where an off-the-record one
- * differs by tens of kilobytes. A difference within it is no difference,
- * and an allowance at such a path accepts values within it.
+ * Numbers that browsers built alike read a little apart, with their
+ * tolerance. IndexedDB's usage, in bytes, varied by 2 bytes between two
+ * hosts' regular profiles, where an off-the-record one differs by tens of
+ * kilobytes. How deeply a script can nest before the stack runs out, in
+ * levels, moves by a level or two with what is on the stack already, and a
+ * build of Chrome's source with Chrome's settings read within 4 of Chrome in
+ * a page and in a worker, where a build optimized otherwise reads hundreds or
+ * thousands apart. A difference within it is no difference, and an allowance
+ * at such a path accepts values within it.
  */
-const tolerances: ReadonlyArray<readonly [pattern: RegExp, bytes: number]> = [[
-  /^page\.profile\.storage\.indexedDb$/,
-  1024
-]]
+const tolerances: ReadonlyArray<readonly [pattern: RegExp, tolerance: number]> = [
+  [/^page\.profile\.storage\.indexedDb$/, 1024],
+  [/^page\.[^.]+\.values\.limits\.[^.]+$/, 4]
+]
 
 /** Whether two values at a path are the same, within the path's tolerance if it has one. */
 const same = (path: string, a: Value, b: Value) => {

@@ -370,6 +370,70 @@ const readProfile = (run: string) =>
   }
 }`
 
+/**
+ * The largest n up to 2^20 at which `attempt(n)` runs, by doubling and then
+ * halving, where it fails as running out of stack does: with a RangeError, or
+ * a SyntaxError, which V8 raises for a regular expression that runs out. Any
+ * other error is thrown on.
+ */
+export const deepest = `(attempt) => {
+  const fits = (n) => {
+    try {
+      attempt(n)
+      return true
+    } catch (error) {
+      // By name, which holds for an error of another realm too.
+      if (error !== null && typeof error === "object" && ["RangeError", "SyntaxError"].includes(error.name)) return false
+      throw error
+    }
+  }
+  let low = 0
+  let high = 1
+  while (high <= 1048576 && fits(high)) {
+    low = high
+    high *= 2
+  }
+  if (high > 1048576) return low
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2)
+    if (fits(middle)) low = middle
+    else high = middle
+  }
+  return low
+}`
+
+/**
+ * How deeply a script can nest each of these before the browser runs out of
+ * stack: code of several shapes in V8's parser, groups in a regular
+ * expression, and objects that structuredClone copies. A page reads them
+ * without any permission, and they follow how the browser was compiled,
+ * since every level is a native call whose frame the compiler sized, so a
+ * build optimized otherwise than Chrome reads otherwise. JavaScript's own
+ * recursion is left out: its depth moves by thousands from one try to the
+ * next in the same browser, with the tier the JIT has a function at.
+ */
+export const readLimits = `() => {
+  const deepest = ${deepest}
+  const tick = String.fromCharCode(96)
+  const parses = (make) => deepest((n) => new Function(make(n)))
+  const nested = (n) => {
+    let value = {}
+    for (let i = 0; i < n; i++) value = { a: value }
+    return value
+  }
+  return {
+    array: parses((n) => "return " + "[".repeat(n) + "]".repeat(n)),
+    parentheses: parses((n) => "return " + "(".repeat(n) + "1" + ")".repeat(n)),
+    object: parses((n) => "return " + "{a:".repeat(n) + "1" + "}".repeat(n)),
+    functionBodies: parses((n) => "function f(){".repeat(n) + "}".repeat(n)),
+    template: parses((n) => "return " + (tick + "$" + "{").repeat(n) + "1" + ("}" + tick).repeat(n)),
+    unary: parses((n) => "return " + "!".repeat(n) + "1"),
+    arrayInParentheses: parses((n) => "return " + "[(".repeat(n) + "1" + ")]".repeat(n)),
+    regexpGroups: deepest((n) => new RegExp("(?:".repeat(n) + "a" + ")".repeat(n)).test("a")),
+    structuredClone: deepest((n) => structuredClone(nested(n)))
+  }
+}`
+
 /** The reading function, as source text: an async function that returns what its scope sees. */
 const read = `async () => {
   ${readScope}
@@ -623,7 +687,8 @@ const read = `async () => {
     connection: n.connection ? { saveData: n.connection.saveData, type: n.connection.type ?? null } : null,
     // Whether the page's origin may run unload handlers, and an XSLT result.
     unload: inWindow && document.featurePolicy ? document.featurePolicy.allowsFeature("unload") : null,
-    xslt: typeof XSLTProcessor === "function" ? xsltFirst() : null
+    xslt: typeof XSLTProcessor === "function" ? xsltFirst() : null,
+    limits: (${readLimits})()
   }
   return { identity, surface, locale, native, stack, geometry, values }
 }`
