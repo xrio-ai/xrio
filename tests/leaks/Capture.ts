@@ -168,35 +168,53 @@ const pktapInterfaces = Effect.fn("Capture.pktapInterfaces")(function*() {
   return (yield* output("ifconfig", ["-l"])).trim().split(/\s+/).filter((name) => name.startsWith("pktap"))
 })
 
-/** The sum of tcpdump's counts of packets `what`, as it prints them as it ends, or none if it said nothing of them. */
-const countedIn = (messages: ReadonlyArray<string>, what: string) =>
-  messages.reduce((sum, message) => {
-    const trimmed = message.trim()
-    const count = /^(\d+) packets? (.*)$/.exec(trimmed)
-    return count === null || count[2] !== what ? sum : sum + Number(count[1])
+/** How many packets tcpdump says the kernel dropped, in what it printed as it ended, or none if it said nothing of it. */
+export const droppedIn = (messages: ReadonlyArray<string>) =>
+  messages.reduce((dropped, message) => {
+    const count = /^(\d+) packets? dropped by kernel$/.exec(message.trim())?.[1]
+    return count === undefined ? dropped : dropped + Number(count)
   }, 0)
 
-/** How many packets tcpdump says the kernel dropped, in what it printed as it ended, or none if it said nothing of it. */
-export const droppedIn = (messages: ReadonlyArray<string>) => countedIn(messages, "dropped by kernel")
+/** tcpdump's counts so far, as it reports them while it runs. */
+export interface Counts {
+  /** The packets it has read and written. */
+  readonly captured: number
+  /** The packets its filter has taken, read or not. */
+  readonly received: number
+  readonly dropped: number
+}
 
 /**
- * How many packets tcpdump's filter took that it had not read when it
- * ended, in what it printed then: those it received by its filter past
- * those it captured. The kernel holds a packet for tcpdump until it reads
- * it, and one still held as tcpdump ends is never written.
+ * The counts in `message`, as tcpdump writes them on one line when asked
+ * for them while it runs, by SIGINFO, or nothing for any other line, the
+ * lines it writes as it ends among them.
  */
-export const unreadIn = (messages: ReadonlyArray<string>) =>
-  Math.max(0, countedIn(messages, "received by filter") - countedIn(messages, "captured"))
+export const reportedCounts = (message: string): Counts | undefined => {
+  const counts =
+    /^tcpdump: (\d+) packets? captured, (\d+) packets? received by filter, (\d+) packets? dropped by kernel$/
+      .exec(message.trim())
+  return counts === null
+    ? undefined
+    : { captured: Number(counts[1]), received: Number(counts[2]), dropped: Number(counts[3]) }
+}
+
+/** How long `stop` waits for tcpdump's counts, and for it to read every packet its filter took before the stop. */
+const countsBound = Duration.seconds(5)
 
 /**
  * Captures, until the scope closes or `stop`, every packet on every
  * interface of this Mac, the loopback's among them, through `pktap`, with
  * the process each is marked with, into `capture.pcapng` in `directory`, a
  * file the test makes and only its user may read. `packets` reads what it
- * has captured so far, and `stop` ends the capture and reads it whole,
- * failing if the kernel dropped any packet, or held any that tcpdump had
- * not read as it ended, which the capture then lacks.
- * The file is deleted as the scope closes.
+ * has captured so far, and `stop` ends the capture and reads it whole.
+ * The kernel holds each packet the capture's filter takes until tcpdump
+ * reads it, and one still held as tcpdump ends is never written, so `stop`
+ * first asks tcpdump for its counts and waits until it has read every
+ * packet its filter had taken by then, within `countsBound`; then it ends
+ * it. It fails if tcpdump does not catch up, or if the kernel dropped any
+ * packet, which the capture then lacks. Packets taken after that first
+ * count are the machine's after the watch, and no check needs them. The
+ * file is deleted as the scope closes.
  *
  * tcpdump adds a `pktap` interface as it starts and removes it as it ends,
  * and names it nowhere, so a capture cannot tell its own from another's
@@ -249,11 +267,16 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   const writing = yield* handle.stdout.pipe(Stream.run(fileSystem.sink(file, { flag: "a" })), Effect.forkScoped)
   const listening = yield* Deferred.make<void>()
   const messages: Array<string> = []
+  const reports: Array<Counts> = []
   const reporting = yield* handle.stderr.pipe(
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((message) =>
-      Effect.sync(() => messages.push(message)).pipe(
+      Effect.sync(() => {
+        messages.push(message)
+        const counts = reportedCounts(message)
+        if (counts !== undefined) reports.push(counts)
+      }).pipe(
         Effect.andThen(message.includes("listening on") ? Deferred.succeed(listening, undefined) : Effect.void)
       )
     ),
@@ -263,6 +286,44 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
   if (started._tag === "None") {
     return yield* new CommandError({ message: `tcpdump did not start: ${messages.join("; ")}` })
   }
+  /**
+   * Asks tcpdump, the child of the `sudo` the capture started, for its
+   * counts, and gives them once it has written them, within `countsBound`.
+   */
+  const askCounts = Effect.fn("Capture.askCounts")(function*() {
+    const tcpdump = (yield* output("pgrep", ["-P", String(handle.pid), "-x", "tcpdump"])).trim()
+    const reported = reports.length
+    yield* output("sudo", ["-n", "kill", "-INFO", tcpdump])
+    const answered = yield* Effect.sleep("50 millis").pipe(
+      Effect.repeat({ until: () => reports.length > reported }),
+      Effect.timeoutOption(countsBound)
+    )
+    const counts = reports.at(-1)
+    if (answered._tag === "None" || counts === undefined) {
+      return yield* new CommandError({ message: `tcpdump gave no counts within ${Duration.format(countsBound)}` })
+    }
+    return counts
+  })
+  /**
+   * Waits until tcpdump has read every packet its filter had taken when it
+   * was first asked, within `countsBound`, and gives both counts.
+   */
+  const caughtUp = Effect.gen(function*() {
+    const first = yield* askCounts()
+    let latest = first
+    const deadline = Date.now() + Duration.toMillis(countsBound)
+    while (latest.captured < first.received && Date.now() < deadline) {
+      yield* Effect.sleep("100 millis")
+      latest = yield* askCounts()
+    }
+    if (latest.captured < first.received) {
+      return yield* new CommandError({
+        message: `The capture read ${latest.captured} of the ${first.received} packets its filter had taken ` +
+          `when it was stopped, within ${Duration.format(countsBound)}`
+      })
+    }
+    return { taken: first.received, read: latest.captured }
+  })
   const read = Effect.fn("Capture.read")(function*(accepted: ReadonlyArray<number>) {
     return (yield* output("tcpdump", ["-r", file, "-n", "-k", "NPD"], accepted)).split("\n")
       .flatMap((text) => capturedPacket(text) ?? [])
@@ -272,6 +333,11 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
     // tcpdump reads up to, saying so and exiting with 1.
     packets: read([0, 1]),
     stop: Effect.gen(function*() {
+      const counted = yield* caughtUp
+      yield* Effect.logInfo(
+        `The capture read ${counted.read} packets, every one of the ${counted.taken} its filter had taken ` +
+          "when it was stopped"
+      )
       yield* handle.kill({ killSignal: "SIGTERM" })
       const exitCode = yield* handle.exitCode
       // What it says as it ends, the packets the kernel dropped among it,
@@ -284,12 +350,6 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
       const dropped = droppedIn(messages)
       if (dropped > 0) {
         return yield* new CommandError({ message: `The capture lacks ${dropped} packets the kernel dropped` })
-      }
-      const unread = unreadIn(messages)
-      if (unread > 0) {
-        return yield* new CommandError({
-          message: `The capture lacks ${unread} packets its filter took that tcpdump had not read as it ended`
-        })
       }
       return yield* read([0])
     })

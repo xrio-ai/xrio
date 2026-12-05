@@ -186,7 +186,9 @@ const linux: Machine = {
             name === each || withoutSearchDomains(name ?? "", domains) === `${each}.<search domain>`
           )
         return {
-          resolved: counts(resolverQueries().filter((query) => !isExpected(query.name)), domains),
+          // Since the watch started: the namespace's log is shared by every
+          // file `network.sh` runs, and an earlier file's controls are in it.
+          resolved: counts(resolverQueries().slice(askedBefore).filter((query) => !isExpected(query.name)), domains),
           sent: yield* sent,
           joined: asFindings(yield* groups.stop)
         }

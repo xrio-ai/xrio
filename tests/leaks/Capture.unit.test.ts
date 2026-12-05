@@ -8,9 +8,9 @@ import {
   droppedIn,
   listenerKey,
   reachesListener,
+  reportedCounts,
   sentFor,
-  shownAddress,
-  unreadIn
+  shownAddress
 } from "./Capture.ts"
 import { isNamed } from "./MacBrowser.ts"
 
@@ -245,33 +245,30 @@ describe("droppedIn", () => {
   )
 })
 
-describe("unreadIn", () => {
-  it("reads the packets the filter took past those tcpdump captured, as when it ended before reading them", () => {
-    // As tcpdump printed them as it ended, 0.4 s after it started, before
-    // the kernel's buffer had given it any packet.
-    const ended = [
-      "tcpdump: data link type PKTAP",
-      "tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP), snapshot length 230 bytes",
-      "0 packets captured",
-      "54 packets received by filter",
-      "0 packets dropped by kernel"
-    ]
-    assert.strictEqual(unreadIn(ended), 54)
-    assert.strictEqual(unreadIn(["1 packet captured", "1 packet received by filter"]), 0)
-    assert.strictEqual(unreadIn(["tcpdump: data link type PKTAP"]), 0)
+describe("reportedCounts", () => {
+  it("reads the counts tcpdump reports while it runs, and nothing of the lines it writes as it ends", () => {
+    // As tcpdump wrote them when asked by SIGINFO, then as it ended.
+    assert.deepStrictEqual(
+      reportedCounts("tcpdump: 44 packets captured, 44 packets received by filter, 0 packets dropped by kernel"),
+      { captured: 44, received: 44, dropped: 0 }
+    )
+    assert.deepStrictEqual(
+      reportedCounts("tcpdump: 1 packet captured, 3 packets received by filter, 1 packet dropped by kernel"),
+      { captured: 1, received: 3, dropped: 1 }
+    )
+    assert.isUndefined(reportedCounts("70 packets captured"))
+    assert.isUndefined(reportedCounts("71 packets received by filter"))
+    assert.isUndefined(reportedCounts("tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP)"))
   })
 
   it.prop(
-    "gives the received count past the captured one, and none where every packet was captured",
-    [Count, Count, Padding],
-    ([captured, more, padding]) => {
-      const lines = (received: number) => [
-        `${" ".repeat(padding)}${counted(captured, "captured")}`,
-        counted(received, "received by filter"),
-        counted(0, "dropped by kernel")
-      ]
-      assert.strictEqual(unreadIn(lines(captured + more)), more)
-      assert.strictEqual(unreadIn(lines(captured)), 0)
+    "reads any counts, however padded",
+    [Count, Count, Count, Padding],
+    ([captured, received, dropped, padding]) => {
+      const line = `${" ".repeat(padding)}tcpdump: ${counted(captured, "captured")}, ${
+        counted(received, "received by filter")
+      }, ${counted(dropped, "dropped by kernel")}`
+      assert.deepStrictEqual(reportedCounts(line), { captured, received, dropped })
     }
   )
 })
