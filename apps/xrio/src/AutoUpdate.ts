@@ -10,11 +10,11 @@
  * as `xrio browser update` does, it fetches the location database the list
  * gives that build, where no setting names one (`LocationDatabaseStep`), so
  * that the build does not go on running with the database of the build
- * before it: an Engine that starts once the fetch has renamed the new
- * database into place loads it, though the step has not ended, and one that
- * starts before then loads the database there before, which a fetch that
- * fails leaves in place. The default
- * file says that `autoUpdate` made the build the default, and when, which
+ * before it: an Engine that opens the database once the fetch has renamed
+ * the new one into place loads it, though the step has not ended, whenever
+ * it began to start, and one that opens it before then loads the database
+ * there before, which a fetch that fails leaves in place. The default file
+ * says that `autoUpdate` made the build the default, and when, which
  * `GET /v1/engine` and `xrio status` give while it is the default
  * (`BrowserBuilds.lastAutoUpdate`).
  */
@@ -186,7 +186,8 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * no setting names the database, and names the command that fetches it
  * (`stoppedOnceDefault`); only where this install made the switch itself
  * (`BrowserBuilds.InstallOptions.whenSwitched`), since another install of
- * the same build leaves the same default, and takes the step itself. Gives
+ * the same build leaves the same default, and that install takes the
+ * database's step itself. Gives
  * the version of the build it made, or found, the default, where it stands
  * for `update`'s, whoever installed it, or none where it installed nothing.
  */
