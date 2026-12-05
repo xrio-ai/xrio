@@ -205,7 +205,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   })
   const { pinned } = input
   if (pinned !== undefined) {
-    // Another command made another build the default meanwhile: the step is for the pinned build alone.
+    // Another install made another build the default meanwhile: the step is for the pinned build alone.
     if (pinned.version !== version || pinned.build !== build) return skipped({ _tag: "Replaced", version })
     if (pinned.database === undefined) return skipped({ _tag: "NotPinned", version })
     const before = yield* LocationDatabaseFetch.asNewAt(file, pinned.database.buildEpoch).pipe(Effect.result)
