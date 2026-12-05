@@ -853,7 +853,10 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifi
  * `made`, or `there` when an entry of the folder's name was already there,
  * which it leaves as it is. The paths and the list come from the
  * environment, never as part of this text, so that nothing in a path is
- * ever read as PowerShell. It calls .NET alone and no cmdlet: a cmdlet loads
+ * ever read as PowerShell. The list is set again once the folder is made,
+ * private already, since the call that makes it keeps the list without the
+ * mark that its entries are passed on as inherited: what the folder holds
+ * would take them as entries of its own. It calls .NET alone and no cmdlet: a cmdlet loads
  * its module first, which with no more environment than Windows' folder
  * took 13 s or more on a hosted runner, where this takes about 0.2 s.
  */
@@ -862,6 +865,7 @@ const makeFolderScript = [
   "$security = [System.Security.AccessControl.DirectorySecurity]::new()",
   "$security.SetSecurityDescriptorSddlForm($env:XRIO_FOLDER_LIST)",
   "[void][System.IO.Directory]::CreateDirectory($env:XRIO_STAGED, $security)",
+  "[System.IO.Directory]::SetAccessControl($env:XRIO_STAGED, $security)",
   "try {",
   "  [System.IO.Directory]::Move($env:XRIO_STAGED, $env:XRIO_FOLDER)",
   "} catch [System.IO.IOException] {",

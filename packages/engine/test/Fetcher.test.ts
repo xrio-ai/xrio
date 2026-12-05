@@ -20,7 +20,6 @@ import {
   Effect,
   Exit,
   Fiber,
-  FileSystem,
   Layer,
   Logger,
   Option,
@@ -110,6 +109,7 @@ import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { openPlaybooks, unlearned } from "./Playbooks.ts"
 import { hour, withWallTime } from "./WallClock.ts"
 
@@ -196,7 +196,7 @@ describe("recordWithin", () => {
   it.effect("gives a recording that comes after the page's cut lateRecordingMs from then, and the attempt does not wait for it", () =>
     Effect.gen(function*() {
       const { layer, next, reasons } = yield* unlearned
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       const site = Site.make("example.com")
@@ -236,7 +236,7 @@ describe("recordWithin", () => {
   it.effect("counts a recording that comes at its page's cut, or between it and the page's deadline, as late, and one a millisecond before it as on time", () =>
     Effect.gen(function*() {
       const { layer, next } = yield* unlearned
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       const site = Site.make("example.com")
@@ -269,7 +269,7 @@ describe("recordWithin", () => {
   it.effect("lands a late recording that gets this Engine's connection before its cut, and starts no transaction of one that gets it after, and the attempt waits for neither", () =>
     Effect.gen(function*() {
       const { layer, next } = yield* unlearned
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       const site = Site.make("example.com")
@@ -445,7 +445,7 @@ describe("recordWithin", () => {
   it.effect("starts no transaction of a recording that waits for this Engine's connection past the cut", () =>
     Effect.gen(function*() {
       const { layer, next } = yield* unlearned
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       const site = Site.make("example.com")
@@ -487,7 +487,7 @@ describe("recordWithin", () => {
   it.effect("ends a recording another Engine's lock holds up at its cut, keptForAnswerMs before the page's deadline, and leaves none of it", () =>
     Effect.gen(function*() {
       const { layer, next } = yield* unlearned
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const playbooks = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       const other = new DatabaseSync(join(directory, Storage.databaseFile))

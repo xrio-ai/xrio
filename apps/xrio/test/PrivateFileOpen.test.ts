@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Storage } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { newStateDirectory, systemPath } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import type { FileHandle } from "node:fs/promises"
@@ -162,10 +162,7 @@ const settle = (delay: Duration.Input = Duration.zero) =>
  * opens it before it holds one, so that the lock and the record it makes
  * are private as an Engine's are, on Windows by what the folder passes on.
  */
-const openedStateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  (folder) => Storage.openStateDirectory(join(folder, "state"))
-)
+const openedStateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
 describe("PrivateFile.read, interrupted", () => {
   it.live(

@@ -9,7 +9,6 @@ import {
   Effect,
   Exit,
   Fiber,
-  FileSystem,
   Layer,
   Logger,
   Path,
@@ -36,6 +35,7 @@ import {
   readAsNewer,
   settledCount
 } from "./NewerEngine.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
@@ -379,7 +379,7 @@ describe("Playbooks", () => {
 
   it.effect("forgets nothing more once Storage finds a newer Engine's version of the database", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
       yield* openPlaybooks(counted.storage)
@@ -397,7 +397,7 @@ describe("Playbooks", () => {
 
   it.effect("records, resets and reads nothing once a newer Engine has migrated the database", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const service = yield* openPlaybooks(storage)
       yield* recordAll(service, acme, "http", ["ok"])
@@ -417,7 +417,7 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const storage = yield* onDisk
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
@@ -445,7 +445,7 @@ describe("Playbooks", () => {
   it.effect("logs a look another Engine's lock keeps from forgetting, fails no recording, and forgets at the next look", () =>
     Effect.gen(function*() {
       const warnings = warningsOf("The Playbooks could not forget the Sites with no recent attempt")
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const onDisk = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const storage = yield* onDisk
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour }).pipe(Effect.provide(warnings.logger))
@@ -472,7 +472,7 @@ describe("Playbooks", () => {
   it.effect("fails a recording with PlaybookFailed once another Engine's lock outlasts its wait, and records the next", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       // Another Engine holds the write lock for longer than a statement
@@ -694,7 +694,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Playbooks, on disk", (
     "writes no more to the log as it forgets Sites whose attempts lie apart than it counts for their removal",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
         // 300 Sites of 60 attempts each, in Modes of 20, recorded in turns, so
         // that each Site's attempts lie apart in their table.
@@ -738,7 +738,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Playbooks, on disk", (
 
   it.effect("keeps what they learned in the state directory from one Engine to the next", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const open = Playbook.layer().pipe(
         Layer.provide(Storage.layer(directory)),
         Layer.build,

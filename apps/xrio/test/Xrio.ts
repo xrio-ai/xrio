@@ -2,6 +2,7 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import {
   type Cause,
@@ -224,11 +225,12 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
       const file = `${folder}/xrio.yaml`
       yield* fileSystem.writeFileString(file, "")
       return {
-        stateDirectory: yield* fileSystem.makeTempDirectoryScoped(),
+        stateDirectory: yield* newStateDirectory,
         configFile: file,
         noPin: `${folder}/pinned-build.json`,
-        // Empty, so that no run starts a build a developer installed.
-        browserDirectory: yield* fileSystem.makeTempDirectoryScoped()
+        // Missing, so that no run starts a build a developer installed, and on Windows none is refused as a folder
+        // that was there and is not private.
+        browserDirectory: `${folder}/browsers`
       }
     }).pipe(Effect.provide(NodeServices.layer))
     const installed = new Set(["XRIO_BROWSER_PATH", "XRIO_LOCATION_DATABASE"])

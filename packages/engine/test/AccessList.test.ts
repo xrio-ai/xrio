@@ -706,7 +706,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         icacls(key, "/grant", "*S-1-5-11:(R)")
         const identifier = yield* AccessList.user
         const own = yield* Effect.flip(AccessList.requirePrivate(folder))
-        assert.include(own.reason, "takes entries from the folder above it")
+        assert.include(own.reason, "no OWNER RIGHTS entry keeps it out")
         const steps = [
           [folder, "/reset"],
           [folder, "/grant:r", `*${identifier}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-3-4:(OI)(CI)(RC)"],

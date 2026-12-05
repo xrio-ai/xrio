@@ -5,8 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Engine, Storage } from "@xrio-dev/engine"
 import { findNewer, migrateAsNewer, readAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
-import { Cause, Context, Effect, Exit, FileSystem, Layer, Option } from "effect"
-import { join } from "node:path"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Cause, Context, Effect, Exit, Layer, Option } from "effect"
 import { Internal, toErrorBody } from "xrio-contract"
 import { withRequestId } from "../src/RequestIds.ts"
 
@@ -21,8 +21,7 @@ const findErrorType = (ended: Exit.Failure<unknown, { readonly error: { readonly
  */
 const committedAsItFinds = (options: { readonly commits?: boolean }) =>
   Effect.gen(function*() {
-    // Missing, so that the Engine makes it private: on Windows one already there is used only if private already.
-    const directory = join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "state")
+    const directory = yield* newStateDirectory
     const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
     yield* storage.sql`CREATE TABLE notes (value TEXT NOT NULL)`
     const answer = (requestId: string) =>
@@ -70,8 +69,7 @@ describe("withRequestId", () => {
 
   it.effect("answers engine_outdated under the request's id when real Storage refuses the operation's own statement", () =>
     Effect.gen(function*() {
-      // Missing, so that the Engine makes it private: on Windows one already there is used only if private already.
-      const directory = join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "state")
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       // The operation's statement is the first Storage refuses, as a newer Engine migrated the database while it ran:
       // its module's error comes, and the Engine's own `Engine.Outdated` on that Storage has the newer version.

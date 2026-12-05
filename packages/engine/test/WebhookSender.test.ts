@@ -10,7 +10,6 @@ import {
   Duration,
   Effect,
   Fiber,
-  FileSystem,
   Layer,
   Logger,
   Option,
@@ -43,6 +42,7 @@ import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import * as WebhookPost from "../src/WebhookPost.ts"
 import * as WebhookSender from "../src/WebhookSender.ts"
 import { errorsLogged, findNewer, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { type Answer, makeReceiver, signedWell } from "./WebhookReceiver.ts"
 
 // The sender on a real outbox, job queue and Crawler in memory, whose Crawls
@@ -571,7 +571,7 @@ describe("WebhookSender.send", () => {
     "looks no more once a newer Engine has migrated the database, and names a delivery on its last try whose end it could not write",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const errors = errorsLogged()
         const { context, crawler, outbox, storage } = yield* senderWith({
           runs: false,
@@ -610,7 +610,7 @@ describe("WebhookSender.send", () => {
     "names a delivery on its last try that the Engine's close stopped, once a newer Engine migrated the database",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const errors = errorsLogged()
         const { context, crawler, outbox, storage } = yield* senderWith({
           runs: false,
@@ -640,7 +640,7 @@ describe("WebhookSender.send", () => {
     "names a delivery on its last try whose end could not be written before a newer Engine migrated the database",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const errors = errorsLogged()
         const real = yield* Storage.layer(directory).pipe(
           Layer.provide(NodeServices.layer),

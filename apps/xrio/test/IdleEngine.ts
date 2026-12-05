@@ -8,6 +8,7 @@ import { noUsableSandboxScript, procWith, restrictedHost } from "@xrio-dev/drive
 import { browserScript } from "@xrio-dev/driver/test/StandInBrowser"
 import { Engine } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { makeStandInBrowser, type StandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
 import type { EngineServices } from "../src/Server.ts"
@@ -101,7 +102,7 @@ export const idleEngineWith = (
             )
         ),
       locationDatabase: yield* temporaryFile(maxMindDb([])),
-      stateDirectory: options.stateDirectory ?? (yield* fileSystem.makeTempDirectoryScoped()),
+      stateDirectory: options.stateDirectory ?? (yield* newStateDirectory),
       allow: options.allow ?? [],
       jobs: {
         concurrency: 0,

@@ -83,7 +83,7 @@ describe("the Engine's private files", () => {
         const before = yield* AccessList.read(given)
         const refused = yield* Effect.flip(Storage.openStateDirectory(given))
         assert.strictEqual(refused.path, given)
-        assert.include(refused.reason, "takes entries from the folder above it")
+        assert.include(refused.reason, "no OWNER RIGHTS entry keeps it out")
         const steps = [
           [given, "/reset"],
           [given, "/grant:r", `*${yield* AccessList.user}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-3-4:(OI)(CI)(RC)"],
@@ -192,12 +192,23 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses a state directory whose database is a hard link to a file outside it, and leaves both lists",
+    "refuses a state directory whose database is a hard link to a private file outside it, and leaves both lists",
     () =>
       Effect.gen(function*() {
         const parent = yield* folder
         const outside = join(parent, "outside.db")
         writeFileSync(outside, "")
+        // Private, by a list of its own, so that only its second name tells it from a database the folder made.
+        icacls(
+          outside,
+          "/inheritance:r",
+          "/grant:r",
+          `*${yield* AccessList.user}:F`,
+          "*S-1-5-18:F",
+          "*S-1-3-4:(RC)",
+          "*S-1-5-32-544:(R)"
+        )
+        assert.isTrue(yield* isPrivate(outside))
         const kept = yield* AccessList.read(outside)
         const directory = yield* Storage.openStateDirectory(join(parent, "state"))
         const database = join(directory, Storage.databaseFile)

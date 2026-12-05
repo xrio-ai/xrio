@@ -12,7 +12,6 @@ import {
   Effect,
   Exit,
   Fiber,
-  FileSystem,
   Layer,
   Logger,
   Option,
@@ -41,6 +40,7 @@ import { maxSiteBytes, Site } from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { assertRefusedForNewer, errorsLogged, findNewer, migrateAsNewer, readAsNewer, refusal } from "./NewerEngine.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { capRoomAt, floorFor, roomUnderCap, setRoom } from "./SmallDisk.ts"
 import { hour, steppedBy } from "./WallClock.ts"
 
@@ -210,7 +210,7 @@ const removalAsItReads = <A, E>(
 ) =>
   Effect.gen(function*() {
     const path = yield* Path.Path
-    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const directory = yield* newStateDirectory
     const storage = yield* diskStorage(directory)
     const other = new DatabaseSync(path.join(directory, Storage.databaseFile))
     yield* Effect.addFinalizer(() => Effect.sync(() => other.close()))
@@ -4552,7 +4552,7 @@ describe("JobQueue", () => {
       // Inputs of 12 bytes, as JSON, where each row's own bytes are most of
       // it, and of about half a page, each of which takes a page of its own.
       for (const [length, count] of [[10, 2_000], [1_997, 2_000], [2_030, 1_000]] as const) {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const storage = yield* diskStorage(directory)
         const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
         yield* queue.submit(Echo, ["first"])
@@ -4577,7 +4577,7 @@ describe("JobQueue", () => {
     "writes no more for a job of one item than a submit counts, as its tables and indexes split",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         // Storage's first checkpoint, which it runs in a fiber of its own as
         // it opens, ends before anything is measured: told by the end of its
         // span. Its next comes each minute of the test's clock, which does not
@@ -4629,7 +4629,7 @@ describe("JobQueue", () => {
 
   it.effect("cancels, claims and ends items of large inputs writing a few pages to the log, not their inputs", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       const logFile = join(directory, `${Storage.databaseFile}-wal`)
       // The log emptied, then the most it held since: SQLite folds it back
@@ -4657,7 +4657,7 @@ describe("JobQueue", () => {
 
   it.effect("removes a job of several large results one at a time, folding the log back between, within the room one result's removal takes", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       // The log's size after each of the queue's transactions, while the
       // test measures: the most it held, since the Storage's own checkpoint
@@ -4950,7 +4950,7 @@ describe("JobQueue", () => {
 
   it.effect("gives a reader all of a job or none of it while another Engine, whose clock is ahead, removes it", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const reading = yield* openQueue<never>(yield* diskStorage(directory), {
         handlers: [],
         concurrency: 0,
@@ -5000,7 +5000,7 @@ describe("JobQueue", () => {
   it.effect("gives a reader all of a job or none of it when a removal commits between the reader's statements", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       // Another Engine's connection, which starts removing the job as the
       // reader reads, as another Engine whose clock is ahead would: in one
@@ -5138,7 +5138,7 @@ describe("JobQueue", () => {
   it.effect("fails a follower as not found, with no event of its read, when a removal commits before an item's value is read", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       // Another Engine's connection, which begins removing the job between the reads of two items' values at the
       // path, of one read of events: its time set to where a removal sets it, and its inputs deleted.
@@ -5192,7 +5192,7 @@ describe("JobQueue", () => {
   it.effect("removes a large job a few rows at a time, each in a transaction of its own", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const queue = yield* openQueue<never>(yield* diskStorage(directory), {
         handlers: [],
         concurrency: 1,
@@ -5232,7 +5232,7 @@ describe("JobQueue", () => {
   it.effect("removes a job's large items no more than about 2 MB at a time, and one alone if it is larger", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const queue = yield* openQueue<never>(yield* diskStorage(directory), {
         handlers: [],
         concurrency: 1,
@@ -5272,7 +5272,7 @@ describe("JobQueue", () => {
     Effect.gen(function*() {
       const warnings = warningsOf("The job queue could not remove the jobs it no longer keeps")
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 hour" }).pipe(
         Effect.provide(warnings.layer)
@@ -5297,7 +5297,7 @@ describe("JobQueue", () => {
   it.effect("leaves to its lease an item whose outcome another Engine's lock keeps from being written past its wait, and runs it again", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       const { handler, awaitStarted, release } = yield* heldHandler
       const queue = yield* openQueue(storage, { handlers: [handler], concurrency: 1 })
@@ -5325,7 +5325,7 @@ describe("JobQueue", () => {
     Effect.gen(function*() {
       const warnings = warningsOf("The job queue could not remove the jobs it no longer keeps")
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0, keepEndedFor: "1 hour" }).pipe(
         Effect.provide(warnings.layer)
@@ -5795,7 +5795,7 @@ describe("JobQueue, closing just after a newer Engine migrated the database", ()
   // On the test clock, so that the queue's look for other Engines' changes, each second, never comes first.
   it.effect("names the item on its last start it hands back as it closes, whose hand back is the first refusal", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       const errors = errorsLogged()
       const started = yield* Deferred.make<void>()
@@ -5841,7 +5841,7 @@ describe("JobQueue, closing just after a newer Engine migrated the database", ()
         let walked = 0
         for (let step = 0; !lookFound && step < 5_000; step++) {
           lookFound = yield* Effect.scoped(Effect.gen(function*() {
-            const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+            const directory = yield* newStateDirectory
             const storage = yield* diskStorage(directory)
             const errors = errorsLogged()
             const started = yield* Deferred.make<void>()
@@ -5881,7 +5881,7 @@ describe("JobQueue, closing just after a newer Engine migrated the database", ()
 layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines on one state directory", (it) => {
   it.effect("lets two Engines in one process read the room in turn without either stalling the other", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // Each with a connection of its own and the room as the Engine reads
       // it, which each reads while it holds the database's lock, so that
       // the transactions of each wait for the other's in turn.
@@ -5908,7 +5908,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("stops once a newer Engine has migrated the database, and leaves the item it ran to that Engine's lease", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const started = yield* Deferred.make<void>()
       const stopped = yield* Deferred.make<void>()
       const looks = warningsOf("The job queue could not look for other Engines' changes")
@@ -5955,7 +5955,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("names an item on its last start whose end could not be written before a newer Engine migrated the database", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       // Its end meets a failure that may pass, as a lock held past the wait, before the newer Engine's migration
       // commits: the item is left to its lease.
@@ -5992,7 +5992,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("names an item on its last start whose own end is the first statement refused for the newer version", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
       const errors = errorsLogged()
@@ -6023,7 +6023,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("names an item on its last start whose claim committed just before the newer version was found", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* diskStorage(directory)
       // The claim's transaction pauses once it has committed, before the queue goes on with its item.
       const committed = yield* Deferred.make<void>()
@@ -6075,7 +6075,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("names the item it ran on its last start as it stops, which the newer Engine gives up once its lease runs out", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const started = yield* Deferred.make<void>()
       const stopped = yield* Deferred.make<void>()
       const errors = errorsLogged()
@@ -6109,7 +6109,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("JobQueue, two Engines 
 
   it.effect("runs a job one submits and the other follows, each seeing what the other changed", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       // Opened first and idle, so that only the other's submitting can wake it.
       const running = yield* openQueue(yield* diskStorage(directory), {
         handlers: [JobQueue.handle(Echo, echo)],

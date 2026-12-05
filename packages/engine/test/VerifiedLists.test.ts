@@ -1,24 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import {
-  Clock,
-  Context,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  FileSystem,
-  Layer,
-  Option,
-  Result,
-  Schema
-} from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as Storage from "../src/Storage.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { type Answer, serveReleases } from "./ReleaseServer.ts"
 import { makeTestKey, signedList, type TestKey, testKey, trusting } from "./ReleaseSigning.ts"
 
@@ -108,7 +96,7 @@ const holdingLock = <A, E>(storage: Layer.Layer<Storage.Storage>, effect: Effect
 
 /** Two connections to one database file, as Engines on one state directory each have their own. */
 const twoEngines = Effect.gen(function*() {
-  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+  const directory = yield* newStateDirectory
   return [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))] as const
 })
 
@@ -561,7 +549,7 @@ describe("VerifiedLists", () => {
 
   it.effect("reads and keeps a list, and refuses an earlier one served after it, after a restart too", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const later = listAt(2, "156.0.8078.95")
       const answers: Array<Answer> = [[200, {}, signedList(later)]]
       const server = yield* serveReleases(() => answers.shift() ?? [200, {}, signedList(listAt(1, "156.0.8078.90"))])

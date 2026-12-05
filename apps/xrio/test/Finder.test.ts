@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Storage } from "@xrio-dev/engine"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
 import { execFile } from "node:child_process"
 import { writeFileSync } from "node:fs"
@@ -19,11 +19,8 @@ import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { lateClock } from "./LateClock.ts"
 import { withVariable } from "./ProcessVariable.ts"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/** A state directory of the test's own, opened as an Engine opens it, and resolved as Storage resolves one. */
+const stateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
 /** Runs a process to its end, giving its output. */
 const run = promisify(execFile)
@@ -383,16 +380,12 @@ describe("Finder.findOrStart", () => {
 
   it.live("keeps to its wait when the system's clock is set back while it waits", () =>
     Effect.gen(function*() {
-      // Opened as an Engine opens it, then held, with no record yet, so that each look finds an Engine still
-      // starting and the finder waits it out.
-      const directory = yield* Effect.flatMap(stateDirectory, (folder) =>
-        Storage.openStateDirectory(join(folder, "state")))
+      const directory = yield* stateDirectory
+      // Held, with no record yet, so that each look finds an Engine still starting and the finder waits it out.
       yield* EngineRecord.hold(directory)
       const wall = Date.now.bind(Date)
       let back = 0
-      const setBack = vi.spyOn(Date, "now").mockImplementation(() =>
-        wall() - back
-      )
+      const setBack = vi.spyOn(Date, "now").mockImplementation(() => wall() - back)
       yield* Effect.addFinalizer(() => Effect.sync(() => setBack.mockRestore()))
       // 50 ms into the wait, once its deadline is set, the system's clock goes back 5 s.
       yield* Effect.forkScoped(Effect.delay(Effect.sync(() => (back = 5_000)), Duration.millis(50)))
