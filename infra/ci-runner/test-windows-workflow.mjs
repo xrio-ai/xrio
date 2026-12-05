@@ -28,16 +28,18 @@
 //    masks each password before anything uses it; each file that holds the
 //    cases with another account, which require-cases.mjs lists and the rule
 //    checks against the files, runs as the runner's account and again as the
-//    standard account, on a line that gives run-as-account.ps1 that account's
-//    variable, in steps that no condition turns off, of which each after the
-//    first runs whatever the one before it ended with, that may not fail and
-//    still pass, and that leave out neither file, in their left_out lists or
-//    after --except; each run that reaches them writes Vitest's JSON report,
-//    which require-cases.mjs then reads for that file's cases, with its
-//    failure failing the step, so that what holds is that the cases ran and
-//    passed, whatever could have left one out; and, as a second guard, each
-//    line that runs them is read as Vitest's own parser reads it, from the
-//    subset of bash that shellWords reads, and its name filter, in any
+//    standard account, each line that runs tests written in one of two forms
+//    the rule reads word for word, Node run directly as the runner's account
+//    or run-as-account.ps1 given the standard account's variable, and any
+//    other form refused, in steps that no condition turns off, of which each
+//    after the first runs whatever the one before it ended with, that may not
+//    fail and still pass, and that leave out neither file, in their left_out
+//    lists or after --except; each run that reaches them writes Vitest's JSON
+//    report, which require-cases.mjs then reads for that file's cases, with
+//    its failure failing the step, so that what holds is that the cases ran
+//    and passed, whatever could have left one out; and, as a second guard,
+//    each line that runs them is read as Vitest's own parser reads it, from
+//    the subset of bash that shellWords reads, and its name filter, in any
 //    spelling, must match the full name of each such case as Vitest joins it,
 //    with " > "; the rule is shown failing on copies of the job that break
 //    each of these, passing on filters that keep the cases, and failing on a
@@ -381,16 +383,38 @@ const requires = (line, report, file, lastLine) => {
     && (split.rest === "" || (split.rest === "|| status=1" && lastLine === "exit \"$status\""))
 }
 const ranAlways = "${{ !cancelled() }}"
-// Whether a line runs its command as the standard account: through
-// run-as-account.ps1, which takes the variable that names its account as its
-// first word, and runs as the account that stands in for another user too.
-const runsAsStandard = (line) => {
-  const words = shellWords(line)?.words ?? []
-  const at = words.indexOf("infra/ci-runner/run-as-account.ps1")
-  return at !== -1 && words[at + 1] === "XRIO_STANDARD_ACCOUNT"
+// The account a line that runs tests runs them as, read from the two forms
+// the rule knows, word for word: Node running vitest-except.mjs, as the
+// runner's account; or pwsh running run-as-account.ps1 by its path from the
+// workspace, given the standard account's variable, then the script's own
+// options, then that same Node command, as the standard account. Any other
+// form, as the script named by another path, or another program before
+// Node, gives undefined, which the rule refuses: it cannot tell whose run
+// that is, and a run it took for the runner's could be the standard
+// account's.
+const runsAs = (line) => {
+  const words = shellWords(line)?.words
+  if (words === undefined) return undefined
+  const nodeAt = (at) => words[at] === "node" && words[at + 1] === "infra/ci-runner/vitest-except.mjs"
+  if (nodeAt(0)) return "runner"
+  if (words[0] !== "pwsh") return undefined
+  let at = 1
+  while (["-NoLogo", "-NoProfile", "-NonInteractive"].includes(words[at])) at += 1
+  if (
+    words[at] !== "-File" || words[at + 1] !== "infra/ci-runner/run-as-account.ps1"
+    || words[at + 2] !== "XRIO_STANDARD_ACCOUNT"
+  ) return undefined
+  at += 3
+  for (;;) {
+    if (words[at] === "-PassInput") at += 1
+    else if (words[at] === "-FolderFrom" || words[at] === "-Keep") at += 2
+    else break
+  }
+  return nodeAt(at) ? "standard" : undefined
 }
 // Whether a step runs tests as the standard account.
-const asStandard = (step) => typeof step.run === "string" && meaningful(step.run).some(runsAsStandard)
+const asStandard = (step) =>
+  typeof step.run === "string" && meaningful(step.run).some((line) => runsAs(line) === "standard")
 const accountProblems = (id, job) => {
   const steps = job?.steps ?? []
   const made = steps.findIndex(makesAccounts)
@@ -419,11 +443,18 @@ const accountProblems = (id, job) => {
         problems.push(`accounts: ${where} runs tests on a line the rule cannot read: it ${run.unread}`)
         return
       }
+      const account = runsAs(line)
+      if (account === undefined) {
+        problems.push(
+          `accounts: ${where} runs tests in a form the rule does not read as the runner's account or the standard account`
+        )
+        return
+      }
       for (const file of ownerCheckFiles) {
         if (run.excepted.some((path) => reaches(path, file))) {
           problems.push(`accounts: ${where} leaves out ${file} after --except`)
         } else if (run.paths.some((path) => reaches(path, file))) {
-          ran[runsAsStandard(line) ? "standard" : "runner"].add(file)
+          ran[account].add(file)
           problems.push(...filterProblems(where, run.pattern, file))
           if (run.report === undefined) {
             problems.push(`accounts: ${where} runs ${file} with no JSON report for require-cases.mjs to read`)
@@ -486,6 +517,15 @@ for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
     [
       "no run as the standard account",
       edited(engine ?? { steps: [] }, (run) => run.replaceAll(/^.*run-as-account\.ps1.*$/gm, ""))
+    ],
+    [
+      "the Engine's tests run as the standard account, through the script by another path",
+      edited(engine ?? { steps: [] }, (run) =>
+        run.replace(
+          /^( *)node (infra\/ci-runner\/vitest-except\.mjs --project unit --project ratios .*)$/m,
+          "$1pwsh -NoProfile -NonInteractive -File ./infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT node $2\n"
+            + "$1node infra/ci-runner/vitest-except.mjs --project unit packages/engine/test/Signals.test.ts"
+        ))
     ],
     [
       "the run as the other account in place of the standard one",

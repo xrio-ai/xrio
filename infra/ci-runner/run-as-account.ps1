@@ -71,7 +71,9 @@ if ($null -ne $folderVariable) {
 }
 
 $domain, $name = $account.Split([char]'\', 2)
-$start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command -CommandType Application $program).Source)
+# The first program of that name on the PATH, as a shell finds it: asked for
+# applications alone, Get-Command lists every match.
+$start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command -CommandType Application -TotalCount 1 $program).Source)
 foreach ($argument in $words) { $start.ArgumentList.Add($argument) }
 $start.Domain = $domain
 $start.UserName = $name
