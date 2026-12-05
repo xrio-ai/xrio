@@ -104,10 +104,12 @@ export const accessProblem = (
  * The access list of the file at `file`, on Windows, with this process's
  * account (`WindowsAccess`), or none on any other system. It is read by the
  * path, from a handle on the entry at `file` itself, a link there read as
- * itself and not followed (`AccessList.read`): a caller checks that the
- * entry is still the one it read, and only an account that may change the
- * folder can put another in its place meanwhile. In a state directory or
- * a browser directory that is this one: one `xrio` made is private from the
+ * itself and not followed (`AccessList.read`). `read` checks that the
+ * entry is still the one whose bytes it read; another caller, as the lock's
+ * look in `EngineRecord`, which SQLite then opens by its name, does not, and
+ * relies on this: only an account that may change the folder can put
+ * another entry in its place meanwhile. In a state directory or a browser
+ * directory that is this one: one `xrio` made is private from the
  * call that made it; one that was there before is opened only if it is
  * private already with all it holds, as `Storage.openStateDirectory` walks
  * it; and a look, as `xrio serve` takes before it starts an Engine, judges

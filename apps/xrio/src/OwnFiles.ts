@@ -100,7 +100,9 @@ export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: str
 })
 
 /** The text of `file`, as `readOwnFile` reads it, for a caller that judges nothing more of it. */
-export const readOwn = (file: string) => Effect.map(readOwnFile(file), Option.map((own) => own.text))
+export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
+  return Option.map(yield* readOwnFile(file), (own) => own.text)
+})
 
 /**
  * A name for a file or folder of one command's own, `.<what>-<token>`,

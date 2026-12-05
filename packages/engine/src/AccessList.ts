@@ -713,15 +713,15 @@ const heldProblem = Effect.fn("AccessList.heldProblem")(function*(
   if ("failure" in found) return found.failure
   return found.entry === undefined
     ? undefined
-    : readProblem(path, found.entry, passing(depth, found.entry.kind), identifier)
+    : entryJudgment(path, found.entry, passing(depth, found.entry.kind), identifier)
 })
 
 /**
- * Why `entry`, the entry at `path` as read, within a private folder that
- * passes it `passed`, is not one that folder may hold, or `undefined` when
- * it is (`heldProblem`).
+ * Why `entry`, what was read of the entry at `path`, within a private folder
+ * that passes it `passed`, is not one that folder may hold, or `undefined`
+ * when it is (`heldProblem`).
  */
-const readProblem = (path: string, entry: Read, passed: ReadonlyArray<Entry>, identifier: string) => {
+const entryJudgment = (path: string, entry: Read, passed: ReadonlyArray<Entry>, identifier: string) => {
   const within = `${path} within it`
   if (entry.reparsePoint) return `${within} is a link or a junction, which may lead outside it: remove it`
   if (entry.kind === "File" && entry.links > 1) {
@@ -795,16 +795,24 @@ export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(f
 })
 
 /**
- * Why `entry`, the entry at `path` as read, as the browser directory's
- * default file with its bytes (`readFile`), is not one the private folder it
- * is in may hold, or `undefined` when it is: judged as the walk judges an
- * entry within it, one folder down: no link or junction, one name, and a
- * list exactly what the folder passes on to an entry of its kind. What is
- * judged is the entry given, not the name read again.
+ * The entries the folder that holds `path`, a private folder, passes on to
+ * what it holds at each depth (`passedAtDepth`), its own list read once.
  */
-export const heldReadProblem = Effect.fn("AccessList.heldReadProblem")(function*(path: string, entry: Read) {
-  const passing = passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
-  return readProblem(path, entry, passing(1, entry.kind), yield* user)
+const passingAbove = Effect.fn("AccessList.passingAbove")(function*(path: string) {
+  return passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
+})
+
+/**
+ * Why `entry`, what was read of the entry at `path`, as the browser
+ * directory's default file with its bytes (`readFile`), is not one the
+ * private folder it is in may hold, or `undefined` when it is: judged as the
+ * walk judges an entry within it, one folder down: no link or junction, one
+ * name, and a list exactly what the folder passes on to an entry of its
+ * kind. What is judged is the entry given, not the name read again.
+ */
+export const heldEntryJudgment = Effect.fn("AccessList.heldEntryJudgment")(function*(path: string, entry: Read) {
+  const passing = yield* passingAbove(path)
+  return entryJudgment(path, entry, passing(1, entry.kind), yield* user)
 })
 
 /**
@@ -815,8 +823,7 @@ export const heldReadProblem = Effect.fn("AccessList.heldReadProblem")(function*
  * (`problemWithin`).
  */
 export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  const passing = passedAtDepth((yield* read(win32.dirname(folder))).entries ?? [])
-  return (yield* heldProblem(folder, 1, passing, yield* user)) ?? (yield* problemWithin(folder))
+  return (yield* heldProblem(folder, 1, yield* passingAbove(folder), yield* user)) ?? (yield* problemWithin(folder))
 })
 
 /**

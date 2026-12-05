@@ -225,16 +225,20 @@ const missing = (functions: SecurityFunctions, path: string) =>
 /**
  * Why an entry still there is refused when neither open gave a handle: that
  * it is there and could not be opened, plainly or with backup semantics, to
- * read its owner and list. Windows' own error is not read: the opens leave it
- * for `GetLastError`, which `node:ffi` does not keep from the runtime's own
- * calls between. Reading the entry's security by its name, which gives its
- * error as its result, was tried: on a hosted runner it read the security of
- * a file whose list was denied to this user, as the runner's elevated
- * process reaches such a file, so no case of an entry neither open reaches
- * could be made there, and the read was dropped.
+ * read its owner and list, and its `contents` where they were asked for,
+ * since the open then asks to read them too and either may be what is
+ * denied. Windows' own error is not read: the opens leave it for
+ * `GetLastError`, which `node:ffi` does not keep from the runtime's own calls
+ * between. Reading the entry's security by its name, which gives its error
+ * as its result, was tried: on a hosted runner it read the security of a
+ * file whose list was denied to this user, as the runner's elevated process
+ * reaches such a file, so no case of an entry neither open reaches could be
+ * made there, and the read was dropped.
  */
-const unopened = "it is there, but it could not be opened to read its owner and access list, plainly or with backup "
-  + "semantics"
+const unopened = (contents: boolean) =>
+  `it is there, but it could not be opened to read its ${
+    contents ? "owner, access list and contents" : "owner and access list"
+  }, plainly or with backup semantics`
 
 /**
  * The bytes of the file open as `handle`, read through `kernel` from where
@@ -260,7 +264,8 @@ const contentsOf = (kernel: SecurityFunctions["kernel"], handle: bigint, limit: 
 
 /**
  * What the entry at `path`, absolute, is, read through `functions` from one
- * handle opened for its security and attributes alone, by any sharing, so
+ * handle opened for its security and attributes, and for its data where
+ * `limit` is given, by any sharing, so
  * that no other process's open is refused meanwhile; with no link or junction
  * at `path` followed, so that what is read is the entry's own; and by its
  * extended path, `\\?\` before it, which Windows does not normalize, so that
@@ -309,7 +314,14 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
         }
         const attributes = information.readUInt32LE(ATTRIBUTES_AT)
         const kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) === 0 ? "File" : "Folder"
-        if (kind === "File" && backup !== undefined) return { failure: "this user may not read its access list" }
+        if (kind === "File" && backup !== undefined) {
+          // Where its bytes were asked for, the open asked to read them too, so either may be what is denied.
+          return {
+            failure: limit === undefined
+              ? "this user may not read its access list"
+              : "this user may not read it, or its access list"
+          }
+        }
         const reparsePoint = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
         const contents = limit === undefined || kind !== "File" || reparsePoint
           ? undefined
@@ -370,7 +382,7 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   })
   if (read === undefined) {
     if (yield* missing(functions, path)) return undefined
-    return yield* new EntryUnreadable({ path, reason: unopened })
+    return yield* new EntryUnreadable({ path, reason: unopened(limit !== undefined) })
   }
   return "found" in read ? read.found : yield* new EntryUnreadable({ path, reason: read.failure })
 })

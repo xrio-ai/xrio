@@ -242,7 +242,7 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
  * it names cannot be used, with what to do; on Windows, also when the
  * default file is not one the private folder may hold, judged by the list
  * read with its text, from one handle, before anything of the text is used
- * (`OwnFiles.readOwnFile`, `AccessList.heldReadProblem`).
+ * (`OwnFiles.readOwnFile`, `AccessList.heldEntryJudgment`).
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -263,7 +263,7 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   if (entry !== undefined) {
     // On Windows, the list that came with the text, judged as the walk judges an entry within the private browser
     // directory, before anything of the text is used.
-    const held = yield* AccessList.heldReadProblem(file, entry).pipe(
+    const held = yield* AccessList.heldEntryJudgment(file, entry).pipe(
       Effect.mapError((error) => problem(`${file} cannot be read: ${error.reason}; ${repair}`))
     )
     if (held !== undefined) return yield* problem(`The browser directory ${folder.value} cannot be used: ${held}`)

@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Option, Schema } from "effect"
 import { execFileSync } from "node:child_process"
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
@@ -76,11 +76,15 @@ interface Calls {
   closed: Array<bigint>
   freed: Array<bigint>
   statted: Array<string>
+  /** The handle each read of an owner and list was given. */
+  securityFrom: Array<bigint>
   /** The handle of each read of a file's bytes, and how many bytes it asked for. */
   readFrom: Array<{ readonly handle: bigint; readonly length: number }>
 }
 
 const handle = 0x44n
+/** The handle an open with backup semantics gives, apart from a plain open's, so that a case tells which was read. */
+const backupHandle = 0x45n
 const invalid = 0xffffffffffffffffn
 const descriptor = 0x7000n
 const ownerAt = 0x7010n
@@ -126,7 +130,8 @@ const standIns = (
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
         calls.opened.push({ path: path.toString("utf16le"), access, flags })
         const backup = (flags & backupSemantics) !== 0
-        return (backup ? (steps.backup ?? true) : (steps.plain ?? true)) ? handle : invalid
+        if (backup) return (steps.backup ?? true) ? backupHandle : invalid
+        return (steps.plain ?? true) ? handle : invalid
       },
       CloseHandle: (closed) => {
         calls.closed.push(closed)
@@ -154,7 +159,8 @@ const standIns = (
       }
     },
     security: {
-      GetSecurityInfo: (_handle, objectType, information, ownerOut, _group, daclOut, _sacl, given) => {
+      GetSecurityInfo: (givenHandle, objectType, information, ownerOut, _group, daclOut, _sacl, given) => {
+        calls.securityFrom.push(givenHandle)
         calls.read.push({ objectType, information })
         if (steps.status !== undefined) return steps.status
         ownerOut.writeBigUInt64LE(owner === undefined ? 0n : ownerAt, 0)
@@ -186,7 +192,15 @@ const standIns = (
   }
 }
 
-const newCalls = (): Calls => ({ opened: [], read: [], closed: [], freed: [], statted: [], readFrom: [] })
+const newCalls = (): Calls => ({
+  opened: [],
+  read: [],
+  closed: [],
+  freed: [],
+  statted: [],
+  securityFrom: [],
+  readFrom: []
+})
 
 /** The entries `privateEntries` are, as this module gives them. */
 const privateList = [
@@ -244,7 +258,8 @@ describe("EntrySecurity.entryWith", () => {
       assert.strictEqual(found?.kind, "Folder")
       assert.isTrue(found?.reparsePoint)
       assert.deepStrictEqual(calls.opened.map((open) => open.flags), [0x00200000, 0x00200000 | backupSemantics])
-      assert.deepStrictEqual(calls.closed, [handle])
+      assert.deepStrictEqual(calls.closed, [backupHandle])
+      assert.deepStrictEqual(calls.securityFrom, [backupHandle])
     }))
 
   it.effect("refuses a file that opens only with backup semantics, as one whose list this user may not read", () =>
@@ -256,7 +271,12 @@ describe("EntrySecurity.entryWith", () => {
       assert.strictEqual(failed.path, "C:\\state\\b")
       assert.strictEqual(failed.reason, "this user may not read its access list")
       assert.deepStrictEqual(calls.read, [])
-      assert.deepStrictEqual(calls.closed, [handle])
+      assert.deepStrictEqual(calls.closed, [backupHandle])
+      // Where its bytes were asked for, the open asked to read them too, so the refusal names both.
+      const withBytes = yield* Effect.flip(
+        EntrySecurity.entryWith(standIns(newCalls(), undefined, { plain: false }), "C:\\state\\b", 64)
+      )
+      assert.strictEqual(withBytes.reason, "this user may not read it, or its access list")
     }))
 
   it.effect("reads a file's bytes from the one handle whose owner and list it reads, where they are asked for", () =>
@@ -269,6 +289,9 @@ describe("EntrySecurity.entryWith", () => {
       // One open, which also reads data, and every read of bytes from that handle, the list read from it too.
       assert.deepStrictEqual(calls.opened.map((open) => open.access), [0x00020000 | 0x80 | 0x1])
       assert.deepStrictEqual(calls.read, [{ objectType: 1, information: 0x1 | 0x4 }])
+      // The list and every read of the bytes were given the handle the one open gave.
+      assert.deepStrictEqual(calls.securityFrom, [handle])
+      assert.isAbove(calls.readFrom.length, 1)
       assert.isTrue(calls.readFrom.every((read) => read.handle === handle))
       assert.deepStrictEqual(calls.closed, [handle])
       // Not asked for, no data is read and the handle asks for none.
@@ -345,6 +368,13 @@ describe("EntrySecurity.entryWith", () => {
       )
       assert.deepStrictEqual(calls.opened.map((open) => open.flags), [0x00200000, 0x00200000 | backupSemantics])
       assert.deepStrictEqual(calls.closed, [])
+      // Where its bytes were asked for, the refusal names them with its owner and list.
+      const withBytes = yield* Effect.flip(EntrySecurity.entryWith(standIns(newCalls(), undefined, shut), "C:\\x", 64))
+      assert.strictEqual(
+        withBytes.reason,
+        "it is there, but it could not be opened to read its owner, access list and contents, plainly or with backup "
+          + "semantics"
+      )
       // Whether it is there cannot be read, by any failure but ENOENT: refused, with the system's words.
       for (const code of ["EACCES", "EPERM", "EBUSY", "ENOTDIR", "ELOOP", "EIO"]) {
         const failed = yield* Effect.flip(
@@ -631,6 +661,36 @@ describe.runIf(process.platform === "win32")("EntrySecurity on Windows", () => {
         refused.reason
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads as a link, with no bytes, a name made a link to the very same file just before its one open", () =>
+    Effect.gen(function*() {
+      const folder = mkdtempSync(join(tmpdir(), "entry-security-"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+      const file = join(folder, "current.json")
+      const aside = join(folder, "aside.json")
+      writeFileSync(file, "{}")
+      const functions = yield* EntrySecurity.functionsOf(file, NodeFfi.load(), process.versions.node)
+      // Windows' own functions, with the name made a link to the very same file, moved aside, just before the open.
+      let changed = false
+      const wrapped: EntrySecurity.SecurityFunctions = {
+        ...functions,
+        kernel: {
+          ...functions.kernel,
+          CreateFileW: (...args) => {
+            if (!changed) {
+              changed = true
+              renameSync(file, aside)
+              symlinkSync(aside, file, "file")
+            }
+            return functions.kernel.CreateFileW(...args)
+          }
+        }
+      }
+      const found = yield* EntrySecurity.entryWith(wrapped, file, 64)
+      assert.isTrue(changed)
+      assert.isTrue(found?.reparsePoint)
+      assert.isUndefined(found?.contents)
+    }).pipe(Effect.scoped))
 
   it.effect("reads the owner Windows set, and of a junction its own, not that of the folder it leads to", () =>
     Effect.acquireUseRelease(
