@@ -6,6 +6,8 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import { basename } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -262,6 +264,17 @@ const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(use
 })
 
 /**
+ * Waits until `isStill`, which reads whether a process is still the one a
+ * case found, says it no longer is, as once the process has ended. Fails
+ * after 10 seconds.
+ */
+const untilNoLonger = (isStill: () => boolean) =>
+  Effect.sync(isStill).pipe(
+    Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (still) => !still }),
+    Effect.timeout("10 seconds")
+  )
+
+/**
  * What a launch of the browser at `path` logs of its network service's
  * sandbox, at every level: each entry's level, message and annotations. The
  * browser's own stderr lines, which the launch logs too, are left out.
@@ -427,16 +440,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         })
         assert.isTrue(signalled, "Crashpad's handler is the one read")
         yield* Effect.forEach(crashpadHandlers, ({ id, isStill }) =>
-          process.platform === "darwin"
-            ? Effect.sync(isStill).pipe(
-              Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (still) => !still }),
-              Effect.timeout("10 seconds")
-            )
-            : Launcher.untilEnded(id))
+          process.platform === "darwin" ? untilNoLonger(isStill) : Launcher.untilEnded(id))
 
         // Crashpad's database, where its handler writes every dump.
         const dumps = fileSystem.readDirectory(`${userDataDir}/Crash Reports`, { recursive: true }).pipe(
-          Effect.map((entries) => entries.filter((entry) => entry.endsWith(".dmp")))
+          Effect.map((entries) =>
+            entries.filter((entry) => entry.endsWith(".dmp"))
+          )
         )
         assert.deepStrictEqual(yield* dumps, [])
         // Nor once the Session has closed while the browser runs.
@@ -449,6 +459,49 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
             []
           )
         }
+      })
+  )
+
+  // In Xrio Browser alone, on macOS: Chromium forwards a crash of the browser
+  // process to the system's crash reporter, which keeps a report of it in the
+  // user's library after the browser has gone, named after the process's
+  // executable, as `<name>-<time>.ips`. In builds that forward, the report
+  // came 1 to 28 s after the crash, so the case looks for one for a minute.
+  // It reads the reports' names alone: a crash of any other program whose
+  // name starts with the browser's, in that minute, fails it, a stated limit.
+  it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin" || !crashesProcesses)(
+    "leaves the system's crash reporter no report of a crashed browser",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const reports = fileSystem.readDirectory(`${homedir()}/Library/Logs/DiagnosticReports`).pipe(
+          // A user none of whose programs has crashed yet has no such directory.
+          Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
+        )
+        const before = new Set(yield* reports)
+        const { connection, userDataDir } = yield* Browser.launch(options(executablePath ?? ""))
+        const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
+        yield* page.send("Runtime.evaluate", { expression: "1" })
+        const launched = listedOnMac(realpathSync(executablePath ?? ""), userDataDir)
+        assert.include(launched.map(({ type }) => type), "renderer")
+
+        // The browser's main thread crashes, so the command gets no answer.
+        yield* Effect.ignore(connection.send("Browser.crash", {}))
+        // Every process of the launch ends with it, each read by its command
+        // line, which no process that takes its id later has.
+        yield* Effect.forEach(launched, ({ commandLine, id }) =>
+          untilNoLonger(() => Launcher.processField(id, "command") === commandLine))
+
+        // A helper's executable is named after the app's, as "Chromium Helper"
+        // is after "Chromium".
+        const name = basename(executablePath ?? "")
+        const reported = yield* reports.pipe(
+          Effect.map((names) =>
+            names.filter((report) => !before.has(report) && report.startsWith(name))
+          ),
+          Effect.repeat({ schedule: Schedule.spaced("1 second"), times: 60, until: (found) => found.length > 0 })
+        )
+        assert.deepStrictEqual(reported, [])
       })
   )
 
