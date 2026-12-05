@@ -85,7 +85,7 @@ dockerfile "$sum"
 if RUNNER_TEMP='' bash "$work/repo/infra/release/install-node.sh" 2>"$work/stderr"; then fail "Not refused: outside a job"; fi
 grep -qF "RUNNER_TEMP and GITHUB_PATH are not set" "$work/stderr" || fail "Refused outside a job without saying why"
 
-# This repository's Dockerfile: the version and SHA-256 it pins are the ones asked for and checked.
+# This repository's Dockerfile: its pins are read, and the version it pins is the one asked for.
 image_version=$(sed -n 's/^ARG NODE_VERSION=//p' "$repository/infra/ci-runner/Dockerfile")
 FAKE_CURL_FAILS=1 run "$here/install-node.sh" && fail "Not refused: a failed download of this repository's pin"
 [[ $(<"$work/log/urls") == "https://nodejs.org/dist/v$image_version/node-v$image_version-linux-x64.tar.xz" ]] ||

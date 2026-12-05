@@ -4,20 +4,27 @@
 # branch, as the branch's one file, release-list.json, the address the
 # Engine's release check is to read the list from:
 #
-#   GITHUB_TOKEN=... bash infra/release/write-list-branch.sh <owner/name> <release> <tag> <commit> <sha256> <branch>
+#   GITHUB_TOKEN=... bash infra/release/write-list-branch.sh <owner/name> <release> <tag> <commit> <sha256> <assets> <branch>
 #
-# <release> is the release's id, <tag> its tag and <commit> the commit the
-# tag named when the release was published; <sha256> is the SHA-256 of the
-# release's release-list.json and <branch> the commit the branch was read at,
-# or "none" with no branch, as check-published-list.sh printed them once it
-# had checked that list. It refuses, writing nothing:
+# Its arguments are the six lines check-published-list.sh printed once it had
+# checked the list: <release> is the release's id, <tag> its tag and
+# <commit> the commit of the run that made its files; <sha256> is the
+# SHA-256 of its release-list.json, <assets> that of its files' records, and
+# <branch> the commit the branch was read at, or "none" with no branch. It
+# refuses, writing nothing:
 # - a <release> that is a draft, is not published, or is no longer of <tag>;
 # - a tag that no longer names <commit>;
-# - a release whose release-list.json is not the one checked, by the SHA-256
-#   GitHub keeps for it, or as downloaded;
+# - a release whose files are not those checked, by their records, as when
+#   one was removed, added or replaced since, or whose release-list.json is
+#   not the one checked, by the SHA-256 GitHub keeps for it or as downloaded;
 # - a branch that is not at <branch>, or that holds another file than
 #   release-list.json: the check compared the list with what the branch held
 #   then.
+# It reads the release again right before it moves the branch, so that a
+# release withdrawn, or whose files changed, during the write is not
+# written; one withdrawn between that read and the next request, which takes
+# a moment, is the window left.
+#
 # The first list makes the branch, at a commit whose tree holds
 # release-list.json alone, by a request GitHub refuses where the branch
 # exists by then. A later list is a commit that replaces release-list.json on
@@ -36,14 +43,15 @@ die() {
   exit 1
 }
 
-(($# == 6)) ||
-  die "usage: GITHUB_TOKEN=... bash infra/release/write-list-branch.sh <owner/name> <release> <tag> <commit> <sha256> <branch>"
+(($# == 7)) ||
+  die "usage: GITHUB_TOKEN=... bash infra/release/write-list-branch.sh <owner/name> <release> <tag> <commit> <sha256> <assets> <branch>"
 repository=$1
 release=$2
 tag=$3
 commit=$4
 sha256=$5
-branch=$6
+assets=$6
+branch=$7
 # shellcheck source=github-api.sh
 source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
@@ -51,25 +59,21 @@ github_needs "$repository"
 [[ $tag =~ ^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$ ]] || die "$tag is not a browser release's tag"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$sha256 is not a SHA-256 in hexadecimal"
+[[ $assets =~ ^[0-9a-f]{64}$ ]] || die "$assets is not a SHA-256 in hexadecimal"
 [[ $branch == none || $branch =~ ^[0-9a-f]{40}$ ]] || die "$branch is not a commit's full SHA-1, or none"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The release, its tag, and the list checked.
-github --fail-with-body --output "$work/release.json" "$api/repos/$repository/releases/$release" ||
-  die "the release $release cannot be read"
-published_browser_release "$release" "$tag" <"$work/release.json" ||
-  die "the release $release is a draft, is not published, or is no longer of $tag"
-named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read"
-[[ $named == "$commit" ]] || die "$tag names $named, not $commit, the commit it named when the release was published"
-id=$(json '
-  const found = (value.assets ?? []).filter((asset) => asset.name === "release-list.json")
-  return found.length === 1 && found[0].digest === "sha256:" + args[0] && Number.isSafeInteger(found[0].id) ? found[0].id : undefined
-' "$sha256" <"$work/release.json") || die "the release-list.json of $tag is not the one checked, by the SHA-256 GitHub keeps for it"
-github --fail --location --header "Accept: application/octet-stream" --output "$work/release-list.json" \
-  "$api/repos/$repository/releases/assets/$id" || die "the release-list.json of $tag cannot be downloaded"
-echo "$sha256  $work/release-list.json" | sha256sum --check --strict --status ||
-  die "the release-list.json of $tag, as downloaded, is not the one checked, by its SHA-256"
+# The release as checked: published, of its tag at its commit, with the same files.
+as_checked() { # <when>
+  published_release "$repository" "$release" "$tag" "$commit" "$work/release.json" 2>"$work/error" ||
+    die "$(<"$work/error") $1"
+  [[ $(assets_digest <"$work/release.json") == "$assets" ]] ||
+    die "the files of $tag $1 are not those checked: one was removed, added or replaced since"
+}
+as_checked "at the start"
+release_asset "$repository" "$work/release.json" release-list.json "$work/release-list.json" "$sha256" \
+  >/dev/null 2>"$work/error" || die "$tag: $(<"$work/error")"
 
 now=$(list_branch "$repository") || die "the release-list branch cannot be read"
 [[ $now == "$branch" ]] ||
@@ -110,6 +114,7 @@ if [[ $branch == none ]]; then
     die "the branch's commit cannot be made"
   written=$(sha_of "commit" ".sha" <<<"$answer")
   request "$work/ref.json" 'return JSON.stringify({ ref: "refs/heads/release-list", sha: args[0] })' "$written"
+  as_checked "right before the branch is made"
   github --fail-with-body -X POST --data-binary "@$work/ref.json" "$api/repos/$repository/git/refs" >/dev/null ||
     die "the release-list branch cannot be made: another run may have made it meanwhile, so run the workflow again"
   echo "The release-list branch serves the list of $tag, at $written"
@@ -158,6 +163,7 @@ request "$work/graphql.json" '
     }
   })
 ' "$repository" "$tag" "$branch" "$work/release-list.json"
+as_checked "right before the branch is moved"
 answer=$(github --fail-with-body -X POST --data-binary "@$work/graphql.json" "$api/graphql") ||
   die "the branch's commit cannot be made"
 # A GraphQL refusal comes with status 200, as errors beside no commit.

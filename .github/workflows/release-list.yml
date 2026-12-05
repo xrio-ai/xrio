@@ -10,11 +10,16 @@ name: Release list
 # reads no secret. Both jobs run on runners GitHub hosts and discards after
 # each job, never on our own runners, which keep what a job leaves for the
 # next one and run every pull request's code: what the first job decides is
-# what the second writes. A job that can only read checks the list as an
-# Engine of the release's commit reads it; then a job that installs and runs
-# nothing of the repository's but the script that writes gives the branch
-# that list alone, by a commit GitHub makes only where the branch is still
-# where the check read it.
+# what the second writes.
+#
+# Whichever browser release's publishing starts it, a run serves the newest
+# published browser release's list, so that the branch ends on the newest
+# list however runs are queued, replaced or started again. A job that can
+# only read checks that release, the run that made its files and its list,
+# as an Engine of the publishing's commit reads it; then a job that installs
+# and runs nothing of the repository's but the script that writes reads the
+# release again and gives the branch that list alone, by a commit GitHub
+# makes only where the branch is still where the check read it.
 #
 # A list the release's keys cannot verify on the branch, as after a key is
 # replaced at once, without a release whose list both keys sign, is refused:
@@ -28,19 +33,19 @@ on:
 permissions: {}
 
 # A browser release's runs, one at a time, and none in progress cancelled,
-# so that two releases published together are written one after the other.
-# GitHub keeps one run waiting in a group, and a newer one replaces it: the
-# newer release's list then holds the replaced one's build, issued later, so
-# the replaced run is run again only where its release is still the newest.
-# Any other release's run, whose jobs are skipped, is in a group of its own,
-# so that it never replaces a browser release's.
+# so that two runs never write the branch at once. GitHub keeps one run
+# waiting in a group, and a newer one replaces it; since every run serves
+# the newest published release, the run that replaced it serves what it
+# would have. Any other release's run, whose jobs are skipped, is in a group
+# of its own, so that it never replaces a browser release's.
 concurrency:
   group: release-list-${{ startsWith(github.event.release.tag_name, 'browser-') && 'browser' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  # The release, its tag, the run that made its files and its list, checked
-  # by check-published-list.sh against the list the branch serves now, with
+  # The newest published browser release, the run that made its files and
+  # its list, checked by check-published-list.sh against the list the branch
+  # serves now, with
   # this repository's packages, at the versions our own runners' image pins.
   # Its token reads the repository and its workflow runs alone, and goes to
   # that script alone, in its env, and to actions/checkout through its
@@ -59,9 +64,13 @@ jobs:
     outputs:
       sha256: ${{ steps.check.outputs.sha256 }}
       branch: ${{ steps.check.outputs.branch }}
+      release: ${{ steps.check.outputs.release }}
+      tag: ${{ steps.check.outputs.tag }}
+      commit: ${{ steps.check.outputs.commit }}
+      assets: ${{ steps.check.outputs.assets }}
     steps:
-      # The commit the tag named when the release was published, whose
-      # Engine's keys the list is checked by.
+      # The commit the tag of the release whose publishing started the run
+      # named, whose Engine's keys the list is checked by.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -73,21 +82,16 @@ jobs:
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE: ${{ github.event.release.id }}
-          TAG: ${{ github.event.release.tag_name }}
         run: |
-          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$GITHUB_SHA" \
-            "$RUNNER_TEMP/published" >"$RUNNER_TEMP/checked"
-          {
-            echo "sha256=$(sed -n 1p "$RUNNER_TEMP/checked")"
-            echo "branch=$(sed -n 2p "$RUNNER_TEMP/checked")"
-          } >>"$GITHUB_OUTPUT"
+          bash infra/release/check-published-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/published" \
+            >"$RUNNER_TEMP/checked"
+          paste -d = <(printf '%s\n' sha256 branch release tag commit assets) "$RUNNER_TEMP/checked" >>"$GITHUB_OUTPUT"
 
   # The list checked, written to the branch by write-list-branch.sh, which
   # writes only the release's release-list.json of the SHA-256 check gave,
-  # on the commit check read the branch at, for the release's tag as the
-  # event gave it. Its token goes to that script alone, in its env, and to
-  # actions/checkout through its input.
+  # with the files check read, on the commit check read the branch at. Its
+  # token goes to that script alone, in its env, and to actions/checkout
+  # through its input.
   write:
     name: the release-list branch, written
     needs: check
@@ -105,10 +109,12 @@ jobs:
       - name: Write the list to the release-list branch
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE: ${{ github.event.release.id }}
-          TAG: ${{ github.event.release.tag_name }}
+          RELEASE: ${{ needs.check.outputs.release }}
+          TAG: ${{ needs.check.outputs.tag }}
+          COMMIT: ${{ needs.check.outputs.commit }}
           SHA256: ${{ needs.check.outputs.sha256 }}
+          ASSETS: ${{ needs.check.outputs.assets }}
           BRANCH: ${{ needs.check.outputs.branch }}
         run: |
-          bash infra/release/write-list-branch.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$GITHUB_SHA" "$SHA256" \
+          bash infra/release/write-list-branch.sh "$GITHUB_REPOSITORY" "$RELEASE" "$TAG" "$COMMIT" "$SHA256" "$ASSETS" \
             "$BRANCH"

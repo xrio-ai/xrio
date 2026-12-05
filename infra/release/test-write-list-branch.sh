@@ -66,12 +66,21 @@ refs_at() { # <commit>
   printf '[{"ref": "refs/heads/release-list", "object": {"type": "commit", "sha": "%s"}}, {"ref": "refs/heads/release-list-old", "object": {"type": "commit", "sha": "%s"}}]' \
     "$1" "$other_commit"
 }
+# The SHA-256 of the files' records of the release <release> as JSON, as the check prints it.
+digest_of() { # <release>
+  # shellcheck disable=SC2016 # the inner shell's own expansions
+  bash -c 'source "$1" && assets_digest' _ "$here/github-api.sh" <<<"$1"
+}
+# The script on the release FAKE_RELEASE, with the files' records ASSETS as
+# checked, by default FAKE_RELEASE's own.
 run() { # [<branch>] [<sha256>] [<tag>]
   rm -rf "$work/log"
   mkdir "$work/log"
+  local checked=${ASSETS:-$(digest_of "${FAKE_RELEASE:-{\}}")}
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSET=${FAKE_ASSET:-$list} GITHUB_TOKEN=$token \
     GITHUB_API_URL=https://api.example \
-    bash "$here/write-list-branch.sh" o/r 7 "${3:-$tag}" "$commit" "${2:-$sha256}" "${1:-none}" >"$work/stdout" 2>"$work/stderr"
+    bash "$here/write-list-branch.sh" o/r 7 "${3:-$tag}" "$commit" "${2:-$sha256}" "$checked" "${1:-none}" \
+    >"$work/stdout" 2>"$work/stderr"
 }
 passes() { # <the case> [<branch>] [<sha256>] [<tag>]
   run "${@:2}" || {
@@ -155,6 +164,21 @@ FAKE_TAG_ANNOTATED=1 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "
 FAKE_HEAD_NOW=$reset FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
   "the release-list branch cannot be moved from $at: it may have moved meanwhile" "a branch reset after the read" "$at"
 nothing_written "a branch reset after the read"
+
+# The release's files changed since the check, or the release withdrawn or changed during the write.
+FAKE_RELEASE=$(release) ASSETS=$(digest_of "$(release "sha256:$sha256" '{"name": "SHA256SUMS", "id": 9}')") refused \
+  "the files of $tag at the start are not those checked: one was removed, added or replaced since" \
+  "a file removed since the check"
+nothing_written "a file removed since the check"
+for later in gone "$(release "sha256:$sha256" "" draft=true)" \
+  "$(release "sha256:$sha256" '{"name": "xrio-browser-150.0.7800.12-linux-x64.tar.xz", "id": 9}')"; do
+  FAKE_RELEASE_LATER=$later FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused "right before the branch is moved" \
+    "a release withdrawn or changed during the write of a later list: $later" "$at"
+  nothing_written "a release withdrawn or changed during the write of a later list"
+  FAKE_RELEASE_LATER=$later FAKE_RELEASE=$(release) refused "right before the branch is made" \
+    "a release withdrawn or changed during the write of the first list: $later"
+  [[ $(writes) == "blobs trees commits" ]] || fail "A release withdrawn during the first write went on to $(writes)"
+done
 # An answer with errors beside a commit, which GraphQL may give for part of a request, is no commit made.
 FAKE_GRAPHQL_ANSWER='{"data": {"createCommitOnBranch": {"commit": {"oid": "'$written'"}}}, "errors": [{"message": "a"}]}' \
   FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused "the release-list branch cannot be moved from $at" \
@@ -195,15 +219,15 @@ FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) refused "$tag names $moved, not $co
 nothing_written "a tag moved"
 
 # The list: the one checked, by GitHub's SHA-256 and as downloaded.
-FAKE_RELEASE=$(release "sha256:$sha256") refused "is not the one checked, by the SHA-256 GitHub keeps for it" \
+FAKE_RELEASE=$(release "sha256:$sha256") refused "holds no one release-list.json of the SHA-256" \
   "another list than the one checked" none "$other"
-FAKE_RELEASE=$(release "") refused "is not the one checked, by the SHA-256 GitHub keeps for it" "a list with no SHA-256"
+FAKE_RELEASE=$(release "") refused "holds no one release-list.json of the SHA-256" "a list with no SHA-256"
 FAKE_RELEASE=$(release "sha256:$sha256" '{"name": "release-list.json", "id": 4, "digest": "sha256:'"$sha256"'"}') \
-  refused "is not the one checked, by the SHA-256 GitHub keeps for it" "two lists"
-FAKE_ASSET=$work/other.json FAKE_RELEASE=$(release) refused "as downloaded, is not the one checked, by its SHA-256" \
+  refused "holds no one release-list.json of the SHA-256" "two lists"
+FAKE_ASSET=$work/other.json FAKE_RELEASE=$(release) refused "as downloaded, is not the file GitHub keeps, by its SHA-256" \
   "a download of other bytes"
 nothing_written "a download of other bytes"
-FAKE_ASSET_FAILS=1 FAKE_RELEASE=$(release) refused "the release-list.json of $tag cannot be downloaded" "a failed download"
+FAKE_ASSET_FAILS=1 FAKE_RELEASE=$(release) refused "$tag: release-list.json of the release cannot be downloaded" "a failed download"
 
 # The branch: where the check read it.
 FAKE_REFS=$(refs_at "$moved") FAKE_RELEASE=$(release) refused \
@@ -224,19 +248,21 @@ FAKE_GIT_FAILS=commits FAKE_RELEASE=$(release) refused "the branch's commit cann
 [[ $(writes) == "blobs trees" ]] || fail "A refused commit went on to $(writes)"
 
 # Arguments refused before anything is read.
+other_sha256=${sha256:0:63}
 refused_args() { # <what the refusal says> <the case> <argument>...
   if GITHUB_TOKEN=${TOKEN-$token} bash "$here/write-list-branch.sh" "${@:3}" 2>"$work/stderr"; then
     fail "Not refused: $2"
   fi
   grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
 }
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$tag" "$commit" "$sha256" none
-refused_args "usage:" "five arguments" o/r 7 "$commit" "$sha256" none
-refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$tag" "$commit" "$sha256" none
-refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$tag" "$commit" "$sha256" none
-refused_args "is not a browser release's tag" "another tag" o/r 7 v0.1.0 "$commit" "$sha256" none
-refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 "$tag" cccc "$sha256" none
-refused_args "is not a SHA-256 in hexadecimal" "a short SHA-256" o/r 7 "$tag" "$commit" "${sha256:0:63}" none
-refused_args "is not a commit's full SHA-1, or none" "a branch named by its name" o/r 7 "$tag" "$commit" "$sha256" release-list
+TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$tag" "$commit" "$sha256" "$sha256" none
+refused_args "usage:" "six arguments" o/r 7 "$tag" "$commit" "$sha256" none
+refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$tag" "$commit" "$sha256" "$sha256" none
+refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$tag" "$commit" "$sha256" "$sha256" none
+refused_args "is not a browser release's tag" "another tag" o/r 7 v0.1.0 "$commit" "$sha256" "$sha256" none
+refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 "$tag" cccc "$sha256" "$sha256" none
+refused_args "$other_sha256 is not a SHA-256 in hexadecimal" "a short SHA-256" o/r 7 "$tag" "$commit" "$other_sha256" "$sha256" none
+refused_args "$other_sha256 is not a SHA-256 in hexadecimal" "a short SHA-256 of the files" o/r 7 "$tag" "$commit" "$sha256" "$other_sha256" none
+refused_args "is not a commit's full SHA-1, or none" "a branch named by its name" o/r 7 "$tag" "$commit" "$sha256" "$sha256" release-list
 
 echo "write-list-branch.sh: every case passed"

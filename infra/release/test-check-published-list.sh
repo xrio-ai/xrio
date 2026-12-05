@@ -84,19 +84,23 @@ sha256_of() { # <file>
   echo "${sum%% *}"
 }
 
-# The release 7 as GitHub gives it once published: of the tag, holding the
-# list and its text as asset 3 and asset 2, each with the digest of the
-# file of its id in $work/assets unless given, and any other asset given as
-# JSON; each field given after as <name>=<JSON> replaces its own, or with
-# <name>= alone is left out.
+archive=xrio-browser-150.0.7800.12-linux-x64.tar.xz
+# The release <id> as GitHub gives it once published, at 09:00 by default:
+# of the tag, holding its archive as the list gives it, and the list and its
+# text as asset 3 and asset 2, each with the digest of the file of its id in
+# $work/assets unless given, each uploaded by the workflow's token at 08:30,
+# and any other asset given as JSON; each field given after as <name>=<JSON>
+# replaces its own, or with <name>= alone is left out.
 release() { # [<list's digest>] [<asset as JSON>] [<name>=<JSON>...]
   node -e '
-    const [tag, listDigest, textDigest, other, ...fields] = process.argv.slice(1)
+    const [tag, archive, listDigest, textDigest, other, ...fields] = process.argv.slice(1)
+    const uploaded = { uploader: { login: "github-actions[bot]" }, created_at: "2026-12-05T08:30:00Z" }
     const assets = [
-      { name: "SHA256SUMS", id: 1, digest: "sha256:" + "1".repeat(64) },
-      { name: "release-list.unsigned.json", id: 2, digest: textDigest },
-      { name: "release-list.json", id: 3, digest: listDigest },
-      ...(other ? [JSON.parse(other)] : [])
+      { name: "SHA256SUMS", id: 1, digest: "sha256:" + "1".repeat(64), size: 70, ...uploaded },
+      { name: archive, id: 4, digest: "sha256:" + "a".repeat(64), size: 1, ...uploaded },
+      { name: "release-list.unsigned.json", id: 2, digest: textDigest, size: 400, ...uploaded },
+      { name: "release-list.json", id: 3, digest: listDigest, size: 500, ...uploaded },
+      ...(other ? [{ ...uploaded, ...JSON.parse(other) }] : [])
     ]
     const release = { id: 7, tag_name: tag, draft: false, published_at: "2026-12-05T09:00:00Z", assets }
     for (const field of fields) {
@@ -105,23 +109,33 @@ release() { # [<list's digest>] [<asset as JSON>] [<name>=<JSON>...]
       else release[name] = JSON.parse(value)
     }
     console.log(JSON.stringify(release))
-  ' "${TAG:-$tag}" "${1-sha256:$(sha256_of "$work/assets/3")}" "sha256:$(sha256_of "$work/assets/2")" "${2:-}" "${@:3}"
+  ' "${TAG:-$tag}" "$archive" "${1-sha256:$(sha256_of "$work/assets/3")}" "sha256:$(sha256_of "$work/assets/2")" \
+    "${2:-}" "${@:3}"
 }
-# The release workflow's runs on the push of the tag, each as <commit> or
-# <commit>:<conclusion>, passed by default; with total_count given, GitHub
-# counts that many.
+# The release workflow's runs on the push of the tag, each as
+# <commit>[/<conclusion>[/<start>-<end>]], passed by default, from 08:00 to
+# 09:00 UTC by default; with TOTAL set, GitHub counts that many.
 runs() { # <run>...
   node -e '
     const tag = process.argv[1]
     const runs = process.argv.slice(2).map((run) => {
-      const [sha, conclusion = "success"] = run.split(":")
-      return { path: ".github/workflows/release.yml", event: "push", head_branch: tag, head_sha: sha, conclusion }
+      const [sha, conclusion = "success", window = "08:00:00-09:00:00"] = run.split("/")
+      const [start, end] = window.split("-")
+      return {
+        path: ".github/workflows/release.yml", event: "push", head_branch: tag, head_sha: sha, conclusion,
+        run_started_at: "2026-12-05T" + start + "Z", updated_at: "2026-12-05T" + end + "Z"
+      }
     })
     console.log(JSON.stringify({ total_count: Number(process.env.TOTAL ?? runs.length), workflow_runs: runs }))
   ' "${TAG:-$tag}" "$@"
 }
 refs_at() { # <commit>
   printf '[{"ref": "refs/heads/release-list", "object": {"type": "commit", "sha": "%s"}}]' "$1"
+}
+# The SHA-256 of the files' records of the release <release> as JSON, as the check prints it.
+digest_of() { # <release>
+  # shellcheck disable=SC2016 # the inner shell's own expansions
+  bash -c 'source "$1" && assets_digest' _ "$here/github-api.sh" <<<"$1"
 }
 # The release's files: its list of <version>, issued at <issued>, in the folder of <tag>'s release, and its text.
 release_files() { # [<version>] [<issued>] [<signing>] [<tag>]
@@ -132,14 +146,15 @@ release_files
 # The list the branch serves before this release's.
 list "$work/branch.json" 150.0.7800.11 1764000000000
 
+# The script with FAKE_RELEASE as the release read by its id, and, unless
+# FAKE_RELEASES gives others, as the one release listed.
 run() {
   rm -rf "$work/log" "$work/out"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets FAKE_BRANCH_LIST=$work/branch.json \
-    FAKE_RUNS=${FAKE_RUNS:-$(runs "$commit")} FAKE_REPOSITORY=$repository FAKE_RELEASE_KEY=$key \
-    GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    bash "$work/repo/infra/release/check-published-list.sh" o/r 7 "${TAG:-$tag}" "$commit" "$work/out" \
-    >"$work/stdout" 2>"$work/stderr"
+    FAKE_RELEASES=${FAKE_RELEASES:-[${FAKE_RELEASE:-}]} FAKE_RUNS=${FAKE_RUNS:-$(runs "$commit")} \
+    FAKE_REPOSITORY=$repository FAKE_RELEASE_KEY=$key GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+    bash "$work/repo/infra/release/check-published-list.sh" o/r "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 passes() { # <the case>
   run || {
@@ -164,16 +179,18 @@ token_kept() { # <the case>
     fail "Not every call read the token's header from its standard input: $1"
 }
 
-# The first release, with no branch: the list's SHA-256 and "none" printed, the files downloaded.
+# The first release, with no branch: its six lines printed, the files downloaded.
 FAKE_RELEASE=$(release) passes "the first release, with no branch"
-[[ $(<"$work/stdout") == "$(sha256_of "$work/assets/3")"$'\n'none ]] ||
-  fail "It did not print the list's SHA-256 and none: $(<"$work/stdout")"
+expected=("$(sha256_of "$work/assets/3")" none 7 "$tag" "$commit" "$(digest_of "$(release)")")
+[[ $(<"$work/stdout") == "$(printf '%s\n' "${expected[@]}")" ]] ||
+  fail "It did not print the list's SHA-256, none, the release, its tag, its commit and its files' SHA-256: $(<"$work/stdout")"
 cmp -s "$work/out/release-list.json" "$work/assets/3" || fail "The release's list was not downloaded"
 cmp -s "$work/out/release-list.unsigned.json" "$work/assets/2" || fail "The list's text was not downloaded"
 [[ ! -e $work/out/branch-list.json ]] || fail "A branch's list was downloaded with no branch"
 grep -qF "passed: signed by" "$work/stderr" || fail "The list's check did not say what passed"
 grep -qx "https://api.example/repos/o/r/actions/workflows/release.yml/runs?event=push&branch=$tag&status=success&per_page=100" \
   "$work/log/calls" || fail "The release workflow's runs on the tag's push were not read"
+grep -qx 'https://api.example/repos/o/r/releases/7' "$work/log/calls" || fail "The release was not read again by its id"
 
 # A later release, on the list the branch serves.
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "a later release"
@@ -188,26 +205,45 @@ cp "$work/assets/3" "$work/branch.json"
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "the list the branch serves"
 list "$work/branch.json" 150.0.7800.11 1764000000000
 
-# The release: published, of a browser tag, the one asked for.
+# The newest published browser release, whichever release started the run.
+older=$(TAG=browser-150.0.7800.11 release "" "" id=6 'published_at="2026-12-04T09:00:00Z"')
+draft=$(TAG=browser-150.0.7800.13 release "" "" id=8 draft=true published_at=null)
+other=$(TAG=v0.1.0 release "" "" id=9 'published_at="2026-12-05T10:00:00Z"')
+FAKE_RELEASES="[$older, $(release), $draft, $other]" FAKE_RELEASE=$(release) passes \
+  "the newest of several published, beside a draft and a release of no browser tag"
+[[ $(sed -n 3,4p "$work/stdout") == "7"$'\n'"$tag" ]] || fail "Another release than the newest published was checked"
+FAKE_RELEASES="[$draft]" refused "no browser release of o/r is published" "a draft alone"
+FAKE_RELEASES="[$(TAG=browser-150.0.7800.12-x release)]" refused "is not of a tag the release workflow starts on" \
+  "a newest release of another tag"
+
+# The release read again by its id: still published, of the tag.
 for case in 'draft=true' 'published_at=null' 'id=8' 'tag_name="browser-150.0.7800.12-2"' 'tag_name=null'; do
-  FAKE_RELEASE=$(release "sha256:$(sha256_of "$work/assets/3")" "" "$case") refused \
-    "the release 7 is a draft, is not published, or is no longer of $tag" \
-    "a release with $case"
-  [[ ! -e $work/out ]] || fail "Something was downloaded for a release with $case"
+  FAKE_RELEASES="[$(release)]" FAKE_RELEASE=$(release "sha256:$(sha256_of "$work/assets/3")" "" "$case") refused \
+    "the release 7 is a draft, is not published, or is no longer of $tag" "a release read again with $case"
+  [[ ! -e $work/out/release-list.json ]] || fail "A list was downloaded for a release with $case"
 done
-refused "the release 7 cannot be read" "a release removed"
+FAKE_RELEASES="[$(release)]" refused "the release 7 cannot be read" "a release removed"
 
 # The run that made its files, and the tag since.
-none_passed="no run of the release workflow on the push of $tag passed: no run made this release's files"
-FAKE_RUNS=$(runs) FAKE_RELEASE=$(release) refused "$none_passed" "no run passed"
-FAKE_RUNS=$(runs "$commit:failure") FAKE_RELEASE=$(release) refused "$none_passed" "a run that failed alone"
-moved_since="passed at another commit than $commit: the tag was moved since the run that made its files"
-FAKE_RUNS=$(runs "$moved") FAKE_RELEASE=$(release) refused "$moved_since" \
-  "a run on another commit, the tag moved before the release was published"
-FAKE_RUNS=$(runs "$moved" "$commit") FAKE_RELEASE=$(release) refused "$moved_since" "runs on two commits"
+none_made="no passed run of the release workflow on the push of $tag uploaded every file of its release"
+FAKE_RUNS=$(runs) FAKE_RELEASE=$(release) refused "$none_made" "no run passed"
+FAKE_RUNS=$(runs "$commit/failure") FAKE_RELEASE=$(release) refused "$none_made" "a run that failed alone"
+# A passed run, then the draft removed and the tag pushed again: the release a failed run made.
+FAKE_RUNS=$(runs "$commit/success/07:00:00-07:20:00" "$commit/failure") FAKE_RELEASE=$(release) refused "$none_made" \
+  "a release whose files a failed run uploaded, after an earlier run passed"
+FAKE_RUNS=$(runs "$commit/success/08:40:00-09:00:00") FAKE_RELEASE=$(release) refused "$none_made" \
+  "a file uploaded before the passed run started"
+FAKE_RELEASE=$(release "sha256:$(sha256_of "$work/assets/3")" '{"name": "notes.txt", "id": 5, "uploader": {"login": "a-person"}}') refused "$none_made" \
+  "a file a person uploaded"
+FAKE_RELEASE=$(release "" "" 'assets=[]') refused "$none_made" "a release with no file"
+FAKE_RUNS=$(runs "$moved" "$commit") FAKE_RELEASE=$(release) refused \
+  "passed runs on the push of $tag at more than one commit uploaded its files" "runs on two commits"
 FAKE_RUNS=$(TOTAL=101 runs "$commit") FAKE_RELEASE=$(release) refused "runs on the push of $tag cannot be read whole" \
   "more runs than one page holds"
-FAKE_RUNS=$(runs "$commit:failure" "$commit") FAKE_RELEASE=$(release) passes "a run that failed beside the one that passed"
+FAKE_RUNS=$(runs "$commit/failure/07:00:00-07:20:00" "$commit") FAKE_RELEASE=$(release) passes \
+  "a run that failed before the one that passed"
+FAKE_RUNS=$(runs "$moved") FAKE_RELEASE=$(release) refused "$tag names $commit, not $moved" \
+  "the tag moved since the run that made the files"
 FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) refused "$tag names $moved, not $commit" \
   "a tag moved after the release was published"
 # A rebuild of a version, browser-<version>-2: its list names its own release's files, not the first build's.
@@ -217,17 +253,23 @@ TAG=browser-150.0.7800.12-2 FAKE_RUNS=$(TAG=browser-150.0.7800.12-2 runs "$commi
 release_files
 TAG=browser-150.0.7800.12-2 FAKE_RUNS=$(TAG=browser-150.0.7800.12-2 runs "$commit") \
   FAKE_RELEASE=$(TAG=browser-150.0.7800.12-2 release) refused \
-  "https://github.com/o/r/releases/download/browser-150.0.7800.12/xrio-browser-150.0.7800.12-linux-x64.tar.xz, not a file of https://github.com/o/r/releases/download/browser-150.0.7800.12-2/" \
+  "gives its download for linux-x64 at https://github.com/o/r/releases/download/browser-150.0.7800.12/$archive, not a file of https://github.com/o/r/releases/download/browser-150.0.7800.12-2/" \
   "the first build's list carried over to the release of its rebuild"
 
-# Its files: one each, as GitHub keeps them.
+# Its files: the two lists, one each, as GitHub keeps them; the archive the list names, as it names it.
 FAKE_RELEASE=$(release "sha256:$(printf '3%.0s' {1..64})") refused \
-  "release-list.json of $tag, as downloaded, is not the file GitHub keeps" "a list downloaded as other bytes"
-FAKE_RELEASE=$(release "") refused "holds no one release-list.json with the SHA-256 GitHub keeps for it" "a list with no SHA-256"
-FAKE_RELEASE=$(release "" '{"name": "release-list.json", "id": 4, "digest": "sha256:'"$(sha256_of "$work/assets/3")"'"}') \
+  "release-list.json of the release, as downloaded, is not the file GitHub keeps" "a list downloaded as other bytes"
+FAKE_RELEASE=$(release "") refused "holds no one release-list.json of the SHA-256 GitHub keeps for it" "a list with no SHA-256"
+FAKE_RELEASE=$(release "" '{"name": "release-list.json", "id": 6, "digest": "sha256:'"$(sha256_of "$work/assets/3")"'"}') \
   refused "holds no one release-list.json" "two lists"
-FAKE_RELEASE=$(release "" "" 'assets=[]') refused "holds no one release-list.json" "no list"
-FAKE_ASSET_FAILS=1 FAKE_RELEASE=$(release) refused "release-list.json of $tag cannot be downloaded" "a failed download"
+FAKE_ASSET_FAILS=1 FAKE_RELEASE=$(release) refused "release-list.json of the release cannot be downloaded" "a failed download"
+held_once="as $archive, of SHA-256 $(printf 'a%.0s' {1..64}) and 1 bytes, which the release does not hold once"
+FAKE_RELEASE=$(release "" "" "assets=$(release | node -e '
+  const release = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+  console.log(JSON.stringify(release.assets.filter((asset) => !asset.name.endsWith(".tar.xz"))))
+')") refused "$held_once" "an archive removed since the release was checked"
+FAKE_RELEASE=$(release "sha256:$(sha256_of "$work/assets/3")" '{"name": "'"$archive"'", "id": 6, "digest": "sha256:'"$(printf 'd%.0s' {1..64})"'", "size": 1}') \
+  refused "$held_once" "a second archive of the same name"
 
 # The list: as an Engine reads it, of the tag's version, its text the writer's, on the branch's.
 release_files 150.0.7800.12 1764900000000 other
@@ -256,15 +298,10 @@ refused_args() { # <what the refusal says> <the case> <argument>...
   fi
   grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
 }
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r 7 "$tag" "$commit" "$work/new"
-refused_args "usage:" "four arguments" o/r 7 "$commit" "$work/new"
-refused_args "is not <owner>/<name>" "a repository with no owner" o 7 "$tag" "$commit" "$work/new"
-refused_args "is not a release's id" "a release named by its tag" o/r "$tag" "$tag" "$commit" "$work/new"
-for other in v0.1.0 browser-150.0.7800 browser-150.0.7800.12-x; do
-  refused_args "$other is not a browser release's tag" "the tag $other" o/r 7 "$other" "$commit" "$work/new"
-done
-refused_args "is not a commit's full SHA-1" "a short commit" o/r 7 "$tag" cccc "$work/new"
+TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r "$work/new"
+refused_args "usage:" "three arguments" o/r 7 "$work/new"
+refused_args "is not <owner>/<name>" "a repository with no owner" o "$work/new"
 mkdir "$work/there"
-refused_args "exists already: name a new folder" "a folder that exists" o/r 7 "$tag" "$commit" "$work/there"
+refused_args "exists already: name a new folder" "a folder that exists" o/r "$work/there"
 
 echo "check-published-list.sh: every case passed"

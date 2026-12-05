@@ -16,15 +16,15 @@
 // 6. check runs on a runner GitHub hosts, uses no action but checkout, of
 //    the commit the tag named when the release was published, keeping the
 //    token out of Git's settings, and runs nothing but install-node.sh, the
-//    packages' install and check-published-list.sh, on the event's release,
-//    tag and that commit, giving the script's two lines as its outputs
-//    sha256 and branch;
+//    packages' install and check-published-list.sh, giving the script's six
+//    lines as its outputs, in their order: sha256, branch, release, tag,
+//    commit and assets;
 // 7. a browser release's runs one at a time, and none in progress
 //    cancelled; any other release's run in a group of its own;
 // 8. write runs on a runner GitHub hosts, uses no action but checkout, of
 //    infra/release alone, and runs nothing but write-list-branch.sh, given
-//    check's sha256 and branch with the event's release, tag and commit; and
-//    no job or step goes on past its own failure (continue-on-error).
+//    check's six outputs, each where the script takes it; and no job or step
+//    goes on past its own failure (continue-on-error).
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -34,20 +34,16 @@ const path = fileURLToPath(new URL("../../.github/workflows/release-list.yml", i
 const source = readFileSync(path, "utf8")
 const checkIf =
   "github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-')"
+const outputs = ["sha256", "branch", "release", "tag", "commit", "assets"]
 const checkRun = [
-  "bash infra/release/check-published-list.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$GITHUB_SHA\" \\",
-  "  \"$RUNNER_TEMP/published\" >\"$RUNNER_TEMP/checked\"",
-  "{",
-  "  echo \"sha256=$(sed -n 1p \"$RUNNER_TEMP/checked\")\"",
-  "  echo \"branch=$(sed -n 2p \"$RUNNER_TEMP/checked\")\"",
-  "} >>\"$GITHUB_OUTPUT\""
+  "bash infra/release/check-published-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/published\" \\",
+  "  >\"$RUNNER_TEMP/checked\"",
+  `paste -d = <(printf '%s\\n' ${outputs.join(" ")}) "$RUNNER_TEMP/checked" >>"$GITHUB_OUTPUT"`
 ].join("\n")
 const writeRun = [
-  "bash infra/release/write-list-branch.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$GITHUB_SHA\" \"$SHA256\" \\",
+  "bash infra/release/write-list-branch.sh \"$GITHUB_REPOSITORY\" \"$RELEASE\" \"$TAG\" \"$COMMIT\" \"$SHA256\" \"$ASSETS\" \\",
   "  \"$BRANCH\""
 ].join("\n")
-const release = "${{ github.event.release.id }}"
-const tag = "${{ github.event.release.tag_name }}"
 const group = "release-list-${{ startsWith(github.event.release.tag_name, 'browser-') && 'browser' || github.run_id }}"
 const token = "${{ github.token }}"
 
@@ -136,19 +132,11 @@ const problems = (text) => {
     found.push("6: check checks out another commit than the tag's, or keeps the token in Git's settings")
   }
   const checkStep = checkSteps.find((step) => step.id === "check") ?? {}
-  if (
-    checkStep.run?.trim() !== checkRun
-    || !same(checkStep.env, { GITHUB_TOKEN: token, RELEASE: release, TAG: tag })
-  ) {
-    found.push("6: check does not run check-published-list.sh on the event's release, tag and commit, giving its lines")
+  if (checkStep.run?.trim() !== checkRun || !same(checkStep.env, { GITHUB_TOKEN: token })) {
+    found.push("6: check does not run check-published-list.sh, giving its lines as its outputs in their order")
   }
-  if (
-    !same(check.outputs, {
-      sha256: "${{ steps.check.outputs.sha256 }}",
-      branch: "${{ steps.check.outputs.branch }}"
-    })
-  ) {
-    found.push("6: check does not give the list's SHA-256 and the branch's commit as its outputs")
+  if (!same(check.outputs, Object.fromEntries(outputs.map((name) => [name, `\${{ steps.check.outputs.${name} }}`])))) {
+    found.push("6: check does not give the script's six lines as its outputs")
   }
 
   // 7. One browser release's run at a time.
@@ -178,9 +166,11 @@ const problems = (text) => {
     writeRuns.length !== 1 || writeRuns[0].run.trim() !== writeRun
     || !same(writeRuns[0].env, {
       GITHUB_TOKEN: token,
-      RELEASE: release,
-      TAG: tag,
+      RELEASE: "${{ needs.check.outputs.release }}",
+      TAG: "${{ needs.check.outputs.tag }}",
+      COMMIT: "${{ needs.check.outputs.commit }}",
       SHA256: "${{ needs.check.outputs.sha256 }}",
+      ASSETS: "${{ needs.check.outputs.assets }}",
       BRANCH: "${{ needs.check.outputs.branch }}"
     })
   ) {
@@ -212,8 +202,8 @@ const edits = [
   ["4", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7"],
   [
     "5",
-    "          TAG: ${{ github.event.release.tag_name }}\n          SHA256",
-    "          TAG: ${{ github.event.release.tag_name }}\n          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}\n          SHA256"
+    "          COMMIT: ${{ needs.check.outputs.commit }}\n",
+    "          COMMIT: ${{ needs.check.outputs.commit }}\n          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}\n"
   ],
   ["5", "          SHA256: ${{ needs.check.outputs.sha256 }}", "          SHA256: \"${{ toJSON(\\x73ecrets) }}\""],
   [
@@ -230,8 +220,8 @@ const edits = [
   ],
   [
     "5",
-    "          TAG: ${{ github.event.release.tag_name }}\n        run: |",
-    "          TAG: ${{ github.event.release.tag_name }}\n          TOKEN: ${{ github.token }}\n        run: |"
+    "          BRANCH: ${{ needs.check.outputs.branch }}\n        run: |",
+    "          BRANCH: ${{ needs.check.outputs.branch }}\n          TOKEN: ${{ github.token }}\n        run: |"
   ],
   [
     "6",
@@ -243,7 +233,7 @@ const edits = [
     "          persist-credentials: false\n      - name: Install",
     "          persist-credentials: true\n      - name: Install"
   ],
-  ["6", "\"$TAG\" \"$GITHUB_SHA\" \\", "\"$TAG\" \"$(git rev-parse HEAD)\" \\"],
+  ["6", "\"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/published\"", "\"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP\""],
   [
     "6",
     "    runs-on: ubuntu-24.04\n    timeout-minutes: 15",
@@ -261,11 +251,12 @@ const edits = [
   ],
   [
     "6",
-    "          TAG: ${{ github.event.release.tag_name }}\n        run: |\n          bash infra/release/check",
-    "          TAG: browser-1.2.3.4\n        run: |\n          bash infra/release/check"
+    "          GITHUB_TOKEN: ${{ github.token }}\n        run: |\n          bash infra/release/check",
+    "          GITHUB_TOKEN: ${{ github.token }}\n          TAG: browser-1.2.3.4\n        run: |\n          bash infra/release/check"
   ],
   ["6", "      sha256: ${{ steps.check.outputs.sha256 }}\n", ""],
-  ["6", "echo \"branch=$(sed -n 2p", "echo \"branch=$(sed -n 1p"],
+  ["6", "sha256 branch release tag commit assets", "branch sha256 release tag commit assets"],
+  ["6", "      assets: ${{ steps.check.outputs.assets }}\n", ""],
   ["7", "&& 'browser' || github.run_id }}", "&& 'browser' || 'other' }}"],
   ["7", "  group: release-list-${{ startsWith", "  group: release-list-${{ !startsWith"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
@@ -276,8 +267,8 @@ const edits = [
   ],
   [
     "8",
-    "          TAG: ${{ github.event.release.tag_name }}\n          SHA256",
-    "          TAG: ${{ github.event.release.name }}\n          SHA256"
+    "          TAG: ${{ needs.check.outputs.tag }}\n",
+    "          TAG: ${{ github.event.release.tag_name }}\n"
   ],
   ["8", "          sparse-checkout: infra/release\n", ""],
   [
@@ -290,7 +281,9 @@ const edits = [
     "      - name: Write the list to the release-list branch",
     "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020\n      - name: Write the list to the release-list branch"
   ],
-  ["8", "\"$SHA256\" \\\n            \"$BRANCH\"", "\"$SHA256\" \\\n            none"],
+  ["8", "\"$ASSETS\" \\\n            \"$BRANCH\"", "\"$ASSETS\" \\\n            none"],
+  ["8", "\"$TAG\" \"$COMMIT\"", "\"$TAG\" \"$GITHUB_SHA\""],
+  ["8", "          ASSETS: ${{ needs.check.outputs.assets }}", "          ASSETS: ${{ needs.check.outputs.sha256 }}"],
   ["8", "          BRANCH: ${{ needs.check.outputs.branch }}", "          BRANCH: ${{ needs.check.outputs.sha256 }}"],
   ["8", "  write:\n", "  write:\n    continue-on-error: true\n"],
   ["8", "        id: check\n", "        id: check\n        continue-on-error: true\n"]

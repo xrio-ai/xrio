@@ -24,7 +24,9 @@
 #   set when the download fails;
 # - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
 # - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
-#   404 when it is unset, as for a release removed;
+#   404 when it is unset, as for a release removed; FAKE_RELEASE_LATER, when
+#   set, what each read from the FAKE_RELEASE_FROM-th on gives, 2 by default,
+#   "gone" for GitHub's 404, as for a release withdrawn during a write;
 # - FAKE_RUNS, the release workflow's runs on a tag's push, none by default;
 # - FAKE_REFS, the refs that start as the branch release-list's, [] by
 #   default, or FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
@@ -117,6 +119,15 @@ case "$method $url" in
     if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
     ;;
   "GET https://api.example/repos/o/r/releases/"[0-9]*)
+    echo read >>"$FAKE_LOG/release-reads"
+    if [[ -n ${FAKE_RELEASE_LATER:-} ]] && (($(wc -l <"$FAKE_LOG/release-reads") >= ${FAKE_RELEASE_FROM:-2})); then
+      if [[ $FAKE_RELEASE_LATER == gone ]]; then
+        echo '{"message": "Not Found"}' | answer
+        exit 22
+      fi
+      printf '%s\n' "$FAKE_RELEASE_LATER" | answer
+      exit 0
+    fi
     if [[ -z ${FAKE_RELEASE:-} ]]; then
       echo '{"message": "Not Found"}' | answer
       exit 22

@@ -188,6 +188,70 @@ published_browser_release() { # <id> <tag>
   ' "$1" "$2" >/dev/null
 }
 
+# The release <id> of <owner/name>, read into <out>, where it is published,
+# no draft, still of <tag>, and <tag> names <commit>; otherwise it says why
+# on standard error and fails.
+published_release() { # <owner/name> <id> <tag> <commit> <out>
+  local named
+  if ! github --fail-with-body --output "$5" "$api/repos/$1/releases/$2"; then
+    echo "the release $2 cannot be read" >&2
+    return 1
+  fi
+  if ! published_browser_release "$2" "$3" <"$5"; then
+    echo "the release $2 is a draft, is not published, or is no longer of $3" >&2
+    return 1
+  fi
+  if ! named=$(tag_commit "$1" "$3"); then
+    echo "the commit $3 names cannot be read" >&2
+    return 1
+  fi
+  if [[ $named != "$4" ]]; then
+    echo "$3 names $named, not $4, the commit of the run that made the release's files" >&2
+    return 1
+  fi
+}
+
+# The SHA-256 of the files of the release on standard input as GitHub gives
+# them, each by its id, name, SHA-256 and size, in the order of their ids: a
+# file removed, added or replaced changes it.
+assets_digest() {
+  json '
+    const assets = (value.assets ?? []).map((asset) => [asset.id, asset.name, asset.digest, asset.size].join(" "))
+    const lines = assets.toSorted().join("\n")
+    return require("node:crypto").createHash("sha256").update(lines).digest("hex")
+  '
+}
+
+# Downloads the file <name> of the release in <release>, as GitHub gives
+# one, to <out>: the one file of that name, of the SHA-256 GitHub keeps for
+# it, which must be <sha256> where given, checked as downloaded. It prints
+# that SHA-256, and otherwise says why on standard error and fails.
+release_asset() { # <owner/name> <release> <name> <out> [<sha256>]
+  local found id sha256
+  if ! found=$(json '
+    const [name, wanted] = args
+    const found = (value.assets ?? []).filter((asset) => asset.name === name)
+    if (found.length !== 1 || !Number.isSafeInteger(found[0].id)) return undefined
+    const digest = found[0].digest
+    if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest)) return undefined
+    return wanted === "" || digest === "sha256:" + wanted ? found[0].id + " " + digest.slice(7) : undefined
+  ' "$3" "${5-}" <"$2"); then
+    echo "the release holds no one $3 of the SHA-256 ${5:-GitHub keeps for it}" >&2
+    return 1
+  fi
+  read -r id sha256 <<<"$found"
+  if ! github --fail --location --header "Accept: application/octet-stream" --output "$4" \
+    "$api/repos/$1/releases/assets/$id"; then
+    echo "$3 of the release cannot be downloaded" >&2
+    return 1
+  fi
+  if ! echo "$sha256  $4" | sha256sum --check --strict --status; then
+    echo "$3 of the release, as downloaded, is not the file GitHub keeps, by its SHA-256" >&2
+    return 1
+  fi
+  echo "$sha256"
+}
+
 # The commit the branch release-list of <owner/name> is at, from which the
 # Engine's release list is served, or "none" where there is no such branch.
 list_branch() { # <owner/name>

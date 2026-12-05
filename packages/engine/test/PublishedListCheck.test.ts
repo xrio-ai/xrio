@@ -41,6 +41,18 @@ const releaseList = (fields: Readonly<Record<string, unknown>> = {}) => ({
 
 const signed = (list: unknown, keys = [testKey]) => Buffer.from(signedList(list, keys))
 
+const archive = `xrio-browser-${version}-linux-x64.tar.xz`
+/** A file of the release as GitHub gives it: its name, `sha256:` and its SHA-256, and its size. */
+const asset = (name: string, sha256 = "a".repeat(64), size = 1) => ({ name, digest: `sha256:${sha256}`, size })
+/** The release's files but its archive, as GitHub gives them: a location database and its two lists. */
+const others = [
+  asset("database.mmdb.gz", "b".repeat(64)),
+  asset("release-list.json", "c".repeat(64), 900),
+  { name: "release-list.unsigned.json", digest: null, size: 800 }
+]
+/** The release's files as GitHub gives them in JSON, by default its archive and `others`. */
+const assetsOf = (assets: ReadonlyArray<unknown> = [asset(archive), ...others]) => Buffer.from(JSON.stringify(assets))
+
 /** The text `served` signs, as the list's writer wrote it; none where it is no such list. */
 const textOf = (served: Uint8Array): Uint8Array => {
   try {
@@ -61,6 +73,7 @@ const check = (options: Partial<PublishedOptions> & Pick<PublishedOptions, "serv
     unsigned: textOf(options.served),
     version,
     downloadsAt: at,
+    assets: assetsOf(),
     branch: signed(branchList),
     ...options
   }).pipe(
@@ -70,6 +83,20 @@ const check = (options: Partial<PublishedOptions> & Pick<PublishedOptions, "serv
 
 const refuses = (why: string, options: Partial<PublishedOptions> & Pick<PublishedOptions, "served">) =>
   Effect.map(check(options), (found) => assert.include(found, why))
+
+const newest = build(version)
+const download = newest.downloads["linux-x64"]
+/** This release's list with its newest build's download as `changed`. */
+const withDownload = (changed: Readonly<Record<string, unknown>>) =>
+  signed(releaseList({ builds: [{ ...newest, downloads: { "linux-x64": changed } }, ...branchList.builds] }))
+/** This release's list with a location database, its fields as `changes` leave them. */
+const withDatabase = (changes: Readonly<Record<string, unknown>>) =>
+  signed(releaseList({
+    builds: [{
+      ...newest,
+      locationDatabase: { url: `${at}database.mmdb.gz`, sha256: "b".repeat(64), size: 1, buildEpoch: 1, ...changes }
+    }, ...branchList.builds]
+  }))
 
 // Trusting the tests' own key, which signs each list.
 const trustingTestKey = Layer.succeed(ReleaseKeys.Trusted, [testKey.trusted])
@@ -147,47 +174,59 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
     Effect.gen(function*() {
       const why = "not a file of"
       // The list of browser-150.0.7800.12 carried over to the release of its rebuild, browser-150.0.7800.12-2.
-      yield* refuses(`gives its newest build a file at ${at}xrio-browser-${version}-linux-x64.tar.xz, ${why} `, {
-        served: signed(releaseList()),
-        downloadsAt: `https://github.com/o/r/releases/download/browser-${version}-2/`
-      })
-      const newest = build(version)
-      const withDownload = (download: Readonly<Record<string, unknown>>) =>
-        signed(releaseList({ builds: [{ ...newest, downloads: { "linux-x64": download } }] }))
-      const download = newest.downloads["linux-x64"]
-      yield* refuses(why, { served: withDownload({ ...download, url: `${at}nested/archive.tar.xz` }) })
-      yield* refuses(why, { served: withDownload({ ...download, url: at }) })
       yield* refuses(
-        `gives its newest build a file at https://github.com/o/r/releases/download/other/database.mmdb.gz`,
-        {
-          served: signed(releaseList({
-            builds: [{
-              ...newest,
-              locationDatabase: {
-                url: "https://github.com/o/r/releases/download/other/database.mmdb.gz",
-                sha256: "b".repeat(64),
-                size: 1,
-                buildEpoch: 1
-              }
-            }]
-          }))
-        }
+        `newest build gives its download for linux-x64 at ${at}${archive}, ${why} `
+          + `https://github.com/o/r/releases/download/browser-${version}-2/, the folder of the release's own files`,
+        { served: signed(releaseList()), downloadsAt: `https://github.com/o/r/releases/download/browser-${version}-2/` }
       )
-      assert.strictEqual(
-        yield* check({
-          served: signed(releaseList({
-            builds: [{
-              ...newest,
-              locationDatabase: { url: `${at}database.mmdb.gz`, sha256: "b".repeat(64), size: 1, buildEpoch: 1 }
-            }]
-          }))
-        }),
-        "passed"
-      )
-      yield* refuses("gives its newest build no download", {
-        served: signed(releaseList({ builds: [{ ...newest, downloads: {} }] }))
+      yield* refuses(why, { served: withDownload({ ...download, url: `${at}nested/${archive}` }) })
+      yield* refuses(why, { served: withDownload({ ...download, url: at }) })
+      yield* refuses(`gives its location database at https://github.com/o/r/releases/download/other/database.mmdb.gz`, {
+        served: withDatabase({ url: "https://github.com/o/r/releases/download/other/database.mmdb.gz" })
       })
       yield* refuses("The release's folder cannot be used", { served: signed(releaseList()), downloadsAt: "not a URL" })
+    }))
+
+  it.effect("refuses a list whose newest build gives a download or a database that is none, or no download", () =>
+    Effect.gen(function*() {
+      // A download record with no URL, which an Engine cannot read as one.
+      const { url: _url, ...noUrl } = download
+      yield* refuses("newest build gives a download for linux-x64 that is none", { served: withDownload(noUrl) })
+      yield* refuses("newest build gives a download for linux-x64 that is none", { served: withDownload({}) })
+      yield* refuses("newest build gives a location database that is none", {
+        served: withDatabase({ url: undefined })
+      })
+      yield* refuses("newest build gives no download", {
+        served: signed(releaseList({ builds: [{ ...newest, downloads: {} }] }))
+      })
+    }))
+
+  it.effect("refuses a list whose newest build names a file the release does not hold as listed", () =>
+    Effect.gen(function*() {
+      const why = "which the release does not hold once as that file"
+      const served = withDatabase({})
+      assert.strictEqual(yield* check({ served }), "passed")
+      // The archive removed, replaced with other bytes, or of another size, since the release was checked.
+      yield* refuses(
+        `gives its download for linux-x64 as ${archive}, of SHA-256 ${"a".repeat(64)} and 1 bytes, ${why}`,
+        {
+          served,
+          assets: assetsOf([asset("database.mmdb.gz", "b".repeat(64))])
+        }
+      )
+      yield* refuses(why, { served, assets: assetsOf([asset(archive, "d".repeat(64)), ...others]) })
+      yield* refuses(why, { served, assets: assetsOf([asset(archive, "a".repeat(64), 2), ...others]) })
+      yield* refuses(why, { served, assets: assetsOf([{ name: archive, digest: null, size: 1 }, ...others]) })
+      yield* refuses(why, { served, assets: assetsOf([asset(archive), asset(archive), ...others]) })
+      // The location database likewise.
+      yield* refuses(`gives its location database as database.mmdb.gz, of SHA-256 ${"b".repeat(64)}`, {
+        served,
+        assets: assetsOf([asset(archive)])
+      })
+      yield* refuses("The release's files cannot be read as GitHub gives them", {
+        served,
+        assets: Buffer.from("not JSON")
+      })
     }))
 
   it.effect("refuses a list an Engine that kept the branch's list refuses", () =>
