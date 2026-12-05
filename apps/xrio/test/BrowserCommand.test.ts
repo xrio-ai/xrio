@@ -651,7 +651,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const { contents, currentFile, directory, update } = yield* setUp
       // As an update installed `older` before, in a folder of this user's alone.
-      yield* fileSystem.makeDirectory(`${directory}/${older}`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${directory}/${older}`, { recursive: true, mode: 0o700 })
       yield* fileSystem.chmod(directory, 0o700)
       yield* fileSystem.writeFileString(`${directory}/${older}/chrome`, browserScript(older), { mode: 0o755 })
       libraryIn(`${directory}/${older}`, older)
@@ -864,7 +864,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { browser, contents, currentFile, directory, update } = yield* setUp
       // As another `xrio browser update` installs the same build while this one downloads.
       const meanwhile = () => {
-        mkdirSync(`${directory}/${library}`)
+        mkdirSync(`${directory}/${library}`, { mode: 0o700 })
         writeFileSync(`${directory}/${library}/chrome`, browserScript(library), { mode: 0o755 })
         libraryIn(`${directory}/${library}`, library)
         writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
@@ -1788,7 +1788,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.deepStrictEqual(databaseAsks(first.asked), [])
       // A default build whose identifier is not known, as one installed before identifiers were recorded.
       const unknown = yield* databaseSetUp
-      yield* fileSystem.makeDirectory(`${unknown.directory}/${library}`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${unknown.directory}/${library}`, { recursive: true, mode: 0o700 })
       yield* fileSystem.chmod(unknown.directory, 0o700)
       yield* fileSystem.writeFileString(`${unknown.directory}/${library}/chrome`, browserScript(library), {
         mode: 0o755
@@ -2730,14 +2730,43 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.strictEqual(
           ran.stdout,
           `Installed Xrio Browser ${library}, the build this release pins, at ${realpathSync(directory)}/${folder}/`
-            + `chrome${named ? ", in place of a copy of it in a folder other users may enter" : ""}; xrio runs it `
-            + "from the next Engine that starts\n"
+            + "chrome; xrio runs it from the next Engine that starts\n"
         )
         assert.strictEqual(statSync(`${directory}/${folder}`).mode & 0o777, 0o700)
         assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile].toSorted())
         close()
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.skipIf(process.platform === "win32")(
+    "takes a default build as an install makes it, and refuses it by name, to a lookup and to the browser's resolution, once other users may enter it",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* archiveOf(library)
+        const identity = { build: pinnedBuild, sha256: sha256(archive) }
+        const pin = yield* pinOf(library, { [platform]: identity })
+        const { directory } = yield* setUp
+        const { close, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+        assert.strictEqual((yield* install(directory, list, pin)).code, 0)
+        const folder = `${realpathSync(directory)}/${library}`
+        // As the install made it, this user's and mode 0700: taken.
+        assert.strictEqual(statSync(folder).mode & 0o777, 0o700)
+        const taken = yield* BrowserBuilds.current(directory, releaseRuns)
+        assert.strictEqual(Option.getOrUndefined(taken)?.executablePath, `${folder}/chrome`)
+        // Opened to its group, so that another user may change what it holds: refused, naming it.
+        chmodSync(folder, 0o770)
+        const named =
+          `${folder}, the build's folder, is not this user's alone: other users may read, enter or change it`
+        assert.include((yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))).message, named)
+        // The resolution of the browser no setting names, as every command that starts one makes it.
+        const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined }
+        })
+        assert.notStrictEqual(shown.code, 0, shown.stdout)
+        assert.include(shown.stderr, named)
+        close()
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect("reads a pipe, a link, a folder or a long file in place of a build's record as none, and replaces the default", () =>
     Effect.gen(function*() {
@@ -2795,8 +2824,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(
         ran.stdout,
         `Made Xrio Browser ${library}, the build this release pins, installed already at ${realpathSync(directory)}/`
-          + `${library}/chrome, the default, in place of a copy of it in a folder other users may enter; xrio runs it `
-          + "from the next Engine that starts\n"
+          + `${library}/chrome, the default; xrio runs it from the next Engine that starts\n`
       )
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, ...identity, executable: "chrome" })
@@ -3676,7 +3704,9 @@ describe.runIf(process.platform === "win32")("the browser directory's own files 
       const refused = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
       assert.include(refused.message, named)
       // The resolution of the browser no setting names, as every command that starts one makes it.
-      const shown = yield* xrio(["config", "show", "--browser-directory", directory])
+      const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
       assert.notStrictEqual(shown.code, 0, shown.stdout)
       assert.include(shown.stderr, named)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

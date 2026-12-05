@@ -459,9 +459,6 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version}, which it is not made to run`)
   }
   const isPinned = (installed: BrowserBuilds.Installed) => PinnedBuild.isPinned(installed, version, pinned)
-  // A default of the pinned build counts only where its folder is this user's alone now, so that no other account
-  // can change it while that holds.
-  const isPinnedDefault = (installed: BrowserBuilds.Default) => installed.alone && isPinned(installed)
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
   /**
@@ -495,9 +492,10 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
     return { list, listUrl: new URL(address) }
   })
-  // A default that cannot be run is replaced, and its folder kept.
+  // A default that cannot be run, or whose folder is not this user's alone, which `current` refuses, is replaced, and
+  // its folder kept.
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
-  if (Option.isSome(installed) && isPinnedDefault(installed.value)) {
+  if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
       `Xrio Browser ${version}, the build this release pins, is installed already, at `
         + `${printableLine(installed.value.executablePath)}${wins}`,
@@ -506,20 +504,13 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   }
   const replacing = Option.match(installed, {
     onNone: () => "",
-    onSome: (other) =>
-      `, in place of ${
-        isPinned(other)
-          ? "a copy of it in a folder other users may enter"
-          : other.version === version
-          ? "another build of it"
-          : other.version
-      }`
+    onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`
   })
   const onDisk = yield* BrowserBuilds.findInstalled(directory, isPinned).pipe(
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(onDisk)) {
-    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinnedDefault }).pipe(
+    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned }).pipe(
       Effect.catch((error) => notDone(error.message))
     )
     return yield* thenDatabase(
@@ -539,7 +530,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
   }
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-    keeps: isPinnedDefault
+    keeps: isPinned
   }).pipe(Effect.catch((error) => notDone(error.message)))
   return yield* thenDatabase(
     done.madeCurrentByAnother
