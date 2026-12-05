@@ -22,7 +22,7 @@ import * as OwnFiles from "./OwnFiles.ts"
 import { browserDirectoryOf, describeSource, type Reads } from "./Settings.ts"
 
 /** The file in the state directory that holds the last install `autoUpdate` made (`lastInstall`). */
-export const recordName = "auto-update.json"
+const recordName = "auto-update.json"
 
 const RecordText = Schema.fromJsonString(AutoUpdateInstall)
 const decodeRecord = Schema.decodeUnknownOption(RecordText)
