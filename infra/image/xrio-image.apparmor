@@ -8,14 +8,16 @@
 # A container needs it only where the host's AppArmor makes docker-default
 # deny creating a user namespace: the kernel's log shows apparmor="DENIED"
 # operation="userns_create" profile="docker-default", and the browser does
-# not start. There the host's administrator loads this profile, with
-# apparmor_parser -r, or as a file in /etc/apparmor.d to keep it across
-# restarts, and the container runs with --security-opt apparmor=xrio-image,
-# beside seccomp.json.
+# not start. There the host's administrator loads this profile,
+#   sudo apparmor_parser -r /path/to/xrio-image.apparmor
+# which holds until the host restarts; a copy in /etc/apparmor.d is loaded
+# again by the host's AppArmor service at each start. The container then
+# runs with --security-opt apparmor=xrio-image, beside seccomp.json.
 #
-# This is a relaxation of docker-default, and the same one seccomp.json makes
-# of Docker's seccomp profile: any process in the container may create user
-# namespaces, not only the browser.
+# This is a relaxation of docker-default. Its rule allows creating user
+# namespaces, as seccomp.json's last rule allows the clone and unshare calls
+# that create them, whatever their flags: under the two, any process in the
+# container may create user namespaces, not only the browser.
 
 
 #include <tunables/global>

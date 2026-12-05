@@ -96,12 +96,17 @@ const Profile = Schema.fromJsonString(
  * moby/moby vendors at `docker-v29.1.3`, executed by Go's `text/template` as
  * that package's `InstallDefault` executes it on a host that has AppArmor's
  * `tunables/global` and `abstractions/base`, for a daemon that runs
- * unconfined. Docker 26.1.5's template is the same text.
+ * unconfined. Docker 26.1.5's `profiles/apparmor/template.go` in moby/moby
+ * holds the same template, compared with v0.1.0's by `diff`.
  */
 const dockerAppArmorProfileSha256 = "e0abc5510a5a8e192838eb5543cde8b49f5a572df2d30ae4e56301342ed15974"
 
-/** The rule the image's AppArmor profile adds to Docker's, `userns,`, after a comment of its own that says why. */
-const addedAppArmorRule = /^ {2}# [^\n]*\n {2}userns,\n/gmu
+/**
+ * The rule the image's AppArmor profile adds to Docker's, `userns,`, after
+ * a comment of its own that says why, right after Docker's `umount,`, so
+ * that it is inside the profile: AppArmor refuses the rule outside one.
+ */
+const addedAppArmorRule = /(?<=^ {2}umount,\n) {2}# [^\n]*\n {2}userns,\n/gmu
 
 /**
  * Why `text` is not the image's AppArmor profile: comments alone up to its
@@ -113,13 +118,14 @@ const appArmorProblems = (text: string): ReadonlyArray<string> => {
   const header = end < 0 ? [] : text.slice(0, end).split("\n")
   const profile = end < 0 ? text : text.slice(end + 1)
   const added = [...profile.matchAll(addedAppArmorRule)].length
-  const docker = createHash("sha256").update(profile.replaceAll(addedAppArmorRule, "")).digest("hex")
+  const withoutAddedSha256 = createHash("sha256").update(profile.replaceAll(addedAppArmorRule, "")).digest("hex")
   return [
-    ...(header.length > 0 && header.every((line) => /^#(?: |$)/u.test(line) && !/^#\s*include\b/u.test(line))
+    // `# include`, with a space, is a comment to AppArmor's parser; `#include` is not, and fails here.
+    ...(header.length > 0 && header.every((line) => /^#(?: |$)/u.test(line))
       ? []
       : ["its first lines, up to its first empty line, are not comments alone"]),
-    ...(added === 1 ? [] : [`it adds the rule userns ${added} times, not once`]),
-    ...(docker === dockerAppArmorProfileSha256
+    ...(added === 1 ? [] : [`it adds the rule userns after umount ${added} times, not once`]),
+    ...(withoutAddedSha256 === dockerAppArmorProfileSha256
       ? []
       : ["without the added rule, it is not Docker's profile as Docker 29.1.3 writes it for xrio-image"])
   ]
@@ -249,8 +255,11 @@ describe("The image's AppArmor profile", () => {
     assert.deepStrictEqual(appArmorProblems(profile), [])
   })
 
-  it("refuses a copy with another rule, without userns, or with a rule before its first empty line", () => {
+  it("refuses a copy with another rule, without userns, with userns outside the profile, or with a rule before its first empty line", () => {
     const rule = "  userns,\n"
+    const [added] = profile.match(addedAppArmorRule) ?? []
+    assert.isDefined(added)
+    assert.isNotEmpty(appArmorProblems(`${profile.replace(added, "")}${added}`), "userns after the profile's end")
     assert.isNotEmpty(appArmorProblems(profile.replace(rule, `${rule}  ptrace,\n`)), "another rule")
     assert.isNotEmpty(appArmorProblems(profile.replace(rule, `${rule}${rule}`)), "userns twice")
     assert.isNotEmpty(appArmorProblems(profile.replace(addedAppArmorRule, "")), "no userns")
