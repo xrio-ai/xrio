@@ -14,7 +14,7 @@
  * in a tree of its own, with the files of this checkout it reads, so that
  * the tree's Dockerfile and font list can name the prepared files. This
  * tests the script's checks and what each says, not Docker: it starts no
- * container and no browser.
+ * container and no browser. It runs on Linux alone, where the script runs.
  *
  * - It passes the prepared image, making each container under the seccomp
  *   profile beside it, and leaves no container and no folder of its own. A
@@ -277,7 +277,10 @@ const copyrights: Readonly<Record<string, ReadonlyArray<string>>> = {
 }
 const commonLicenses = ["GPL-2", "GPL-3", "GFDL-1.3", "LGPL-2.1"]
 
-describe("check-image.sh", () => {
+// On Linux alone: the script checks a linux/amd64 image with Docker there,
+// and needs that system's bash, whose mapfile it and the stand-in read
+// with, and its sha256sum.
+describe.skipIf(process.platform !== "linux")("check-image.sh", () => {
   const real = new Map<Program, string>()
   /** The path PATH gave `name` before the test changed it. */
   const realPath = (name: Program) => real.get(name) ?? ""
