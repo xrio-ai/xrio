@@ -717,8 +717,25 @@ const startedAfresh = Effect.gen(function*() {
       sql`DROP TRIGGER IF EXISTS held_update`,
       sql`DELETE FROM release_lists`
     ], { discard: true })).pipe(Effect.provide(ours))
-  for (const storage of [ours, theirs]) {
-    assert.deepStrictEqual(yield* contentsOf.pipe(Effect.provide(storage)), opening)
+  for (const [connection, storage] of [["ours", ours], ["theirs", theirs]] as const) {
+    const now = yield* contentsOf.pipe(Effect.provide(storage))
+    const unlike = now.schema.filter((entry) =>
+      !opening.schema.some((was) => JSON.stringify(was) === JSON.stringify(entry))
+    )
+    assert.deepStrictEqual(
+      now.schema,
+      opening.schema,
+      `the schema at a run's start, read through ${connection}, against the opening's; not in it: ${
+        JSON.stringify(unlike)
+      }`
+    )
+    for (const [table, rows] of Object.entries(opening.rows)) {
+      assert.deepStrictEqual(
+        now.rows[table],
+        rows,
+        `${table} at a run's start, read through ${connection}: ${JSON.stringify(now.rows[table])}`
+      )
+    }
   }
 })
 
