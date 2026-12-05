@@ -18,7 +18,16 @@
 # ad-hoc signature then cannot; and that check developer-id refuses, by
 # name, a part that carries disable-library-validation or get-task-allow,
 # or lacks an option of Chromium's list, or whose signature grants an
-# entitlement as the integer 1.
+# entitlement as the integer 1; that it takes the Team ID, which ad-hoc
+# refuses, and refuses a part that is not signed or names another team, and
+# a Mach-O file outside Chromium's list that is not signed, names another
+# team or carries either entitlement above, naming each problem of a part
+# once; and that sign with a certificate, with no Team ID, refuses such a
+# file unsigned or carrying either entitlement. Then, with stand-ins for uname,
+# xcrun and spctl as well, that check-mac-archive.sh reads the ticket and
+# Gatekeeper's assessment after the signatures in developer-id alone, and
+# refuses an app either refuses, or whose executable its Info.plist does not
+# name or Contents/MacOS does not hold, printing no executable.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -34,9 +43,12 @@ fail() {
 }
 
 identity=0123456789ABCDEF0123456789ABCDEF01234567
+# The Team ID the stand-in's signatures with an identity name.
+team=ABCDE12345
 dlv=com.apple.security.cs.disable-library-validation
 mkdir -p "$work/script" "$work/bin" "$work/stand-ins/signing"
-cp "$here/sign-mac-app.py" "$here/mac-entitlements.txt" "$here/mac-rehearsal-entitlements.plist" "$work/script/"
+cp "$here/sign-mac-app.py" "$here/check-mac-archive.sh" "$here/mac-entitlements.txt" "$here/mac-rehearsal-entitlements.plist" \
+  "$work/script/"
 
 # codesign: --sign keeps the signature by the part's path from the app on;
 # --display shows it.
@@ -58,7 +70,8 @@ if "--sign" in arguments:
     if "--entitlements" in arguments:
         with open(arguments[arguments.index("--entitlements") + 1], "rb") as file:
             entitlements = plistlib.load(file)
-    signatures[part] = {"flags": flags, "entitlements": entitlements, "timestamp": "--timestamp" in arguments}
+    team = "not set" if "adhoc" in flags else os.environ.get("FAKE_TEAM", "ABCDE12345")
+    signatures[part] = {"flags": flags, "entitlements": entitlements, "timestamp": "--timestamp" in arguments, "team": team}
     json.dump(signatures, open(store, "w"))
 elif "--display" in arguments:
     signature = signatures.get(part)
@@ -70,7 +83,8 @@ elif "--display" in arguments:
     else:
         sys.stderr.write("CodeDirectory v=20500 size=1 flags=0x0(%s) hashes=1\n" % (",".join(signature["flags"]) or "none"))
         if "adhoc" not in signature["flags"]:
-            sys.stderr.write("Authority=Developer ID Application: Stand In (TEAMID)\n")
+            sys.stderr.write("Authority=Developer ID Application: Stand In (%s)\n" % signature["team"])
+        sys.stderr.write("TeamIdentifier=%s\n" % signature["team"])
         if signature["timestamp"]:
             sys.stderr.write("Timestamp=Dec 5, 2026 at 12:00:00\n")
 EOF
@@ -241,12 +255,15 @@ for part in "Helpers/Chromium Helper.app" "Helpers/Chromium Helper (Renderer).ap
   Libraries/libvulkan.dylib Libraries/libffmpeg.dylib; do
   echo part >"$framework/$part"
 done
+# One part a Mach-O file, which the check of every Mach-O file also reaches,
+# so that a problem of that part is shown named once.
+printf '\xcf\xfa\xed\xfe' >"$framework/Libraries/libvulkan.dylib"
 cp -R "$work/stand-ins/signing" "$input/Chromium Packaging/"
 python3 -I -c '
 import plistlib, sys
 folder, record = sys.argv[1:]
-plistlib.dump({"CFBundleShortVersionString": "156.0.8078.80", "CFBundleIdentifier": "org.chromium.Chromium"},
-              open(folder + "/Chromium.app/Contents/Info.plist", "wb"))
+plistlib.dump({"CFBundleShortVersionString": "156.0.8078.80", "CFBundleIdentifier": "org.chromium.Chromium",
+               "CFBundleExecutable": "Chromium"}, open(folder + "/Chromium.app/Contents/Info.plist", "wb"))
 granted = {}
 for line in open(record):
     if line.strip() and not line.startswith("#"):
@@ -271,6 +288,15 @@ refused() { # <what the refusal says> <the case> <sign-mac-app.py's arguments>
   grep -qF -- "$1" "$work/stderr" || {
     cat "$work/stderr" >&2
     fail "Refused without saying \"$1\": $2"
+  }
+}
+# Fails unless the last refusal names <problem> exactly once.
+named_once() { # <problem> <the case>
+  local count
+  count=$(grep -oF -- "$1" "$work/stderr" | wc -l)
+  ((count == 1)) || {
+    cat "$work/stderr" >&2
+    fail "The refusal names \"$1\" $count times, not once: $2"
   }
 }
 # Whether the part <part>, by its path from the app on, is signed with the
@@ -312,16 +338,16 @@ signed_as "with an identity" "$helper" kill,library-validation,restrict,runtime 
 signed_as "with an identity" "$gpu" kill,restrict,runtime "$jit" true
 signed_as "with an identity" "$vulkan" "" "" true
 signed_as "with an identity" "$ffmpeg" "" "" true
-passes "check developer-id of an app signed with an identity" check developer-id "$input" "$work/identity"
+passes "check developer-id of an app signed with an identity" check developer-id --team "$team" "$input" "$work/identity"
 chmod 644 "$work/script/mac-rehearsal-entitlements.plist"
 
 # What check developer-id refuses, by name.
 cp "$work/signatures.json" "$work/identity.json"
 passes "ad hoc, again" sign - "$input" "$work/ad-hoc-2"
 refused "helper-app carries $dlv, which a signature with the Developer ID never does" \
-  "a rehearsal's app, checked as one signed with the Developer ID" check developer-id "$input" "$work/ad-hoc-2"
+  "a rehearsal's app, checked as one signed with the Developer ID" check developer-id --team "$team" "$input" "$work/ad-hoc-2"
 refused "helper-app lacks the options ['library-validation', 'restrict'] Chromium's list gives it" \
-  "a rehearsal's app's options" check developer-id "$input" "$work/ad-hoc-2"
+  "a rehearsal's app's options" check developer-id --team "$team" "$input" "$work/ad-hoc-2"
 python3 -I -c '
 import plistlib, sys
 plistlib.dump({"com.apple.security.get-task-allow": True}, open(sys.argv[1], "wb"))
@@ -330,12 +356,12 @@ cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,library,restrict,runtime --entitlements "$work/get-task-allow.plist" "$work/identity/$helper"
 refused "helper-app carries com.apple.security.get-task-allow, which a signature with the Developer ID never does" \
-  "a part re-signed with get-task-allow" check developer-id "$input" "$work/identity"
+  "a part re-signed with get-task-allow" check developer-id --team "$team" "$input" "$work/identity"
 cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,runtime --entitlements "$input/Chromium Packaging/helper-gpu-entitlements.plist" "$work/identity/$gpu"
 refused "helper-gpu-app lacks the options ['restrict'] Chromium's list gives it" "a part re-signed without restrict" \
-  check developer-id "$input" "$work/identity"
+  check developer-id --team "$team" "$input" "$work/identity"
 # An entitlement read back as the integer 1, which Python takes as equal to
 # true, on a signature otherwise as signed.
 python3 -I -c '
@@ -346,6 +372,175 @@ cp "$work/identity.json" "$work/signatures.json"
 PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --timestamp \
   --options kill,restrict,runtime --entitlements "$work/jit-as-one.plist" "$work/identity/$gpu"
 refused "helper-gpu-app grants an entitlement as something other than true" \
-  "a part read back with allow-jit as the integer 1" check developer-id "$input" "$work/identity"
+  "a part read back with allow-jit as the integer 1" check developer-id --team "$team" "$input" "$work/identity"
 
-echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow and a missing option by name"
+# The Team ID: needed with the Developer ID, refused ad hoc, and every part
+# and every Mach-O file in the app must name it.
+cp "$work/identity.json" "$work/signatures.json"
+refused "check developer-id needs --team" "check developer-id without a team" check developer-id "$input" "$work/identity"
+refused "check developer-id needs --team" "a team that is not ten capitals and digits" \
+  check developer-id --team abcde12345 "$input" "$work/identity"
+refused "check ad-hoc takes no --team" "a team given to check ad-hoc" check ad-hoc --team "$team" "$input" "$work/ad-hoc-2"
+refused "helper-app names the team ABCDE12345, not ZZZZZ99999" "an app checked against another team" \
+  check developer-id --team ZZZZZ99999 "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_TEAM=ZZZZZ99999 codesign --sign "$identity" --timestamp \
+  "$work/identity/$vulkan"
+refused "libvulkan.dylib names the team ZZZZZ99999, not $team" "a part re-signed by another team" \
+  check developer-id --team "$team" "$input" "$work/identity"
+named_once "names the team ZZZZZ99999" "a part re-signed by another team"
+# A Mach-O file that no part of Chromium's list names: refused unsigned, or
+# signed by another team, and passed once signed by the team.
+cp "$work/identity.json" "$work/signatures.json"
+extra="Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/extra_tool"
+printf '\xcf\xfa\xed\xfe' >"$work/identity/$extra"
+refused "$extra is not signed" "a Mach-O file outside the list, unsigned" check developer-id --team "$team" "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_TEAM=ZZZZZ99999 codesign --sign "$identity" "$work/identity/$extra"
+refused "$extra names the team ZZZZZ99999, not $team" "a Mach-O file outside the list, signed by another team" \
+  check developer-id --team "$team" "$input" "$work/identity"
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" "$work/identity/$extra"
+passes "a Mach-O file outside the list, signed by the team" check developer-id --team "$team" "$input" "$work/identity"
+echo text >"$work/identity/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Helpers/not-code"
+passes "a file that is not Mach-O, unsigned" check developer-id --team "$team" "$input" "$work/identity"
+# The same file, signed by the team, carrying either entitlement a signature
+# with the Developer ID never carries.
+for never in "$dlv" com.apple.security.get-task-allow; do
+  python3 -I -c '
+import plistlib, sys
+plistlib.dump({sys.argv[2]: True}, open(sys.argv[1], "wb"))
+' "$work/never.plist" "$never"
+  PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --entitlements "$work/never.plist" \
+    "$work/identity/$extra"
+  refused "$extra carries $never, which a signature with the Developer ID never does" \
+    "a Mach-O file outside the list, signed by the team with $never" check developer-id --team "$team" "$input" "$work/identity"
+done
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" "$work/identity/$extra"
+# A part of Chromium's list that is not signed at all is refused by name.
+python3 -I -c '
+import json, sys
+store, part = sys.argv[1:]
+signatures = json.load(open(store))
+del signatures[part]
+json.dump(signatures, open(store, "w"))
+' "$work/signatures.json" "$vulkan"
+refused "libvulkan.dylib is not signed" "a part of the list that is not signed" check developer-id --team "$team" "$input" "$work/identity"
+named_once "is not signed" "a part of the list that is not signed"
+cp "$work/identity.json" "$work/signatures.json"
+rm "$work/identity/$extra"
+
+# sign with a certificate reads every Mach-O file of the app it signed, as
+# check does, with no team: a Mach-O file outside Chromium's list, which its
+# pipeline copies as it is, is refused unsigned, and signed beforehand by
+# the team with either entitlement a signature with the Developer ID never
+# carries.
+cp -R "$input" "$work/input-extra"
+printf '\xcf\xfa\xed\xfe' >"$work/input-extra/$extra"
+refused "$extra is not signed" "sign with a certificate, a Mach-O file outside the list unsigned" \
+  sign "$identity" "$work/input-extra" "$work/signed-extra-unsigned"
+named_once "is not signed" "sign with a certificate, a Mach-O file outside the list unsigned"
+for never in "$dlv" com.apple.security.get-task-allow; do
+  python3 -I -c '
+import plistlib, sys
+plistlib.dump({sys.argv[2]: True}, open(sys.argv[1], "wb"))
+' "$work/never.plist" "$never"
+  PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --entitlements "$work/never.plist" \
+    "$work/input-extra/$extra"
+  refused "$extra carries $never, which a signature with the Developer ID never does" \
+    "sign with a certificate, a Mach-O file outside the list carrying $never" sign "$identity" "$work/input-extra" \
+    "$work/signed-extra-${never##*.}"
+done
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" "$work/input-extra/$extra"
+passes "sign with a certificate, a Mach-O file outside the list signed" sign "$identity" "$work/input-extra" \
+  "$work/signed-extra"
+cp "$work/identity.json" "$work/signatures.json"
+
+# check-mac-archive.sh past codesign, on Linux, with stand-ins for macOS's
+# own tools alone: uname says Darwin; xcrun's stapler and spctl answer
+# FAKE_STAPLER and FAKE_SPCTL, each 0 or 1; codesign is the stand-in above.
+# sign-mac-app.py is the real one, with the stand-in signing package.
+cat >"$work/bin/uname" <<'EOF'
+#!/usr/bin/env bash
+echo Darwin
+EOF
+cat >"$work/bin/xcrun" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == stapler && $2 == validate ]] || exit 2
+echo "xcrun $*" >>"$FAKE_CALLS"
+exit "$FAKE_STAPLER"
+EOF
+cat >"$work/bin/spctl" <<'EOF'
+#!/usr/bin/env bash
+echo "spctl $*" >>"$FAKE_CALLS"
+exit "$FAKE_SPCTL"
+EOF
+chmod +x "$work/bin/uname" "$work/bin/xcrun" "$work/bin/spctl"
+mkdir -p "$work/identity/Chromium.app/Contents/MacOS"
+echo executable >"$work/identity/Chromium.app/Contents/MacOS/Chromium"
+mkdir -p "$work/release"
+name=xrio-browser-156.0.8078.80-darwin-arm64.tar.xz
+tar -cJf "$work/unsigned.tar.xz" -C "$input" .
+tar -cJf "$work/release/$name" -C "$work/identity" Chromium.app
+(cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
+archive_run() { # <stapler status> <spctl status> <check-mac-archive.sh's mode and team>
+  rm -rf "$work/archive"
+  : >"$work/calls"
+  PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_CALLS=$work/calls FAKE_STAPLER=$1 FAKE_SPCTL=$2 \
+    bash "$work/script/check-mac-archive.sh" "${@:3}" "$work/unsigned.tar.xz" "$work/release/$name" "$work/SHA256SUMS" \
+    "$work/archive" >"$work/stdout" 2>"$work/stderr"
+}
+archive_passes() { # <the case> <stapler status> <spctl status> <mode and team>
+  archive_run "${@:2}" || {
+    cat "$work/stderr" >&2
+    fail "check-mac-archive.sh refused: $1"
+  }
+  [[ $(<"$work/stdout") == "$work/archive/Chromium.app/Contents/MacOS/Chromium" ]] ||
+    fail "check-mac-archive.sh printed '$(<"$work/stdout")', not the executable: $1"
+}
+archive_refused() { # <what the refusal says> <the case> <stapler status> <spctl status> <mode and team>
+  if archive_run "${@:3}"; then fail "check-mac-archive.sh passed: $2"; fi
+  grep -qF -- "$1" "$work/stderr" || {
+    cat "$work/stderr" >&2
+    fail "check-mac-archive.sh refused without saying \"$1\": $2"
+  }
+  [[ ! -s $work/stdout ]] || fail "check-mac-archive.sh printed an executable though refused: $2"
+}
+archive_passes "an app signed by the team, its ticket and Gatekeeper's assessment passing" 0 0 developer-id "$team"
+grep -qx "xcrun stapler validate $work/archive/Chromium.app" "$work/calls" || fail "stapler validate did not read the app"
+grep -qx "spctl --assess --type execute --verbose=2 $work/archive/Chromium.app" "$work/calls" ||
+  fail "Gatekeeper's assessment did not read the app"
+archive_refused "the signed app's stapled ticket does not validate" "a ticket that does not validate" 1 0 developer-id "$team"
+[[ $(<"$work/calls") != *spctl* ]] || fail "Gatekeeper's assessment ran after the ticket was refused"
+archive_refused "Gatekeeper refuses the signed app" "an app Gatekeeper refuses" 0 1 developer-id "$team"
+archive_refused "names the team $team, not ZZZZZ99999" "an app signed by another team" 0 0 developer-id ZZZZZ99999
+[[ ! -s $work/calls ]] || fail "the ticket or Gatekeeper was read though the signatures were refused"
+# In ad-hoc, neither is read, and it says so.
+rm -f "$work/signatures.json"
+passes "ad hoc, for the archive" sign - "$input" "$work/ad-hoc-3"
+mkdir -p "$work/ad-hoc-3/Chromium.app/Contents/MacOS"
+echo executable >"$work/ad-hoc-3/Chromium.app/Contents/MacOS/Chromium"
+tar -cJf "$work/release/$name" -C "$work/ad-hoc-3" Chromium.app
+(cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
+archive_passes "a rehearsal's app in ad-hoc" 1 1 ad-hoc
+grep -qF "ad-hoc: the ticket and Gatekeeper's assessment are not checked" "$work/stderr" ||
+  fail "check-mac-archive.sh ad-hoc does not say it skipped the ticket and Gatekeeper"
+[[ ! -s $work/calls ]] || fail "check-mac-archive.sh ad-hoc read the ticket or Gatekeeper"
+# The app's executable: named by its Info.plist, and there.
+python3 -I -c '
+import plistlib, sys
+plist = plistlib.load(open(sys.argv[1], "rb"))
+del plist["CFBundleExecutable"]
+plistlib.dump(plist, open(sys.argv[1], "wb"))
+' "$work/ad-hoc-3/Chromium.app/Contents/Info.plist"
+tar -cJf "$work/release/$name" -C "$work/ad-hoc-3" Chromium.app
+(cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
+archive_refused "Info.plist names no executable" "an Info.plist with no executable" 0 0 ad-hoc
+python3 -I -c '
+import plistlib, sys
+plist = plistlib.load(open(sys.argv[1], "rb"))
+plist["CFBundleExecutable"] = "Other"
+plistlib.dump(plist, open(sys.argv[1], "wb"))
+' "$work/ad-hoc-3/Chromium.app/Contents/Info.plist"
+tar -cJf "$work/release/$name" -C "$work/ad-hoc-3" Chromium.app
+(cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
+archive_refused "holds no executable Other" "an executable missing from Contents/MacOS" 0 0 ad-hoc
+
+echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow, a missing option, an unsigned part and another team by name, once each, in every Mach-O file too, which sign with a certificate reads as well; and check-mac-archive.sh reads the ticket and Gatekeeper's assessment after the signatures in developer-id alone"

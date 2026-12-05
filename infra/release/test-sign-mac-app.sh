@@ -18,12 +18,16 @@
 # and with no secure timestamp, and that the signed app loads its framework;
 # that the check of a signature with the Developer ID refuses that app, naming
 # disable-library-validation, the options it lacks, and a part re-signed with
-# get-task-allow; that a packaging folder whose entitlements differ from
-# mac-entitlements.txt, or grant one as anything but true, is refused, so that
-# the record is held to Chromium's files at <src>'s version; and that so is a
-# signing script whose SHA-256 is not the one mac-signing-scripts.txt records,
-# which holds that record to <src>'s scripts too. It signs ad hoc alone: no
-# certificate, keychain or network is used.
+# get-task-allow; that check-mac-archive.sh, on archives packed here with
+# tar, the app at the top of each as in the release's, passes the app in
+# ad-hoc and prints an executable that loads its framework, refuses it in
+# developer-id, naming its missing team once, by its part, and refuses an
+# app changed after signing; that a packaging folder whose entitlements
+# differ from mac-entitlements.txt, or grant one as anything but true, is
+# refused, so that the record is held to Chromium's files at <src>'s
+# version; and that so is a signing script whose SHA-256 is not the one
+# mac-signing-scripts.txt records, which holds that record to <src>'s scripts
+# too. It signs ad hoc alone: no certificate, keychain or network is used.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -171,8 +175,59 @@ python3 -I "$here/sign-mac-app.py" check ad-hoc "$work/input" "$work/out" >"$wor
   cat "$work/check.log" >&2
   fail "check ad-hoc refuses the app sign-mac.sh signed ad hoc"
 }
+
+# check-mac-archive.sh, on the fixture laid out as the release's archives
+# are, the app at the top of each, though packed with tar and not pack.py:
+# the unsigned archive with its packaging folder, and the signed app's
+# archive with the line SHA256SUMS gives it. In ad-hoc it passes and prints
+# the executable, which loads its framework; in developer-id it refuses the
+# rehearsal's signature; and it refuses an app changed after signing.
+name=xrio-browser-$version-darwin-arm64.tar.xz
+tar -cJf "$work/unsigned.tar.xz" -C "$work/input" .
+mkdir "$work/draft"
+tar -cJf "$work/draft/$name" -C "$work/out" Chromium.app
+(cd "$work/draft" && shasum --algorithm 256 --binary "$name" >"$work/SHA256SUMS")
+arguments=("$work/unsigned.tar.xz" "$work/draft/$name" "$work/SHA256SUMS")
+# <out> given relative to the folder it runs in, so that the executable's
+# path, printed absolute, holds from any folder.
+executable=$(cd "$work" && bash "$here/check-mac-archive.sh" ad-hoc "${arguments[@]}" archive 2>"$work/archive.log") || {
+  cat "$work/archive.log" >&2
+  fail "check-mac-archive.sh ad-hoc refuses the archive of the app sign-mac.sh signed ad hoc"
+}
+[[ $executable == "$work/archive/Chromium.app/Contents/MacOS/Chromium" ]] ||
+  fail "check-mac-archive.sh ad-hoc printed '$executable', not the unpacked app's executable"
+"$executable" || fail "the app check-mac-archive.sh unpacked does not load its framework"
+archive_refuses() { # <mode, and its Team ID> <what the refusal says> <the case>
+  rm -rf "$work/archive"
+  # shellcheck disable=SC2086 # <mode> is the mode, and with developer-id its Team ID.
+  if bash "$here/check-mac-archive.sh" $1 "${arguments[@]}" "$work/archive" >"$work/archive.out" 2>"$work/archive.log"; then
+    fail "check-mac-archive.sh $1 passes $3"
+  fi
+  grep -qF -- "$2" "$work/archive.log" || {
+    cat "$work/archive.log" >&2
+    fail "check-mac-archive.sh $1 refuses $3 without saying \"$2\""
+  }
+}
+archive_refuses "developer-id ABCDE12345" "helper-app carries $dlv, which a signature with the Developer ID never does" \
+  "the rehearsal's signature"
+archive_refuses "developer-id ABCDE12345" "app names the team not set, not ABCDE12345" \
+  "the app, whose ad-hoc signature names no team"
+# The app's own part, not a helper's, which the line above also matches; and
+# named once, by its part, not again by its executable's path.
+grep -qE -- "(: |; )app names the team not set, not ABCDE12345" "$work/archive.log" ||
+  fail "check-mac-archive.sh developer-id does not name the app's part as naming no team"
+[[ $(grep -oF -- "Chromium.app/Contents/MacOS/Chromium names the team" "$work/archive.log" | wc -l) -eq 0 ]] ||
+  fail "the app's executable is named twice: by its part and by its path"
+cp -R "$work/out/Chromium.app" "$work/changed.app"
+echo changed >"$work/changed.app/Contents/Resources-added"
+mkdir "$work/changed"
+mv "$work/changed.app" "$work/changed/Chromium.app"
+tar -cJf "$work/draft/$name" -C "$work/changed" Chromium.app
+(cd "$work/draft" && shasum --algorithm 256 --binary "$name" >"$work/SHA256SUMS")
+archive_refuses ad-hoc "codesign refuses the signed app" "an app with a file added after signing"
+
 developer_id_refuses() { # <what the refusal says> <the case>
-  if python3 -I "$here/sign-mac-app.py" check developer-id "$work/input" "$work/out" >"$work/check.log" 2>&1; then
+  if python3 -I "$here/sign-mac-app.py" check developer-id --team ABCDE12345 "$work/input" "$work/out" >"$work/check.log" 2>&1; then
     fail "check developer-id passes $2"
   fi
   grep -qF -- "$1" "$work/check.log" || {
@@ -237,4 +292,4 @@ cp "$work/helper-gpu-entitlements.plist" "$packaging/helper-gpu-entitlements.pli
 echo "# changed" >>"$packaging/signing/parts.py"
 refused "parts.py is not the script mac-signing-scripts.txt records" "a changed signing script"
 
-echo "sign-mac.sh ad-hoc: ${#expected[@]} parts signed as a rehearsal signs them, the app loads its framework, check developer-id refuses it by name, and entitlements or scripts other than the records' are refused"
+echo "sign-mac.sh ad-hoc: ${#expected[@]} parts signed as a rehearsal signs them, the app loads its framework, check developer-id refuses it by name, check-mac-archive.sh passes its archive in ad-hoc alone, and entitlements or scripts other than the records' are refused"
