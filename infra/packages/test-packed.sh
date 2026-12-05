@@ -24,6 +24,9 @@ repacked() {
     $edit
     writeFileSync(file, JSON.stringify(manifest, null, 2))
   " "$fixture/unpacked/package/package.json" || return 1
+  # So that `cd` takes a relative folder from the working directory, and prints
+  # nothing of its own, whatever CDPATH the caller's shell set.
+  unset CDPATH
   if [[ -n $change ]]; then (cd "$fixture/unpacked/package" && eval "$change") || return 1; fi
   tar -czf "$fixture/$name.tgz" -C "$fixture/unpacked" package || return 1
   echo "$fixture/$name.tgz"

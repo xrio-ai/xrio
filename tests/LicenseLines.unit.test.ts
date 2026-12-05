@@ -36,7 +36,7 @@ import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { assert, describe, it } from "vitest"
 import { skipsOutsideCheckout, trackedFiles, withCheckout } from "./GitCheckout.ts"
-import { isLicense, kindOf, ownLicenses, statedLicense } from "./LicenseLines.ts"
+import { isLicense, kindOf, ownLicenseSet, statedLicense } from "./LicenseLines.ts"
 
 /** The repository's root, above this file's folder. */
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -68,6 +68,7 @@ const ownLicenseFiles: ReadonlySet<string> = new Set([
  */
 const unmarkedFromOtherProjects: ReadonlyMap<string, string> = new Map([
   ["infra/ci-runner/seccomp.json", "Docker's default seccomp profile, with one rule added"],
+  ["infra/image/seccomp.json", "the same profile, as the image's users run it"],
   ["packages/driver/protocol/browser_protocol.json", "converted from Chromium's protocol definition"],
   ["packages/driver/protocol/js_protocol.json", "converted from V8's protocol definition"],
   ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"]
@@ -212,7 +213,7 @@ const licenseLineFaults = (
   const unnamed = (file: string, what: string) =>
     namedIn(noticed, file) ? [] : [`${file}: ${what}, but NOTICE names neither it nor a folder that holds it`]
   const stating = (file: string, license: string | undefined) =>
-    license === undefined || ownLicenses.has(license) ? [] : unnamed(file, `states ${license}, another project's`)
+    license === undefined || ownLicenseSet.has(license) ? [] : unnamed(file, `states ${license}, another project's`)
   const untrackedPatches = [...patches]
     .filter((patch) => !tracked.has(patch))
     .map((patch) => `${patch}: named by its series, but not in the repository`)

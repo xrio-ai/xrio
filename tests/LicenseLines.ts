@@ -8,12 +8,7 @@
  * states, so that the two read a file alike.
  */
 import { basename, extname } from "node:path"
-
-/** Xrio's own licenses: the AGPL for its code, and MIT for the contract and the SDKs. */
-const ownLicenseList = ["AGPL-3.0-only", "MIT"] as const
-
-/** One of Xrio's own licenses. */
-export type OwnLicense = (typeof ownLicenseList)[number]
+import { ownLicenses } from "../infra/packages/Published.ts"
 
 /**
  * The license expressions this repository's files and patches state, each
@@ -23,7 +18,7 @@ export type OwnLicense = (typeof ownLicenseList)[number]
 const licenses: ReadonlySet<string> = new Set([
   // Xrio's own two: the AGPL for its code, and MIT for the contract and the
   // SDKs, which an application that uses Xrio imports.
-  ...ownLicenseList,
+  ...ownLicenses,
   // Code and data taken in from projects under that license, Chromium's
   // among them, the files generated from them, and the patches that keep the
   // license of the code they change.
@@ -40,7 +35,7 @@ const licenses: ReadonlySet<string> = new Set([
 export const isLicense = (expression: string): boolean => licenses.has(expression)
 
 /** The licenses of `licenses` that Xrio's own code carries; any other is another project's. */
-export const ownLicenses: ReadonlySet<string> = new Set(ownLicenseList)
+export const ownLicenseSet: ReadonlySet<string> = new Set(ownLicenses)
 
 /**
  * The patterns that find a file's SPDX line in a language's comments, each

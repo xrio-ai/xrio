@@ -82,6 +82,10 @@ jobs:
       - run: node infra/ci-runner/test-public-text-workflow.mjs
       - run: node infra/ci-runner/test-ci-workflow.mjs
       - run: node infra/ci-runner/test-windows-workflow.mjs
+      - run: node infra/release/test-release-workflow.mjs
+      - run: bash infra/release/test-release-files.sh
+      - run: bash infra/release/test-earlier-list.sh
+      - run: bash infra/release/test-upload-draft.sh
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh

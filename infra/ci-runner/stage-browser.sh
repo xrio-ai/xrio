@@ -56,6 +56,9 @@
 # After retention, shared font files that no stage links are removed, with
 # linking and removal both holding <ci-dir>/fonts.lock.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 
 readonly usage="usage: stage-browser.sh [--variant <variant>] <repo-dir> <out-dir> [<ci-dir>]"
 variant=release

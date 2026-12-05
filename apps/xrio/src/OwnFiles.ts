@@ -4,12 +4,13 @@
  * of Xrio Browser or the location database: read so that nothing another
  * account could put in their place holds up a command (`readOwn`), and the
  * lock that lets one command at a time put something in place
- * (`whileLocked`).
+ * (`whileLocked`); and the scratch files a command writes there before it
+ * puts them in place (`scratchName`, `writeSynced`).
  */
 import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { open } from "node:fs/promises"
+import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
 import { codeOf } from "./PrivateFile.ts"
 
@@ -64,6 +65,46 @@ export const readOwn = Effect.fn("OwnFiles.readOwn")(function*(file: string) {
 })
 
 /**
+ * A name for a file or folder of one command's own, `.<what>-<token>`,
+ * beside what it installs: its leading dot keeps it apart from a build's
+ * folder and from the location database, which the Engine reads, and its
+ * token from another command's.
+ */
+export const scratchName = (what: string) => `.${what}-${randomBytes(6).toString("hex")}`
+
+/**
+ * Writes `bytes` to the new file `handle` holds, syncs it to the disk, and
+ * closes it. A file that cannot be closed fails it as a write does, since a
+ * disk over a network may report a full quota only then, so that the caller
+ * goes on as for any failed write; where the write or the sync failed first,
+ * that failure is the one given, as the close's may only follow from it.
+ * Through Node's own file handle: Effect's file system turns a failed close
+ * into a defect, which no caller's handling of failures sees.
+ */
+const writeAndClose = (handle: FileHandle, bytes: Uint8Array): Promise<void> =>
+  handle.writeFile(bytes).then(() => handle.sync()).then(
+    () => handle.close(),
+    (error: unknown) => handle.close().then(() => Promise.reject(error), () => Promise.reject(error))
+  )
+
+/**
+ * Writes `bytes` to `file`, a new file only this user can read, synced to the
+ * disk and closed before it returns (`writeAndClose`). A step a stop does not
+ * cut: a stop waits until the file is made, written and closed, or has
+ * failed, so that a caller that removes its scratch files whatever ends it
+ * finds this one there to remove, never one made after. The largest such
+ * file is the location database, 125,263,009 bytes for DB-IP Lite City of
+ * December 2026: a write and sync of that many bytes took 158 to 175 ms in
+ * three runs on a Linux server's ext4 disk, about how long a stop then waits.
+ */
+export const writeSynced = Effect.fn("OwnFiles.writeSynced")(function*(file: string, bytes: Uint8Array) {
+  yield* Effect.uninterruptible(Effect.tryPromise({
+    try: async () => writeAndClose(await open(file, "wx", 0o600), bytes),
+    catch: (error) => problem(`${file} could not be written: ${reasonOf(error)}`)
+  }))
+})
+
+/**
  * Where a process id in a lock can be looked for (`isRunning`): on Linux,
  * this kernel's boot, as `/proc/sys/kernel/random/boot_id` gives it, and
  * this process's PID namespace, as `/proc/self/ns/pid` names it. Two
@@ -95,26 +136,27 @@ const isRunning = (pid: number) => {
 /**
  * Makes `file` holding `text` where no file is, or gives false where one
  * is: the step each lock is taken by. A file it made whose text could not
- * all be written, as on a full disk, it removes before it fails, since only
- * a file that holds its marker whole is one its holder lets go of.
+ * all be written, synced and closed (`writeAndClose`), as on a full disk, it
+ * removes before it fails, since only a file that holds its marker whole is
+ * one its holder lets go of.
  */
 const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  return yield* Effect.scoped(Effect.gen(function*() {
-    const handle = yield* fileSystem.open(file, { flag: "wx", mode: 0o600 })
-    // Made by this holder, so removed where its marker is not all written. Synced before the scope closes the
-    // file, which it does with no typed failure, so that a write the disk refuses only later, as on a full quota
-    // over a network, fails here, while the file can still be removed.
-    yield* Effect.andThen(handle.writeAll(new TextEncoder().encode(text)), handle.sync).pipe(
-      Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true })))
-    )
-    return true
-  })).pipe(
-    Effect.catchTag("PlatformError", (error) =>
-      error.reason._tag === "AlreadyExists"
-        ? Effect.succeed(false)
-        : Effect.fail(problem(`${file} could not be made: ${error.message}`)))
-  )
+  const opened = yield* Effect.tryPromise({
+    try: () =>
+      open(file, "wx", 0o600).then(
+        Option.some,
+        (error: unknown) => codeOf(error) === "EEXIST" ? Option.none() : Promise.reject(error)
+      ),
+    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+  })
+  if (Option.isNone(opened)) return false
+  // Made by this holder, so removed where its marker is not all written, or its close fails.
+  yield* Effect.tryPromise({
+    try: () => writeAndClose(opened.value, new TextEncoder().encode(text)),
+    catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
+  }).pipe(Effect.onError(() => Effect.ignore(fileSystem.remove(file, { force: true }))))
+  return true
 })
 
 /**

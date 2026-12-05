@@ -3,6 +3,9 @@
 # Ends every browser in its container while testing real process cleanup.
 # Run only in CI, in a part of the check that starts no browser suite.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 if [[ ${GITHUB_ACTIONS:-} != true || ! -f /.dockerenv ]]; then
   echo 'Browser cleanup tests run only in GitHub Actions inside a dedicated Docker runner container.' >&2

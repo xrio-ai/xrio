@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Checks release-files.sh against archives made here, of this repository's
+# own browser inputs and of others.
+set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/repo/apps/xrio"
+cp -R "$repo/browser" "$work/repo/browser"
+cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
+inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
+version=150.0.7800.12
+credit='IP Geolocation by DB-IP (https://db-ip.com)'
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+# An archive as pack.py makes one: a build file and a chrome at its top. The
+# build file's text is the one given, or one of the version and inputs given.
+archive() { # <file> <version> <inputs> [<build file text>]
+  local tree text
+  tree=$(mktemp -d "$work/tree.XXXXXX")
+  text=$(printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}' "$2" "$3")
+  printf '%s\n' "${4:-$text}" >"$tree/xrio-build.json"
+  printf 'chrome of %s\n' "$1" >"$tree/chrome"
+  tar -cJf "$1" -C "$tree" xrio-build.json chrome
+  rm -r "$tree"
+}
+linux=$work/packed/xrio-browser-$version-linux-x64.tar.xz
+mac=$work/packed/xrio-browser-$version-darwin-arm64.tar.xz
+database=$work/packed/dbip-city-lite-2026-12.mmdb.gz
+# A folder of a release, as a maintainer packs it: two archives and a database.
+packed() {
+  rm -rf "$work/packed" "$work/out" "$work/notes.md"
+  mkdir "$work/packed"
+  archive "$linux" "$version" "$inputs"
+  archive "$mac" "$version" "$inputs"
+  printf 'database' | gzip >"$database"
+  echo yes >"$work/packed/security"
+}
+run() {
+  bash "$here/release-files.sh" "$work/repo" "$version" "$work/packed" "$work/out" "$work/notes.md" \
+    >"$work/stdout" 2>"$work/stderr"
+}
+refused() { # <what the refusal says> <the case>
+  if run; then fail "Not refused: $2"; fi
+  grep -qF -- "$1" "$work/stderr" || {
+    cat "$work/stderr" >&2
+    fail "Refused without saying \"$1\": $2"
+  }
+}
+
+# A release's files: each archive and the database copied, SHA256SUMS of the
+# archives alone, the database's credit beside it, the release's text with
+# the credit's line, and the list writer's arguments for the build printed:
+# whether it fixes a security issue, the database, and each archive with
+# its platform. The security file is not among the release's files.
+packed
+run || {
+  cat "$work/stderr" >&2
+  fail "A release of this commit's build was refused"
+}
+(cd "$work/out" && sha256sum --check --quiet SHA256SUMS) || fail "SHA256SUMS does not check"
+[[ $(wc -l <"$work/out/SHA256SUMS") -eq 2 ]] || fail "SHA256SUMS does not list the two archives alone"
+for file in "$linux" "$mac" "$database"; do
+  cmp -s "$file" "$work/out/${file##*/}" || fail "${file##*/} was not copied as packed"
+done
+cmp -s "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/out/LOCATION_DATABASE_NOTICE.txt" ||
+  fail "The database's credit is not among the release's files"
+grep -qF "$credit" "$work/notes.md" || fail "The release's text does not give the database's credit"
+grep -qF "dbip-city-lite-2026-12.mmdb.gz" "$work/notes.md" || fail "The release's text does not name the database"
+grep -qF "Xrio Browser $version" "$work/notes.md" || fail "The release's text does not name the version"
+[[ $(find "$work/out" -type f | wc -l) -eq 5 ]] || fail "The release's files are not the five expected"
+printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
+  "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
+cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were not printed"
+packed
+echo no >"$work/packed/security"
+run || fail "A build that fixes no security issue was refused"
+head -2 "$work/stdout" | paste -sd' ' | grep -qxF -- "--security no" || fail "security's no was not printed"
+
+# An out folder or a text that exists is never written into.
+packed
+mkdir "$work/out"
+refused "exists already: name a new folder" "an existing out folder"
+packed
+touch "$work/notes.md"
+refused "exists already: name a new file" "an existing text"
+
+# A notice without the credit's line.
+packed
+cp "$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/notice"
+grep -vF "$credit" "$work/notice" >"$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" || true
+refused "gives no line of DB-IP's credit" "a notice without the credit"
+cp "$work/notice" "$work/repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt"
+
+# An archive built from other browser inputs than the commit's.
+packed
+archive "$linux" "$version" "0000"
+refused "was built from the inputs 0000" "an archive of other inputs"
+
+# An archive whose build is of another version than its name says.
+packed
+archive "$linux" "150.0.7800.13" "$inputs"
+refused "holds a build of version 150.0.7800.13" "a build of another version than named"
+
+# An archive of another version than the release's.
+packed
+mv "$mac" "$work/packed/xrio-browser-150.0.7800.13-darwin-arm64.tar.xz"
+refused "is neither an archive of $version" "an archive of another version"
+
+# No security file, or one that says neither yes nor no.
+packed
+rm "$work/packed/security"
+refused "holds no file security" "no security file"
+packed
+echo maybe >"$work/packed/security"
+refused "security says neither yes nor no" "a security file that says maybe"
+
+# An archive with no build file, or a build file of another shape.
+packed
+rm "$linux"
+tar -cJf "$linux" -C "$here" release-files.sh
+refused "has no xrio-build.json" "an archive with no build file"
+packed
+archive "$linux" "$version" "$inputs" '{"version": 1}'
+refused "does not give a version and inputs" "a build file without inputs"
+
+# A file of another name, a link and a folder among the files.
+packed
+touch "$work/packed/notes.txt"
+refused "notes.txt is neither" "a file of another name"
+packed
+ln -s "$database" "$work/packed/xrio-browser-$version-linux-arm64.tar.xz"
+refused "is not a regular file" "a link"
+packed
+mkdir "$work/packed/xrio-browser-$version-linux-arm64.tar.xz"
+refused "is not a regular file" "a folder"
+
+# No archive; no database; two databases.
+packed
+rm "$linux" "$mac"
+refused "holds no archive" "no archive"
+packed
+rm "$database"
+refused "holds 0 location databases" "no database"
+packed
+cp "$database" "$work/packed/dbip-city-lite-2026-11.mmdb.gz"
+refused "holds 2 location databases" "two databases"
+
+echo "release-files.sh: every case passed"

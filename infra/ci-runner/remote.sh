@@ -27,6 +27,9 @@ readonly labels=xrio-bench
 # The browser build and the location database the integration tests use,
 # mounted read-only at /opt/xrio (stage-browser.sh).
 readonly ci_dir="$HOME/xrio/ci"
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 # The deployed turn.sh, which the runners' jobs take their turns with, and the
 # turns' folder (turn.sh), each mounted read-only, and nothing else of this
 # directory: a job runs a pull request's code, and changes neither. A deploy

@@ -35,6 +35,9 @@ if (($# == 0)); then
   echo 'usage: run-browser-tests.sh <command> [argument...]' >&2
   exit 2
 fi
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 readonly here
 memory_check=${XRIO_MEMORY_CHECK:-}

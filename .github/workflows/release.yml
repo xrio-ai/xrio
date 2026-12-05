@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Release
+
+# A release of one build of Xrio Browser, made when its tag is pushed:
+# browser-<version>, or browser-<version>-<n> for a later build of the same
+# version, on the commit the build was made from. Anyone with write access to
+# the repository can push such a tag; a fork cannot, and no pull request
+# starts this workflow. Before the tag, a maintainer packs the build on the
+# build server into ~/xrio/ci/releases/<tag>/, which the runners mount
+# read-only as /opt/xrio/releases/<tag>/; infra/release/release-files.sh
+# says what that folder holds.
+#
+# The workflow makes a draft release and never publishes one: a person
+# publishes the draft once they have read it and the run has passed whole.
+# Each release's list holds the builds of the list before it, so one draft
+# waits at a time: a run refuses while another browser tag's draft is not
+# yet published or removed. The list it uploads is the list's text, not yet
+# signed, which no Engine reads. test-release-workflow.mjs holds the
+# workflow to these rules.
+on:
+  push:
+    # Each pattern is matched against the whole tag, + as one or more of
+    # what goes before it, so no other tag starts the self-hosted job.
+    tags:
+      - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+"
+      - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+"
+
+# Each job names the permissions it needs; the workflow gives none.
+permissions: {}
+
+# One release run at a time, whatever its tag, so that two runs never both
+# find no draft waiting, and none in progress is cancelled. GitHub keeps one
+# run waiting in a group: a newer one replaces it, which then made nothing,
+# so its tag is pushed again once the draft before it is published or
+# removed. A second run of a tag makes no second draft: the upload refuses a
+# tag that has a release already.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # The build's files, checked against the tagged commit, with SHA256SUMS
+  # and the release list, uploaded to a draft release. It runs on our own
+  # runner, which mounts the folder the build was packed into. The job's
+  # token goes to the two scripts that call GitHub's API, in their env, and
+  # to actions/checkout through its input, which defaults to it and which
+  # persist-credentials: false keeps out of Git's settings.
+  files:
+    name: the release's files, uploaded to a draft release
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    permissions:
+      # To make the draft release and upload its files.
+      contents: write
+    outputs:
+      sums: ${{ steps.gather.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - run: pnpm install --frozen-lockfile
+      - name: Gather the release's files
+        id: gather
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ $TAG =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || {
+            echo "::error::The tag $TAG is not browser-<version> or browser-<version>-<n>."
+            exit 1
+          }
+          bash infra/release/release-files.sh . "${BASH_REMATCH[1]}" "/opt/xrio/releases/$TAG" \
+            "$RUNNER_TEMP/release" "$RUNNER_TEMP/notes.md" >"$RUNNER_TEMP/build-arguments"
+          {
+            echo "sums<<SHA256SUMS"
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            echo SHA256SUMS
+          } >>"$GITHUB_OUTPUT"
+      # Its release's tag and the list's id go in earlier, empty with no release published.
+      - name: Fetch the list of the newest published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash infra/release/earlier-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/earlier-list.json" >"$RUNNER_TEMP/earlier"
+      - name: Write the release list
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mapfile -t build <"$RUNNER_TEMP/build-arguments"
+          previous=()
+          if [[ -s $RUNNER_TEMP/earlier ]]; then previous=(--previous "$RUNNER_TEMP/earlier-list.json"); fi
+          node packages/engine/scripts/write-release-list.ts \
+            --downloads-at "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+            --out "$RUNNER_TEMP/release/release-list.unsigned.json" "${previous[@]}" "${build[@]}"
+      - name: Upload the files to a draft release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$(<"$RUNNER_TEMP/earlier")" \
+            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/*
+      # GitHub makes artifact attestations for a private repository only on a
+      # plan this organization is not on, so while the repository is private
+      # the job attest does not run, and this says so, with the visibility it
+      # read, so that a run shows the event gives one.
+      - name: Say why no attestation is made
+        if: github.event.repository.visibility != 'public'
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: echo "::notice::No attestation of the archives was made. On this organization's plan, GitHub makes artifact attestations for a public repository alone, and this one's visibility is '$VISIBILITY'."
+
+  # An attestation of each archive, from SHA256SUMS alone, made by the
+  # attesting action with its job's token: the job that holds the permission
+  # to sign runs nothing of the repository's. The attestation says which
+  # workflow and commit uploaded the archives; they were built and packed
+  # before the run. A failed attestation fails the run while the release is
+  # still a draft, so that it is not published.
+  attest:
+    name: an attestation of each archive
+    needs: files
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To ask for the certificate that signs the attestation.
+      id-token: write
+      # To keep the attestation with the repository.
+      attestations: write
+    steps:
+      - name: Write SHA256SUMS
+        env:
+          SUMS: ${{ needs.files.outputs.sums }}
+        run: printf '%s\n' "$SUMS" >"$RUNNER_TEMP/SHA256SUMS"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/SHA256SUMS

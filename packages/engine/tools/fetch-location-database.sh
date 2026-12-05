@@ -20,7 +20,14 @@
 # can be checked against DB-IP's own (scripts/write-release-list.ts). It must
 # name a file other than the database, and no folder.
 #
-# Neither path may hold a `.` or `..` folder: both are taken as written.
+# Neither path may hold a `.` or `..` folder: both are taken as written. Nor
+# may a relative one start with `-`, which the commands the script runs would
+# read as an option: write such a path from `/`.
+#
+# A folder it makes for either file is this user's alone, as the xrio
+# command makes its own, whatever the umask or a default ACL of the folder
+# above it: `xrio browser update` refuses a database's folder that others
+# may write in. A folder already there is left as it is.
 #
 # DB-IP publishes the database each month at https://db-ip.com under the
 # Creative Commons Attribution 4.0 International License.
@@ -54,35 +61,96 @@ for path in "$file" ${download:+"$download"}; do
   if [[ /$path/ == */./* || /$path/ == */../* ]]; then
     die "$path holds a . or .. folder: write the path without one"
   fi
+  # `mktemp`, `mv` and `du` would read it as an option, and `cd` a folder named `-` as the one it was in before.
+  [[ $path != -* ]] || die "$path starts with -, which the commands this script runs read as an option: write it from /"
 done
 [[ ! -d $file ]] || die "$file is a folder: name the database's file"
 
-# The absolute path `$1` names: the folders of it that exist with their links
-# resolved, as the system follows them, and the rest as written, which holds
-# no `.` or `..` and no link to follow.
+# Sets `parent` to the folder that holds `$1`, as `dirname` names it, from the path's text alone: a command
+# substitution, as `$(dirname ...)`, would drop the trailing newlines of the folder's name.
+parent_of() {
+  local path=$1
+  # Without its trailing slashes, then its last name, then the slashes before that name.
+  path=${path%"${path##*[!/]}"}
+  if [[ -z $path ]]; then
+    parent=/
+  elif [[ $path != */* ]]; then
+    parent=.
+  else
+    path=${path%/*}
+    path=${path%"${path##*[!/]}"}
+    parent=${path:-/}
+  fi
+}
+
+# Sets `name` to the last name in `$1`, as `basename` names it, from the path's text alone, as `parent_of` reads it.
+name_of() {
+  local path=${1%"${1##*[!/]}"}
+  name=${path##*/}
+}
+
+# Sets `at` to the absolute path `$1` names: the folders of it that exist with
+# their links resolved, as the system follows them, and the rest as written,
+# which holds no `.` or `..` and no link to follow. Every name is read as the
+# path's text has it, trailing newlines included, so that it is the path the
+# script makes; a variable, and not printed, since a command substitution
+# would drop the newlines a name ends in.
 resolved() {
-  local head=$1 tail='' folder
-  until [[ -d $(dirname -- "$head") ]]; do
-    tail=/$(basename -- "$head")$tail
-    head=$(dirname -- "$head")
+  local head=$1 tail='' parent name folder
+  parent_of "$head"
+  until [[ -d $parent ]]; do
+    name_of "$head"
+    tail=/$name$tail
+    head=$parent
+    parent_of "$head"
   done
-  folder=$(cd -P -- "$(dirname -- "$head")" >/dev/null && pwd -P) || return 1
-  printf '%s/%s%s' "${folder%/}" "$(basename -- "$head")" "$tail"
+  name_of "$head"
+  # The `x` after pwd's own newline keeps the newlines a folder's name ends in from the command substitution.
+  folder=$(cd -P -- "$parent" >/dev/null && pwd -P && printf x) || return 1
+  folder=${folder%?x}
+  at=${folder%/}/$name$tail
 }
 
 if [[ -n $download ]]; then
   [[ ! -d $download ]] || die "--download names a folder: name the file to keep"
-  kept_at=$(resolved "$download") || die "cannot tell where --download's file is"
-  file_at=$(resolved "$file") || die "cannot tell where $file is"
+  resolved "$download" || die "cannot tell where --download's file is"
+  kept_at=$at
+  resolved "$file" || die "cannot tell where $file is"
+  file_at=$at
   # The database is moved into place last, so one path for both would keep the database alone; and a file kept
   # inside the database's path would make that path a folder.
   if [[ $kept_at == "$file_at" || $download -ef $file ]]; then
     die "--download names the database's own file: name another"
   fi
   [[ $kept_at != "$file_at"/* ]] || die "--download names a file inside the database's own path: name another"
+  # And the database inside the kept file's path would make that path a folder, which the kept file then goes into.
+  [[ $file_at != "$kept_at"/* ]] || die "the database's path is inside --download's own path: name another"
 fi
-directory=$(dirname "$file")
-mkdir -p "$directory"
+# Makes the folder `$1` and any folder above it that is missing, each this user's alone: one at a time, from the top,
+# with `mkdir -m 700`, whose mode holds whatever the umask, and whatever a default ACL of the folder above would give.
+# A umask alone does not hold under such an ACL, which the system applies in its place. On Linux, under a folder with
+# the setgid bit, the system gives a folder made there that bit too, mode 2700, as it does one the xrio command makes
+# there: the bit gives the group nothing, since the mode gives the group no permission, and `xrio browser update` sets
+# 700 itself.
+make_folder() {
+  # Its own `parent`, which `parent_of` sets, so that a caller's is left as it was.
+  local folder=$1 missing=() each parent why
+  until [[ -d $folder ]]; do
+    missing=("$folder" ${missing[@]+"${missing[@]}"})
+    parent_of "$folder"
+    folder=$parent
+  done
+  for each in ${missing[@]+"${missing[@]}"}; do
+    # One made meanwhile by another process is left as it is, as one already there; otherwise mkdir's reason is told.
+    if ! why=$(mkdir -m 700 -- "$each" 2>&1) && [[ ! -d $each ]]; then
+      die "cannot make the folder $each: ${why#mkdir: }"
+    fi
+  done
+}
+
+parent_of "$file"
+directory=$parent
+make_folder "$directory"
 
 # Downloaded next to the file, so that moving it into place is atomic.
 partial=$(mktemp "$directory/.dbip-city-lite.XXXXXX")
@@ -113,9 +181,10 @@ done
 gzip --decompress --stdout "$partial.gz" >"$partial" || die "the download from $url is damaged"
 chmod 644 "$partial"
 if [[ -n $download ]]; then
-  mkdir -p "$(dirname "$download")"
+  parent_of "$download"
+  make_folder "$parent"
   # Copied next to its place first, so that moving it there is atomic too.
-  kept=$(mktemp "$(dirname "$download")/.dbip-city-lite.XXXXXX")
+  kept=$(mktemp "$parent/.dbip-city-lite.XXXXXX")
   if ! { cp "$partial.gz" "$kept" && chmod 644 "$kept" && mv -f "$kept" "$download"; }; then
     die "could not keep the download at $download"
   fi

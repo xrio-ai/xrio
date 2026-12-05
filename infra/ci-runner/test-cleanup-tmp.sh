@@ -6,6 +6,9 @@
 # only, as the runners are, with passwordless sudo, as their image has, for
 # another user's file.
 set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
 fixture="$(mktemp -d)"
 readonly here fixture
