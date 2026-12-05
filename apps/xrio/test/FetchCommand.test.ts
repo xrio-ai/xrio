@@ -68,9 +68,9 @@ describe("startProblem", () => {
     )
     assert.strictEqual(
       printableLine(database),
-      "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, unpacked, at its path, or "
-        + "anywhere and name it with --location-database, which takes any MaxMind DB file with city records, one of "
-        + "your own too. Its path is /srv/\\\\u200bdb.mmdb, where the system said: missing"
+      "No location database. xrio browser install fetches the one this release was tested with, where no setting "
+        + "names one; or name a MaxMind DB file with city records of your own with --location-database. Its path is "
+        + "/srv/\\\\u200bdb.mmdb, where the system said: missing"
     )
   })
 
