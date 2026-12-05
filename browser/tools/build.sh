@@ -128,7 +128,10 @@ for target in "${targets[@]}"; do
     chrome|//chrome) chrome_requested=true ;;
   esac
 done
+# On macOS, a build of chrome also makes the folder the app is signed from.
+packaging_requested=false
 if $chrome_requested && [[ $target_os == mac ]]; then
+  packaging_requested=true
   targets+=(chrome/installer/mac:copies)
 fi
 
@@ -181,7 +184,7 @@ fi
 rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
 # Ninja copies the packaging folder's files in again, but leaves a file an
 # earlier build copied there, which the signing would then read.
-if $chrome_requested && [[ $target_os == mac ]]; then
+if $packaging_requested; then
   rm -rf "$(mac_packaging_folder "$src/$out")"
 fi
 # Sessions present only these fonts, so a browser or native test without them
@@ -210,7 +213,7 @@ fi
 chrome=$(chrome_executable "$src/$out" "$target_os")
 if $chrome_requested; then
   built_executable "$chrome" "$target_os" || die "the build produced no executable ${chrome#"$src/$out/"}"
-  if [[ $target_os == mac ]]; then
+  if $packaging_requested; then
     [[ -d $(mac_packaging_folder "$src/$out") ]] || die "the build produced no Chromium Packaging folder"
   fi
   chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"

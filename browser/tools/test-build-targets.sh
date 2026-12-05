@@ -140,15 +140,17 @@ hash_variant() {
   bash -c 'source "$1"; browser_input_hash "$2" "$3"' bash "$work/browser/tools/common.sh" "$1" "${2:-}"
 }
 
+# A directory's checksum, as build.sh's record takes it.
+hash_directory() {
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" "$1"
+}
+
 check_chrome_record() {
   local variant=$1 identity
   if building_for_mac; then
-    # shellcheck disable=SC2016 # Expanded by the inner shell.
-    identity="chrome_app $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
-      "$src/out/xrio-$variant/Chromium.app")"
-    # shellcheck disable=SC2016 # Expanded by the inner shell.
-    identity+=$'\n'"chrome_packaging $(bash -c 'source "$1"; directory_sha256 "$2"' bash "$work/browser/tools/common.sh" \
-      "$src/out/xrio-$variant/Chromium Packaging")"
+    identity="chrome_app $(hash_directory "$src/out/xrio-$variant/Chromium.app")"
+    identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
   else
     identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
   fi
@@ -188,6 +190,8 @@ for variant in release dcheck; do
     exit 1
   }
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
+  # On macOS, a build of chrome also builds its packaging folder.
+  if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
   diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
@@ -201,7 +205,8 @@ done
 
 # What a build does on macOS, on every system: a stand-in uname says the build
 # runs there, and stand-ins for sha256sum and readlink cannot read a file or
-# link of the bundle whose path ends as XRIO_TEST_UNREADABLE says.
+# link of the bundle or the packaging folder whose path ends as
+# XRIO_TEST_UNREADABLE says.
 mkdir "$work/macos"
 cat >"$work/macos/uname" <<EOF
 #!/usr/bin/env bash
@@ -235,7 +240,7 @@ chmod +x "$work/macos"/*
   printf '%s\n' chrome chrome/installer/mac:copies | diff -u - "$XRIO_TEST_TARGETS" ||
     die "a build of chrome on macOS did not build its packaging folder"
   check_chrome_record release
-  [[ $(tail -n 2 "$record" | cut -d' ' -f1 | paste -sd' ') == "chrome_app chrome_packaging" ]] ||
+  [[ $(tail -n 2 "$record" | cut -d' ' -f1) == $'chrome_app\nchrome_packaging' ]] ||
     die "a build on macOS did not record its app bundle and its packaging folder"
   [[ ! -e $packaging/signing/earlier.py ]] || die "a file an earlier build left in the packaging folder was kept"
   # The browser's code is in the bundle's framework, not in its executable,
@@ -271,10 +276,10 @@ chmod +x "$work/macos"/*
   # cannot be read leaves no record.
   for unreadable in /fixture.pak /current.pak /pipeline.py; do
     if XRIO_TEST_UNREADABLE=$unreadable build_chrome; then
-      die "a build whose bundle has a file or link it cannot read ($unreadable) succeeded"
+      die "a build whose bundle or packaging folder has a file or link it cannot read ($unreadable) succeeded"
     fi
     grep -qF "Permission denied" "$work/build.log" || { cat "$work/build.log" >&2; die "the unreadable $unreadable was not read"; }
-    [[ ! -e $record ]] || die "a build whose bundle has a file or link it cannot read ($unreadable) wrote the browser's record"
+    [[ ! -e $record ]] || die "a build whose bundle or packaging folder has a file or link it cannot read ($unreadable) wrote the browser's record"
   done
   # An Xcode whose SDK is not the release's stops the build before it
   # compiles.
