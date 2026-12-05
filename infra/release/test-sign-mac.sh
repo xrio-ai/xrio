@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks sign-mac.sh's own steps on any system, against stand-ins: for
-# security, xcrun, ditto, codesign and spctl, which record each call and
+# Checks sign-mac.sh's own steps on Linux, as CI runs it, against stand-ins:
+# for security, xcrun, ditto, codesign and spctl, which record each call and
 # answer as macOS's do, and for sign-mac-app.py, which test-sign-mac-app.sh
 # checks on a Mac. Each stand-in writes its arguments to FAKE_LOG/calls, one
 # call a line. Nothing reaches Apple or the network.
@@ -55,6 +55,7 @@ EOF
 # Developer ID identities; import records whether it read the certificate.
 cat >"$work/bin/security" <<'EOF'
 #!/usr/bin/env bash
+source "$FAKE_LEAK_CHECK"
 printf 'security %s\n' "$*" >>"$FAKE_LOG/calls"
 case $1 in
   create-keychain) : >"${!#}" ;;
@@ -75,6 +76,7 @@ EOF
 # is set; each records whether its key file holds the notary key.
 cat >"$work/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash
+source "$FAKE_LEAK_CHECK"
 printf 'xcrun %s\n' "$*" >>"$FAKE_LOG/calls"
 for ((i = 1; i < $#; i++)); do
   if [[ ${!i} == --key ]]; then
@@ -96,28 +98,26 @@ EOF
 # ditto makes the zip it is given; codesign and spctl pass.
 cat >"$work/bin/ditto" <<'EOF'
 #!/usr/bin/env bash
+source "$FAKE_LEAK_CHECK"
 printf 'ditto %s\n' "$*" >>"$FAKE_LOG/calls"
 : >"${!#}"
 EOF
 for program in codesign spctl; do
   cat >"$work/bin/$program" <<'EOF'
 #!/usr/bin/env bash
+source "$FAKE_LEAK_CHECK"
 printf '%s %s\n' "${0##*/}" "$*" >>"$FAKE_LOG/calls"
 EOF
 done
 # Every other program sign-mac.sh starts runs as itself, resolved here
 # before the stand-ins' folder is on PATH, behind a stand-in that first
-# records any of the five secrets in its environment. Each stand-in above
-# records them too.
+# records any of the five secrets in its environment, as each stand-in
+# above does first, with the check written here.
 cat >"$work/leak-check.sh" <<'EOF'
 for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_API_KEY NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID; do
   if [[ -n ${!name+set} ]]; then echo "${0##*/} was given $name" >>"$FAKE_LOG/leaks"; fi
 done
 EOF
-for program in security xcrun ditto codesign spctl; do
-  # shellcheck disable=SC2016 # the stand-in, not this test, expands it
-  sed -i '1a source "$FAKE_LEAK_CHECK"' "$work/bin/$program"
-done
 for program in dirname mktemp chmod rm od tr sed base64 python3; do
   real=$(command -v "$program") || fail "no $program on PATH"
   # shellcheck disable=SC2016 # the stand-in, not this test, expands them

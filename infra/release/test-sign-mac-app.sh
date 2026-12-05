@@ -7,23 +7,23 @@
 #
 # <src> is the src folder of a Chromium checkout of the version Xrio Browser
 # is built from, which it only reads. Its packaging folder is the one the
-# build writes, made here from <src> as the build makes it for Xrio
-# Browser: Chromium's signing scripts, their build-time settings filled in,
-# and Chromium's three entitlements files. Its app holds a small executable
-# or library at each part's place, and libffmpeg.dylib; the app's
-# executable loads the framework, as the browser's does.
+# build writes, made here from <src> as the build makes it for Xrio Browser:
+# Chromium's signing scripts, their build-time settings filled in, and
+# Chromium's three entitlements files. Its app holds a small executable or
+# library at each part's place, and libffmpeg.dylib; the app's executable
+# loads the framework, as the browser's does.
 #
 # It holds that each part is signed with the options and entitlements
-# Chromium's own files give it, written out here, as a rehearsal changes
-# them, and with no secure timestamp, and that the signed app loads its
-# framework; that the check of a signature with the Developer ID refuses that
-# app, naming disable-library-validation, the options it lacks, and a part
-# re-signed with get-task-allow; that a packaging folder whose entitlements differ from
-# mac-entitlements.txt, or grant one as anything but true, is refused, so
-# that the record is held to Chromium's files at <src>'s version; and that
-# so is a signing script whose SHA-256 is not the one mac-signing-scripts.txt
-# records, which holds that record to <src>'s scripts too. It signs ad hoc
-# alone: no certificate, keychain or network is used.
+# Chromium's own files give it, written out here, as a rehearsal changes them,
+# and with no secure timestamp, and that the signed app loads its framework;
+# that the check of a signature with the Developer ID refuses that app, naming
+# disable-library-validation, the options it lacks, and a part re-signed with
+# get-task-allow; that a packaging folder whose entitlements differ from
+# mac-entitlements.txt, or grant one as anything but true, is refused, so that
+# the record is held to Chromium's files at <src>'s version; and that so is a
+# signing script whose SHA-256 is not the one mac-signing-scripts.txt records,
+# which holds that record to <src>'s scripts too. It signs ad hoc alone: no
+# certificate, keychain or network is used.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.

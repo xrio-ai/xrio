@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks, on any system, that sign-mac-app.py runs no code an archive
-# carries: it imports Chromium's signing scripts only from a copy of its own,
-# each copied once its bytes match mac-signing-scripts.txt, and never the
-# build's build_props_config.py. Its scripts here are stand-ins, recorded in
-# a record of the test's own beside a copy of sign-mac-app.py: each leaves a
-# mark, naming the file Python imported it from, when imported, and
+# Checks, on Linux, as CI runs it, that sign-mac-app.py runs no code an
+# archive carries: it imports Chromium's signing scripts only from a copy of
+# its own, each copied once its bytes match mac-signing-scripts.txt, and never
+# the build's build_props_config.py. Its scripts here are stand-ins, recorded
+# in a record of the test's own beside a copy of sign-mac-app.py: each leaves
+# a mark, naming the file Python imported it from, when imported, and
 # config_factory stops the run once the scripts are in. test-sign-mac-app.sh
 # runs the real scripts, on a Mac.
 set -euo pipefail

@@ -193,9 +193,11 @@ const hosted = (job, system = "ubuntu") =>
 const artifact = (job, action, name) =>
   (job.steps ?? []).filter((step) => step.uses?.startsWith(`actions/${action}-artifact@`) && step.with?.name === name)
 
-// A stand-in for gh, for the step of remove-artifacts: each artifact's name
-// lists one id, 1 for macos-unsigned and 2 for macos-signed; a deletion
-// records its id; and a call whose arguments match FAKE_FAILS fails.
+// A stand-in for gh, for the step of remove-artifacts, which answers the
+// exact calls alone, of the run o/r's run 7, and fails any other: each
+// artifact's name lists one id of this run's, 1 for macos-unsigned and 2
+// for macos-signed; a deletion records its id; and a call whose arguments
+// match FAKE_FAILS fails.
 const standIns = mkdtempSync(join(tmpdir(), "test-release-workflow-"))
 process.on("exit", () => rmSync(standIns, { recursive: true, force: true }))
 writeFileSync(
@@ -204,9 +206,10 @@ writeFileSync(
     "#!/usr/bin/env bash",
     "if [[ -n $FAKE_FAILS && \"$*\" =~ $FAKE_FAILS ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
     "case \"$*\" in",
-    "  *name=macos-unsigned*) echo 1 ;;",
-    "  *name=macos-signed*) echo 2 ;;",
-    "  \"api -X DELETE \"*) last=${!#} && echo \"${last##*/}\" >>\"$FAKE_DELETED\" ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-unsigned --jq .artifacts[].id\") echo 1 ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-signed --jq .artifacts[].id\") echo 2 ;;",
+    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12]) last=${!#} && echo \"${last##*/}\" >>\"$FAKE_DELETED\" ;;",
+    "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
     "esac",
     ""
   ].join("\n")
@@ -935,6 +938,13 @@ const edits = [
   ["13", "                failed=1\n              fi", "                exit 1\n              fi"],
   ["13", "              failed=1\n              continue", "              exit 1"],
   ["13", "          exit \"$failed\"", "          exit 0"],
+  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name", "/actions/artifacts?name=$name"],
+  [
+    "13",
+    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",
+    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/artifacts/$id\""
+  ],
+  ["13", " --jq '.artifacts[].id'", ""],
   [
     "13",
     "      - name: Delete the macOS archive's artifacts\n",

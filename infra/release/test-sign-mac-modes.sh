@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks, on any system, how sign-mac-app.py signs in each mode and what its
-# check refuses, against stand-ins: for codesign, which keeps each
+# Checks, on Linux, as CI runs it, how sign-mac-app.py signs in each mode
+# and what its check refuses, against stand-ins: for codesign, which keeps each
 # signature's options, entitlements and timestamp, and shows them back as
 # `codesign --display` does; and for Chromium's signing package, of the
 # interfaces sign-mac-app.py uses, signing a small list of parts in the

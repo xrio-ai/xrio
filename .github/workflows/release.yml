@@ -29,10 +29,13 @@ name: Release
 # the Developer ID certificate and has Apple notarize it, by
 # infra/release/sign-mac.sh; that job alone holds the certificate and the
 # notary key. Before then, a rehearsal signs the app ad hoc and sends
-# nothing to Apple. The draft's macOS archive, its SHA-256 and the list
-# are then those of the signed app. The unsigned archive and the signed app
-# pass between the jobs as the run's artifacts, which, while the repository
-# is public, any signed-in GitHub user can download; the job
+# nothing to Apple. The job draft takes the signed app, checked, to put in
+# place of the unsigned archive, so that the draft's macOS archive, its
+# SHA-256 and the list are those of the signed app; until it can pack the
+# app into its archive, its step "Put the signed macOS archive in place"
+# refuses a release that holds a macOS archive. The unsigned archive and
+# the signed app pass between the jobs as the run's artifacts, which, while
+# the repository is public, any signed-in GitHub user can download; the job
 # remove-artifacts deletes both once the jobs that use them have ended,
 # however they ended. A stated limit: they are downloadable for the minutes
 # between each one's upload and that job.
