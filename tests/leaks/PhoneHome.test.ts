@@ -10,6 +10,7 @@ import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
 import { windowsSession } from "../persona/Sessions.ts"
+import { answerWithin } from "../reference/Probe.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
 import { openBlankRegularPage, openRegularPage } from "../RegularPage.ts"
 import * as Destinations from "./Destinations.ts"
@@ -65,6 +66,12 @@ const absentName = "absent.example.com"
 
 /** The name the test itself looks up, which the machine's lookup witness must see, so that it can fail. */
 const controlName = "control.leak.test"
+
+/**
+ * The update server a control names to the component updater, which neither
+ * the exit nor the machine resolves.
+ */
+const updateServerName = "update.leak.test"
 
 /** Chromium's Autofill server, which a control lets the browser ask about the page's forms. */
 const autofillHost = "content-autofill.googleapis.com"
@@ -235,6 +242,64 @@ const downloadEnd = Effect.fn("PhoneHome.downloadEnd")(
   Effect.timeout(Duration.seconds(30))
 )
 
+/**
+ * A page's calls that the component updater answers: each asks it for a
+ * component on demand, the on-device model's manifest, local speech
+ * recognition's language pack and a translation model, which Chrome
+ * downloads from Google's update server, though the Engine's switch turns
+ * the updater's scheduled checks off. `answer` is how each call ends in
+ * Chrome when that server cannot be reached, as `askComponent` reads it:
+ * the model unavailable, as on a machine short of disk; the language pack
+ * not installed; and the translator still waiting for its model.
+ */
+const componentCalls = [
+  {
+    name: "LanguageModel.availability",
+    expression: "LanguageModel.availability()",
+    userGesture: false,
+    answer: "unavailable"
+  },
+  {
+    name: "SpeechRecognition.install",
+    expression: "SpeechRecognition.install({ langs: ['en-US'], processLocally: true })",
+    userGesture: true,
+    answer: "false"
+  },
+  {
+    name: "Translator.create",
+    expression: "Translator.create({ sourceLanguage: 'en', targetLanguage: 'es' })",
+    userGesture: true,
+    answer: "pending"
+  }
+] as const
+
+/** One of `componentCalls`. */
+type ComponentCall = (typeof componentCalls)[number]
+
+/**
+ * How long `askComponent` waits for a call's answer, after which it reads
+ * `pending`: Chrome asks the update server at once, and a translator waits
+ * for its model for good when the server cannot be reached.
+ */
+const componentAnswerBound = Duration.seconds(10)
+
+/**
+ * How `call` ends in `page`, with user activation where it needs it: its
+ * answer as a string, `created` for an object, the name and message of its
+ * error, or `pending` after `componentAnswerBound`.
+ */
+const askComponent = Effect.fn("PhoneHome.askComponent")(function*(page: Page.Page, call: ComponentCall) {
+  const asked = `(${answerWithin})(() => ${call.expression}, ${Duration.toMillis(componentAnswerBound)})`
+  return yield* Schema.decodeUnknownEffect(Schema.String)(yield* evaluate(page, asked, call.userGesture))
+})
+
+/** Each of `componentCalls`, made in turn in `page`, by name, with how it ended. */
+const askComponents = Effect.fn("PhoneHome.askComponents")(function*(page: Page.Page) {
+  const answers: Record<string, string> = {}
+  for (const call of componentCalls) answers[call.name] = yield* askComponent(page, call)
+  return answers
+})
+
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
   requests.some((request) => request.session === session && request.path === "/setup.exe")
@@ -244,9 +309,9 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * would: fills in the address form and submits it, then the password form,
  * each on a fresh load of the page, then types into the spell-checked field
  * and runs `discover`, which leaves the page open with its peer connection,
- * `prompted` and `started`, waits for the embedded PDF's viewer to reply, and
- * downloads the executable, returning how the browser reports the download
- * ended. In the regular profile the download completes, through Chrome's
+ * `prompted` and `started`, waits for the embedded PDF's viewer to reply, makes
+ * `componentCalls`, and downloads the executable, returning how each call and
+ * the download ended. In the regular profile the download completes, through Chrome's
  * download protection, which checks it as it completes; in a Session,
  * Chromium's headless browser cancels the save prompt it shows every
  * off-the-record profile, so the download ends canceled before it.
@@ -278,9 +343,10 @@ const usePage = Effect.fn("PhoneHome.usePage")(function*(
   const prompted = yield* Schema.decodeUnknownEffect(Prompted)(yield* evaluate(page, "window.prompted()", true))
   const started = yield* Schema.decodeUnknownEffect(Started)(yield* evaluate(page, "window.started()", true))
   const pdfText = yield* Schema.decodeUnknownEffect(PdfText)(yield* evaluate(page, "window.readPdf()"))
+  const components = yield* askComponents(page)
   const download = yield* downloadEnd(page, evaluate(page, `document.getElementById("download").click()`))
   yield* until(downloaded(requests, session), "the executable's download")
-  return { ...discovered, prompted, started, pdfText, download }
+  return { ...discovered, prompted, started, pdfText, components, download }
 })
 
 /**
@@ -366,6 +432,8 @@ interface SocketReadings {
 interface Control {
   readonly settings?: Browser.RequestSettings
   readonly webRtcPolicy?: Browser.WebRtcPolicy
+  /** Switches beside the Engine's. */
+  readonly switches?: ReadonlyArray<string>
   /**
    * How long to watch the browser after `use`, `watchedFor` by default, or
    * what to watch for, given the readings so far of its sockets: waited for
@@ -408,7 +476,7 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       pin,
       ...(control.webRtcPolicy === undefined ? {} : { webRtcPolicy: control.webRtcPolicy }),
       ...(control.settings === undefined ? {} : { settings: control.settings }),
-      switches: [`--log-net-log=${netLog}`]
+      switches: [...(control.switches ?? []), `--log-net-log=${netLog}`]
     })
     const listening = yield* poll(machine.listening(browser.pid))
     const connecting = yield* poll(machine.connected(browser.pid))
@@ -460,8 +528,9 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
 /**
  * Whether the browser contacts any host of its own accord: an idle browser,
  * and one whose page, in a Session on a public host or in the regular profile
- * on a local one, is used as a person would use it, a file downloaded from it
- * and a PDF of only an image opened in it among that, and then fails to load
+ * on a local one, is used as a person would use it, a file downloaded from it,
+ * a PDF of only an image opened in it and the calls that ask the component
+ * updater for a component among that, and then fails to load
  * a page whose TLS fails and a page whose name does not resolve, may contact
  * no host but the page's. Each browser is launched as the Engine launches it,
  * and several witnesses watch it, each of which a control shows can fail:
@@ -571,14 +640,25 @@ layer(
         // The regular profile's download completed, through Chrome's download
         // protection, which checks a download as it completes. A Session's is
         // canceled before it, by headless mode's save prompt, so that check
-        // does not see it: a Session's download that completes, by a change
-        // of the browser or the Engine, would reach download protection, and
-        // this case must then be made to show it does not send.
+        // does not see it. A Session's download that ends otherwise may have
+        // been handled by another delegate, as one DevTools puts in Chrome's
+        // place would: this case must then be made to read which delegate
+        // handled it, and whether download protection ran.
         assert.deepStrictEqual(
           { session: session.used.download, regular: regular.used.download },
           { session: "canceled", regular: "completed" },
           "The downloads did not end as the case expects: the regular profile's completes through Chrome's " +
-            "download protection, and a Session's, canceled before download protection, now ends otherwise"
+            "download protection, and a Session's, canceled before it, now ends otherwise; read which delegate " +
+            "handled it, and whether download protection ran"
+        )
+        // Each call the component updater answers reached the browser and
+        // ended as in Chrome when Google's update server cannot be reached,
+        // or its silence would mean nothing.
+        const componentAnswers = Object.fromEntries(componentCalls.map((call) => [call.name, call.answer]))
+        assert.deepStrictEqual(
+          { session: session.used.components, regular: regular.used.components },
+          { session: componentAnswers, regular: componentAnswers },
+          "The calls the component updater answers did not end as in Chrome without its update server"
         )
         // Each failed load failed as it was made to, at TLS and at the name,
         // or the requests Chromium makes after such failures would not be
@@ -718,6 +798,40 @@ layer(
           `No connection of Autofill's request was seen; failed readings: ${JSON.stringify(asking.connected.failed)}`
         )
       }
+
+      // The component updater asking a server the user named, as it asks
+      // Google's in Chrome: each of the page's calls, in a browser of its
+      // own, makes it ask for a component, which its NetLog and the
+      // machine's lookup witness see by the server's name. The name resolves
+      // nowhere, so nothing is sent beyond its lookup.
+      const asked = yield* Effect.forEach(componentCalls, (call) =>
+        Effect.scoped(Effect.gen(function*() {
+          const watch = yield* machine.watch
+          const run = yield* runBrowser(
+            machine,
+            `component update, ${call.name}`,
+            echo.pin,
+            ({ connection }) =>
+              Effect.flatMap(openRegularPage(connection, regularUrl), (opened) => askComponent(opened, call)),
+            {
+              switches: [`--component-updater=url-source=https://${updateServerName}/service/update2/json`],
+              watch: () => watch.lookedUp(updateServerName)
+            }
+          )
+          return {
+            call: call.name,
+            answer: run.used,
+            inNetLog: Destinations.elsewhere(run.netLog, [addresses.echo.v4]).some(({ host }) =>
+              host === updateServerName
+            ),
+            lookedUp: yield* watch.lookedUp(updateServerName)
+          }
+        })))
+      assert.deepStrictEqual(
+        asked.map(({ call, inNetLog, lookedUp }) => ({ call, inNetLog, lookedUp })),
+        componentCalls.map((call) => ({ call: call.name, inNetLog: true, lookedUp: true })),
+        `A call did not make the component updater ask the server it was given: ${JSON.stringify(asked)}`
+      )
 
       // A Session's page asking its proxy for another host.
       const other = yield* runBrowser(machine, "other host", echo.pin, (started) =>

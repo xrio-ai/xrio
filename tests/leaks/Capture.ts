@@ -4,7 +4,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { BlockList, isIPv6 } from "node:net"
 import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
-import type { ListeningSocket } from "./Sockets.ts"
+import type { Endpoint } from "./Sockets.ts"
 
 /** A process as a capture marks a packet with it: its name, as the kernel keeps it, and its ID. */
 interface Marked {
@@ -89,8 +89,12 @@ export const sentFor = (packet: CapturedPacket, executables: ReadonlySet<string>
   packet.direction !== "in" && packet.process?.name !== lookups &&
   [packet.process, packet.effective].some((marked) => marked !== undefined && isNamed(marked.name, executables))
 
-/** A socket that listens, as `reachesListener` finds it among others: its protocol, address and port. */
-export const listenerKey = ({ protocol, local }: ListeningSocket) => `${protocol} ${local.address} ${local.port}`
+/**
+ * A socket that listens, as `reachesListener` finds it among others, or the
+ * socket a packet goes to: its protocol, address and port.
+ */
+export const listenerKey = ({ protocol, local }: { readonly protocol: string; readonly local: Endpoint }) =>
+  `${protocol} ${local.address} ${local.port}`
 
 /**
  * Whether `packet` goes to one of the sockets `listeners` names by
@@ -100,9 +104,12 @@ export const listenerKey = ({ protocol, local }: ListeningSocket) => `${protocol
  */
 export const reachesListener = (packet: CapturedPacket, listeners: ReadonlySet<string>) => {
   const to = packet.destination
-  if (to?.port === undefined) return false
+  const port = to?.port
+  if (to === undefined || port === undefined) return false
   const anyAddresses = isIPv6(to.address) ? ["::"] : ["0.0.0.0", "::"]
-  return [to.address, ...anyAddresses].some((address) => listeners.has(`${packet.protocol} ${address} ${to.port}`))
+  return [to.address, ...anyAddresses].some((address) =>
+    listeners.has(listenerKey({ protocol: packet.protocol, local: { address, port } }))
+  )
 }
 
 /**

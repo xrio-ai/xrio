@@ -183,7 +183,7 @@ const sentTo = (protocol: "tcp" | "udp", address: string, port: number): Capture
 
 describe("reachesListener", () => {
   const tcpOnLoopback = new Set([
-    listenerKey({ process: "node 1", protocol: "tcp", local: { address: "127.0.0.1", port: 49152 } })
+    listenerKey({ protocol: "tcp", local: { address: "127.0.0.1", port: 49152 } })
   ])
 
   it("matches a packet to a listener by its protocol, address and port, not by its port alone", () => {
@@ -199,11 +199,11 @@ describe("reachesListener", () => {
 
   it("takes IPv4's any-address for IPv4's addresses, and IPv6's for both families'", () => {
     const anyV4 = new Set([
-      listenerKey({ process: "node 1", protocol: "udp", local: { address: "0.0.0.0", port: 53 } })
+      listenerKey({ protocol: "udp", local: { address: "0.0.0.0", port: 53 } })
     ])
     assert.isTrue(reachesListener(sentTo("udp", "127.0.0.1", 53), anyV4))
     assert.isFalse(reachesListener(sentTo("udp", "::1", 53), anyV4))
-    const anyV6 = new Set([listenerKey({ process: "node 1", protocol: "tcp", local: { address: "::", port: 80 } })])
+    const anyV6 = new Set([listenerKey({ protocol: "tcp", local: { address: "::", port: 80 } })])
     assert.isTrue(reachesListener(sentTo("tcp", "::1", 80), anyV6))
     assert.isTrue(reachesListener(sentTo("tcp", "127.0.0.1", 80), anyV6))
     assert.isFalse(reachesListener(sentTo("udp", "127.0.0.1", 80), anyV6))
