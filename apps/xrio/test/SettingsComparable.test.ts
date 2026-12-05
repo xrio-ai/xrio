@@ -2,14 +2,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Playbook, SessionPool } from "@xrio-dev/engine"
-import { ConfigProvider, Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
-import { Command } from "effect/cli"
+import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect"
 import { createHmac } from "node:crypto"
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
-import { Place } from "../src/ConfigFile.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"
 import { differingSettings } from "../src/RunningEngine.ts"
@@ -19,12 +17,11 @@ import {
   engineVariables,
   fileJsonSchema,
   type Reads,
-  readSettings,
   settingKinds,
-  settingsFlags,
   unordered,
   valuesOf
 } from "../src/Settings.ts"
+import { settingsRead } from "./ReadSettings.ts"
 
 const key = Redacted.make("A".repeat(43))
 
@@ -33,25 +30,17 @@ const webhookSecret = `whsec_${Buffer.alloc(32, 8).toString("base64")}`
 
 const workingDirectory = "/nonexistent-work"
 
+/** Where the settings are read: a working directory and a home folder that do not exist, on Linux. */
+const place = { workingDirectory, platform: "linux", home: "/nonexistent-home" } as const
+
 /**
  * The settings `xrio` reads with the command line `args` and the variables
  * `env`, in `workingDirectory`, with no config file, as every command reads
  * them (`readSettings`).
  */
 const readsFor = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.gen(function*() {
-    const found: Array<Reads> = []
-    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
-      Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
-        found.push(reads)
-      }))
-    yield* Command.runWith(probe, { version: "test" })(args)
-    const reads = found[0]
-    assert.isDefined(reads)
-    return reads
-  }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+  settingsRead(place, args, env).pipe(
+    Effect.map(Option.getOrElse(() => assert.fail(`xrio refused the settings ${JSON.stringify(args)}`))),
     Effect.provide(NodeServices.layer)
   )
 
@@ -252,15 +241,7 @@ const ranges = (count: number) => Array.from({ length: count }, (_, index) => `1
 
 /** Whether `xrio` refuses the command line `args`, with the variables `env`, as it reads its settings. */
 const refuses = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.gen(function*() {
-    const probe = Command.make("probe", { settings: settingsFlags }, ({ settings: flags }) =>
-      Effect.asVoid(readSettings(Option.none(), flags)))
-    return (yield* Effect.exit(Command.runWith(probe, { version: "test" })(args)))._tag === "Failure"
-  }).pipe(
-    Effect.provideService(Place, { workingDirectory, platform: "linux", home: "/nonexistent-home" }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
-    Effect.provide(NodeServices.layer)
-  )
+  settingsRead(place, args, env).pipe(Effect.map(Option.isNone), Effect.provide(NodeServices.layer))
 
 describe("the webhooks' secret, compared", () => {
   it.effect("is a digest only of a secret the contract takes, and null when none is set", () =>

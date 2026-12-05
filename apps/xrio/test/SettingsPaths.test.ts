@@ -1,49 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ConfigProvider, Effect, FileSystem, Option, Redacted } from "effect"
-import { Command } from "effect/cli"
+import { Effect, FileSystem, Option, Redacted } from "effect"
 import { mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join, sep } from "node:path"
-import { keyText, Place } from "../src/ConfigFile.ts"
+import { keyText } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
-import {
-  comparable,
-  engineOptionsFor,
-  pathSettings,
-  type Reads,
-  readSettings,
-  settingsFlags,
-  valuesOf
-} from "../src/Settings.ts"
+import { comparable, engineOptionsFor, pathSettings, valuesOf } from "../src/Settings.ts"
+import { settingsRead } from "./ReadSettings.ts"
 
 // Written to run on Windows too: every path is made with this system's separator, and a link to a folder is a
 // junction there, which needs no privilege.
 
 const key = Redacted.make("A".repeat(43))
 
-/**
- * The settings `xrio` reads with the command line `args` and the variables
- * `env`, in `folder`, which is also the home folder, with no config file, as
- * every command reads them (`readSettings`); none where it refuses them.
- */
+/** The settings `xrio` reads, as `settingsRead` gives them, in `folder`, which is also the home folder, on this system. */
 const readsIn = (folder: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-  Effect.gen(function*() {
-    const found: Array<Reads> = []
-    const probe = Command.make(
-      "probe",
-      { settings: settingsFlags },
-      ({ settings: flags }) =>
-        Effect.map(readSettings(Option.none(), flags), ({ reads }) => {
-          found.push(reads)
-        })
-    )
-    const exit = yield* Effect.exit(Command.runWith(probe, { version: "test" })(args))
-    return exit._tag === "Success" ? Option.fromNullishOr(found[0]) : Option.none<Reads>()
-  }).pipe(
-    Effect.provideService(Place, { workingDirectory: folder, platform: process.platform, home: folder }),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
-  )
+  settingsRead({ workingDirectory: folder, platform: process.platform, home: folder }, args, env)
 
 /** A setting's value as text: its own, or the one an option holds; none for a value of another kind. */
 const textOf = (value: unknown): string | undefined =>
