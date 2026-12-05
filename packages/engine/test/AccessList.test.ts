@@ -695,8 +695,9 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           assert.include(refused.reason, why)
           assert.include(
             refused.reason,
-            `xrio changes no folder that was already there: check what it holds, then run `
+            "xrio changes no folder that was already there: name a folder that does not exist yet"
           )
+          assert.notInclude(refused.reason, "icacls")
           assert.deepStrictEqual(yield* AccessList.read(folder), before)
         }
       })
