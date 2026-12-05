@@ -109,6 +109,15 @@ export const downloadIn = (
     : Result.fail(`the release list gives its build ${pinned.build} a SHA-256 other than the one this release pins`)
 }
 
+/**
+ * Whether `listed`, the location database a release list gives the pinned
+ * build, is the one this release pins, `pinned`: of the same SHA-256, length
+ * and build time, so that a list cannot give the pinned build another
+ * database than the one this release is tested with.
+ */
+export const isPinnedDatabase = (listed: ReleaseList.LocationDatabaseDownload, pinned: PinnedDatabase): boolean =>
+  listed.sha256 === pinned.sha256 && listed.size === pinned.size && listed.buildEpoch === pinned.buildEpoch
+
 /** Whether `installed` is the build `version` that `pinned` names: of its version, identifier and SHA-256. */
 export const isPinned = (
   installed: { readonly version: string; readonly build: string | undefined; readonly sha256: string | undefined },

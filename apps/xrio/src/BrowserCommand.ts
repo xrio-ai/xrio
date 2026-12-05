@@ -65,6 +65,9 @@ const readNewerList = <E, R>(
     )
   )
 
+/** Where the release list is named. */
+const releaseListNames = "--release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"
+
 /**
  * What `xrio browser install` and `xrio browser update` read first: the
  * settings (`readSettings`), with the build installed as the browser only
@@ -88,7 +91,7 @@ const readForBuilds = Effect.fn("xrio.browser.readForBuilds")(function*(
   const requireListAddress = Option.match(reads.releaseList.value, {
     onNone: () =>
       stop(
-        `Name the release list to ${verb} from: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml`,
+        `Name the release list to ${verb} from: ${releaseListNames}`,
         usageError
       ),
     onSome: Effect.succeed
@@ -121,7 +124,10 @@ const whySkipped = (why: LocationDatabaseStep.Skip, browser: Reads["browser"]): 
     UnknownIdentifier: ({ version }) =>
       `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
       + "does not give it",
-    NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`
+    NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`,
+    Replaced: ({ version }) =>
+      `another xrio browser install or update made Xrio Browser ${version} the default meanwhile, which is not the `
+      + "build this release pins"
   })
 
 /**
@@ -351,8 +357,9 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * the browser `xrio` runs still wins over the default, and it says so; the
  * default it resolves to is not read, so that one that cannot be run is
  * replaced. A setting that cannot be used, or no list to go by where it
- * downloads, ends it with code 2 (`usageError`): a build already installed
- * needs no list. Where it cannot make the pinned build the default, it ends
+ * downloads the build, ends it with code 2 (`usageError`): a build already
+ * installed needs no list for the browser's step, though the database's step
+ * below may. Where it cannot make the pinned build the default, it ends
  * with `notInstalled`, every build and the default as they were, and nothing
  * of the download left; the browser directory may be left made, or private
  * (`BrowserBuilds.install`).
@@ -360,9 +367,12 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * Once the pinned build is the default and it has said so, it takes the
  * location database's step for that build (`LocationDatabaseStep.take`),
  * where no setting names the database: the database in the setting's
- * default place is judged against the build time the pin gives, and
- * replaced, where it is not as new, by the one the list gives the pinned
- * build, taken only where its SHA-256, length and build time are the pin's.
+ * default place is judged against the build time the pin gives, its folder
+ * refused as the fetch refuses it, and replaced, where it is not as new, by
+ * the one the list gives the pinned build, taken only where its SHA-256,
+ * length and build time are the pin's (`PinnedBuild.isPinnedDatabase`). Where
+ * another command has made another build the default meanwhile, it fetches
+ * nothing, and says so: the database it fetches is the pinned build's alone.
  * The list is the one the browser's step read, or, where that read none, is
  * read then, as that step reads it, only where the database needs it. A pin
  * that names no database skips the step, and says so. It says what the step
@@ -402,7 +412,6 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const isPinnedDefault = (installed: BrowserBuilds.Default) => installed.alone && isPinned(installed)
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
-  // A default that cannot be run is replaced, and its folder kept.
   /**
    * Says `line`, what the browser's step did, then takes the database's step
    * for the build this release pins, now the default, from the list
@@ -410,7 +419,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
    */
   const thenDatabase = <R>(
     line: string,
-    release: Effect.Effect<LocationDatabaseStep.Release, LocationDatabaseStep.ReleaseUnavailable, R>
+    release: Effect.Effect<LocationDatabaseStep.Release, LocationDatabaseStep.ReleaseListNotRead, R>
   ) =>
     Effect.andThen(
       writeOwnOutput(line),
@@ -428,13 +437,13 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   // Read only where the database needs the list, as the browser's step did not: a build already installed needs none.
   const listForDatabase = Effect.gen(function*() {
     const address = yield* Option.match(reads.releaseList.value, {
-      onNone: () =>
-        unavailable("no release list is named: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"),
+      onNone: () => unavailable(`no release list is named: ${releaseListNames}`),
       onSome: Effect.succeed
     })
     const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
     return { list, listUrl: new URL(address) }
   })
+  // A default that cannot be run is replaced, and its folder kept.
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
   if (Option.isSome(installed) && isPinnedDefault(installed.value)) {
     return yield* thenDatabase(
@@ -490,7 +499,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
 })
 
 /** Fails the database's read of the release list (`LocationDatabaseStep.take`), saying why. */
-const unavailable = (message: string) => Effect.fail(new LocationDatabaseStep.ReleaseUnavailable({ message }))
+const unavailable = (message: string) => Effect.fail(new LocationDatabaseStep.ReleaseListNotRead({ message }))
 
 /** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
 const meanwhile = (version: string, executablePath: string, wins: string) =>

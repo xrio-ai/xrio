@@ -7,7 +7,7 @@ import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
-import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Duration, Effect, Fiber, FileSystem, Option, Result, Schema } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
@@ -28,8 +28,10 @@ import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
+import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import { xrio } from "./Xrio.ts"
@@ -2038,13 +2040,6 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
 const pinnedBuild = "1".repeat(16)
 const rebuiltBuild = "2".repeat(16)
 
-/** What a pin gives of a location database: its SHA-256, length and build time. */
-interface PinnedDatabase {
-  readonly sha256: string
-  readonly size: number
-  readonly buildEpoch: number
-}
-
 /**
  * A release's pin of `version`, with `downloads` for each platform, and the
  * location database `locationDatabase` where given, in a file of the test's
@@ -2053,7 +2048,7 @@ interface PinnedDatabase {
 const pinOf = (
   version: string,
   downloads: Record<string, { readonly build: string; readonly sha256: string }>,
-  locationDatabase?: PinnedDatabase
+  locationDatabase?: PinnedBuild.PinnedDatabase
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
@@ -2808,7 +2803,7 @@ describe.skipIf(process.platform === "win32")("the files xrio reads in the brows
 })
 
 /** What a pin gives of the database `packed` is, compressed, built at `epoch`. */
-const pinnedDatabaseOf = (packed: Buffer, epoch = buildEpoch): PinnedDatabase => ({
+const pinnedDatabaseOf = (packed: Buffer, epoch = buildEpoch): PinnedBuild.PinnedDatabase => ({
   sha256: sha256(packed),
   size: packed.length,
   buildEpoch: epoch
@@ -2933,19 +2928,16 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const { packed } = databaseOf()
-      const other = databaseOf(buildEpoch + day).packed
       const archive = yield* archiveOf(library)
+      const pinned = pinnedDatabaseOf(packed)
+      const another = "the release list gives its build another location database than the one this release pins"
       for (
-        const [database, why] of [
-          [undefined, "the release list gives its build no location database"],
-          [
-            { packed: other, buildEpoch: buildEpoch + day },
-            "the release list gives its build another location database than the one this release pins"
-          ],
-          [
-            { packed, buildEpoch: buildEpoch + 1 },
-            "the release list gives its build another location database than the one this release pins"
-          ]
+        const [database, pinnedDatabase, why] of [
+          [undefined, pinned, "the release list gives its build no location database"],
+          // Each of the three facts on its own: the list's entry is the database served, and the pin differs in one.
+          [{ packed }, { ...pinned, sha256: "0".repeat(64) }, another],
+          [{ packed }, { ...pinned, size: pinned.size + 1 }, another],
+          [{ packed }, { ...pinned, buildEpoch: buildEpoch - 1 }, another]
         ] as const
       ) {
         const { asked, close, list } = yield* releases([{
@@ -2957,7 +2949,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
         const pin = yield* pinOf(
           library,
           { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
-          pinnedDatabaseOf(packed)
+          pinnedDatabase
         )
         const { directory, file, files, home, writeOnDisk } = yield* databaseSetUp
         const old = databaseOf(buildEpoch - day).bytes
@@ -2972,6 +2964,88 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
         assert.deepStrictEqual(databaseAsks(asked), [])
         assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
         assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("keeps the database there when the pinned database's download fails its checks", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const altered = Buffer.from(packed)
+      altered[altered.length - 10] = (altered[altered.length - 10] ?? 0) ^ 0xff
+      const archive = yield* archiveOf(library)
+      // The list's entry is the pin's; the server sends other bytes.
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive,
+        build: pinnedBuild,
+        database: { packed, sent: altered }
+      }])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed)
+      )
+      const { directory, file, files, home, writeOnDisk } = yield* databaseSetUp
+      const old = databaseOf(buildEpoch - day).bytes
+      yield* writeOnDisk(old)
+      const ran = yield* installAt(home, directory, list, pin)
+      assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+      // The browser's outcome stands: the pinned build is the default.
+      assert.strictEqual(ran.stdout, pinnedInstalledLine(directory, library))
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: The location database was not fetched, and ${file} is as it was: its SHA-256 is not the one the list `
+          + "gives\n"
+      )
+      assert.strictEqual(databaseAsks(asked).length, 1)
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+      assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
+      const again = yield* installAt(home, directory, undefined, pin)
+      assert.include(again.stdout, pinnedAlreadyLine(directory, library))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a database's folder other users may write in, with no list read, and changes nothing of it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      for (const mode of [0o777, 0o775]) {
+        const { asked, close, list } = yield* releases([{
+          version: library,
+          archive,
+          build: pinnedBuild,
+          database: { packed }
+        }])
+        const pin = yield* pinOf(
+          library,
+          { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+          pinnedDatabaseOf(packed)
+        )
+        const { directory, file, files, home } = yield* databaseSetUp
+        assert.strictEqual((yield* installAt(home, directory, list, pin)).code, 0)
+        // Newer than the pin's, and put there by no fetch, so that only the folder's refusal stops it from being kept
+        // as new.
+        const newer = databaseOf(buildEpoch + day).bytes
+        yield* fileSystem.writeFile(file, newer)
+        yield* fileSystem.remove(`${dirname(file)}/.dbip-city-lite.mmdb.json`)
+        yield* fileSystem.chmod(dirname(file), mode)
+        const before = yield* files()
+        const ran = yield* installAt(home, directory, undefined, pin)
+        assert.strictEqual(ran.code, databaseNotFetched, ran.stderr)
+        assert.strictEqual(ran.stdout, pinnedAlreadyLine(directory, library))
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: The location database was not fetched, and ${file} is as it was: its folder ${
+            dirname(file)
+          } cannot hold it: other users may write in it, so what it holds may not be this user's: make it writable by `
+            + "this user alone\n"
+        )
+        assert.strictEqual((yield* fileSystem.stat(dirname(file))).mode & 0o777, mode)
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), newer)
+        assert.deepStrictEqual(yield* files(), before)
+        assert.strictEqual(databaseAsks(asked).length, 1)
         close()
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -3047,7 +3121,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
         input: {
           readonly pinned?: LocationDatabaseStep.Pinned
           readonly own?: string
-          readonly release?: typeof release | Effect.Effect<never, LocationDatabaseStep.ReleaseUnavailable>
+          readonly release?: typeof release | Effect.Effect<never, LocationDatabaseStep.ReleaseListNotRead>
         } = {}
       ) =>
         LocationDatabaseStep.take({
@@ -3071,11 +3145,15 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
       // As new as the pin says: the list is not read.
       assert.deepStrictEqual(yield* take({ pinned }), { _tag: "AsNew", file, version: library, buildEpoch })
       assert.strictEqual(reads, 1)
-      // A pin of another build speaks for none: the list is read, as with no pin.
+      // A step for the pinned build where another is the default, as another install made it meanwhile: nothing is
+      // read or fetched.
       assert.deepStrictEqual(
-        yield* take({ pinned: { ...pinned, build: rebuiltBuild, database: undefined } }),
-        { _tag: "AsNew", file, version: library, buildEpoch }
+        yield* take({ pinned: { ...pinned, build: rebuiltBuild } }),
+        { _tag: "Skipped", why: { _tag: "Replaced", version: library } }
       )
+      assert.strictEqual(reads, 1)
+      // With no pin, as new by the list's build time, which is read for it.
+      assert.deepStrictEqual(yield* take(), { _tag: "AsNew", file, version: library, buildEpoch })
       assert.strictEqual(reads, 2)
       assert.deepStrictEqual(
         yield* take({ pinned: { ...pinned, database: undefined } }),
@@ -3085,7 +3163,7 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
       const old = databaseOf(buildEpoch - day).bytes
       yield* fileSystem.writeFile(file, old)
       assert.deepStrictEqual(
-        yield* take({ release: Effect.fail(new LocationDatabaseStep.ReleaseUnavailable({ message: "it is gone" })) }),
+        yield* take({ release: Effect.fail(new LocationDatabaseStep.ReleaseListNotRead({ message: "it is gone" })) }),
         { _tag: "Failed", file, why: "it is gone" }
       )
       assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
@@ -3108,5 +3186,41 @@ describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () =>
       mkdirSync(directory, { mode: 0o700 })
       installedBefore(directory, library, {})
       assert.deepStrictEqual(yield* take, { _tag: "Skipped", why: { _tag: "UnknownIdentifier", version: library } })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** What a fetch records beside the database `bytes` it put in place: its SHA-256. */
+const recordOf = (bytes: Uint8Array) => `${JSON.stringify({ sha256: sha256(Buffer.from(bytes)) })}\n`
+
+// Not on Windows, as the database's other cases are not.
+describe.skipIf(process.platform === "win32")("LocationDatabaseFetch.asNewAt", () => {
+  // On the live clock, as it waits for the lock a fetch holds.
+  it.live("reads the database and its record as one fetch left them, waiting for the lock a fetch holds", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { file } = yield* databaseSetUp
+      const folder = dirname(file)
+      const record = `${folder}/.dbip-city-lite.mmdb.json`
+      yield* fileSystem.makeDirectory(folder, { recursive: true, mode: 0o700 })
+      const first = databaseOf().bytes
+      yield* fileSystem.writeFile(file, first)
+      yield* fileSystem.writeFileString(record, recordOf(first))
+      const newer = databaseOf(buildEpoch + day).bytes
+      // As a fetch puts a newer database in place under its lock: the file first here, then its record.
+      const judged = yield* OwnFiles.whileLocked(
+        folder,
+        ".dbip-city-lite.mmdb.lock",
+        Duration.seconds(5),
+        "held by the test",
+        Effect.gen(function*() {
+          yield* fileSystem.writeFile(file, newer)
+          const waiting = yield* Effect.forkChild(LocationDatabaseFetch.asNewAt(file, buildEpoch))
+          // Long enough for a judgment that did not wait to read the newer file beside the older record.
+          yield* Effect.sleep(Duration.millis(300))
+          yield* fileSystem.writeFileString(record, recordOf(newer))
+          return waiting
+        })
+      ).pipe(Effect.flatMap(Fiber.join))
+      assert.deepStrictEqual(judged, Option.some(buildEpoch + day))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

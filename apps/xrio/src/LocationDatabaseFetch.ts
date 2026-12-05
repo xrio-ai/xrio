@@ -28,6 +28,12 @@ const notFetched = (message: string) => new LocationDatabaseNotFetched({ message
 /** How long a fetch waits for another to put its database in place before it gives up. */
 const lockWait = Duration.seconds(30)
 
+/** The lock file beside `file`'s database, which a fetch holds while it puts that database and its record in place. */
+const lockNameOf = (file: string) => `.${basename(file)}.lock`
+
+/** What a wait for that lock says where it gives up. */
+const lockBusy = "another xrio browser install or update is putting a location database"
+
 /**
  * What a fetch records beside the database it put in place, in a file of its
  * own (`recordOf`): the SHA-256 of the file as it wrote it, so that a later
@@ -118,13 +124,22 @@ const openFolderOf = Effect.fn("LocationDatabaseFetch.openFolderOf")(function*(f
  * release's built at `buildEpoch`, as `fetchInto` judges it (`asNew`), or
  * none, where `fetchInto` would replace it. Its folder is opened first, as
  * `fetchInto` opens it, and refused alike, so that a file is judged here
- * only where `fetchInto` would judge it. It downloads nothing: a caller that
- * knows a release's build time before it reads the list, as from the pin,
- * reads the list only where this gives none.
+ * only where `fetchInto` would judge it. The database and its record are
+ * read while this alone holds the lock a fetch puts them in place under
+ * (`OwnFiles.whileLocked`), so that they are read as one fetch left them,
+ * and not the one's file beside the other's record. It downloads nothing: a
+ * caller that knows a release's build time before it reads the list, as
+ * from the pin, reads the list only where this gives none.
  */
 export const asNewAt = Effect.fn("LocationDatabaseFetch.asNewAt")(function*(file: string, buildEpoch: number) {
-  const { target } = yield* openFolderOf(file)
-  return asNew(yield* onDisk(target), buildEpoch)
+  const { folder, target } = yield* openFolderOf(file)
+  return yield* OwnFiles.whileLocked(
+    folder,
+    lockNameOf(file),
+    lockWait,
+    lockBusy,
+    Effect.map(onDisk(target), (found) => asNew(found, buildEpoch))
+  ).pipe(Effect.mapError((error) => notFetched(error.message)))
 })
 
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
@@ -212,9 +227,9 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
     )
     return yield* OwnFiles.whileLocked(
       folder,
-      `.${basename(file)}.lock`,
+      lockNameOf(file),
       lockWait,
-      "another xrio browser install or update is putting a location database",
+      lockBusy,
       Effect.gen(function*() {
         const now = asNew(yield* onDisk(target), database.buildEpoch)
         if (Option.isSome(now)) return { _tag: "AsNew", buildEpoch: now.value } satisfies Outcome

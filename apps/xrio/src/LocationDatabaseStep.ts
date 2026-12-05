@@ -13,11 +13,15 @@ import { Effect, Option, Result, Schema } from "effect"
 import { realpath } from "node:fs/promises"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
-import type * as PinnedBuild from "./PinnedBuild.ts"
+import * as PinnedBuild from "./PinnedBuild.ts"
 import type { Reads } from "./Settings.ts"
 
-/** The release list the step fetches from could not be read, and why, in the caller's words. */
-export class ReleaseUnavailable extends Schema.TaggedError<ReleaseUnavailable>()("ReleaseUnavailable", {
+/**
+ * The release list the step fetches from could not be read, and why, in the
+ * caller's words: none is named, it cannot be read or verified, or the
+ * lists read before cannot be read or kept.
+ */
+export class ReleaseListNotRead extends Schema.TaggedError<ReleaseListNotRead>()("ReleaseListNotRead", {
   message: Schema.String
 }) {}
 
@@ -45,6 +49,9 @@ export interface Release {
  * - `NotPinned`: the build is the one this release pins, of `version`, and
  *   the pin names no database for it, as one made from a list that gives
  *   none.
+ * - `Replaced`: the caller took the step for the build this release pins,
+ *   and the default is another, of `version`, as another command made it
+ *   meanwhile, whose database is that command's to fetch.
  */
 export type Skip =
   | { readonly _tag: "OwnFile" }
@@ -53,6 +60,7 @@ export type Skip =
   | { readonly _tag: "NoBuild" }
   | { readonly _tag: "UnknownIdentifier"; readonly version: string }
   | { readonly _tag: "NotPinned"; readonly version: string }
+  | { readonly _tag: "Replaced"; readonly version: string }
 
 /**
  * What the step did, for the database at `file`, the setting's default place:
@@ -102,16 +110,18 @@ const skipped = (why: Skip): Step => ({ _tag: "Skipped", why })
  * (`ReleaseList.locationDatabaseOf`) into the setting's default place,
  * unless the database there is as new (`LocationDatabaseFetch.fetchInto`).
  *
- * `namedBrowser` is the file of the browser a setting names, as the
- * system resolves it, given only where the caller made no build the default:
- * the step then fetches nothing unless that file is the default build's own
- * executable, which then stands for it. `pinned` is the build this release
- * pins: where it is the default build, the database there is judged against
- * the pin's build time before the list is read (`LocationDatabaseFetch.asNewAt`),
- * so that a database as new needs no list, a pin that names no database
- * skips the step, and the list's must be the pin's, by its SHA-256, length
- * and build time, before anything of it is downloaded. `release` is read only
- * where the step needs the list, at most once; its failure is the step's.
+ * `namedBrowser` is the file of the browser a setting names, given only
+ * where the caller made no build the default: the step resolves it as the
+ * system does, links followed, and fetches nothing unless it is the default
+ * build's own executable, which then stands for it. `pinned` is the build
+ * this release pins, given where the step is taken for it alone: where the
+ * default is another build, it fetches nothing (`Replaced`); otherwise the
+ * database there is judged against the pin's build time before the list is
+ * read (`LocationDatabaseFetch.asNewAt`), so that a database as new needs no
+ * list, a pin that names no database skips the step, and the list's must be
+ * the pin's (`PinnedBuild.isPinnedDatabase`) before anything of it is
+ * downloaded. `release` is read only where the step needs the list, at most
+ * once; its failure is the step's.
  *
  * It never fails: what went wrong is its `Failed` result, and the file
  * there before is as it was.
@@ -123,7 +133,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   readonly platform: string
   readonly namedBrowser: string | undefined
   readonly pinned?: Pinned | undefined
-  readonly release: Effect.Effect<Release, ReleaseUnavailable, R>
+  readonly release: Effect.Effect<Release, ReleaseListNotRead, R>
 }) {
   const { setting } = input
   if (setting.source._tag !== "Default") return skipped({ _tag: "OwnFile" })
@@ -148,11 +158,10 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
     version,
     buildEpoch
   })
-  // The pin speaks only for the build it pins, which another command may have replaced as the default meanwhile.
-  const pinned = input.pinned !== undefined && input.pinned.version === version && input.pinned.build === build
-    ? input.pinned
-    : undefined
+  const { pinned } = input
   if (pinned !== undefined) {
+    // Another command made another build the default meanwhile: the step is for the pinned build alone.
+    if (pinned.version !== version || pinned.build !== build) return skipped({ _tag: "Replaced", version })
     if (pinned.database === undefined) return skipped({ _tag: "NotPinned", version })
     const before = yield* LocationDatabaseFetch.asNewAt(file, pinned.database.buildEpoch).pipe(Effect.result)
     if (Result.isFailure(before)) return failed(before.failure.message)
@@ -164,11 +173,7 @@ export const take = Effect.fn("LocationDatabaseStep.take")(function*<R>(input: {
   const usable = ReleaseList.locationDatabaseOf(list, listUrl, version, build, input.platform)
   if (Result.isFailure(usable)) return failed(usable.failure)
   const { database } = usable.success
-  if (
-    pinned?.database !== undefined
-    && (database.sha256 !== pinned.database.sha256 || database.size !== pinned.database.size
-      || database.buildEpoch !== pinned.database.buildEpoch)
-  ) {
+  if (pinned?.database !== undefined && !PinnedBuild.isPinnedDatabase(database, pinned.database)) {
     return failed("the release list gives its build another location database than the one this release pins")
   }
   const outcome = yield* LocationDatabaseFetch.fetchInto(file, usable.success, listUrl).pipe(Effect.result)
