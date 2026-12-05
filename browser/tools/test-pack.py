@@ -25,6 +25,7 @@ import threading
 import time
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest import mock
 
 TOOL = Path(__file__).resolve().parent / "pack.py"
 _spec = importlib.util.spec_from_file_location("pack", TOOL)
@@ -217,6 +218,24 @@ BUILT = {
     "locales/en-US.pak", "locales/fr.pak", "libffmpeg.so",
 }
 BINARIES = {"chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "libffmpeg.so"}
+
+# The packs of Chromium's two pseudo-locales and their gendered forms, which
+# a Linux output directory holds from a build made before they were turned
+# off, written out here so that no change to pack.py's own list can make the
+# test pass.
+PSEUDO_LOCALE_PACKS = [
+    "locales/ar-XB.pak", "locales/ar-XB_FEMININE.pak", "locales/ar-XB_MASCULINE.pak", "locales/ar-XB_NEUTER.pak",
+    "locales/en-XA.pak", "locales/en-XA_FEMININE.pak", "locales/en-XA_MASCULINE.pak", "locales/en-XA_NEUTER.pak",
+]
+
+
+def refusal_of(names):
+    """How pack.py refuses NAMES, files an installer's list names that
+    chrome's runtime dependencies do not."""
+    return (
+        "the installer's list names files that chrome's runtime dependencies do not, so this build did not make "
+        f"them: {sorted(names)}"
+    )
 
 
 def write_once_opened(pipe, text, pause):
@@ -511,19 +530,44 @@ class PackTest(unittest.TestCase):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
 
-    def test_packs_a_folder_with_files_an_earlier_build_left_as_one_without(self):
-        first = self.fixture.pack("first.tar.xz")
-        # Each as old as the build, so that only gn tells them from its own:
-        # an optional artifact, a locale pack the installer lists by what
-        # the folder holds, a file in a folder artifact and one no list names.
-        unstripped_elf(self.fixture.out / "libqt6_shim.so")
-        for name in ("locales/xx-XL.pak", "default_apps/old.json", "PrivacySandboxAttestationsPreloaded/manifest.json"):
+    def left_by_an_earlier_build(self, *names):
+        """Writes NAMES in the output directory, each as old as the build, so
+        that only gn tells them from its own."""
+        for name in names:
             Fixture.write(self.fixture.out / name, b"left by an earlier build")
-        for name in ("libqt6_shim.so", "locales/xx-XL.pak", "default_apps/old.json",
-                     "PrivacySandboxAttestationsPreloaded/manifest.json"):
             os.utime(self.fixture.out / name, (1_000_000_000, 1_000_000_000))
+
+    def test_refuses_by_name_a_listed_file_the_runtime_dependencies_do_not_name(self):
+        # An optional artifact, a locale pack the installer lists by what the
+        # folder holds, and a file in a folder artifact, as an earlier build
+        # leaves them, or as a later Chromium's would be whose dependencies
+        # stop naming a file the installer still lists.
+        unnamed = ["default_apps/old.json", "libqt6_shim.so", "locales/xx-XL.pak"]
+        self.left_by_an_earlier_build(*unnamed)
+        # Refused before any file is copied, so not even the scratch folder
+        # beside the archive is made; and --list prints none of them.
+        before = set(self.root.iterdir())
+        with self.assertRaises(pack.PackError) as refused:
+            self.fixture.pack()
+        self.assertIn(refusal_of(unnamed), str(refused.exception))
+        self.assertEqual(set(self.root.iterdir()), before)
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn(refusal_of(unnamed), error)
+
+    def test_leaves_out_a_pseudo_locales_leftover_by_name_and_packs_on(self):
+        self.assertEqual(set(pack.LEFT_OUT_ON_LINUX), set(PSEUDO_LOCALE_PACKS))
+        first = self.fixture.pack("first.tar.xz")
+        # Packs an earlier build made with pseudo-locales on, and a file no
+        # list names, which stays out as it always has.
+        self.left_by_an_earlier_build(*PSEUDO_LOCALE_PACKS, "PrivacySandboxAttestationsPreloaded/manifest.json")
         second = self.fixture.pack("second.tar.xz")
         self.assertEqual(first.read_bytes(), second.read_bytes())
+        # By their names alone: without them, the build is refused.
+        with mock.patch.dict(pack.LEFT_OUT_ON_LINUX, clear=True):
+            with self.assertRaises(pack.PackError) as refused:
+                self.fixture.pack("third.tar.xz")
+        self.assertIn(refusal_of(PSEUDO_LOCALE_PACKS), str(refused.exception))
 
     def test_refuses_a_pseudo_locales_pack_this_build_makes(self):
         for name in ("locales/en-XA.pak", "locales/ar-XB_FEMININE.pak"):
@@ -605,25 +649,25 @@ class PackTest(unittest.TestCase):
         Fixture.write(self.fixture.out / "locales/en-XA.pak", b"left by an earlier build")
         self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
 
-    def test_refuses_a_required_artifact_this_build_does_not_make(self):
-        self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "icudtl.dat"])
-        with self.assertRaisesRegex(pack.PackError, "icudtl.dat, which Chromium's installer requires, is not a file this build makes"):
-            self.fixture.pack()
+    def test_refuses_a_required_artifact_or_the_english_locale_this_build_does_not_make(self):
+        for name in ("icudtl.dat", "locales/en-US.pak"):
+            with self.subTest(name=name):
+                self.fixture.write_deps([line for line in RUNTIME_DEPS if line != name])
+                with self.assertRaises(pack.PackError) as refused:
+                    self.fixture.pack()
+                self.assertIn(refusal_of([name]), str(refused.exception))
 
     def test_refuses_a_libffmpeg_this_build_does_not_make(self):
         self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "./libffmpeg.so"])
         with self.assertRaisesRegex(pack.PackError, "libffmpeg.so, which a component build of FFmpeg needs beside chrome, is not a file this build makes"):
             self.fixture.pack()
 
-    def test_refuses_an_english_locale_this_build_does_not_make(self):
-        self.fixture.write_deps([line for line in RUNTIME_DEPS if line != "locales/en-US.pak"])
-        with self.assertRaisesRegex(pack.PackError, "locales/en-US.pak, which Chromium's installer requires, is not a file this build makes"):
-            self.fixture.pack()
-
     def test_refuses_a_required_folder_that_holds_nothing_this_build_makes(self):
         installer = self.fixture.installer.read_text()
         self.fixture.installer.write_text(installer.replace("ArtifactType.DIRECTORY, is_optional=True", "ArtifactType.DIRECTORY"))
         self.fixture.commit()
+        for name in ("default_apps/external_extensions.json", "default_apps/libhelper.so"):
+            (self.fixture.out / name).unlink()
         self.fixture.write_deps([line for line in RUNTIME_DEPS if not line.startswith("default_apps/")])
         with self.assertRaisesRegex(pack.PackError, "default_apps, which Chromium's installer requires, holds nothing this build makes"):
             self.fixture.pack()
@@ -798,16 +842,20 @@ ARCHIVE_OPTIONS = (
 # What the stand-in Windows build makes, with what gn names among chrome's
 # runtime dependencies, and what an archive holds of it: the list's files in
 # the sections the step takes, less what the packer leaves out, the shader
-# compiler and the Start tile's two images. snapshot_blob.bin, which the step
-# does not take with the context snapshot, is not in it; nor are the
-# libraries of ANGLE linked in, the debugger's files, or the symbols.
+# compiler. snapshot_blob.bin, which the step does not take with the context
+# snapshot, is not in it; nor are the libraries of ANGLE linked in, the
+# debugger's files, or the symbols.
 WINDOWS_MADE = {
     "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
     "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin",
     "ffmpeg.dll", "dxcompiler.dll", "libEGL.dll", "libGLESv2.dll", "locales/en-US.pak", "locales/fr.pak",
     "MEIPreload/manifest.json", "elevation_service.exe", "chrome.exe.pdb", "d3dcompiler_47.dll", "dbghelp.dll",
-    "dbgcore.dll", "msdia140.dll", "Logo.png", "SmallLogo.png",
+    "dbgcore.dll", "msdia140.dll",
 }
+# The Start tile's two images, which a Windows build writes and the list
+# names, but chrome's runtime dependencies do not: the packer leaves them out
+# by name.
+START_TILE = ("Logo.png", "SmallLogo.png")
 WINDOWS_EXPECTED = {
     "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
     "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "ffmpeg.dll",
@@ -834,7 +882,7 @@ class WindowsFixture(Fixture):
         self.out = self.src / "out/xrio-win-release"
         self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
         self.commit(record=False)
-        for name in WINDOWS_MADE | set(MICROSOFT_TEN):
+        for name in WINDOWS_MADE | set(MICROSOFT_TEN) | set(START_TILE):
             self.write(self.out / name, f"MZ {name}".encode())
         for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
             self.write(self.out / name, data)
@@ -921,12 +969,20 @@ class WindowsPackTest(unittest.TestCase):
         self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll", "Logo.png", "SmallLogo.png"})
         self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
 
-    def test_leaves_out_the_start_tiles_images_though_the_build_makes_them(self):
+    def test_leaves_out_the_start_tiles_images_by_name_though_the_build_writes_them(self):
         packed = set(files_of(self.fixture.pack()))
-        for name in ("Logo.png", "SmallLogo.png"):
+        named = pack.made_of((self.fixture.out / "gen/chrome_component.runtime_deps").read_text().splitlines())
+        for name in START_TILE:
             with self.subTest(name=name):
                 self.assertTrue((self.fixture.out / name).is_file())
+                self.assertNotIn(name, named)
                 self.assertNotIn(name, packed)
+        # By their names alone: without them, the build is refused.
+        left_out = {name: why for name, why in pack.LEFT_OUT_ON_WINDOWS.items() if name not in START_TILE}
+        with mock.patch.dict(pack.LEFT_OUT_ON_WINDOWS, left_out, clear=True):
+            with self.assertRaises(pack.PackError) as refused:
+                self.fixture.pack("without-the-names.tar.xz")
+        self.assertIn(refusal_of(START_TILE), str(refused.exception))
 
     def test_a_packed_windows_archive_holds_none_of_microsofts_ten_files(self):
         self.assertEqual(set(pack.MICROSOFT_FILES), set(MICROSOFT_TEN))
@@ -971,9 +1027,22 @@ class WindowsPackTest(unittest.TestCase):
         files = set(files_of(self.fixture.pack("fewer-sections.tar.xz")))
         self.assertEqual(WINDOWS_EXPECTED - files, {"chrome_200_percent.pak", "dxcompiler.dll"})
 
-    def test_takes_a_listed_file_only_where_the_runtime_dependencies_name_it(self):
-        self.fixture.write_windows_deps(WINDOWS_MADE - {"locales/fr.pak"})
-        self.assertEqual(WINDOWS_EXPECTED - set(files_of(self.fixture.pack())), {"locales/fr.pak"})
+    def test_refuses_by_name_a_listed_file_the_runtime_dependencies_do_not_name(self):
+        # One the list names alone, and one a wildcard of it matches, as an
+        # earlier build leaves them, or as a later Chromium's would be whose
+        # dependencies stop naming a file the list still names.
+        unnamed = ["ffmpeg.dll", "locales/fr.pak"]
+        self.fixture.write_windows_deps(WINDOWS_MADE - set(unnamed))
+        # Refused before any file is copied, so not even the scratch folder
+        # beside the archive is made; and --list prints none of them.
+        before = set(self.root.iterdir())
+        with self.assertRaises(pack.PackError) as refused:
+            self.fixture.pack()
+        self.assertIn(refusal_of(unnamed), str(refused.exception))
+        self.assertEqual(set(self.root.iterdir()), before)
+        printed, status, error = self.list_paths()
+        self.assertEqual((printed, status), ([], 1))
+        self.assertIn(refusal_of(unnamed), error)
 
     def test_names_the_inputs_of_a_windows_build_and_gives_binaries_their_mode(self):
         archive = self.fixture.pack()
@@ -1024,9 +1093,18 @@ class WindowsPackTest(unittest.TestCase):
     def test_refuses_a_build_without_chrome_dll_or_the_english_locale(self):
         for name in ("chrome.dll", "locales/en-US.pak"):
             with self.subTest(name=name):
+                # The record still names chrome.dll's checksum, as one written
+                # before the file went would.
                 self.fixture.write_windows_deps(WINDOWS_MADE - {name})
-                with self.assertRaisesRegex(pack.PackError, f"{name}, which Chromium's installer list names, is not a file this build makes"):
-                    self.fixture.pack()
+                path = self.fixture.out / name
+                data = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"{name}, which Chromium's installer list names, is not a file this build makes"):
+                        self.fixture.pack()
+                finally:
+                    Fixture.write(path, data)
+                    os.utime(path, (1_000_000_000, 1_000_000_000))
 
     def test_refuses_a_graph_or_runtime_dependencies_generated_again_after_its_build(self):
         for name in ("toolchain.ninja", "gen/chrome_component.runtime_deps"):
