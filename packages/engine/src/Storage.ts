@@ -1830,10 +1830,13 @@ const notUtf8 = Symbol("not UTF-8")
  * it, that is `.` or `..`, if one is, between either separator, `\` or `/`,
  * as the path module splits it: Windows and the path module do not read such
  * a part alike there, as the path module drops it where Windows may keep it,
- * so `xrio` refuses it, and one reading of the path holds everywhere.
+ * so `xrio` refuses it, and one reading of the path holds everywhere. On
+ * Windows alone: elsewhere such a text is an ordinary name.
  */
 const dotInExtended = (path: string) =>
-  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(/[\\/]/u).find((part) => part === "." || part === "..") : undefined
+  onWindows && /^\\\\[?.]\\/u.test(path)
+    ? path.slice(4).split(/[\\/]/u).find((part) => part === "." || part === "..")
+    : undefined
 
 /**
  * The longest part of `path` that exists, as written and as the system
