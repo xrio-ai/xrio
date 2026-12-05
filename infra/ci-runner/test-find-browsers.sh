@@ -109,6 +109,8 @@ fails "no build staged"
 stage
 echo "inputs $inputs" >"$build/STAGED.txt"
 fails_restaging "a build staged by copying its files, not unpacked from its archive" ""
+grep -qF "remove its stage, builds/$inputs of the build server's CI directory, with infra/ci-runner/remove-stage.sh," "$work/find.log" ||
+  fail "find-browsers.sh did not name the stage and the command that removes it"
 
 stage
 rm "$build/xrio_persona_validator_fixture"

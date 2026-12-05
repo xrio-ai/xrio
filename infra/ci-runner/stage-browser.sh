@@ -45,18 +45,19 @@
 # library in place of the stage's (find-browsers.sh). A file an earlier build
 # left in <out-dir> is not staged, and a build that made a pseudo-locale's
 # pack is refused. Each staged font is linked from one shared copy, with the
-# bytes the archive holds, read-only. Beside the archive's files goes the test-only
-# native Persona fixture, as built, when the repository includes its source.
+# bytes the archive holds, read-only. Beside the archive's files goes the
+# test-only native Persona fixture, as built, when the repository includes its
+# source.
 # A build goes under a new name, never over one a job may be using; a stage
 # of these inputs that was not unpacked from an archive is refused, to be
 # removed and staged again. The newest hundred of each variant stay, about
 # 100 GB in all: more than twice the most staged so far while one browser
 # pull request was open, with up to four browser branches staging. Main's
 # release build, which record-main-inputs.sh names, stays however old it is.
-# After retention, shared font files that no stage links are removed, with
-# linking and removal both holding <ci-dir>/fonts.lock. A stage, whether
-# retention or a person removes it, is removed with remove-stage.sh, which
-# leaves the shared copies' modes as they are.
+# After retention, shared font files that no stage links are removed.
+# Linking, retention and that pruning hold <ci-dir>/fonts.lock, and so does
+# remove-stage.sh, which removes a stage, for retention as for a person,
+# leaving the shared copies' modes as they are.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -366,7 +367,8 @@ link_fonts() (
         { rm -f "$part"; die "could not write $ci/fonts/$sha256"; }
       rm -f "$part"
     fi
-    # Read-only before it is checked, so that no write lands after the check.
+    # Read-only before it is checked, so that nothing can open it for writing
+    # between the check and the link.
     chmod a=r "$ci/fonts/$sha256" || die "could not make $ci/fonts/$sha256 read-only"
     # The shared copy may be another staging's, or older than the checks on
     # the build: link it only if it is the font it is named after.
@@ -417,20 +419,23 @@ mv -T "$next" "$builds/$inputs"
 trap - EXIT
 # The oldest builds of this variant go, beyond the newest hundred, but never
 # main's release build. A build staged before variants were recorded is a
-# release build.
+# release build. Listed and removed under the lock, so that another staging's
+# retention, or a person's removal, cannot remove a listed stage before this
+# one does. remove-stage.sh takes the lock this holds on descriptor 9, which
+# it inherits, rather than waiting for it.
 main_inputs=
 if [[ -f $ci/main-inputs.txt ]]; then main_inputs=$(<"$ci/main-inputs.txt"); fi
-find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
-  while read -r staged; do
-    staged_variant=$(sed -n 's/^variant //p' "$staged/STAGED.txt" 2>/dev/null || true)
-    if [[ ${staged_variant:-release} == "$variant" ]]; then echo "$staged"; fi
-  done | tail -n +101 | while read -r old; do
-    [[ ${old##*/} == "$main_inputs" ]] || bash "$here/remove-stage.sh" "$old"
-  done
-# Retention drops the stages' links first. Under the same lock as linking,
-# one remaining link means only the shared copy's own name refers to it.
 (
   flock -x 9
+  find "$builds" -mindepth 1 -maxdepth 1 -type d -not -name '.*' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+    while read -r staged; do
+      staged_variant=$(sed -n 's/^variant //p' "$staged/STAGED.txt" 2>/dev/null || true)
+      if [[ ${staged_variant:-release} == "$variant" ]]; then echo "$staged"; fi
+    done | tail -n +101 | while read -r old; do
+      [[ ${old##*/} == "$main_inputs" ]] || bash "$here/remove-stage.sh" "$old"
+    done
+  # Retention drops the stages' links first. Under the same lock as linking,
+  # one remaining link means only the shared copy's own name refers to it.
   if [[ -d $ci/fonts ]]; then
     find "$ci/fonts" -maxdepth 1 -type f -links 1 -delete
   fi

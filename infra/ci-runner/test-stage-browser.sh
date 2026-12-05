@@ -630,17 +630,30 @@ fi
 exec /bin/ln "$@"
 SH
 chmod +x "$work/stand-ins/ln"
-# Probe the other half of the lock at the real pruning call. No other find
-# invocation operates on the shared fonts directory.
+# Probe the other half of the lock at the real pruning call, at retention's
+# listing of the stages, and at each removal's walk of a stage, so that a
+# stage listed for removal cannot go before it is removed. No other find
+# invocation operates on the shared fonts directory or the builds folder, and
+# the one that walks a staging's own fonts is linking's, under the lock too.
 cat >"$work/stand-ins/find" <<'SH'
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-if [[ ${XRIO_FIXTURE_FONT_CACHE:-} == "$1" ]]; then
-  if flock -n "$XRIO_FIXTURE_FONT_CACHE.lock" true; then
-    echo "Font pruning ran without the shared font lock" >&2
+cache=${XRIO_FIXTURE_FONT_CACHE:-}
+what=
+if [[ -n $cache ]]; then
+  case $1 in
+    "$cache") what=pruning ;;
+    "${cache%/fonts}/builds") what=retention ;;
+    "${cache%/fonts}/builds"/.*) ;;
+    "${cache%/fonts}/builds"/*) what=removal ;;
+  esac
+fi
+if [[ -n $what ]]; then
+  if flock -n "$cache.lock" true; then
+    echo "Font $what ran without the shared font lock" >&2
     exit 1
   fi
-  printf 'locked\n' >"$XRIO_FIXTURE_FONT_BARRIER/pruning-locked"
+  printf 'locked\n' >"$XRIO_FIXTURE_FONT_BARRIER/$what-locked"
 fi
 exec /usr/bin/find "$@"
 SH
@@ -661,7 +674,9 @@ if flock -n "$work/ci/fonts.lock" true; then font_locked=false; fi
 timeout 30s bash -c 'printf "continue\n" >"$1"' _ "$work/font-barrier/continue"
 wait "$staging_pid"
 $font_locked || { echo "Pruning could lock the shared font before the stage linked it" >&2; exit 1; }
-[[ -s $work/font-barrier/pruning-locked ]] || { echo "The font pruning lock was not checked" >&2; exit 1; }
+for what in pruning retention removal; do
+  [[ -s $work/font-barrier/$what-locked ]] || { echo "The font lock was not checked at $what" >&2; exit 1; }
+done
 for font in orphan released; do
   [[ ! -e $work/ci/fonts/$font ]] || { echo "Pruning kept the $font font copy, which no stage links" >&2; exit 1; }
 done
@@ -669,7 +684,7 @@ for font in retained staging; do
   [[ -f $work/ci/fonts/$font && $(stat -c %h "$work/ci/fonts/$font") -eq 2 ]] ||
     { echo "Retention removed the linked $font font copy" >&2; exit 1; }
 done
-echo "Font retention passed: unlinked copies removed after stage retention, retained and unfinished stages' links kept"
+echo "Font retention passed: unlinked copies removed after stage retention, retained and unfinished stages' links kept, retention's listing, removals and pruning under the font lock"
 grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 # The staged font is the one shared copy, kept under its checksum.
 [[ $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf -ef \
@@ -801,20 +816,34 @@ removed=$work/ci/builds/$dcheck_inputs
 nested_font=$work/ci/fonts/$(sha256sum <"$work/Nested.ttf" | cut -d' ' -f1)
 chmod 555 "$removed/xrio_fonts/set-1/usr/share/fonts" "$removed/xrio_fonts"
 links=$(stat -c %h "$shared_font")
+# A folder named builds outside a CI directory, and a stage of another one.
+mkdir -p "$work/elsewhere/builds/stage"
+other_stage=$work/leftover-ci/builds/$release_inputs
 remove_refused() {
   if bash "$here/remove-stage.sh" "${@:2}" >"$work/remove.log" 2>&1; then
     echo "remove-stage.sh removed $1" >&2
     exit 1
   fi
-  [[ -d $removed && -d $work/ci/fonts && -d $work/ci/builds ]] || { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
+  [[ -d $removed && -d $work/ci/fonts && -d $work/ci/builds && -d $work/elsewhere/builds/stage && -d $other_stage ]] ||
+    { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
 }
 ln -s "$removed" "$work/ci/builds/link-to-stage"
 remove_refused "a link to a stage" "$work/ci/builds/link-to-stage"
+remove_refused "a link to a stage, as link/." "$work/ci/builds/link-to-stage/."
+remove_refused "a link to a stage, as link//" "$work/ci/builds/link-to-stage//"
 rm "$work/ci/builds/link-to-stage"
 remove_refused "the shared fonts" "$work/ci/fonts"
 remove_refused "the builds folder, as builds/." "$work/ci/builds/."
+remove_refused "the CI directory, as builds/.." "$work/ci/builds/.."
+remove_refused "a folder of a builds folder outside a CI directory" "$work/elsewhere/builds/stage"
 remove_refused "a stage beside a folder that is not one" "$removed" "$work/ci/fonts"
-bash "$here/remove-stage.sh" "$removed"
+remove_refused "stages of two CI directories" "$removed" "$other_stage"
+# Removed under the font lock, which the stand-in find checks as it walks the
+# stage.
+rm -f "$work/font-barrier/removal-locked"
+PATH="$work/stand-ins:$PATH" XRIO_FIXTURE_FONT_CACHE="$work/ci/fonts" XRIO_FIXTURE_FONT_BARRIER="$work/font-barrier" \
+  bash "$here/remove-stage.sh" "$removed"
+[[ -s $work/font-barrier/removal-locked ]] || { echo "remove-stage.sh walked no stage under the font lock" >&2; exit 1; }
 [[ ! -e $removed ]] || { echo "remove-stage.sh left the stage" >&2; exit 1; }
 for font in "$shared_font" "$nested_font"; do
   [[ $(stat -c %a "$font") == 444 ]] || { echo "Removing a stage changed the mode of $font" >&2; exit 1; }
@@ -823,7 +852,7 @@ if [[ $(stat -c %h "$shared_font") != $((links - 1)) ]] || ! cmp -s "$shared_fon
   echo "Removing a stage did more to a shared font copy than drop the stage's link" >&2
   exit 1
 fi
-echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; a link to a stage, the shared fonts, builds/. and a list with one non-stage refused, removing nothing"
+echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; under the font lock; a link to a stage, as given or as link/. or link//, the shared fonts, builds/., builds/.., a builds folder outside a CI directory, a list with one non-stage and stages of two CI directories refused, removing nothing"
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
