@@ -36,6 +36,9 @@ echo "A file of src's own." >"$src/third_party/plain/README.md"
 # The SDK a release builds with on macOS, as Chromium's file declares it.
 mkdir -p "$src/build/config/mac"
 printf '  mac_sdk_official_version = "26.5"\n' >"$src/build/config/mac/mac_sdk.gni"
+# The release variant is optimized with profiles, which stand-ins for
+# Chromium's scripts fetch (fixtures/profiles.py), committed with the release.
+python3 "$browser_dir/tools/fixtures/profiles.py" "$src" "$copy"
 git -C "$src" init -q
 for repo in "$src" "$src/third_party/dep" "$src/third_party/other"; do
   git init -q "$repo"
@@ -56,7 +59,7 @@ done
 # Chromium's checkouts ignore what a dependency's own work tree holds; only a
 # dependency's HEAD shows in src's status.
 git -C "$src" config diff.ignoreSubmodules dirty
-git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni third_party/plain third_party/dep third_party/other 2>/dev/null
+git -C "$src" add .gitignore chrome build tools v8 third_party/plain third_party/dep third_party/other 2>/dev/null
 git -C "$src" update-index --add --cacheinfo "160000,$(git -C "$src/third_party/dep" rev-parse HEAD),third_party/absent"
 git -C "$src" commit -q -m "Release fixture"
 git -C "$src" tag "$version"
@@ -87,9 +90,15 @@ for name in dep other; do
   git -C "$XRIO_TEST_SRC/third_party/$name" switch -q --detach "$(git -C "$XRIO_TEST_SRC" rev-parse "$XRIO_TEST_VERSION:third_party/$name")"
 done
 SH
-for tool in gn autoninja; do
-  printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/$tool"
-done
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/autoninja"
+# gn gen writes what the generated build reads of the profiles, as the
+# profile fixture's stand-in does.
+cat >"$work/bin/gn" <<SH
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+[[ \$1 == gen ]] || exit 0
+exec python3 "$browser_dir/tools/fixtures/profiles.py" ninja . "\${!#}"
+SH
 # On macOS, build.sh checks the selected Xcode's SDK against the release's.
 printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n%s\necho 26.5\n' \
   '[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1' >"$work/bin/xcrun"

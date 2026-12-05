@@ -42,33 +42,12 @@ git -C "$src" switch -q -c xrio
 python3 "$browser_dir/tools/fixtures/profiles.py" "$src" "$work/browser"
 export XRIO_TEST_PROFILE_FETCHES=$work/profile-fetches.txt
 
-# gn gen writes a ninja file that reads the profiles the settings take, as
-# Chromium's build files would: Chromium's profile for the target system,
-# unless pgo_data_path names another, and V8's x64.profile, unless its
-# builtins optimization is off; then any line XRIO_TEST_NINJA gives.
-cat >"$work/bin/gn" <<'EOF'
+# gn gen writes what the generated build reads of the profiles, as the
+# profile fixture's stand-in does (fixtures/profiles.py).
+cat >"$work/bin/gn" <<EOF
 #!/usr/bin/env bash
-[[ $1 == gen ]] || exit 0
-out=${!#}
-mkdir -p "$out/obj"
-{
-  if grep -qxF 'chrome_pgo_phase = 2' "$out/args.gn"; then
-    if grep -qxF 'target_os = "win"' "$out/args.gn"; then
-      target=win64
-    elif [[ $(uname -s) == Darwin ]]; then
-      target=mac-arm
-    else
-      target=linux
-    fi
-    if ! grep -q '^pgo_data_path = ' "$out/args.gn"; then
-      echo "cflags = -O2 -fprofile-use=../../chrome/build/pgo_profiles/$(<"chrome/build/$target.pgo.txt") -Wno-backend-plugin"
-    fi
-    if ! grep -qxF 'v8_enable_builtins_optimization = false' "$out/args.gn"; then
-      echo "args = --turbo-profiling-input ../../v8/tools/builtins-pgo/profiles/x64.profile --embedded_src gen/embedded.S"
-    fi
-  fi
-  if [[ -n ${XRIO_TEST_NINJA:-} ]]; then echo "$XRIO_TEST_NINJA"; fi
-} >"$out/obj/fixture.ninja"
+[[ \$1 == gen ]] || exit 0
+exec python3 "$browser_dir/tools/fixtures/profiles.py" ninja . "\${!#}"
 EOF
 # The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
 cat >"$work/bin/xcrun" <<'EOF'
@@ -269,6 +248,15 @@ rm "$src/v8/tools/builtins-pgo/profiles/x86.profile" "$work/browser/optimization
   cat "$work/build.log" >&2
   die "a release build that reads the profiles it checked was refused"
 }
+# A ninja file an earlier build left, which build.ninja no longer reaches,
+# names a profile this build does not read, and does not count.
+printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earlier.profdata\n' \
+  >"$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+"$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
+  cat "$work/build.log" >&2
+  die "a ninja file the build no longer reads refused it"
+}
+rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
 
 # What a build does on macOS, on every system: a stand-in uname says the build
 # runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot

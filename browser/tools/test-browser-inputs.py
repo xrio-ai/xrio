@@ -100,6 +100,21 @@ class BrowserInputsTest(unittest.TestCase):
         self.assertEqual(self.hash().stdout, self.expected_hash())
         self.assertEqual(self.hash("dcheck").stdout, self.expected_hash("dcheck"))
 
+    def profiles_taken(self, *files):
+        """What common.sh's profiles_taken prints for the args FILES, and its status."""
+        result = subprocess.run(["bash", "-c", 'source "$1"; shift; profiles_taken "$@"', "_",
+                                 str(self.browser / "tools/common.sh"), *files], capture_output=True, text=True)
+        return result.stdout.split(), result.returncode
+
+    def test_a_builders_own_profile_takes_neither_of_googles_whatever_its_path_holds(self):
+        (self.browser / "args/release.gn").write_text(
+            "chrome_pgo_phase = 2  # optimized\n"
+            'pgo_data_path = "//out/build#88/profile.profdata"\n'
+            "v8_enable_builtins_optimization = false\n")
+        self.assertEqual(self.profiles_taken("common.gn", "release.gn"), ([], 0))
+        (self.browser / "args/release.gn").write_text("chrome_pgo_phase = 2  # optimized\n")
+        self.assertEqual(self.profiles_taken("common.gn", "release.gn"), (["chromium", "v8"], 0))
+
     def test_refuses_a_profile_setting_it_cannot_read_on_one_line(self):
         (self.browser / "args/release.gn").write_text("dcheck_always_on = false\nchrome_pgo_phase =\n  2\n")
         result = self.hash()

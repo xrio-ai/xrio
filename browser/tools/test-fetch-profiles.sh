@@ -64,8 +64,10 @@ refused() {
   }
 }
 
+# Runs the fetch, its standard output in fetch.out and its standard error in
+# fetch.log, and fails if it is refused.
 fetched() {
-  "$fetch" "$src" "$@" >"$work/fetch.log" 2>&1 || {
+  "$fetch" "$src" "$@" >"$work/fetch.out" 2>"$work/fetch.log" || {
     cat "$work/fetch.log" >&2
     die "a fetch of $* was refused"
   }
@@ -77,8 +79,10 @@ printf 'linux\nv8\n' | diff -u - "$XRIO_TEST_PROFILE_FETCHES" || die "the fetch 
 [[ -f $(listed_path linux) && -f $(listed_path v8) ]] || die "the profiles were not fetched"
 # A profile already fetched is checked again, and passes.
 fetched linux chromium v8
+# Its standard output is the paths it checked, and nothing the scripts print.
 printf 'chrome/build/pgo_profiles/%s\nv8/tools/builtins-pgo/profiles/x64.profile\n' "$(<"$src/chrome/build/linux.pgo.txt")" |
-  diff -u - <(grep -v ' is the listed one$' "$work/fetch.log") || die "the fetch did not print the paths it checked, and those alone"
+  diff -u - "$work/fetch.out" || die "the fetch did not print the paths it checked, and those alone"
+grep -qF "stand-in update_pgo_profiles.py:" "$work/fetch.log" || die "what Chromium's script prints does not reach standard error"
 
 fresh
 fetched linux v8

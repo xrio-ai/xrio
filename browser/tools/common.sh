@@ -414,14 +414,19 @@ build_args() {
 # is not false, which is how v8/gni/v8.gni sets its default. A later file's
 # setting replaces an earlier one's, as in the args.gn build.sh writes. Each of
 # the three is read only as a line of its own, `name = value`, so a mention
-# of one in any other form fails: what it reads is then exactly what gn reads.
+# of one in any other form fails: for args files without conditional blocks,
+# as these are, what it reads is then what gn reads. build.sh holds the
+# generated build to it besides.
 profiles_taken() (
-  cd "$browser_dir/args" || exit
+  local file paths=()
+  cd "$browser_dir" || exit
+  for file in "$@"; do paths+=("args/$file"); done
   awk '
     function fail(why) { printf "%s:%d: %s\n", FILENAME, FNR, why > "/dev/stderr"; failed = 1; exit 1 }
     {
+      # A comment starts at a # outside a quoted string.
       line = $0
-      sub(/#.*/, "", line)
+      if (match(line, /^([^"#]|"[^"]*")*/)) line = substr(line, 1, RLENGTH)
       if (line !~ /(^|[^A-Za-z0-9_])(chrome_pgo_phase|pgo_data_path|v8_enable_builtins_optimization)([^A-Za-z0-9_]|$)/) next
       if (!match(line, /^[ \t]*[a-z_0-9]+[ \t]*=[ \t]*("[^"]*"|[0-9]+|true|false)[ \t]*$/))
         fail("write chrome_pgo_phase, pgo_data_path and v8_enable_builtins_optimization each as `name = value` on a line of its own")
@@ -436,7 +441,7 @@ profiles_taken() (
       if (setting["pgo_data_path"] == "" || setting["pgo_data_path"] == "\"\"") print "chromium"
       if (setting["v8_enable_builtins_optimization"] != "false") print "v8"
     }
-  ' "$@"
+  ' "${paths[@]}"
 )
 
 # The shared input identity used by build records and CI. A variant changes
