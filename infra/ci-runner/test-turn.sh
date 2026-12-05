@@ -5,8 +5,9 @@
 # on a try's and an ask's wait for the queue's lock, and that a runner, which
 # opens nothing there for writing, takes turns and the reservation all the
 # same from a folder and files it cannot write.
-# Each holder is a process of the test's own, which holds its turns until the
-# test removes its file.
+# Each holder is a process of the test's own, which holds its turns, or the
+# queue's lock, until the test removes its file, or a caller the test waits
+# for; the cleanup removes those files and waits for every holder.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -129,11 +130,14 @@ wait "${holders[@]}"
 holders=()
 rm -f "$work"/took-* "$work"/why-*
 
-# A caller with a bound of its own waits for the queue's lock no longer than
-# turn_lock_seconds, when it tries and when it asks, and says why it got
-# nothing; an ask that gives up makes no ticket. A process of the test's own
-# holds the lock until the test removes hold-lock, so a wait with no bound
-# ends only then, and fails here as a wait for the outcome that timed out.
+# A caller with a bound of its own waits for the queue's lock with flock's own
+# bound at turn_lock_seconds, when it tries and when it asks, gives up no
+# sooner, and says why it got nothing; an ask that gives up makes no ticket.
+# A function in the caller's place of flock writes down what it is given and
+# runs the real one, so the lock is contended for real. A process of the
+# test's own holds the lock until the test removes hold-lock, so a wait with
+# no bound ends only then, and fails here as a wait for the outcome that
+# timed out.
 touch "$work/hold-lock"
 (
   exec {lock}<"$turn_dir/queue.lock"
@@ -144,20 +148,48 @@ touch "$work/hold-lock"
 holders+=("$!")
 wait_until test -e "$work/locked"
 (
-  turn_lock_seconds=1
-  if turn_try 1 "$(date +%s%N)"; then echo "try: took a turn"; else echo "try: $turn_why"; fi
-  if turn_ask bounded "a test's run"; then echo "ask: made a ticket"; else echo "ask: $turn_why"; fi
+  turn_lock_seconds=2
+  # shellcheck disable=SC2329 # turn.sh calls it in flock's place.
+  flock() { echo "flock $*" >>"$work/flocks"; command flock "$@"; }
+  # Prints what a call of $@ gave, and says so where it took less than the
+  # bound.
+  timed() {
+    local start=${EPOCHREALTIME/./} outcome=$1 waited
+    if "$@"; then outcome+=": got it"; else outcome+=": $turn_why"; fi
+    waited=$((${EPOCHREALTIME/./} - start))
+    ((waited >= turn_lock_seconds * 1000000)) || outcome+=", after only $waited us"
+    echo "$outcome"
+  }
+  timed turn_try 1 "$(date +%s%N)"
+  timed turn_ask bounded "a test's run"
 ) >"$work/bounded.part" && mv "$work/bounded.part" "$work/bounded" &
 holders+=("$!")
 wait_until test -e "$work/bounded"
-[[ $(<"$work/bounded") == "try: the turns' queue stayed locked"$'\n'"ask: the turns' queue stayed locked" ]] ||
+[[ $(<"$work/bounded") == "turn_try: the turns' queue stayed locked"$'\n'"turn_ask: the turns' queue stayed locked" ]] ||
   fail "a bounded wait for the queue's lock gave: $(<"$work/bounded")"
+[[ $(sed -E 's/ [0-9]+$/ <fd>/' "$work/flocks") == "flock -w 2 <fd>"$'\n'"flock -w 2 <fd>" ]] ||
+  fail "the waits for the queue's lock were not flock's own at turn_lock_seconds: $(<"$work/flocks")"
 compgen -G "$turn_dir/queue/*-bounded" >/dev/null && fail "an ask that gave up left a ticket"
 free lock
 wait "${holders[@]}"
 holders=()
-rm -f "$work/locked" "$work/bounded"
-echo "Lock bound: a try and an ask gave up waiting for the queue's lock at turn_lock_seconds"
+rm -f "$work/locked" "$work/bounded" "$work/flocks"
+echo "Lock bound: a try and an ask waited for the queue's lock with flock's bound at turn_lock_seconds, and gave up at it"
+
+# Why an ask made no ticket: a folder with no turns, and a queue it cannot
+# make a ticket in, as where queue is a file, which stops root too.
+mkdir "$work/no-queue"
+: >"$work/no-queue/queue.lock"
+: >"$work/no-queue/queue"
+(
+  for folder in "$work/none" "$work/no-queue"; do
+    if turn_dir=$folder turn_ask lost "a test's run" 2>/dev/null; then echo "made a ticket"; else echo "$turn_why"; fi
+  done
+) >"$work/lost"
+[[ $(<"$work/lost") == "$work/none holds no turns"$'\n'"its ticket could not be made in $work/no-queue/queue" ]] ||
+  fail "an ask that made no ticket gave: $(<"$work/lost")"
+rm -rf "$work/no-queue" "$work/lost"
+echo "No ticket: an ask said why where the folder held no turns, and where it could not make its ticket"
 
 # A ticket whose run ended without removing it keeps no one waiting; the
 # server's runs remove it, and a runner leaves it there.

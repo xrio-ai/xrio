@@ -62,14 +62,12 @@ turn_prepare() {
   done
 }
 
-# Asks for a turn for a run of the server's, named $1 and described by $2:
-# makes its ticket, locked by the descriptor `turn_ticket_lock` until the run
-# closes it or ends, and sets `turn_asked` and `turn_ticket`. With
-# `turn_lock_seconds` set, it waits at most that long for the queue's lock, as
-# `turn_try` does. Where it cannot take that lock in time, or make the
-# ticket, it fails, with no ticket made and why in `turn_why`.
-turn_ask() {
-  local queue_lock
+# Takes the queue's lock, by a descriptor it opens into its caller's local
+# `queue_lock`. With `turn_lock_seconds` set, it waits at most that long, so
+# that a caller with a bound of its own keeps to it. Otherwise it fails, with
+# the descriptor closed and why in `turn_why`. Both `turn_ask` and `turn_try`
+# take the lock through it, so that the two wait alike.
+turn_lock_queue() {
   if ! exec {queue_lock}<"$turn_dir/queue.lock"; then
     turn_why="$turn_dir holds no turns"
     return 1
@@ -79,6 +77,16 @@ turn_ask() {
     turn_why="the turns' queue stayed locked"
     return 1
   fi
+}
+
+# Asks for a turn for a run of the server's, named $1 and described by $2:
+# makes its ticket, locked by the descriptor `turn_ticket_lock` until the run
+# closes it or ends, and sets `turn_asked` and `turn_ticket`. It waits for the
+# queue's lock as `turn_lock_queue` says. Where it cannot take that lock, or
+# make the ticket, it fails, with no ticket made and why in `turn_why`.
+turn_ask() {
+  local queue_lock
+  turn_lock_queue || return 1
   turn_asked=$(date +%s%N)
   turn_ticket=$turn_dir/queue/$turn_asked-$1
   if ! exec {turn_ticket_lock}>"$turn_ticket"; then
@@ -92,9 +100,8 @@ turn_ask() {
 }
 
 # Makes one try for $1 turns for a run that asked at $2, in nanoseconds; $3,
-# for a run of the server's, is its ticket, which a turn given removes. With
-# `turn_lock_seconds` set, it waits at most that long for the queue's lock, so
-# that a caller with a bound of its own keeps to it. On success it holds the
+# for a run of the server's, is its ticket, which a turn given removes. It
+# waits for the queue's lock as `turn_lock_queue` says. On success it holds the
 # turns by the descriptors in `turn_locks`, their numbers in `turn_numbers`,
 # until `turn_release` or the end of the process and of every process that
 # inherited them. Otherwise it fails, with why in `turn_why`; when it needs
@@ -106,15 +113,7 @@ turn_try() {
     turn_why="$needed turns asked of $turn_count"
     return 1
   fi
-  if ! exec {queue_lock}<"$turn_dir/queue.lock"; then
-    turn_why="$turn_dir holds no turns"
-    return 1
-  fi
-  if ! flock ${turn_lock_seconds:+-w "$turn_lock_seconds"} "$queue_lock"; then
-    exec {queue_lock}<&-
-    turn_why="the turns' queue stayed locked"
-    return 1
-  fi
+  turn_lock_queue || return 1
   for other in "$turn_dir"/queue/[0-9]*; do
     [[ -e $other && $other != "$ticket" ]] || continue
     when=${other##*/}
