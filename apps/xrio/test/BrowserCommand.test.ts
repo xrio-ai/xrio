@@ -8,6 +8,7 @@ import { type EntryJson, forVersion, libraryInto } from "@xrio-dev/engine/test/B
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -682,6 +683,31 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         assert.notInclude((yield* contents()).join(","), defaultFile)
         close()
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("installs a macOS build's archive, running the executable the list gives inside its app bundle", () =>
+    Effect.gen(function*() {
+      // As the packing tool lays one out: the app bundle at the top, its library beside it, outside the bundle.
+      const archive = yield* archiveOf(library, { macOS: true })
+      const { list } = yield* releases([{ version: library, archive, executable: macExecutable }])
+      const { contents, currentFile, directory, update } = yield* setUp
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      const installed = `${realpathSync(directory)}/${library}/${macExecutable}`
+      assert.include(ran.stdout, `Installed Xrio Browser ${library}`)
+      assert.include(ran.stdout, `at ${installed}`)
+      assert.deepStrictEqual(yield* contents(), [library, defaultFile])
+      assert.deepStrictEqual(JSON.parse(yield* currentFile()), {
+        version: library,
+        build: listedBuild,
+        sha256: sha256(archive),
+        executable: macExecutable
+      })
+      // The browser xrio then starts, with no setting naming one.
+      const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.match(shown.stdout, new RegExp(`^browser +default +"${installed}"$`, "mu"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("asks for the release list, and installs this release's first build when none is installed or named", () =>
