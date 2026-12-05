@@ -201,7 +201,7 @@ const install = Effect.fn("AutoUpdate.install")(
     const { list, listUrl, platform, replaces, version } = update
     const runnable = yield* SessionPool.runnableBuilds()
     const installed = yield* BrowserBuilds.current(directory, runnable)
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, version)) {
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, update)) {
       return installed.value.version
     }
     const usable = ReleaseList.downloadOf(list, listUrl, version, platform, runnable.personaSchema)

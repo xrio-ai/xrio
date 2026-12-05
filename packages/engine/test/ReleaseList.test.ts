@@ -38,9 +38,9 @@ const build = (version: string, security: boolean, platform = "linux-x64") => ({
  * A list of security builds for linux-x64, each a version and the Persona
  * schema its download names, every download one an update can install.
  */
-const listOfSchemas = (builds: ReadonlyArray<readonly [string, number]>) => ({
+const listOfSchemas = (builds: ReadonlyArray<readonly [string, number, string?]>) => ({
   issuedAt: 1,
-  builds: builds.map(([version, personaSchema]) => ({
+  builds: builds.map(([version, personaSchema, build = "0".repeat(16)]) => ({
     version,
     security: true,
     downloads: {
@@ -49,7 +49,7 @@ const listOfSchemas = (builds: ReadonlyArray<readonly [string, number]>) => ({
         sha256: "0".repeat(64),
         size: 1,
         executable: "chrome",
-        build: "0".repeat(16),
+        build,
         personaSchema
       }
     }
@@ -58,6 +58,9 @@ const listOfSchemas = (builds: ReadonlyArray<readonly [string, number]>) => ({
 
 /** A release made for 156.0.8078.80, which runs any build of its major version. */
 const of156 = { madeFor: "156.0.8078.80", personaSchema: 1 }
+
+/** A build of `version` whose identifier is `build`, unknown by default. */
+const at = (version: string, build?: string): ReleaseList.KnownBuild => ({ version, build })
 
 // Any code point but a surrogate's, so that multibyte and astral characters are among them.
 const Character = Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0x10ffff }))).pipe(
@@ -261,26 +264,35 @@ describe("ReleaseList", () => {
     const found = {
       versions: ["156.0.8078.95", "156.0.8078.100", "157.0.8100.9"],
       installable: ["156.0.8078.100"],
-      personaSchemas: new Map()
+      personaSchemas: new Map(),
+      builds: new Map()
     }
-    const replaces100: ReleaseList.Next = { _tag: "Replaces", version: "156.0.8078.100", installable: true }
-    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.80", of156), replaces100)
+    const replaces100: ReleaseList.Next = {
+      _tag: "Replaces",
+      version: "156.0.8078.100",
+      build: undefined,
+      installable: true
+    }
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, at("156.0.8078.80"), of156), replaces100)
     // A browser newer than the version this release is made for, its own library's, is replaced by a newer one of
     // its major version, whatever its version, as each build carries its own library.
-    assert.deepStrictEqual(ReleaseList.nextBuild(found, "156.0.8078.95", of156), replaces100)
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, at("156.0.8078.95"), of156), replaces100)
     // A browser of an earlier major version than this release runs is replaced by a build this release runs.
-    assert.deepStrictEqual(ReleaseList.nextBuild(found, "155.0.8000.90", of156), replaces100)
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, at("155.0.8000.90"), of156), replaces100)
     // A build this release does not run needs its release, and why is measured against what this release is made for.
-    assert.deepStrictEqual(ReleaseList.nextBuild({ ...found, versions: ["157.0.8100.9"] }, "156.0.8078.80", of156), {
-      _tag: "NeedsRelease",
-      version: "157.0.8100.9",
-      reason: "LaterMajor",
-      madeFor: "156.0.8078.80"
-    })
+    assert.deepStrictEqual(
+      ReleaseList.nextBuild({ ...found, versions: ["157.0.8100.9"] }, at("156.0.8078.80"), of156),
+      {
+        _tag: "NeedsRelease",
+        version: "157.0.8100.9",
+        reason: "LaterMajor",
+        madeFor: "156.0.8078.80"
+      }
+    )
     assert.deepStrictEqual(
       ReleaseList.nextBuild(
-        { versions: ["156.0.8078.95"], installable: [], personaSchemas: new Map() },
-        "155.0.8000.90",
+        { versions: ["156.0.8078.95"], installable: [], personaSchemas: new Map(), builds: new Map() },
+        at("155.0.8000.90"),
         {
           madeFor: "157.0.8100.9",
           personaSchema: 1
@@ -290,7 +302,7 @@ describe("ReleaseList", () => {
     )
     // A release made for no version that can be told runs none.
     assert.deepStrictEqual(
-      ReleaseList.nextBuild(found, "156.0.8078.80", { madeFor: undefined, personaSchema: undefined }),
+      ReleaseList.nextBuild(found, at("156.0.8078.80"), { madeFor: undefined, personaSchema: undefined }),
       {
         _tag: "NeedsRelease",
         version: "157.0.8100.9",
@@ -298,12 +310,12 @@ describe("ReleaseList", () => {
       }
     )
     // A browser this release does not run is replaced by the newest build it runs, of any version, an older one too.
-    assert.deepStrictEqual(ReleaseList.nextBuild(found, "157.0.8100.9", of156), replaces100)
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, at("157.0.8100.9"), of156), replaces100)
     // With no build this release runs on the list, such a browser is told of none that replaces it.
     assert.isUndefined(
       ReleaseList.nextBuild(
-        { versions: ["157.0.8100.9"], installable: [], personaSchemas: new Map() },
-        "157.0.8100.9",
+        { versions: ["157.0.8100.9"], installable: [], personaSchemas: new Map(), builds: new Map() },
+        at("157.0.8100.9"),
         of156
       )
     )
@@ -313,16 +325,18 @@ describe("ReleaseList", () => {
     const found = {
       versions: ["156.0.8078.95", "156.0.8078.100", "157.0.8100.9"],
       installable: ["156.0.8078.100"],
-      personaSchemas: new Map()
+      personaSchemas: new Map(),
+      builds: new Map()
     }
     assert.deepStrictEqual(ReleaseList.nextBuild(found, undefined, of156), {
       _tag: "Replaces",
       version: "156.0.8078.100",
+      build: undefined,
       installable: true
     })
     assert.deepStrictEqual(
       ReleaseList.nextBuild(
-        { versions: ["157.0.8100.9"], installable: [], personaSchemas: new Map() },
+        { versions: ["157.0.8100.9"], installable: [], personaSchemas: new Map(), builds: new Map() },
         undefined,
         of156
       ),
@@ -334,7 +348,11 @@ describe("ReleaseList", () => {
       }
     )
     assert.isUndefined(
-      ReleaseList.nextBuild({ versions: [], installable: [], personaSchemas: new Map() }, undefined, of156)
+      ReleaseList.nextBuild(
+        { versions: [], installable: [], personaSchemas: new Map(), builds: new Map() },
+        undefined,
+        of156
+      )
     )
     assert.strictEqual(ReleaseList.newestNewer(found, "156.0.8078.95"), "157.0.8100.9")
     assert.isUndefined(ReleaseList.newestNewer(found, "157.0.8100.9"))
@@ -352,14 +370,15 @@ describe("ReleaseList", () => {
     assert.deepStrictEqual(both.personaSchemas, new Map([["156.0.8078.82", 2], ["156.0.8078.81", 1]]))
     assert.isFalse(ReleaseList.runsBuild(of156, both, "156.0.8078.82"))
     assert.isTrue(ReleaseList.runsBuild(of156, both, "156.0.8078.81"))
-    assert.deepStrictEqual(ReleaseList.nextBuild(both, "156.0.8078.80", of156), {
+    assert.deepStrictEqual(ReleaseList.nextBuild(both, at("156.0.8078.80"), of156), {
       _tag: "Replaces",
       version: "156.0.8078.81",
+      build: undefined,
       installable: true
     })
     // With .82 alone, it needs a newer release, by its schema; with a release that reads a later one, an earlier.
     const later = ReleaseList.foundIn(listOfSchemas([["156.0.8078.82", 2]]), listUrl, "linux-x64", 1)
-    assert.deepStrictEqual(ReleaseList.nextBuild(later, "156.0.8078.80", of156), {
+    assert.deepStrictEqual(ReleaseList.nextBuild(later, at("156.0.8078.80"), of156), {
       _tag: "NeedsRelease",
       version: "156.0.8078.82",
       reason: "LaterSchema",
@@ -367,7 +386,7 @@ describe("ReleaseList", () => {
       reads: 1
     })
     const earlier = ReleaseList.foundIn(listOfSchemas([["156.0.8078.82", 1]]), listUrl, "linux-x64", 1)
-    assert.deepStrictEqual(ReleaseList.nextBuild(earlier, "156.0.8078.80", { ...of156, personaSchema: 2 }), {
+    assert.deepStrictEqual(ReleaseList.nextBuild(earlier, at("156.0.8078.80"), { ...of156, personaSchema: 2 }), {
       _tag: "NeedsRelease",
       version: "156.0.8078.82",
       reason: "EarlierSchema",
@@ -376,8 +395,59 @@ describe("ReleaseList", () => {
     })
     // A build of another major version is measured by its major version, whatever its schema.
     const beyond = ReleaseList.foundIn(listOfSchemas([["157.0.8100.9", 2]]), listUrl, "linux-x64", 1)
-    const beyondNext = ReleaseList.nextBuild(beyond, "156.0.8078.80", of156)
+    const beyondNext = ReleaseList.nextBuild(beyond, at("156.0.8078.80"), of156)
     assert.strictEqual(beyondNext?._tag === "NeedsRelease" ? beyondNext.reason : undefined, "LaterMajor")
+  })
+
+  it("names a rebuild of the running build's version as newer only where the list puts it before that build", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const [rebuilt, built, other] = ["a".repeat(16), "b".repeat(16), "c".repeat(16)]
+    // The list's writer puts a rebuild of a version before the build it replaces.
+    const found = ReleaseList.foundIn(
+      listOfSchemas([["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]]),
+      listUrl,
+      "linux-x64",
+      1
+    )
+    assert.deepStrictEqual(found.builds, new Map([["156.0.8078.81", { chosen: rebuilt, inOrder: [rebuilt, built] }]]))
+    const replaces: ReleaseList.Next = { _tag: "Replaces", version: "156.0.8078.81", build: rebuilt, installable: true }
+    assert.isTrue(ReleaseList.isNewerBuild(found, "156.0.8078.81", at("156.0.8078.81", built)))
+    assert.deepStrictEqual(ReleaseList.nextBuild(found, at("156.0.8078.81", built), of156), replaces)
+    // The rebuild itself, a build whose identifier is not known, and one the list does not name, as one packed by
+    // hand, are replaced by none of their version, since the list does not say which came later.
+    for (const running of [rebuilt, undefined, other]) {
+      assert.isFalse(ReleaseList.isNewerBuild(found, "156.0.8078.81", at("156.0.8078.81", running)), running)
+      assert.isUndefined(ReleaseList.nextBuild(found, at("156.0.8078.81", running), of156), running)
+    }
+    // A build listed before the rebuild is not replaced by it.
+    const reversed = ReleaseList.foundIn(
+      listOfSchemas([["156.0.8078.81", 1, built], ["156.0.8078.81", 1, rebuilt]]),
+      listUrl,
+      "linux-x64",
+      1
+    )
+    assert.isUndefined(ReleaseList.nextBuild(reversed, at("156.0.8078.81", built), of156))
+    // A rebuild in a Persona schema this release does not read is passed over for the build it reads.
+    const otherSchema = ReleaseList.foundIn(
+      listOfSchemas([["156.0.8078.81", 2, rebuilt], ["156.0.8078.81", 1, built]]),
+      listUrl,
+      "linux-x64",
+      1
+    )
+    assert.isUndefined(ReleaseList.nextBuild(otherSchema, at("156.0.8078.81", built), of156))
+    // A newer version still replaces any build of an earlier one, its identifier aside.
+    const newer = ReleaseList.foundIn(
+      listOfSchemas([["156.0.8078.82", 1, other], ["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]]),
+      listUrl,
+      "linux-x64",
+      1
+    )
+    assert.deepStrictEqual(ReleaseList.nextBuild(newer, at("156.0.8078.81", rebuilt), of156), {
+      _tag: "Replaces",
+      version: "156.0.8078.82",
+      build: other,
+      installable: true
+    })
   })
 
   it("finds what a list of many builds and platforms within its bound names for one, in one pass", () => {
@@ -420,13 +490,21 @@ describe("ReleaseList", () => {
   })
 
   it("takes a build there already for the one chosen only where it is as new and this release runs it", () => {
-    assert.isTrue(ReleaseList.standsFor(of156, "156.0.8078.95", "156.0.8078.95"))
-    assert.isTrue(ReleaseList.standsFor(of156, "156.0.8078.100", "156.0.8078.95"))
-    assert.isFalse(ReleaseList.standsFor(of156, "156.0.8078.90", "156.0.8078.95"))
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.95"), at("156.0.8078.95")))
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.100"), at("156.0.8078.95")))
+    assert.isFalse(ReleaseList.standsFor(of156, at("156.0.8078.90"), at("156.0.8078.95")))
     // As new, or newer, but one this release does not run: installed over.
-    assert.isFalse(ReleaseList.standsFor(of156, "157.0.8100.9", "156.0.8078.95"))
+    assert.isFalse(ReleaseList.standsFor(of156, at("157.0.8100.9"), at("156.0.8078.95")))
+    // Of one version, only that build stands for it, where both identifiers are known: a rebuild is installed.
+    const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.95", built), at("156.0.8078.95", built)))
+    assert.isFalse(ReleaseList.standsFor(of156, at("156.0.8078.95", built), at("156.0.8078.95", rebuilt)))
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.95"), at("156.0.8078.95", rebuilt)))
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.95", built), at("156.0.8078.95")))
+    // A newer version stands for an earlier one whatever their identifiers.
+    assert.isTrue(ReleaseList.standsFor(of156, at("156.0.8078.100", built), at("156.0.8078.95", rebuilt)))
     assert.isFalse(
-      ReleaseList.standsFor({ madeFor: undefined, personaSchema: undefined }, "156.0.8078.100", "156.0.8078.95")
+      ReleaseList.standsFor({ madeFor: undefined, personaSchema: undefined }, at("156.0.8078.100"), at("156.0.8078.95"))
     )
   })
 
@@ -528,7 +606,8 @@ describe("ReleaseList", () => {
     assert.deepStrictEqual(ReleaseList.foundIn(listed, listUrl, "linux-x64", 1), {
       versions: ["156.0.8078.95", "156.0.8078.95"],
       installable: [],
-      personaSchemas: new Map()
+      personaSchemas: new Map(),
+      builds: new Map()
     })
   })
 

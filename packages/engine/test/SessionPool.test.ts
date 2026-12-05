@@ -143,6 +143,32 @@ describe("buildLibrary", () => {
       assert.strictEqual(refused.reason, "there is no such folder")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("reads a build's identifier from its archive's file beside it, as its library is found, or none", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const identifier = "0123456789abcdef"
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const build = path.join(folder, "chrome")
+      yield* fileSystem.writeFileString(build, "")
+      const buildFile = path.join(folder, "xrio-build.json")
+      yield* fileSystem.writeFileString(buildFile, JSON.stringify({ version: "156.0.8078.80", build: identifier }))
+      assert.strictEqual(yield* SessionPool.buildIdentifierOf(build), identifier)
+      // A link to it in a folder with no such file, as one on PATH: the build's own is read.
+      const onPath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "xrio-browser")
+      yield* fileSystem.symlink(build, onPath)
+      assert.strictEqual(yield* SessionPool.buildIdentifierOf(onPath), identifier)
+      // None where the file is not there, as for Chrome or a build run from its output directory, and none where it
+      // is no JSON or gives no identifier of 16 lowercase hexadecimal digits.
+      const bare = path.join(yield* fileSystem.makeTempDirectoryScoped(), "chrome")
+      yield* fileSystem.writeFileString(bare, "")
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(bare))
+      for (const text of ["not json", "{}", JSON.stringify({ build: identifier.toUpperCase() })]) {
+        yield* fileSystem.writeFileString(buildFile, text)
+        assert.isUndefined(yield* SessionPool.buildIdentifierOf(build), text)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a library for another version than the build's, and one this release cannot read", () =>
     Effect.gen(function*() {
       const { library, newer } = yield* versions

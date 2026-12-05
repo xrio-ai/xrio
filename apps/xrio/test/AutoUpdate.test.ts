@@ -139,6 +139,8 @@ const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
     ReleaseList.read(urlOf(url)).pipe(trusting()),
     ({ list }): ReleaseCheck.Update => ({
       version,
+      // As the check hands it: the identifier of the record of `version` the update takes.
+      build: ReleaseList.foundIn(list, new URL(url), platform, releaseRuns.personaSchema).builds.get(version)?.chosen,
       replaces,
       list,
       listUrl: new URL(url),
@@ -873,7 +875,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
                   Effect.tap((result) => Effect.sync(() => ended.push(result)))
                 )
             },
-            { xrioBrowser: true, version: older, runnable: releaseRuns },
+            { xrioBrowser: true, version: older, build: undefined, runnable: releaseRuns },
             platform
           ).pipe(Effect.provide(storage), trusting())
         const failed = "autoUpdate installed nothing, and the build xrio ran is kept"
@@ -985,7 +987,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
           const state = yield* stateFolder
           const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, state) }
           const checked = yield* Effect.forkChild(
-            ReleaseCheck.run(releaseCheck, { xrioBrowser: true, version: older, runnable: releaseRuns }, platform).pipe(
+            ReleaseCheck.run(releaseCheck, {
+              xrioBrowser: true,
+              version: older,
+              build: undefined,
+              runnable: releaseRuns
+            }, platform).pipe(
               Effect.provide(Storage.layerMemory),
               trusting()
             )
@@ -1050,7 +1057,12 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
         const releaseCheck = { list: urlOf(list), autoUpdate: autoUpdateIn(options, yield* stateFolder) }
         const checked = yield* Effect.forkChild(
-          ReleaseCheck.run(releaseCheck, { xrioBrowser: true, version: library, runnable: releaseRuns }, platform).pipe(
+          ReleaseCheck.run(releaseCheck, {
+            xrioBrowser: true,
+            version: library,
+            build: undefined,
+            runnable: releaseRuns
+          }, platform).pipe(
             Effect.provide(Storage.layerMemory),
             trusting()
           )

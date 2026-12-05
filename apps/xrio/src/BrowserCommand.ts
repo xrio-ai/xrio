@@ -221,6 +221,14 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       && (yield* BrowserBuilds.carriesUnusableLibrary(namedFile, said))
     ? undefined
     : said
+  // Its build's identifier, where it is known, so that a rebuild of its version is told from it: a named browser's
+  // from its archive's file, the build installed's from the default file.
+  const runningBuild: ReleaseList.KnownBuild | undefined = running === undefined ? undefined : {
+    version: running,
+    build: namedFile !== undefined
+      ? yield* SessionPool.buildIdentifierOf(namedFile)
+      : Option.getOrUndefined(Option.map(installed, ({ build }) => build))
+  }
   const wins = stillWins(reads.browser)
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
@@ -262,7 +270,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     const left = ReleaseList.withoutBuilds(list, platform, passedOver)
     const next = ReleaseList.nextBuild(
       ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema),
-      running,
+      runningBuild,
       runnable
     )
     // Once a build is passed over, only another that replaces the browser is tried: none left is a failure.
@@ -312,7 +320,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }
     // A build installed already counts only where this release runs it, by its version and, where Sessions present
     // Personas, by its library (`BrowserBuilds.current`), as an Engine would refuse another.
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next)) {
       // Installed already: no build to download.
       return yield* thenDatabase(
         `Xrio Browser ${installed.value.version} is installed already, at `
@@ -346,8 +354,14 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
         true
       )
     }
+    // A rebuild of the version it replaces is told from it by the builds' identifiers.
+    const replaces = runningBuild === undefined
+      ? ""
+      : runningBuild.version === next.version
+      ? `, its build ${next.build}, which replaces its build ${runningBuild.build},`
+      : `, which replaces ${runningBuild.version},`
     return yield* thenDatabase(
-      `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
+      `Installed Xrio Browser ${next.version}${replaces} at `
         + printableLine(done.executablePath)
         + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
       true,

@@ -35,6 +35,11 @@ import * as VerifiedLists from "./VerifiedLists.ts"
 export interface Update {
   /** The build's version. */
   readonly version: string
+  /**
+   * The build's identifier, as the list's record of it gives it, where it
+   * does: so that a rebuild of the version installed is told from it.
+   */
+  readonly build: string | undefined
   /** The version of the browser the Engine runs, which it replaces. */
   readonly replaces: string
   /** The list that names it, its signature verified by a key this release trusts. */
@@ -97,6 +102,12 @@ export interface RunningBrowser {
   readonly xrioBrowser: boolean
   /** Its version, such as `156.0.8078.80`. */
   readonly version: string
+  /**
+   * Its build's identifier, as its archive's file gives it
+   * (`SessionPool.browserBuild`), where it does, so that a rebuild of its
+   * version on the list is told from it; none for any other browser.
+   */
+  readonly build: string | undefined
   /**
    * Which builds this release of `xrio` runs, as `SessionPool.runnableBuilds`
    * says. A build it does not run needs the release made for it.
@@ -224,7 +235,7 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * `xrio browser path`'s to say.
  */
 const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed: Installed | undefined) => {
-  const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
+  const next = ReleaseList.nextBuild(found, browser, browser.runnable)
   if (next === undefined) return undefined
   const { version } = next
   if (next._tag === "NeedsRelease") {
@@ -235,7 +246,7 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
   // The list says its library's Persona schema, which this release reads; whether its entries pass this release's
   // checks only its archive shows, which the update reads before it installs anything where Sessions present
   // Personas.
-  const installs = installed?.handed === version
+  const installs = installed?.handed === handedKey(next)
     ? `, and Xrio Browser ${installed.current} was made the default for the Engines that start after it: xrio `
       + "browser path names the default now"
     : next.installable
@@ -260,6 +271,12 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
   if (ReleaseList.isNewer(version, browser.version)) {
     const text = `A newer security build of Xrio Browser, ${version}, is available: this Engine runs ${browser.version}`
       + installs
+    return { state: "newer", version, text } as const
+  }
+  // A rebuild of the browser's own version, which only the builds' identifiers tell apart.
+  if (ReleaseList.isNewerBuild(found, version, browser)) {
+    const text = `A newer security build of Xrio Browser ${version}, its build ${next.build}, is available: this `
+      + `Engine runs its build ${browser.build}${installs}`
     return { state: "newer", version, text } as const
   }
   const text = `This Engine runs Xrio Browser ${browser.version}, which this release of xrio is not made for: the `
@@ -299,9 +316,17 @@ const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept
     ? Option.none()
     : Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() })
 
+/**
+ * The key of `next`, a build handed to `autoUpdate`, by which it is handed
+ * once for each claim: its version and identifier, so that a rebuild of a
+ * version handed already is handed too.
+ */
+const handedKey = (next: { readonly version: string; readonly build: string | undefined }) =>
+  `${next.version} ${next.build ?? ""}`
+
 /** What `autoUpdate` said of a build it was handed: the build it found or made the default in its place. */
 interface Installed {
-  /** The build handed. */
+  /** The build handed, by its key (`handedKey`). */
   readonly handed: string
   /** The version of the build made the default, which stands for it. */
   readonly current: string
@@ -323,7 +348,7 @@ interface Carried {
    * and every build handed under it, so that one build is handed once for
    * each claim at most.
    */
-  handed: { readonly claim: number; readonly versions: Set<string> } | undefined
+  handed: { readonly claim: number; readonly builds: Set<string> } | undefined
   /** Whether an install `autoUpdate` was handed still runs, while which it is handed nothing more. */
   installing: boolean
   /** What `autoUpdate` last said of the build it made or found the default, which the warning says. */
@@ -690,15 +715,17 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   if (row === undefined || Option.isNone(kept)) return
   const listUrl = new URL(list)
   const found = ReleaseList.foundIn(kept.value.list, listUrl, platform, browser.runnable.personaSchema)
-  const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
-  if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)) return
+  const next = ReleaseList.nextBuild(found, browser, browser.runnable)
+  if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewerBuild(found, next.version, browser)) return
   const claim = row.checked_at
-  const handed = carried.handed?.claim === claim ? carried.handed.versions : new Set<string>()
-  if (handed.has(next.version)) return
-  handed.add(next.version)
-  carried.handed = { claim, versions: handed }
+  const handed = carried.handed?.claim === claim ? carried.handed.builds : new Set<string>()
+  const key = handedKey(next)
+  if (handed.has(key)) return
+  handed.add(key)
+  carried.handed = { claim, builds: handed }
   const current = yield* autoUpdate({
     version: next.version,
+    build: next.build,
     replaces: browser.version,
     list: kept.value.list,
     listUrl,
@@ -707,7 +734,7 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
     listKey: VerifiedLists.keyOf(list)
   })
   if (current === undefined) return
-  carried.installed = { handed: next.version, current }
+  carried.installed = { handed: key, current }
   // From a new look, since turns ran beside the install and may have told of a later list; where it fails,
   // nothing new is told, and the next turn tells it.
   const now = yield* VerifiedLists.newest(list).pipe(
@@ -894,7 +921,7 @@ export const layer = (
               ? undefined
               : (update) => autoUpdate(update).pipe(Effect.provideService(StateDirectory, stateDirectory))
           },
-          { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, runnable },
+          { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, build: pool.browserBuild, runnable },
           ReleaseList.thisPlatform(),
           (state) => Ref.set(found, state)
         )

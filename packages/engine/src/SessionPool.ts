@@ -14,9 +14,9 @@ import {
 } from "@xrio-dev/driver"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
-import { realpath } from "node:fs/promises"
+import { readFile, realpath } from "node:fs/promises"
 import { availableParallelism, totalmem } from "node:os"
-import type { CountryCode, PersonaId, PersonaOs } from "xrio-contract"
+import { BuildIdentifier, type CountryCode, type PersonaId, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import * as ExitIp from "./ExitIp.ts"
@@ -243,6 +243,12 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly browserVersion: string
   /** That browser's product, as it reports it, such as `HeadlessChrome/156.0.8078.80`. */
   readonly browserProduct: string
+  /**
+   * The identifier of that browser's build, where it is Xrio Browser and its
+   * archive's file says one (`buildIdentifierOf`): none for Chrome, a build
+   * run from its output directory, or a file that cannot be read.
+   */
+  readonly browserBuild: string | undefined
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
   readonly presentsPersonas: boolean
   /**
@@ -674,6 +680,26 @@ export const carriesBuildFile = Effect.fn("SessionPool.carriesBuildFile")(functi
   return (yield* foundBesideBuild(executablePath, buildFileName)).found
 })
 
+const decodeBuildIdentifier = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ build: BuildIdentifier }))
+)
+
+/**
+ * The identifier of the build of Xrio Browser at `executablePath`, as the
+ * file that names its build gives it (`Files.buildFileName`, found as
+ * `foundBesideBuild` finds it), or none where that file is not there, cannot
+ * be read or gives none, as for Chrome or a build run from its output
+ * directory. Only the file is read, and nothing is started, so that no page
+ * of the browser can read it.
+ */
+export const buildIdentifierOf = Effect.fn("SessionPool.buildIdentifierOf")(function*(executablePath: string) {
+  const { path } = yield* foundBesideBuild(executablePath, buildFileName)
+  const text = yield* Effect.option(Effect.tryPromise(() => readFile(path, "utf8")))
+  return Option.getOrUndefined(
+    Option.map(Option.flatMap(text, decodeBuildIdentifier), ({ build }) => build)
+  )
+})
+
 /**
  * `path` as the system resolves it, links followed, or none where it cannot:
  * by the system's own call, as `fs.promises.realpath` makes it, since the
@@ -878,6 +904,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     const library = xrioBrowser && presentsPersonasOn(process.platform)
       ? yield* buildLibrary(options.browser.executablePath, browserVersion)
       : undefined
+    const browserBuild = xrioBrowser ? yield* buildIdentifierOf(options.browser.executablePath) : undefined
     // One per connection, since it owns the browser's auto-attach there.
     // Not traced, nor is its event fiber, which sets up and supervises the
     // targets of every Session on the browser: its spans would be no Fetch's,
@@ -886,7 +913,15 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // the Engine's own. The commands a Fetch sends from its own fiber keep
     // its tracing.
     const targets = yield* Targets.make(connection).pipe(Effect.withTracerEnabled(false))
-    return { connection, xrioBrowser, browserVersion, browserProduct: version.product, library, targets }
+    return {
+      connection,
+      xrioBrowser,
+      browserVersion,
+      browserProduct: version.product,
+      browserBuild,
+      library,
+      targets
+    }
   })
   /** What a browser's launch needs but its scope, which each launch is given. */
   type PoolServices = Exclude<Effect.Services<ReturnType<typeof startBrowser>>, Scope.Scope>
@@ -1084,7 +1119,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
   // The headless browser now, so that a browser that cannot start stops the
   // pool, and so that what it is tells what every Session presents.
-  const { xrioBrowser, browserVersion, browserProduct, library: initialLibrary } = yield* slots.headless.launching
+  const { xrioBrowser, browserVersion, browserProduct, browserBuild, library: initialLibrary } = yield* slots.headless
+    .launching
     .withPermits(1)(
       Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
     )
@@ -1394,6 +1430,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     xrioBrowser,
     browserVersion,
     browserProduct,
+    browserBuild,
     presentsPersonas,
     direct,
     headedOutOfSight,

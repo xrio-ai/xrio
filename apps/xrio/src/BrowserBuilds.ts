@@ -843,7 +843,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         const kept = yield* keptDefault(
           resolved,
           runnable,
-          options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed.version, version))
+          options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed, { version, build: listed.build }))
         )
         // Another install made a build that stands for this one current meanwhile.
         if (Option.isSome(kept)) return kept.value

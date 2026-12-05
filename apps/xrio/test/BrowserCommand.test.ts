@@ -357,6 +357,53 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("installs a rebuild of the version installed, listed before its build, and keeps the rebuild once installed", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      const rebuilt = yield* rebuildOf(later)
+      // The list's writer puts a rebuild of a version before the build it replaces.
+      const { asked, list } = yield* releases([
+        { version: later, archive: rebuilt, build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      const { contents, currentFile, directory, update } = yield* setUp
+      installedBefore(directory, later, { build: listedBuild, sha256: sha256(archive) })
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stdout,
+        `Installed Xrio Browser ${later}, its build ${rebuiltBuild}, which replaces its build ${listedBuild}, at `
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz"])
+      const current = JSON.parse(yield* currentFile())
+      assert.strictEqual(current.build, rebuiltBuild)
+      assert.strictEqual(current.sha256, sha256(rebuilt))
+      // The build it replaces is kept, the rebuild beside it.
+      assert.lengthOf(yield* contents(), 3)
+      // Once the rebuild is the default, the build listed after it replaces nothing.
+      const again = yield* update(list)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.include(again.stdout, `Xrio Browser ${later} is up to date`)
+      assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz", "/releases.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("compares by version alone a build whose identifier is not known or not listed, as one packed by hand", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      const { asked, list } = yield* releases([
+        { version: later, archive: yield* rebuildOf(later), build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      for (const identity of [{}, { build: passedOverBuild, sha256: sha256(archive) }]) {
+        const { directory, update } = yield* setUp
+        installedBefore(directory, later, identity)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(ran.stdout, `Xrio Browser ${later} is up to date`, JSON.stringify(identity))
+      }
+      assert.deepStrictEqual(asked, ["/releases.json", "/releases.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   // Where Sessions present Personas, as the Engine reads a build's library only there.
   it.effect.skipIf(!presentsPersonas)(
     "installs a build it runs in place of a named build whose own library it cannot use, though that one is newer",

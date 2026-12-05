@@ -203,7 +203,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform, 1), {
             versions: [version],
             installable: [version],
-            personaSchemas: new Map([[version, 1]])
+            personaSchemas: new Map([[version, 1]]),
+            builds: new Map([[version, { chosen: build, inOrder: [build] }]])
           })
           const usable = ReleaseList.downloadOf(read, listUrl, version, platform, 1)
           assert.isTrue(Result.isSuccess(usable), platform)
