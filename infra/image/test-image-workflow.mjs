@@ -44,7 +44,15 @@ const patternOf = (glob) => {
 }
 
 const startingTags = ["v0.1.0", "v12.30.456"]
-const otherTags = ["v0.1", "v0.1.0-rc.1", "v0.1.0.1", "xv0.1.0", "browser-146.0.7680.153", "browser-146.0.7680.153-2", "0.1.0"]
+const otherTags = [
+  "v0.1",
+  "v0.1.0-rc.1",
+  "v0.1.0.1",
+  "xv0.1.0",
+  "browser-146.0.7680.153",
+  "browser-146.0.7680.153-2",
+  "0.1.0"
+]
 
 const stepNamed = (job, name) => (job?.steps ?? []).find((step) => step.name === name)
 const indexOf = (job, predicate) => (job?.steps ?? []).findIndex(predicate)
@@ -67,7 +75,9 @@ const rules = {
     for (const tag of otherTags) {
       if (patterns.some((pattern) => pattern.test(tag))) problems.push(`trigger: ${tag} starts a run`)
     }
-    if (!same(on.release, { types: ["published"] })) problems.push("trigger: a release starts it on more than its publishing")
+    if (!same(on.release, { types: ["published"] })) {
+      problems.push("trigger: a release starts it on more than its publishing")
+    }
     return problems
   },
   permissions: (workflow) => {
@@ -83,7 +93,9 @@ const rules = {
     }
     for (const [name, permissions] of Object.entries(expected)) {
       const job = workflow.jobs?.[name]
-      if (!same(job?.permissions, permissions)) problems.push(`permissions: ${name} has ${JSON.stringify(job?.permissions)}`)
+      if (!same(job?.permissions, permissions)) {
+        problems.push(`permissions: ${name} has ${JSON.stringify(job?.permissions)}`)
+      }
       if (job?.environment !== undefined) problems.push(`permissions: ${name} declares an environment`)
     }
     return problems
@@ -94,7 +106,9 @@ const rules = {
     if (take?.if !== "github.event_name == 'push' || github.event_name == 'workflow_dispatch'") {
       problems.push(`where: take runs if ${take?.if}`)
     }
-    if (!same(take?.["runs-on"], ["self-hosted", "linux", "x64", "xrio-bench"])) problems.push("where: take is not on our runner")
+    if (!same(take?.["runs-on"], ["self-hosted", "linux", "x64", "xrio-bench"])) {
+      problems.push("where: take is not on our runner")
+    }
     for (const [name, job] of [["ghcr", ghcr], ["docker-hub", dockerHub]]) {
       if (job?.if !== "github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')") {
         problems.push(`where: ${name} runs if ${job?.if}`)
@@ -109,7 +123,9 @@ const rules = {
       for (const step of job.steps ?? []) {
         if (step.uses === undefined) continue
         if (!/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/u.test(step.uses)) problems.push(`pinned: ${name} uses ${step.uses}`)
-        else if (!new RegExp(`uses: ${step.uses} # v\\d`, "u").test(source)) problems.push(`pinned: ${step.uses} has no version`)
+        else if (!new RegExp(`uses: ${step.uses} # v\\d`, "u").test(source)) {
+          problems.push(`pinned: ${step.uses} has no version`)
+        }
         if (usesAction("actions/checkout")(step) && step.with?.["persist-credentials"] !== false) {
           problems.push(`pinned: ${name}'s checkout keeps the token in Git's settings`)
         }
@@ -120,9 +136,13 @@ const rules = {
   tokens: (workflow, source) => {
     const problems = []
     const secrets = source.match(/secrets\.[\w-]+/gu) ?? []
-    if (!same(secrets, ["secrets.DOCKERHUB_TOKEN"])) problems.push(`tokens: the secrets named are ${secrets.join(", ")}`)
+    if (!same(secrets, ["secrets.DOCKERHUB_TOKEN"])) {
+      problems.push(`tokens: the secrets named are ${secrets.join(", ")}`)
+    }
     const login = stepNamed(workflow.jobs?.["docker-hub"], "Log in to Docker Hub")
-    if (login?.env?.TOKEN !== "${{ secrets.DOCKERHUB_TOKEN }}") problems.push("tokens: Docker Hub's token is not the login's")
+    if (login?.env?.TOKEN !== "${{ secrets.DOCKERHUB_TOKEN }}") {
+      problems.push("tokens: Docker Hub's token is not the login's")
+    }
     const allowed = new Set(["ghcr", "docker-hub"])
     for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
       for (const step of job.steps ?? []) {
@@ -131,15 +151,24 @@ const rules = {
         const named = JSON.stringify({ env: step.env, with: step.with }).includes("github.token")
         if (named && !allowed.has(name)) problems.push(`tokens: ${name} names the job's token`)
       }
-      if (JSON.stringify({ env: job.env, with: job.with }).includes("token")) problems.push(`tokens: ${name} gives a token to every step`)
+      if (JSON.stringify({ env: job.env, with: job.with }).includes("token")) {
+        problems.push(`tokens: ${name} gives a token to every step`)
+      }
     }
-    if (JSON.stringify(workflow.env ?? {}).includes("token")) problems.push("tokens: the workflow gives a token to every job")
+    if (JSON.stringify(workflow.env ?? {}).includes("token")) {
+      problems.push("tokens: the workflow gives a token to every job")
+    }
     return problems
   },
   order: (workflow) => {
     const problems = []
     const take = workflow.jobs?.take
-    const check = indexOf(take, runs(/^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" "\$image\/xrio-image\.tar" "\$GITHUB_SHA"/mu))
+    const check = indexOf(
+      take,
+      runs(
+        /^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" "\$image\/xrio-image\.tar" "\$GITHUB_SHA"/mu
+      )
+    )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
     if (check < 0 || keep < 0 || check > keep) problems.push("order: take keeps an archive it has not checked")
     const kept = take?.steps?.[keep]?.with ?? {}
@@ -163,15 +192,23 @@ const rules = {
           job,
           (step) =>
             /^cd "\$RUNNER_TEMP\/image" && sha256sum --check --strict SHA256SUMS$/mu.test(step.run ?? "") &&
-            /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu.test(step.run ?? "")
+            /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
+              .test(step.run ?? "")
         ),
-        indexOf(job, runs(new RegExp(`^skopeo login .*--password-stdin ${registry.replace(".", "\\.")} <<<"\\$TOKEN"$`, "u"))),
+        indexOf(
+          job,
+          runs(new RegExp(`^skopeo login .*--password-stdin ${registry.replace(".", "\\.")} <<<"\\$TOKEN"$`, "u"))
+        ),
         indexOf(job, runs(/skopeo copy "docker-archive:\$RUNNER_TEMP\/image\/xrio-image\.tar"/u))
       ]
       if (steps.some((index) => index < 0) || steps.some((index, at) => at > 0 && index < steps[at - 1])) {
-        problems.push(`order: ${name}'s steps are not find, download, check, log in and push, in order (${steps.join(", ")})`)
+        problems.push(
+          `order: ${name}'s steps are not find, download, check, log in and push, in order (${steps.join(", ")})`
+        )
       }
-      if (/--unpinned/u.test(JSON.stringify(job?.steps ?? []))) problems.push(`order: ${name} takes an image that pins nothing`)
+      if (/--unpinned/u.test(JSON.stringify(job?.steps ?? []))) {
+        problems.push(`order: ${name} takes an image that pins nothing`)
+      }
       const out = indexOf(job, runs(new RegExp(`^skopeo logout ${registry.replace(".", "\\.")}`, "u")))
       if (out < 0 || job.steps[out].if !== "${{ always() }}") problems.push(`order: ${name} does not always log out`)
     }
@@ -200,37 +237,138 @@ const replace = (from, to, count = 1) => (source) => {
   return parts.join(to)
 }
 const edits = [
-  ["trigger", "a tag pattern that takes any v tag", replace('"v[0-9]+.[0-9]+.[0-9]+"', '"v*"')],
-  ["trigger", "a pattern without its last number", replace('"v[0-9]+.[0-9]+.[0-9]+"', '"v[0-9]+.[0-9]+"')],
+  ["trigger", "a tag pattern that takes any v tag", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v*\"")],
+  ["trigger", "a pattern without its last number", replace("\"v[0-9]+.[0-9]+.[0-9]+\"", "\"v[0-9]+.[0-9]+\"")],
   ["trigger", "a branch's push", replace("  push:\n    #", "  push:\n    branches: [main]\n    #")],
   ["trigger", "a pull request", replace("  release:\n    types:", "  pull_request:\n  release:\n    types:")],
   ["trigger", "a release created", replace("types: [published]", "types: [published, created]")],
   ["permissions", "the workflow writes contents", replace("permissions: {}", "permissions:\n  contents: write")],
-  ["permissions", "take writes packages", replace("    permissions:\n      contents: read\n", "    permissions:\n      contents: read\n      packages: write\n")],
-  ["permissions", "docker-hub writes packages", replace("      actions: read\n      contents: read\n    steps:", "      actions: read\n      contents: read\n      packages: write\n    steps:")],
-  ["permissions", "an environment", replace("    name: the image, pushed to Docker Hub\n", "    name: the image, pushed to Docker Hub\n    environment: release\n")],
-  ["where", "take on a release", replace("if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'", "if: always()")],
-  ["where", "a push on any release", replace("if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')", "if: github.event_name == 'release'", 2)],
-  ["where", "a push on our runner", replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, xrio-bench]\n", 2)],
-  ["pinned", "an action by its tag", replace("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2", "actions/download-artifact@v8", 2)],
+  [
+    "permissions",
+    "take writes packages",
+    replace(
+      "    permissions:\n      contents: read\n",
+      "    permissions:\n      contents: read\n      packages: write\n"
+    )
+  ],
+  [
+    "permissions",
+    "docker-hub writes packages",
+    replace(
+      "      actions: read\n      contents: read\n    steps:",
+      "      actions: read\n      contents: read\n      packages: write\n    steps:"
+    )
+  ],
+  [
+    "permissions",
+    "an environment",
+    replace(
+      "    name: the image, pushed to Docker Hub\n",
+      "    name: the image, pushed to Docker Hub\n    environment: release\n"
+    )
+  ],
+  [
+    "where",
+    "take on a release",
+    replace("if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'", "if: always()")
+  ],
+  [
+    "where",
+    "a push on any release",
+    replace(
+      "if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')",
+      "if: github.event_name == 'release'",
+      2
+    )
+  ],
+  [
+    "where",
+    "a push on our runner",
+    replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, xrio-bench]\n", 2)
+  ],
+  [
+    "pinned",
+    "an action by its tag",
+    replace(
+      "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+      "actions/download-artifact@v8",
+      2
+    )
+  ],
   ["pinned", "a checkout that keeps the token", replace("persist-credentials: false", "persist-credentials: true", 3)],
-  ["tokens", "Docker Hub's token in the push step", replace('          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in "$VERSION" latest; do\n            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://docker.io', '          VERSION: ${{ steps.run.outputs.version }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          for tag in "$VERSION" latest; do\n            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://docker.io')],
-  ["tokens", "another secret", replace("          TOKEN: ${{ github.token }}\n", "          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n")],
-  ["tokens", "a token in a command", replace('<<<"$TOKEN"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in "$VERSION" latest; do\n            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://ghcr', '<<<"${{ github.token }}"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in "$VERSION" latest; do\n            skopeo copy "docker-archive:$RUNNER_TEMP/image/xrio-image.tar" "docker://ghcr')],
-  ["tokens", "the job's token in take", replace("          NAME: ${{ inputs.name }}\n", "          NAME: ${{ inputs.name }}\n          GH_TOKEN: ${{ github.token }}\n")],
-  ["tokens", "a token for every step of a job", replace("    timeout-minutes: 20\n", "    timeout-minutes: 20\n    env:\n      GH_TOKEN: ${{ github.token }}\n")],
-  ["order", "take keeps an unchecked archive", replace('          python3 -B infra/image/check-archive.py "${unpinned[@]}"', '          true python3 -B infra/image/check-archive.py "${unpinned[@]}"')],
+  [
+    "tokens",
+    "Docker Hub's token in the push step",
+    replace(
+      "          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
+      "          VERSION: ${{ steps.run.outputs.version }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
+    )
+  ],
+  [
+    "tokens",
+    "another secret",
+    replace("          TOKEN: ${{ github.token }}\n", "          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n")
+  ],
+  [
+    "tokens",
+    "a token in a command",
+    replace(
+      "<<<\"$TOKEN\"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://ghcr",
+      "<<<\"${{ github.token }}\"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://ghcr"
+    )
+  ],
+  [
+    "tokens",
+    "the job's token in take",
+    replace(
+      "          NAME: ${{ inputs.name }}\n",
+      "          NAME: ${{ inputs.name }}\n          GH_TOKEN: ${{ github.token }}\n"
+    )
+  ],
+  [
+    "tokens",
+    "a token for every step of a job",
+    replace("    timeout-minutes: 20\n", "    timeout-minutes: 20\n    env:\n      GH_TOKEN: ${{ github.token }}\n")
+  ],
+  [
+    "order",
+    "take keeps an unchecked archive",
+    replace(
+      "          python3 -B infra/image/check-archive.py \"${unpinned[@]}\"",
+      "          true python3 -B infra/image/check-archive.py \"${unpinned[@]}\""
+    )
+  ],
   ["order", "an artifact kept 90 days", replace("retention-days: 3", "retention-days: 90")],
-  ["order", "the archive checked where it lies", replace('cp -- "/opt/xrio/images/$name/xrio-image.tar" "$image/xrio-image.tar"', 'ln -s "/opt/xrio/images/$name/xrio-image.tar" "$image/xrio-image.tar"')],
+  [
+    "order",
+    "the archive checked where it lies",
+    replace(
+      "cp -- \"/opt/xrio/images/$name/xrio-image.tar\" \"$image/xrio-image.tar\"",
+      "ln -s \"/opt/xrio/images/$name/xrio-image.tar\" \"$image/xrio-image.tar\""
+    )
+  ],
   ["order", "no check again before the push", replace("sha256sum --check --strict SHA256SUMS", "ls SHA256SUMS", 2)],
-  ["order", "a check again that cannot fail", replace('          python3 -B "$GITHUB_WORKSPACE', '          true python3 -B "$GITHUB_WORKSPACE', 2)],
-  ["order", "an unpinned image pushed", replace('check-archive.py" xrio-image.tar', 'check-archive.py" --unpinned xrio-image.tar', 2)],
+  [
+    "order",
+    "a check again that cannot fail",
+    replace("          python3 -B \"$GITHUB_WORKSPACE", "          true python3 -B \"$GITHUB_WORKSPACE", 2)
+  ],
+  [
+    "order",
+    "an unpinned image pushed",
+    replace("check-archive.py\" xrio-image.tar", "check-archive.py\" --unpinned xrio-image.tar", 2)
+  ],
   ["order", "a push before the login", (source) => {
-    const login = '      - name: Log in to Docker Hub\n        env:\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: skopeo login --username xriodev --password-stdin docker.io <<<"$TOKEN"\n'
+    const login =
+      "      - name: Log in to Docker Hub\n        env:\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: skopeo login --username xriodev --password-stdin docker.io <<<\"$TOKEN\"\n"
     const out = "      - name: Log out\n        if: ${{ always() }}\n        run: skopeo logout docker.io || true\n"
     return replace(out, `${out}${login}`)(replace(login, "")(source))
   }],
-  ["order", "no logout after a failure", replace("        if: ${{ always() }}\n        run: skopeo logout ghcr.io", "        run: skopeo logout ghcr.io")],
+  [
+    "order",
+    "no logout after a failure",
+    replace("        if: ${{ always() }}\n        run: skopeo logout ghcr.io", "        run: skopeo logout ghcr.io")
+  ],
   ["concurrency", "a run cancelled", replace("cancel-in-progress: false", "cancel-in-progress: true")]
 ]
 for (const [rule, what, edit] of edits) {
@@ -252,5 +390,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 console.log(
-  `image.yml holds its ${Object.keys(rules).length} rules, and each of the ${edits.length} edits breaks the rule it names`
+  `image.yml holds its ${
+    Object.keys(rules).length
+  } rules, and each of the ${edits.length} edits breaks the rule it names`
 )
