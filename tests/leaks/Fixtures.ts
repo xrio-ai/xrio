@@ -13,6 +13,8 @@ import { networkInterfaces } from "node:os"
 import { sendExecutable } from "../Executable.ts"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { start } from "../reference/Browsers.ts"
+import { endsOf, key } from "../reference/Connection.ts"
+import { shownAddress } from "./Capture.ts"
 
 /** A fixture the leak tests stand up could not start. */
 export class LeakSetupError extends Schema.TaggedError<LeakSetupError>()("LeakSetupError", {
@@ -66,14 +68,32 @@ export const machineAddresses = (): ReadonlySet<string> => {
 export const addressLines = (sdp: string) =>
   sdp.split(/\r?\n/).filter((line) => line.startsWith("a=candidate:") || line.startsWith("c="))
 
+/** An IPv4 address as text writes it, apart from the words and numbers around it. */
+const writtenIpv4 = /(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g
+
+/** What may be an IPv6 address as text writes it; `isIpv6Written` tells. */
+const maybeIpv6 = /(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi
+
+/** Whether `candidate`, found by `maybeIpv6`, is an address: shortened by `::`, or of eight groups. */
+const isIpv6Written = (candidate: string) => candidate.includes("::") || candidate.split(":").length === 8
+
 /** Every IPv4 and IPv6 address written in `text`, such as a candidate or an SDP line. */
 export const addressesIn = (text: string): ReadonlyArray<string> => [
-  ...Array.from(text.matchAll(/(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g), (match) => match[0]),
-  ...Array.from(
-    text.matchAll(/(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])/gi),
-    (match) => match[0].toLowerCase()
-  ).filter((candidate) => candidate.includes("::") || candidate.split(":").length === 8)
+  ...Array.from(text.matchAll(writtenIpv4), (match) => match[0]),
+  ...Array.from(text.matchAll(maybeIpv6), (match) => match[0].toLowerCase()).filter(isIpv6Written)
 ]
+
+/**
+ * `text` with each address `addressesIn` would find in it written as
+ * `shownAddress` writes it, for a failure's message or a log line: on
+ * macOS, a candidate or an SDP holds the Mac's own addresses, which a log
+ * should not.
+ */
+export const withAddressesShown = (text: string) =>
+  text.replace(writtenIpv4, shownAddress).replace(
+    maybeIpv6,
+    (candidate) => isIpv6Written(candidate) ? shownAddress(candidate) : candidate
+  )
 
 /**
  * What the tests type into a page's spell-checked field. The space at the
@@ -304,6 +324,18 @@ export interface EchoRequest {
   /** The request's `Sec-Purpose`, such as `prefetch`. */
   readonly purpose: string | null
   readonly peer: string
+  /**
+   * Whether its connection was one of the exit's own onward connections,
+   * among those `serveEcho`'s `exit` lists while they are open; false
+   * without an exit. Where every local client connects from the exit's
+   * address, as on macOS, its address cannot tell.
+   */
+  readonly throughExit: boolean
+}
+
+/** An exit whose onward connections the echo server tells apart: those open now, each as `key` writes its ends. */
+export interface ExitConnections {
+  readonly outbound: ReadonlySet<string>
 }
 
 /**
@@ -375,18 +407,20 @@ export type LeakPage = (port: number, session: string, names: boolean) => string
 
 /**
  * Serves the echo server on port `port` of `address`, or a free one: it
- * records each request's peer address and its `session` and `via` query
- * parameters, and answers `/page` with the leak page, `/silence.wav` with
- * sixteen seconds of silence, `/setup.exe` with an executable as a file to
- * save, `/image.pdf` with a PDF whose page holds only an image, and anything
- * else with the peer.
+ * records each request's peer address, whether its connection is one of
+ * `exit`'s, and its `session` and `via` query parameters, and answers
+ * `/page` with the leak page, `/silence.wav` with sixteen seconds of
+ * silence, `/setup.exe` with an executable as a file to save, `/image.pdf`
+ * with a PDF whose page holds only an image, and anything else with the
+ * peer.
  */
 const serveOn = (
   address: string,
   port: number,
   requests: Array<EchoRequest>,
   page: LeakPage,
-  certificate: { readonly key: Buffer; readonly cert: Buffer }
+  certificate: { readonly key: Buffer; readonly cert: Buffer },
+  exit: ExitConnections | undefined
 ) =>
   Effect.acquireRelease(
     Effect.callback<Server, LeakSetupError>((resume) => {
@@ -395,7 +429,9 @@ const serveOn = (
         const session = url.searchParams.get("session")
         const peer = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "")
         const purpose = request.headers["sec-purpose"]?.toString() ?? null
-        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer })
+        // Read while the connection is open, when its ends name it alone.
+        const throughExit = exit?.outbound.has(key(endsOf(request.socket, "server"))) ?? false
+        requests.push({ session, path: url.pathname, via: url.searchParams.get("via"), purpose, peer, throughExit })
         if (url.pathname === "/page" && session !== null) {
           response.setHeader("content-type", "text/html")
           response.end(page(request.socket.localPort ?? 0, session, url.searchParams.get("names") !== "0"))
@@ -432,17 +468,18 @@ const serveOn = (
 
 /**
  * The echo server over HTTPS on both of its addresses, on one port number,
- * while the scope is open, with the pin its certificate is trusted by.
+ * while the scope is open, with the pin its certificate is trusted by. With
+ * `exit`, each request records whether it came through that exit.
  */
-export const serveEcho = Effect.fn("Fixtures.serveEcho")(function*(page: LeakPage) {
+export const serveEcho = Effect.fn("Fixtures.serveEcho")(function*(page: LeakPage, exit?: ExitConnections) {
   const requests: Array<EchoRequest> = []
   const certificate = yield* makeCertificate()
-  const v4 = yield* serveOn(addresses.echo.v4, 0, requests, page, certificate)
+  const v4 = yield* serveOn(addresses.echo.v4, 0, requests, page, certificate, exit)
   const address = v4.address()
   if (address === null || typeof address === "string") {
     return yield* new LeakSetupError({ message: "The echo server has no port" })
   }
-  yield* serveOn(addresses.echo.v6, address.port, requests, page, certificate)
+  yield* serveOn(addresses.echo.v6, address.port, requests, page, certificate, exit)
   return { port: address.port, requests, pin: certificate.pin }
 })
 

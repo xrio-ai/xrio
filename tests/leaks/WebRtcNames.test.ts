@@ -6,6 +6,9 @@
  * source, and a TURN server's name is looked up nowhere. Peers reached so
  * connect, a page closed while its name request is open leaves the browser
  * working, and the machine's resolvers see none of these names.
+ *
+ * On Linux in a network namespace from `network.sh`; on macOS on the Mac's
+ * own network, alone on it, with `Machine.ts`'s witnesses and their limits.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
@@ -14,20 +17,10 @@ import { Guard, Relay } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:https"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
-import {
-  addresses,
-  evaluate,
-  listenOn,
-  makeCertificate,
-  resolverQueries,
-  resolversListen,
-  serveEcho,
-  startAsTheEngine,
-  until
-} from "./Fixtures.ts"
+import { addresses, evaluate, listenOn, makeCertificate, serveEcho, startAsTheEngine, until } from "./Fixtures.ts"
 import { serveIceLitePeer, serveTurnServer } from "./IceServers.ts"
+import { machineHere, machineRunsHere } from "./Machine.ts"
 import { answered, question } from "./resolver.ts"
-import { processesOfType } from "./Sockets.ts"
 
 /** The names the page gives its peer connections, which the exit reaches from its table. */
 const names = {
@@ -41,6 +34,9 @@ const names = {
   /** The name resolver the Relay is given. */
   resolver: "resolver.leak.test"
 }
+
+/** The name the test looks up itself, so that the machine's witnesses are seen to read a lookup. */
+const controlName = "control.leak.test"
 
 /** What the page's scripts give back: ICE states, or candidates. */
 const Strings = Schema.Array(Schema.String)
@@ -168,11 +164,12 @@ const reachThroughTurn = (turnUrl: string, name: string) =>
 })()`
 
 layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => {
-  it.effect(
+  it.effect.skipIf(!machineRunsHere)(
     "a Session's peers by name connect through its proxy, its TURN server is reached by name, and the machine resolves none of them",
     () =>
       Effect.gen(function*() {
-        yield* resolversListen("control.leak.test")
+        const machine = yield* machineHere()
+        yield* machine.controls(controlName)
         const echo = yield* serveEcho(() => "<!doctype html>")
         const peer = yield* serveIceLitePeer(addresses.echo.v4, icePeer)
         const turn = yield* serveTurnServer(addresses.echo.v4, turnUser, relayedAddress)
@@ -191,14 +188,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
           ),
           nameResolverCertificates: resolver.certificate
         }).pipe(Effect.provide(Guard.layer({ allow: [] })))
+        const watch = yield* machine.watch
         const { connection, pid } = yield* startAsTheEngine({ pin: echo.pin })
         const { proxyServer } = yield* relay.open({
           _tag: "ProxySource",
           url: `http://user-session-names:secret@127.0.0.1:${exit.port}`
         })
         const context = yield* BrowserContext.make(connection, { proxyServer })
-        const queriedBefore = resolverQueries().length
-        const networkServiceBefore = yield* processesOfType(pid, networkService)
+        const networkServiceBefore = yield* machine.processesOfType(pid, networkService)
         assert.lengthOf(networkServiceBefore, 1, "The browser runs no network service process of its own")
 
         // A page closed while its name request is open: the network service
@@ -251,13 +248,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcNames", (it) => 
 
         // Only the user's name resolver was asked, for the peers alone, never the machine.
         assert.sameMembers([...new Set(resolver.asked)], [names.pendingPeer, names.tcpPeer, names.relayedPeer])
+        // The machine looked up none of the names, sent nothing, and joined
+        // no group, but for the test's own control lookup.
         assert.deepStrictEqual(
-          resolverQueries().slice(queriedBefore).map((query) => query.name),
-          [],
-          "The machine's resolvers were asked"
+          yield* watch.stop([controlName]),
+          machine.quiet,
+          "The machine's witnesses saw the browser"
         )
         assert.deepStrictEqual(
-          yield* processesOfType(pid, networkService),
+          yield* machine.processesOfType(pid, networkService),
           networkServiceBefore,
           "The network service process changed: the one that ran the closed page's request crashed"
         )

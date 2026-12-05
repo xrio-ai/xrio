@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { addressesIn, addressLines, counts, nameserversIn, searchDomainsIn, withoutSearchDomains } from "./Fixtures.ts"
+import {
+  addressesIn,
+  addressLines,
+  counts,
+  nameserversIn,
+  searchDomainsIn,
+  withAddressesShown,
+  withoutSearchDomains
+} from "./Fixtures.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
 const Group = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }))
@@ -30,6 +38,35 @@ describe("addressesIn", () => {
     assert.deepStrictEqual(addressesIn(candidate("8e9d0a43-73f2-4a0e-9b8e-0e11a2f2c1d5.local")), [])
     assert.deepStrictEqual(addressesIn("a=fingerprint:sha-256 5B:79:FB:FD:10:50:90:4C:01:F2:A3:B9"), [])
     assert.deepStrictEqual(addressesIn("m=application 9 UDP/DTLS/SCTP webrtc-datachannel"), [])
+  })
+})
+
+describe("withAddressesShown", () => {
+  it("writes each address of the machine's own network as such, and leaves every other address and word", () => {
+    const sdp = [
+      candidate("192.168.1.20"),
+      candidate("fe80::1c2b:3a4d:5e6f:7081"),
+      candidate("fd7a:115c:a1e0::51"),
+      candidate("100.101.102.103"),
+      candidate("203.0.113.7"),
+      candidate("2001:db8::7"),
+      "c=IN IP4 0.0.0.0",
+      "a=fingerprint:sha-256 5B:79:FB:FD:10:50:90:4C:01:F2:A3:B9"
+    ].join("\n")
+    assert.deepStrictEqual(withAddressesShown(sdp).split("\n"), [
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("<local network>"),
+      candidate("203.0.113.7"),
+      candidate("2001:db8::7"),
+      "c=IN IP4 0.0.0.0",
+      "a=fingerprint:sha-256 5B:79:FB:FD:10:50:90:4C:01:F2:A3:B9"
+    ])
+  })
+
+  it.prop("hides any private IPv4 address in a candidate", [Byte, Byte, Byte], ([second, third, fourth]) => {
+    assert.strictEqual(withAddressesShown(candidate(`10.${second}.${third}.${fourth}`)), candidate("<local network>"))
   })
 })
 

@@ -4,26 +4,26 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
-import { Guard, Relay } from "@xrio-dev/engine"
-import { Duration, Effect, type FileSystem, Layer, type PlatformError, Schema, Stream } from "effect"
+import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
+import { Duration, Effect, type FileSystem, Layer, Schema, Stream } from "effect"
+import type { ChildProcessSpawner } from "effect/process"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serveProxy } from "../reference/UpstreamProxy.ts"
+import { shownAddress } from "./Capture.ts"
 import {
   addresses,
   addressesIn,
   addressLines,
-  counts,
-  type EchoRequest,
   machineAddresses,
   readUntil,
-  resolverQueries,
-  resolversListen,
   serveEcho,
   serveStun,
   startAsTheEngine,
-  typed
+  typed,
+  withAddressesShown
 } from "./Fixtures.ts"
-import { described, isLoopback, multicastGroups, udpSockets } from "./Sockets.ts"
+import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere } from "./Machine.ts"
+import { described } from "./Sockets.ts"
 
 /** The names pages use, each resolved by the exit alone, from its table. */
 const names = {
@@ -75,7 +75,9 @@ const leakWindow = Duration.seconds(3)
  * `present`, which starts a presentation, for `visit` to call with a click.
  * Asking whether a presentation display is available, as it does too, and
  * starting a presentation are what make Chromium look for cast devices on the
- * local network, from the machine's own addresses. Once its peer connection
+ * local network: on Linux from the machine's own addresses, and on macOS
+ * through the system's browse for them, which mDNSResponder makes for the
+ * browser. Once its peer connection
  * has gathered, a second one answers it, and the page gives the first its
  * peer's candidates by name, which WebRTC resolves through the machine's
  * resolvers rather than the Session's proxy unless the browser stops it. Its
@@ -159,7 +161,7 @@ window.leaks = async () => {
  * What the leak page read: WebRTC's gathering, how `addIceCandidate` answered
  * for each of `remoteCandidateNames`, and the browser's answers to the
  * presentation it asked about and started, which must be Chrome's for the
- * socket and group checks to guard discovery.
+ * machine's checks to guard discovery.
  */
 const LeakReading = Schema.Struct({
   candidates: Schema.Array(Schema.String),
@@ -179,26 +181,33 @@ interface Control {
    * closes the peer connection: waited for within a bound, after which the
    * control's checks say what is missing.
    */
-  readonly evidence?: (pid: number) => Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>
+  readonly evidence?: (
+    pid: number
+  ) => Effect.Effect<boolean, unknown, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
 }
 
 const asTheEngine: Control = { webRtcPolicy: "disable_non_proxied_udp", hideLocalIps: true }
 
+/** How a visit's Session reaches its pages: through the exit on `exitPort` as a Proxy Source, or on the Direct route. */
+type Route = { readonly _tag: "ProxySource"; readonly exitPort: number } | { readonly _tag: "Direct" }
+
 /**
  * Runs the leak page in one Session of a browser started as the Engine starts
- * it, or as `control` says: through the exit as a Proxy Source, with a Windows
- * Persona, or on the Direct route. Types into the page's spell-checked field
- * and starts a presentation first. Returns what WebRTC gathered, the browser's
- * UDP sockets off the loopback and the multicast groups joined while the
- * page's peer connection was open, and how Chromium handled the page's
- * prefetch. A control's evidence is waited for before the peer closes.
+ * it, or as `control` says, on `route`: through the exit as a Proxy Source,
+ * made as the Engine makes a Session there, with a Windows Persona where the
+ * browser presents Personas and otherwise with none, or on the Direct route.
+ * Types into the page's spell-checked field and starts a presentation first.
+ * Returns what WebRTC gathered, the browser's UDP sockets off the loopback
+ * while the page's peer connection was open, as `machine` reads them, and how
+ * Chromium handled the page's prefetch. A control's evidence is waited for
+ * before the peer closes.
  */
 const visit = Effect.fn("Leaks.visit")(
   function*(
+    machine: Machine,
     session: string,
-    route: "ProxySource" | "Direct",
+    route: Route,
     echo: { readonly port: number; readonly pin: string },
-    proxyPort: number,
     control: Control = asTheEngine
   ) {
     // For a control that shows local addresses, Chromium's hiding of them turned off.
@@ -213,14 +222,15 @@ const visit = Effect.fn("Leaks.visit")(
     })
     const relay = yield* Relay.Relay
     const { proxyServer } = yield* relay.open(
-      route === "Direct"
+      route._tag === "Direct"
         ? { _tag: "Direct" }
-        : { _tag: "ProxySource", url: `http://user-session-${session}:secret@127.0.0.1:${proxyPort}` }
+        : { _tag: "ProxySource", url: `http://user-session-${session}:secret@127.0.0.1:${route.exitPort}` }
     )
+    const presentsPersona = route._tag === "ProxySource" && SessionPool.presentsPersonasOn(process.platform)
     const page = yield* Page.open(
       yield* BrowserContext.make(connection, {
         proxyServer,
-        ...(route === "ProxySource" ? { session: windowsSession(version) } : {})
+        ...(presentsPersona ? { session: windowsSession(version) } : {})
       })
     )
     const prefetches: Array<{ readonly url: string; readonly status: string; readonly detail: string | null }> = []
@@ -233,15 +243,20 @@ const visit = Effect.fn("Leaks.visit")(
         )
     ).pipe(Effect.forkScoped)
     yield* page.send("Preload.enable")
-    const host = route === "ProxySource" ? names.page : addresses.echo.v4
-    const withNames = route === "ProxySource" ? "" : "&names=0"
+    const host = route._tag === "ProxySource" ? names.page : addresses.echo.v4
+    const withNames = route._tag === "ProxySource" ? "" : "&names=0"
     yield* Page.navigate(page, `https://${host}:${echo.port}/page?session=${session}${withNames}`, {
       maxWait: Duration.seconds(30),
       until: "load"
     })
-    // Typing into a spell-checked field asks the browser for the dictionaries
-    // of the profile's spelling languages. Chromium downloads one the profile
-    // lacks through the regular profile's network, not the Session's.
+    // Typing into a spell-checked field asks the browser to check its words.
+    // On Linux, Chromium checks them with the dictionaries of the profile's
+    // spelling languages, and downloads one the profile lacks through the
+    // regular profile's network, not the Session's. On macOS it asks the
+    // system's spell checker instead, and has no dictionary to download
+    // (`use_browser_spellchecker`, in Chromium's
+    // components/spellcheck/spellcheck_build_features.gni): the typing still
+    // runs there, and what the system's checker does is the system's.
     yield* connection.send("Target.activateTarget", { targetId: page.targetId })
     yield* page.send("Runtime.evaluate", { expression: "document.querySelector('#typed').focus()" })
     yield* page.send("Input.insertText", { text: typed })
@@ -263,13 +278,11 @@ const visit = Effect.fn("Leaks.visit")(
     // A control's evidence comes while its peer connection is open, so it is
     // waited for here, past the page's window, which a loaded machine outlasts.
     if (control.evidence !== undefined) yield* readUntil(control.evidence(pid))
-    // A socket off the loopback listens on the machine's network, and a group
-    // joined there brings its traffic in: with no firewall, on a public
-    // address too. The kernel lists groups by device, for the namespace.
-    const udp = (yield* udpSockets(pid)).filter((socket) => !isLoopback(socket.local.address)).map(described)
-    const groups = yield* multicastGroups(pid)
+    // A socket off the loopback listens on the machine's network: with no
+    // firewall, on a public address too.
+    const udp = yield* machine.udpSockets(pid)
     yield* page.send("Runtime.evaluate", { expression: "window.closePeer()" })
-    if (route === "ProxySource") {
+    if (route._tag === "ProxySource") {
       // The cross-site prefetch's last word, before the page that asked for it goes.
       yield* Effect.sleep(Duration.millis(200)).pipe(
         Effect.repeat({
@@ -283,7 +296,7 @@ const visit = Effect.fn("Leaks.visit")(
         until: "load"
       })
     }
-    return { ...reading, udp, groups, prefetches }
+    return { ...reading, udp, prefetches }
   },
   Effect.scoped
 )
@@ -291,15 +304,59 @@ const visit = Effect.fn("Leaks.visit")(
 /** Whether a prefetch status is final. */
 const settled = (status: string) => ["Ready", "Success", "Failure", "NotSupported"].includes(status)
 
-const isExit = (request: EchoRequest) => request.peer === addresses.exit.v4 || request.peer === addresses.exit.v6
-
-/** The machine's addresses among what WebRTC gathered: its candidates and its SDP's candidate and connection lines. */
+/**
+ * The machine's addresses among what WebRTC gathered: its candidates and its
+ * SDP's candidate and connection lines, each as `shownAddress` writes it, so
+ * that a failure names no address of the machine's own network.
+ */
 const revealedBy = (gathered: { readonly candidates: ReadonlyArray<string>; readonly sdp: string }) => {
   const machine = machineAddresses()
   return addressesIn([...gathered.candidates, ...addressLines(gathered.sdp)].join("\n"))
     .filter((address) => machine.has(address))
+    .map(shownAddress)
 }
 
+/**
+ * The exit, which resolves the page's names from its table, connects from
+ * its own source addresses, and records each target it is asked for.
+ */
+const serveExit = Effect.fn("Leaks.serveExit")(function*() {
+  const targets: Array<string> = []
+  const proxy = yield* serveProxy((request) => targets.push(request.target), {
+    names: new Map([
+      ...Object.values(names).filter((name) => name !== names.stun).map((name) => [name, addresses.echo.v4] as const),
+      [names.stun, addresses.stun.v4]
+    ]),
+    sourceV4: addresses.exit.v4,
+    sourceV6: addresses.exit.v6
+  })
+  return { ...proxy, targets }
+})
+
+/**
+ * Whether the machine has an IPv6 address WebRTC gathers on, for the control
+ * without the WebRTC policy to send STUN over IPv6 from: Linux's namespace
+ * gives it one, while a Mac's own network may have none.
+ */
+const gathersOverIpv6 = process.platform === "linux"
+
+/** The port of multicast DNS, on which Chromium's responder for the `.local` names it gives local addresses listens. */
+const mdnsPort = 5353
+
+/**
+ * The leak tests: a Session as the Engine makes one lets nothing out, and
+ * each control shows that a check fails where something does leak.
+ *
+ * On Linux the browsers run in a network namespace from `network.sh`, whose
+ * resolvers record every query and whose devices lead nowhere. On macOS
+ * they run on the Mac's own network, alone on it, and `Machine.ts`'s
+ * witnesses read the whole Mac, with its limits: among them, the browser is
+ * not cut off, so a request it makes leaves the Mac, and a lookup or a
+ * browse another service makes for it is read only as far as the system log
+ * names the browser. Every server listens on the loopback there, the exit's
+ * connections come from the loopback's addresses as well, and the echo
+ * server tells them by their ends, not their address.
+ */
 layer(
   Relay.layer().pipe(
     Layer.provide(Guard.layer({
@@ -309,30 +366,22 @@ layer(
   ),
   { excludeTestServices: true }
 )("Leaks", (it) => {
-  it.effect(
-    "a Session through a Proxy Source lets nothing out but through the exit, and each control shows a leak",
+  it.effect.skipIf(!machineRunsHere)(
+    "a Session through a Proxy Source lets nothing out but through the exit, and the Direct route does not go through it",
     () =>
       Effect.gen(function*() {
-        yield* resolversListen(controlName)
-
-        const echo = yield* serveEcho(leakPage)
+        const machine = yield* machineHere()
+        yield* machine.controls(controlName)
+        const exit = yield* serveExit()
+        const echo = yield* serveEcho(leakPage, exit)
         const stun = yield* serveStun()
-        const targets: Array<string> = []
-        const proxy = yield* serveProxy((request) => targets.push(request.target), {
-          names: new Map([
-            ...Object.values(names).filter((name) => name !== names.stun).map((name) =>
-              [name, addresses.echo.v4] as const
-            ),
-            [names.stun, addresses.stun.v4]
-          ]),
-          sourceV4: addresses.exit.v4,
-          sourceV6: addresses.exit.v6
-        })
 
-        const proxied = yield* visit("proxied", "ProxySource", echo, proxy.port)
+        const watch = yield* machine.watch
+        const proxied = yield* visit(machine, "proxied", { _tag: "ProxySource", exitPort: exit.port }, echo)
+        const seen = yield* watch.stop([controlName])
         // The TURN servers, given by name, reached by that name through the Session's proxy.
         assert.includeMembers(
-          targets,
+          exit.targets,
           turnServers.map((server) => server.target),
           "The Session's TURN servers did not reach its proxy by name"
         )
@@ -366,14 +415,18 @@ layer(
           "The refused cross-site prefetch arrived"
         )
         assert.deepStrictEqual(
-          proxiedRequests.filter((request) => !isExit(request)),
+          proxiedRequests.filter((request) => !request.throughExit),
           [],
           "A request came from outside the exit"
         )
         assert.deepStrictEqual(stun, { v4: 0, v6: 0 }, "WebRTC sent STUN packets outside the proxy")
         assert.strictEqual(proxied.state, "complete", "ICE gathering did not complete")
-        assert.deepStrictEqual(proxied.candidates, [], "WebRTC gathered candidates")
-        assert.deepStrictEqual(addressLines(proxied.sdp), ["c=IN IP4 0.0.0.0"], "The SDP holds other addresses")
+        assert.deepStrictEqual(proxied.candidates.map(withAddressesShown), [], "WebRTC gathered candidates")
+        assert.deepStrictEqual(
+          addressLines(proxied.sdp).map(withAddressesShown),
+          ["c=IN IP4 0.0.0.0"],
+          "The SDP holds other addresses"
+        )
         assert.deepStrictEqual(revealedBy(proxied), [], "WebRTC revealed the machine's addresses")
         // The browser answered the page's availability request, and the Media
         // Router's device picker still holds its presentation, as Chrome's does.
@@ -383,29 +436,58 @@ layer(
           "The browser did not answer the page's presentation requests as Chrome does"
         )
         yield* Effect.logInfo(`The page's candidates by name: ${JSON.stringify(proxied.remoteCandidateOutcomes)}`)
-        assert.deepStrictEqual(proxied.udp, [], "The browser held UDP sockets off the loopback")
-        assert.deepStrictEqual(proxied.groups, [], "The browser joined multicast groups")
-        const during = resolverQueries().filter((query) => query.name !== controlName)
-        // On the rewritten list, so that a failure's diff names no search domain of the machine's.
-        assert.strictEqual(counts(during), "[]", "Resolved on the machine")
+        assert.deepStrictEqual(proxied.udp.map(described), [], "The browser held UDP sockets off the loopback")
+        // No name resolved on the machine, no packet sent from it, and no
+        // multicast group joined, as discovery of cast devices would do, but
+        // the test's own control lookup. On macOS also: no browse for cast
+        // devices made for the browser, no packet to a port on the loopback
+        // where no server of the test's listens, and no background download.
+        assert.deepStrictEqual(seen, machine.quiet, "The machine's witnesses saw the Session's browser")
 
-        // Controls: each check fails where something does leak.
-        yield* visit("direct", "Direct", echo, proxy.port)
+        // The Direct route's requests come from the Relay, not the exit, so
+        // that the check above can tell a request that went around the exit.
+        yield* visit(machine, "direct", { _tag: "Direct" }, echo)
         const direct = echo.requests.filter((request) => request.session === "direct" && request.path === "/echo")
         assert.lengthOf(direct, 2)
-        assert.isTrue(direct.every((request) => !isExit(request)), "The Direct control's requests came from the exit")
-        const queriedBefore = resolverQueries().length
-        const resolvedSince = () => resolverQueries().slice(queriedBefore).map((query) => query.name)
+        assert.isTrue(
+          direct.every((request) => !request.throughExit),
+          "The Direct control's requests came through the exit"
+        )
+      }).pipe(Effect.scoped),
+    { timeout: 180_000 }
+  )
+
+  it.effect.skipIf(!machineRunsHere || !webRtcControlsRunHere)(
+    "a browser without the WebRTC policy sends STUN, resolves a peer's names on the machine, reveals its addresses and listens off the loopback",
+    () =>
+      Effect.gen(function*() {
+        const machine = yield* machineHere()
+        yield* machine.controls(controlName)
+        const echo = yield* serveEcho(leakPage)
+        const stun = yield* serveStun()
         const resolvable = [...remoteCandidateNames, ...turnServers.map((server) => server.name)]
-        const unprotected = yield* visit("unprotected", "Direct", echo, proxy.port, {
-          webRtcPolicy: "default",
-          hideLocalIps: false,
-          evidence: () =>
-            Effect.sync(() => {
-              const resolved = resolvedSince()
-              return resolvable.every((name) => resolved.includes(name)) && stun.v4 > 0 && stun.v6 > 0
-            })
-        })
+
+        const { unprotected, lookedUp } = yield* Effect.scoped(Effect.gen(function*() {
+          const watch = yield* machine.watch
+          const allLookedUp = Effect.map(
+            Effect.forEach(resolvable, (name) => watch.lookedUp(name)),
+            (each) => each.every(Boolean)
+          )
+          const visited = yield* visit(machine, "unprotected", { _tag: "Direct" }, echo, {
+            webRtcPolicy: "default",
+            hideLocalIps: false,
+            evidence: () =>
+              Effect.map(
+                allLookedUp,
+                (looked) => looked && stun.v4 > 0 && (!gathersOverIpv6 || stun.v6 > 0)
+              )
+          })
+          return {
+            unprotected: visited,
+            lookedUp: yield* Effect.forEach(resolvable, (name) =>
+              Effect.map(watch.lookedUp(name), (found) => [name, found] as const))
+          }
+        }))
         // The page's candidates by name are ones WebRTC resolves where nothing
         // stops it: without its hiding of local addresses, by DNS alone.
         assert.deepStrictEqual(
@@ -413,28 +495,54 @@ layer(
           ["added", "added"],
           "The control did not add the candidates"
         )
-        assert.includeMembers(
-          resolvedSince(),
-          resolvable,
+        assert.deepStrictEqual(
+          lookedUp,
+          resolvable.map((name) =>
+            [name, true] as const
+          ),
           "The control without the WebRTC policy did not resolve the candidates' and TURN servers' names"
         )
         assert.isAbove(stun.v4, 0, "The control without the WebRTC policy sent no IPv4 STUN packet")
-        assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")
+        if (gathersOverIpv6) {
+          assert.isAbove(stun.v6, 0, "The control without the WebRTC policy sent no IPv6 STUN packet")
+        }
         assert.isNotEmpty(revealedBy(unprotected), `The control that shows local addresses revealed none`)
-        yield* Effect.logInfo(`The unprotected control's UDP sockets: ${JSON.stringify(unprotected.udp)}`)
-        assert.isNotEmpty(unprotected.udp, "The control without the WebRTC policy held no UDP socket off the loopback")
-        // Chromium's mDNS responder, which names the local addresses it hides.
-        const hidden = yield* visit("hidden", "Direct", echo, proxy.port, {
-          webRtcPolicy: "default",
-          hideLocalIps: true,
-          evidence: (pid) => Effect.map(multicastGroups(pid), (groups) => groups.length > 0)
-        })
-        yield* Effect.logInfo(`The hidden control's multicast groups: ${JSON.stringify(hidden.groups)}`)
-        yield* Effect.logInfo(`The hidden control's UDP sockets: ${JSON.stringify(hidden.udp)}`)
-        assert.isNotEmpty(
-          hidden.groups,
-          "The control that hides local addresses behind names joined no multicast group"
+        yield* Effect.logInfo(
+          `The unprotected control's UDP sockets: ${JSON.stringify(unprotected.udp.map(described))}`
         )
+        assert.isNotEmpty(unprotected.udp, "The control without the WebRTC policy held no UDP socket off the loopback")
+
+        // Chromium's mDNS responder, which names the local addresses it hides:
+        // where the machine lists every join of a group, by the group it
+        // joins, and otherwise, as on macOS, where mDNSResponder already holds
+        // that group, by the socket it listens on.
+        const { hidden, joined } = yield* Effect.scoped(Effect.gen(function*() {
+          const watch = yield* machine.watch
+          const visited = yield* visit(machine, "hidden", { _tag: "Direct" }, echo, {
+            webRtcPolicy: "default",
+            hideLocalIps: true,
+            evidence: (pid) =>
+              machine.seesEveryJoin
+                ? Effect.map(watch.joined, ({ found }) => found.length > 0)
+                : Effect.map(machine.udpSockets(pid), (sockets) => sockets.some(({ local }) => local.port === mdnsPort))
+          })
+          return { hidden: visited, joined: yield* watch.joined }
+        }))
+        yield* Effect.logInfo(`The hidden control's multicast groups: ${JSON.stringify(joined)}`)
+        yield* Effect.logInfo(`The hidden control's UDP sockets: ${JSON.stringify(hidden.udp.map(described))}`)
+        if (machine.seesEveryJoin) {
+          assert.isNotEmpty(
+            joined.found,
+            `The control that hides local addresses behind names joined no multicast group; failed readings: ${
+              JSON.stringify(joined.failed)
+            }`
+          )
+        } else {
+          assert.isTrue(
+            hidden.udp.some(({ local }) => local.port === mdnsPort),
+            "The control that hides local addresses behind names listened on no mDNS socket"
+          )
+        }
       }).pipe(Effect.scoped),
     { timeout: 180_000 }
   )

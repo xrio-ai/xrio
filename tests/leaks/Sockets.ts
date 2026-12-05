@@ -2,6 +2,7 @@
 import { Effect, FileSystem, type PlatformError } from "effect"
 import { BlockList, isIPv6 } from "node:net"
 import { endianness } from "node:os"
+import { shownAddress } from "./Capture.ts"
 
 /** An address and port as the kernel lists a socket's. */
 export interface Endpoint {
@@ -11,7 +12,10 @@ export interface Endpoint {
 
 /** A UDP socket of one of a browser's processes. */
 export interface UdpSocket {
-  /** The process: its Chromium type, from its `--type` switch, or `browser`, then its ID. */
+  /**
+   * The process: on Linux its Chromium type, from its `--type` switch, or
+   * `browser`, and on macOS its executable's name; then its ID.
+   */
   readonly process: string
   readonly local: Endpoint
   /** All zeros unless the socket is connected. */
@@ -137,8 +141,14 @@ loopback.addAddress("::1", "ipv6")
 /** Whether `address` is a loopback address, an IPv4 one written as IPv6 included. */
 export const isLoopback = (address: string) => loopback.check(address, isIPv6(address) ? "ipv6" : "ipv4")
 
-/** An endpoint as a URL writes it, with an IPv6 address in brackets. */
-const written = ({ address, port }: Endpoint) => `${isIPv6(address) ? `[${address}]` : address}:${port}`
+/**
+ * An endpoint as a URL writes it, with an IPv6 address in brackets, and an
+ * address of the machine's own network as `shownAddress` writes it.
+ */
+const written = ({ address, port }: Endpoint) => {
+  const shown = shownAddress(address)
+  return `${isIPv6(address) && shown === address ? `[${address}]` : shown}:${port}`
+}
 
 /** A socket, for a failure's message. */
 export const described = ({ local, process, remote }: UdpSocket) =>
