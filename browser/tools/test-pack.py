@@ -24,9 +24,9 @@ import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-TOOL = Path(__file__).resolve().parent / "pack.py"
+TOOL =Path(__file__).resolve().parent / "pack.py"
 _spec = importlib.util.spec_from_file_location("pack", TOOL)
 pack = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pack)
@@ -639,6 +639,303 @@ class PackTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertGreater(chrome.stat().st_size, built)
         self.assertIn(f"chrome: {built} bytes as built, ", printed.getvalue())
+
+
+# The ten files Chromium's build copies into a Windows output from
+# Microsoft's toolchain, written out here so that no change to pack.py's own
+# list can make the test pass.
+MICROSOFT_TEN = (
+    "d3dcompiler_47.dll", "dbgcore.dll", "dbghelp.dll", "symsrv.dll", "msdia140.dll", "msvcp140.dll",
+    "msvcp140_atomic_wait.dll", "vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+)
+
+# A stand-in for Chromium's Windows installer list, in its form: names in the
+# output directory, written with backslashes and in any case, each with
+# where the installer puts it, in sections the archive step takes or not.
+RELEASE_LIST = """\
+[GENERAL]
+# Comments, as the list has them.
+chrome.exe: %(ChromeDir)s\\
+chrome_proxy.exe: %(ChromeDir)s\\
+*.*.*.*.manifest: %(VersionDir)s\\
+chrome.dll: %(VersionDir)s\\
+chrome_100_percent.pak: %(VersionDir)s\\
+chrome_child.dll: %(VersionDir)s\\
+chrome_elf.dll: %(VersionDir)s\\
+d3dcompiler_47.dll: %(VersionDir)s\\
+icudtl.dat: %(VersionDir)s\\
+libEGL.dll: %(VersionDir)s\\
+libGLESv2.dll: %(VersionDir)s\\
+resources.pak: %(VersionDir)s\\
+v8_context_snapshot.bin: %(VersionDir)s\\
+Extensions\\*.*: %(VersionDir)s\\Extensions\\
+locales\\*.pak: %(VersionDir)s\\Locales
+Logo.png: %(VersionDir)s\\VisualElements\\
+MEIPreload\\manifest.json: %(VersionDir)s\\MEIPreload\\
+
+[HIDPI]
+chrome_200_percent.pak: %(VersionDir)s\\
+
+[FFMPEG]
+ffmpeg.dll: %(VersionDir)s\\
+
+[TOUCH]
+
+[GOOGLE_CHROME]
+elevation_service.exe: %(VersionDir)s\\
+
+[SNAPSHOTBLOB]
+snapshot_blob.bin: %(VersionDir)s\\
+
+[DXC]
+dxcompiler.dll: %(VersionDir)s\\
+"""
+
+# The options gn gen gives Chromium's installer archive step in a Windows
+# build of Xrio Browser's settings, as its toolchain.ninja writes them.
+ARCHIVE_OPTIONS = (
+    "--distribution=_chromium --enable_hidpi=1 --component_ffmpeg_build=1 --use_static_angle=True "
+    "--fast_archive_compression --include_dxc=1"
+)
+
+# What the stand-in Windows build makes, with what gn names among chrome's
+# runtime dependencies, and what an archive holds of it: the list's files in
+# the sections the step takes, less d3dcompiler_47.dll. Logo.png, which only
+# the installer's own targets make, and snapshot_blob.bin, which the step
+# does not take with the context snapshot, are not in it; nor are the
+# libraries of ANGLE linked in, the debugger's files, or the symbols.
+WINDOWS_MADE = {
+    "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
+    "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin",
+    "ffmpeg.dll", "dxcompiler.dll", "libEGL.dll", "libGLESv2.dll", "locales/en-US.pak", "locales/fr.pak",
+    "MEIPreload/manifest.json", "elevation_service.exe", "chrome.exe.pdb", "d3dcompiler_47.dll", "dbghelp.dll",
+    "dbgcore.dll", "msdia140.dll",
+}
+WINDOWS_EXPECTED = {
+    "chrome.exe", "chrome.dll", "chrome_elf.dll", "chrome_proxy.exe", f"{VERSION}.manifest", "resources.pak",
+    "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "ffmpeg.dll",
+    "dxcompiler.dll", "locales/en-US.pak", "locales/fr.pak", "MEIPreload/manifest.json",
+    "personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json",
+}
+
+
+class WindowsFixture(Fixture):
+    """A Windows build's output directory, as build.sh --target-os win leaves
+    it: what WINDOWS_MADE names, Microsoft's ten files that gn gen copies,
+    Logo.png, toolchain.ninja with the installer's archive step and the
+    runtime dependencies it names, and build.sh's record; with the stand-in
+    installer list in the checkout, and the Linux stand-ins of Fixture left
+    beside it. The stand-in gn fails, since packing a Windows build runs
+    none."""
+
+    def __init__(self, root):
+        # Until the Windows build is written, the record and the inputs are
+        # the Linux stand-in's.
+        self.windows = False
+        super().__init__(root)
+        (self.tools / "gn").write_text("#!/bin/sh\necho 'gn runs for a Windows build' >&2\nexit 1\n")
+        self.out = self.src / "out/xrio-win-release"
+        self.write(self.src / "chrome/installer/mini_installer/chrome.release", RELEASE_LIST.encode())
+        for name in WINDOWS_MADE | set(MICROSOFT_TEN) | {"Logo.png"}:
+            self.write(self.out / name, f"MZ {name}".encode())
+        for name, data in {"args.gn": b'target_os = "win"', "build.ninja": b"rule gn"}.items():
+            self.write(self.out / name, data)
+        self.windows = True
+        self.write_step(ARCHIVE_OPTIONS)
+        self.write_windows_deps(WINDOWS_MADE)
+
+    def write_step(self, options, times=1):
+        """Writes toolchain.ninja with the installer's archive step, given
+        OPTIONS, TIMES times, among other steps, then the record, as gn gen
+        and the build after it would."""
+        step = (
+            "rule __chrome_installer_mini_installer_mini_installer_archive__rule\n"
+            "  command = ../../third_party/cpython3/host/bin/python3 ../../chrome/tools/build/win/create_installer_archive.py"
+            " --build_dir . --input_file ../../chrome/installer/mini_installer/chrome.release --target_arch=x64"
+            f" --output_dir . --chrome_runtime_deps gen/chrome_component.runtime_deps {options}"
+            " --depfile gen/chrome/installer/mini_installer/archive.d\n"
+            "  description = ACTION //chrome/installer/mini_installer:mini_installer_archive\n"
+        )
+        other = (
+            "rule __chrome_updater_win_installer_installer_archive__rule\n"
+            "  command = ../../third_party/cpython3/host/bin/python3 ../../chrome/updater/win/installer/create_installer_archive.py"
+            " --build_dir . --output_name=updater\n"
+        )
+        self.write(self.out / "toolchain.ninja", (other + step * times + "build chrome.7z: phony\n").encode())
+        self.record()
+
+    def write_windows_deps(self, names):
+        """Writes the runtime dependencies gn gen writes for chrome, naming
+        NAMES as gn does, and files of the source tree, then the record."""
+        lines = [f"./{name}" if name.endswith((".exe", ".dll", ".pdb")) else name for name in sorted(names)]
+        lines += ["../../chrome/VERSION", "gen/third_party/devtools-frontend/src/front_end/Tests.js"]
+        self.write(self.out / "gen/chrome_component.runtime_deps", ("\n".join(lines) + "\n").encode())
+        self.record()
+
+    def write_list(self, extra):
+        """Writes the stand-in installer list with the lines EXTRA added to
+        its first section."""
+        Fixture.write(
+            self.src / "chrome/installer/mini_installer/chrome.release",
+            RELEASE_LIST.replace("[HIDPI]", "".join(f"{line}\n" for line in extra) + "\n[HIDPI]").encode(),
+        )
+
+    def inputs(self, variant="release"):
+        """The repository copy's inputs hash for a Windows build of VARIANT."""
+        if not self.windows:
+            return super().inputs(variant)
+        return subprocess.run(
+            ["bash", str(self.repo / "infra/ci-runner/browser-inputs.sh"), str(self.repo), variant, "win"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def record(self, variant="release"):
+        """Writes build.sh's record of the Windows build in the output
+        directory, of the repository copy's inputs as they now are."""
+        if not self.windows:
+            return super().record(variant)
+        text = (
+            f"inputs {self.inputs(variant)}\nvariant {variant}\ntarget_os win\nsource {'0' * 40}\n"
+            f"chrome {sha256((self.out / 'chrome.exe').read_bytes())}\n"
+            f"chrome_dll {sha256((self.out / 'chrome.dll').read_bytes())}\n"
+        )
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+
+
+class WindowsPackTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.fixture = WindowsFixture(self.root)
+        before = os.environ["PATH"]
+        os.environ["PATH"] = f"{self.fixture.tools}:{before}"
+        self.addCleanup(os.environ.__setitem__, "PATH", before)
+
+    def test_the_list_is_chromiums_installer_list_less_d3dcompiler_with_the_library_and_build_file(self):
+        self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll"})
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+
+    def test_a_packed_windows_archive_holds_none_of_microsofts_ten_files(self):
+        self.assertEqual(set(pack.MICROSOFT_FILES), set(MICROSOFT_TEN))
+        packed = {PurePosixPath(name).name.lower() for name in files_of(self.fixture.pack())}
+        for name in MICROSOFT_TEN:
+            with self.subTest(name=name):
+                self.assertTrue((self.fixture.out / name).exists())
+                self.assertNotIn(name, packed)
+
+    def test_refuses_an_archive_that_would_hold_any_of_microsofts_ten_files_by_name(self):
+        # The nine the list does not name, named in it as a list could name
+        # them, and the shader compiler in a folder the list takes whole,
+        # where no departure leaves it out: the refusal names each.
+        named = [name for name in MICROSOFT_TEN if name != "d3dcompiler_47.dll"]
+        Fixture.write(self.fixture.out / "Extensions/d3dcompiler_47.dll", b"MZ copied")
+        self.fixture.write_list([f"{name}: %(VersionDir)s\\" for name in named])
+        self.fixture.write_windows_deps(WINDOWS_MADE | set(MICROSOFT_TEN) | {"Extensions/d3dcompiler_47.dll"})
+        before = set(self.root.iterdir())
+        with self.assertRaises(pack.PackError) as refused:
+            self.fixture.pack()
+        expected = sorted(named + ["Extensions/d3dcompiler_47.dll"])
+        self.assertIn(f"files of Microsoft's toolchain: {expected}", str(refused.exception))
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_refuses_one_of_microsofts_files_by_its_name_in_any_case(self):
+        (self.fixture.out / "dbghelp.dll").unlink()
+        Fixture.write(self.fixture.out / "DbgHelp.dll", b"MZ copied")
+        self.fixture.write_list(["dbghelp.dll: %(VersionDir)s\\"])
+        self.fixture.write_windows_deps(WINDOWS_MADE - {"dbghelp.dll"} | {"DbgHelp.dll"})
+        with self.assertRaisesRegex(pack.PackError, r"files of Microsoft's toolchain: \['DbgHelp.dll'\]"):
+            self.fixture.pack()
+
+    def test_takes_the_sections_the_archive_step_is_given(self):
+        self.fixture.write_step(ARCHIVE_OPTIONS.replace(" --use_static_angle=True", "") + " --include_snapshotblob=1")
+        files = set(files_of(self.fixture.pack("other-options.tar.xz")))
+        self.assertEqual(files - WINDOWS_EXPECTED, {"libEGL.dll", "libGLESv2.dll", "snapshot_blob.bin"})
+        self.fixture.write_step(ARCHIVE_OPTIONS.replace(" --enable_hidpi=1", "").replace(" --include_dxc=1", ""))
+        files = set(files_of(self.fixture.pack("fewer-sections.tar.xz")))
+        self.assertEqual(WINDOWS_EXPECTED - files, {"chrome_200_percent.pak", "dxcompiler.dll"})
+
+    def test_takes_a_listed_file_only_where_the_runtime_dependencies_name_it(self):
+        self.fixture.write_windows_deps(WINDOWS_MADE - {"locales/fr.pak"})
+        self.assertEqual(WINDOWS_EXPECTED - set(files_of(self.fixture.pack())), {"locales/fr.pak"})
+
+    def test_names_the_inputs_of_a_windows_build_and_gives_binaries_their_mode(self):
+        archive = self.fixture.pack()
+        said = self.fixture.said(archive)
+        self.assertEqual((said["variant"], said["inputs"]), ("release", self.fixture.inputs()))
+        self.assertNotEqual(said["inputs"], Fixture.inputs(self.fixture))
+        for name, member in files_of(archive).items():
+            with self.subTest(name=name):
+                self.assertEqual(member.mode, 0o755 if name.endswith((".exe", ".dll")) else 0o644)
+
+    def test_refuses_a_chrome_exe_or_chrome_dll_other_than_the_recorded_one(self):
+        for name in ("chrome.exe", "chrome.dll"):
+            with self.subTest(name=name):
+                self.fixture.record()
+                Fixture.write(self.fixture.out / name, b"MZ another build")
+                os.utime(self.fixture.out / name, (1_000_000_000, 1_000_000_000))
+                with self.assertRaisesRegex(pack.PackError, f"{name} is not the one build.sh recorded"):
+                    self.fixture.pack(f"{name}.tar.xz")
+
+    def test_refuses_a_record_without_chrome_dll_or_of_another_system(self):
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        text = record.read_text()
+        for changed, refusal in (
+            ("\n".join(line for line in text.splitlines() if not line.startswith("chrome_dll ")) + "\n", "names no chrome.dll"),
+            (text.replace("target_os win", "target_os mac"), "names the target system mac"),
+        ):
+            with self.subTest(refusal=refusal):
+                record.write_text(changed)
+                with self.assertRaisesRegex(pack.PackError, refusal):
+                    self.fixture.pack()
+
+    def test_refuses_a_file_the_list_and_the_runtime_dependencies_name_that_the_folder_lacks(self):
+        (self.fixture.out / "ffmpeg.dll").unlink()
+        with self.assertRaisesRegex(pack.PackError, "has no ffmpeg.dll, which this build makes"):
+            self.fixture.pack()
+
+    def test_refuses_a_build_without_chrome_dll_or_the_english_locale(self):
+        for name in ("chrome.dll", "locales/en-US.pak"):
+            with self.subTest(name=name):
+                self.fixture.write_windows_deps(WINDOWS_MADE - {name})
+                with self.assertRaisesRegex(pack.PackError, f"{name}, which Chromium's installer list names, is not a file this build makes"):
+                    self.fixture.pack()
+
+    def test_refuses_a_graph_or_runtime_dependencies_generated_again_after_its_build(self):
+        for name in ("toolchain.ninja", "gen/chrome_component.runtime_deps"):
+            with self.subTest(name=name):
+                graph = self.fixture.out / name
+                generated = graph.stat().st_mtime_ns
+                os.utime(graph, ns=(4_000_000_000 * 10**9, 4_000_000_000 * 10**9))
+                try:
+                    with self.assertRaisesRegex(pack.PackError, f"{name} is newer than the build's record"):
+                        self.fixture.pack()
+                finally:
+                    os.utime(graph, ns=(generated, generated))
+
+    def test_refuses_a_toolchain_ninja_that_runs_the_archive_step_other_than_once(self):
+        for times in (0, 2):
+            with self.subTest(times=times):
+                self.fixture.write_step(ARCHIVE_OPTIONS, times)
+                self.fixture.record()
+                with self.assertRaisesRegex(pack.PackError, f"runs Chromium's installer archive step {times} times, not once"):
+                    self.fixture.pack()
+
+    def test_lists_what_it_takes_from_a_windows_build_by_its_paths_there(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            status = pack.main(["--list", str(self.fixture.src), str(self.fixture.out)])
+        self.assertEqual(status, 0)
+        self.assertEqual(printed.getvalue().splitlines(), sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
+
+    def test_reports_chrome_exe_as_it_was_built(self):
+        printed = io.StringIO()
+        archive = self.root / "browser.tar.xz"
+        with contextlib.redirect_stdout(printed):
+            status = pack.main([str(self.fixture.src), str(self.fixture.repo), str(self.fixture.out), str(archive)])
+        self.assertEqual(status, 0)
+        built = (self.fixture.out / "chrome.exe").stat().st_size
+        self.assertIn(f"chrome.exe: {built} bytes as built, {built} in the archive", printed.getvalue())
 
 
 def archive_of(path, files):
