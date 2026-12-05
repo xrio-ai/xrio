@@ -9,7 +9,14 @@ import * as BrowserContext from "../src/BrowserContext.ts"
 import * as ConfinedClient from "../src/ConfinedClient.ts"
 import type { Connection } from "../src/Connection.ts"
 import * as Targets from "../src/Targets.ts"
-import { attachedOf, decodeTargets, makeDevToolsClient, refusalOf, resultOf } from "./DevToolsClient.ts"
+import {
+  attachedOf,
+  decodeTargets,
+  type DevToolsClient,
+  makeDevToolsClient,
+  refusalOf,
+  resultOf
+} from "./DevToolsClient.ts"
 import { makeTestServer } from "./TestServer.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -31,6 +38,31 @@ const shown = "Asia/Tokyo -540"
 const loaded = "new Promise((done) => document.readyState === 'complete' ? done() : addEventListener('load', done))"
 
 const decodeValue = Schema.decodeUnknownSync(Schema.Struct({ result: Schema.Struct({ value: Schema.Unknown }) }))
+// The loader `Page.navigate` began, and the document `Page.frameNavigated` committed.
+const decodeLoader = Schema.decodeUnknownSync(Schema.Struct({ loaderId: Schema.String }))
+const decodeNavigated = Schema.decodeUnknownSync(
+  Schema.Struct({ frame: Schema.Struct({ loaderId: Schema.String, url: Schema.String }) })
+)
+
+/**
+ * Sends `page`, a page of `confined`'s, to `url`, and waits for the document it goes to: the navigation's own
+ * `Page.frameNavigated`, by the loader `Page.navigate` answered, and then that document's load. A page that
+ * `Target.createTarget` opens at a URL loads meanwhile, and until its document commits, a read reaches the empty page
+ * it starts at, where `loaded` answers at once and whatever a case writes is lost with it: so a case that reads its
+ * page opens it at `about:blank` and sends it to its URL here. The client's `until` reads every message from the
+ * first, so a commit told before `Page.navigate` answers is not missed, and another loader's, such as the empty
+ * page's, does not match.
+ */
+const navigated = (confined: DevToolsClient, page: string, url: string) =>
+  Effect.gen(function*() {
+    yield* confined.call("Page.enable", {}, page)
+    const { loaderId } = decodeLoader(resultOf(yield* confined.call("Page.navigate", { url }, page)))
+    yield* confined.until((message) =>
+      message.method === "Page.frameNavigated" && message.sessionId === page
+      && decodeNavigated(message.params).frame.loaderId === loaderId
+    )
+    yield* confined.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+  })
 // A frame tree's first two levels, as `Page.getFrameTree` gives them.
 const decodeTree = Schema.decodeUnknownSync(Schema.Struct({
   frameTree: Schema.Struct({
@@ -74,10 +106,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         const server = yield* makeTestServer
         const { client } = yield* served
         yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
-        // The page the client opens, told it waits, as the browser's own auto-attach tells it. The browser does not
-        // hold a page `Target.createTarget` opens at a URL, which loads meanwhile: what its first script sees is no
-        // part of this.
-        const made = yield* client.call("Target.createTarget", { url: `${server.origin}/` })
+        // The page the client opens, told it waits, as the browser's own auto-attach tells it, at the empty page, and
+        // sent to the server's once let run (`navigated`).
+        const made = yield* client.call("Target.createTarget", { url: "about:blank" })
         const targetId = String(resultOf(made)["targetId"])
         const attached = attachedOf(
           yield* client.until((message) =>
@@ -87,7 +118,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         assert.isTrue(attached.waitingForDebugger)
         const page = attached.sessionId
         yield* client.call("Runtime.runIfWaitingForDebugger", {}, page)
-        yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+        yield* navigated(client, page, `${server.origin}/`)
         const title = yield* client.call("Runtime.evaluate", { expression: "document.title" }, page)
         assert.strictEqual(decodeValue(resultOf(title)).result.value, "Test")
         // A pop-up of the page, which the browser holds before it loads. The opener's answer comes only once the
@@ -111,7 +142,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         assert.strictEqual(decodeValue(resultOf(held)).result.value, "about:blank undefined")
         // What the client sets up before the pop-up runs, which its first script sees only if it waited.
         yield* client.call("Emulation.setTimezoneOverride", { timezoneId: timezone }, popUp.sessionId)
+        // Let run, it still starts at the empty page, where `loaded` answers at once: so it is read once its own page
+        // has committed, as `navigated` reads a page the client sends.
+        yield* client.call("Page.enable", {}, popUp.sessionId)
         yield* client.call("Runtime.runIfWaitingForDebugger", {}, popUp.sessionId)
+        yield* client.until((message) =>
+          message.method === "Page.frameNavigated" && message.sessionId === popUp.sessionId
+          && decodeNavigated(message.params).frame.url === `${server.origin}/first-script`
+        )
         yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, popUp.sessionId)
         const seen = yield* client.call("Runtime.evaluate", { expression: "window.firstSeen" }, popUp.sessionId)
         assert.strictEqual(decodeValue(resultOf(seen)).result.value, shown)
@@ -219,13 +257,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         // A page of the test server's, a secure context on 127.0.0.1, whose body is `html`.
         const pageOf = (confined: typeof client, html: string) =>
           Effect.gen(function*() {
-            const made = yield* confined.call("Target.createTarget", { url: `${server.origin}/` })
+            const made = yield* confined.call("Target.createTarget", { url: "about:blank" })
             const attached = yield* confined.call("Target.attachToTarget", {
               targetId: String(resultOf(made)["targetId"]),
               flatten: true
             })
             const page = String(resultOf(attached)["sessionId"])
-            yield* confined.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+            yield* navigated(confined, page, `${server.origin}/`)
             yield* confined.call("Emulation.setFocusEmulationEnabled", { enabled: true }, page)
             yield* confined.call("Runtime.evaluate", {
               expression: `document.body.innerHTML = ${JSON.stringify(html)}`
@@ -390,8 +428,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         )
         // A frame of another site, in a process of its own, is given once it is named, and runs what the client
         // sends it.
-        yield* client.call("Page.navigate", { url: `${server.origin}/` }, page)
-        yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+        yield* navigated(client, page, `${server.origin}/`)
         const other = `http://localhost:${new URL(server.origin).port}/`
         yield* client.call("Runtime.evaluate", {
           expression: `document.body.append(Object.assign(document.createElement("iframe"), { src: "${other}" }))`
@@ -464,16 +501,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
         const server = yield* makeTestServer
         const { connection, own, client } = yield* served
         yield* client.call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
-        const opened = String(
-          resultOf(yield* client.call("Target.createTarget", { url: `${server.origin}/` }))["targetId"]
-        )
+        const opened = String(resultOf(yield* client.call("Target.createTarget", { url: "about:blank" }))["targetId"])
         const told = (matches: (info: { readonly targetId: string; readonly url?: string | undefined }) => boolean) =>
           client.until((message) =>
             message.method === "Target.attachedToTarget" && matches(attachedOf(message).targetInfo)
           )
             .pipe(Effect.map((message) => attachedOf(message)))
         const page = (yield* told((info) => info.targetId === opened)).sessionId
-        yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+        yield* navigated(client, page, `${server.origin}/`)
         yield* client.call(
           "Target.setAutoAttach",
           { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
@@ -582,13 +617,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection, own, client } = yield* served
-        const opened = String(
-          resultOf(yield* client.call("Target.createTarget", { url: `${server.origin}/` }))["targetId"]
-        )
+        const opened = String(resultOf(yield* client.call("Target.createTarget", { url: "about:blank" }))["targetId"])
         const page = String(
           resultOf(yield* client.call("Target.attachToTarget", { targetId: opened, flatten: true }))["sessionId"]
         )
-        yield* client.call("Runtime.evaluate", { expression: loaded, awaitPromise: true }, page)
+        yield* navigated(client, page, `${server.origin}/`)
         // A web-accessible resource of the PDF viewer, reached by the page's own script.
         const viewer = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_embedder.css"
         yield* client.call("Runtime.evaluate", { expression: `location.href = "${viewer}"; 1` }, page)
