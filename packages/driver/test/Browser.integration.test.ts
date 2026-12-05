@@ -3,10 +3,10 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Option, References, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
-import { homedir } from "node:os"
+import { userInfo } from "node:os"
 import { basename } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
@@ -254,7 +254,13 @@ const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(use
       .filter(({ type }) => type === "crashpad-handler")
       .map(({ commandLine, id }) => ({
         id,
-        started: new Date(spawnSync("ps", ["-o", "lstart=", "-p", String(id)], { encoding: "utf8" }).stdout).getTime(),
+        // In the C locale, whose form of a date Date reads whatever the user's locale is.
+        started: new Date(
+          spawnSync("ps", ["-o", "lstart=", "-p", String(id)], {
+            encoding: "utf8",
+            env: { ...process.env, LC_ALL: "C" }
+          }).stdout
+        ).getTime(),
         isStill: () => Launcher.processField(id, "ppid") === "1" && Launcher.processField(id, "command") === commandLine
       }))
     : (yield* processesOf(userDataDir))
@@ -419,7 +425,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const targetCrashed = yield* page.listen("Inspector.targetCrashed")
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crashdump/" }))
         yield* Effect.ignore(page.send("Page.navigate", { url: "chrome://crash/" }))
-        yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+        const crashed = yield* Stream.runHead(targetCrashed).pipe(Effect.timeout("10 seconds"))
+        assert.isTrue(Option.isSome(crashed), "the page's renderer crashed")
 
         // Crashpad's handler, the one the browser started and so the earliest,
         // crashes too. Chrome would have a second handler monitor it and
@@ -464,17 +471,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
 
   // In Xrio Browser alone, on macOS: Chromium forwards a crash of the browser
   // process to the system's crash reporter, which keeps a report of it in the
-  // user's library after the browser has gone, named after the process's
-  // executable, as `<name>-<time>.ips`. In builds that forward, the report
-  // came 1 to 28 s after the crash, so the case looks for one for a minute.
-  // It reads the reports' names alone: a crash of any other program whose
-  // name starts with the browser's, in that minute, fails it, a stated limit.
+  // library of the user's account, whatever HOME says, after the browser has
+  // gone, named after the file the process runs, not a link to it, as
+  // `<name>-<time>.ips`. In builds that forward, the report came 1 to 28 s
+  // after the crash, so the case looks for one for a minute. It reads the
+  // reports' names alone: a crash of any other program whose name starts with
+  // the browser's, in that minute, fails it, a stated limit. It removes
+  // nothing, so a failure leaves the report it found, of a browser the case
+  // launched with no user's data, in ~/Library/Logs/DiagnosticReports, as the
+  // failure's evidence.
   it.effect.skipIf(!xrioBrowserBuild || process.platform !== "darwin" || !crashesProcesses)(
     "leaves the system's crash reporter no report of a crashed browser",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const reports = fileSystem.readDirectory(`${homedir()}/Library/Logs/DiagnosticReports`).pipe(
+        const reports = fileSystem.readDirectory(`${userInfo().homedir}/Library/Logs/DiagnosticReports`).pipe(
           // A user none of whose programs has crashed yet has no such directory.
           Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed([]))
         )
@@ -482,7 +493,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const { connection, userDataDir } = yield* Browser.launch(options(executablePath ?? ""))
         const page = yield* BrowserContext.make(connection).pipe(Effect.flatMap(Page.open))
         yield* page.send("Runtime.evaluate", { expression: "1" })
-        const launched = listedOnMac(realpathSync(executablePath ?? ""), userDataDir)
+        const executable = realpathSync(executablePath ?? "")
+        const launched = listedOnMac(executable, userDataDir)
         assert.include(launched.map(({ type }) => type), "renderer")
 
         // The browser's main thread crashes, so the command gets no answer.
@@ -494,7 +506,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
 
         // A helper's executable is named after the app's, as "Chromium Helper"
         // is after "Chromium".
-        const name = basename(executablePath ?? "")
+        const name = basename(executable)
         const reported = yield* reports.pipe(
           Effect.map((names) =>
             names.filter((report) => !before.has(report) && report.startsWith(name))
