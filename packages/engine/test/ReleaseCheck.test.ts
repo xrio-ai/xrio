@@ -2038,6 +2038,7 @@ describe("ReleaseCheck's autoUpdate", () => {
         (sql) => sql<{ readonly checked_at: number }>`SELECT checked_at FROM release_checks`
       )
       assert.strictEqual(update?.claim, row?.checked_at)
+      assert.strictEqual(update?.listKey, VerifiedLists.keyOf(urlOf(url)))
       // The list as the check verified and kept it, which its download is read from.
       assert.deepStrictEqual(update?.list.builds.map(({ version }) => version), [
         "156.0.8078.80",

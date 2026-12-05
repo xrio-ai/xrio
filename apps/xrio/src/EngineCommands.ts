@@ -194,8 +194,8 @@ const askStop = Effect.fn("EngineCommands.askStop")(function*(engine: Finder.Fou
  * process (`Finder.look`), to which no request of the look carries the key,
  * is named by the process it proved and its URL on standard output, and the
  * command exits 0. A second line says which browser it runs, what its
- * release check has found, and the last install `autoUpdate` made in the
- * browser directory, where it gives one, as it says of itself
+ * release check has found, and the build `autoUpdate` made the default,
+ * while it is, where it gives one, as it says of itself
  * (`GET /v1/engine`), asked with the key on a new connection after the proof, a
  * stated limit, or that it did not say, with no such answer in time, which
  * leaves the exit code 0; or, for an Engine older than its state

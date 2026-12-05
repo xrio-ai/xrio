@@ -154,8 +154,8 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
         installedAt: DateTime.makeUnsafe("2026-12-05T01:02:03.004Z")
       }
     })),
-    "It runs Xrio Browser 156.0.8078.95; the release check finds no newer security build; autoUpdate last installed "
-    + "Xrio Browser 156.0.8078.95, build 0123456789abcdef, at 2026-12-05T01:02:03.004Z"
+    "It runs Xrio Browser 156.0.8078.95; the release check finds no newer security build; autoUpdate made Xrio "
+    + "Browser 156.0.8078.95, build 0123456789abcdef, the default at 2026-12-05T01:02:03.004Z"
   ],
   [
     "what it runs, Xrio Browser, and a check that has read no list",

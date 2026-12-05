@@ -49,6 +49,11 @@ export interface Update {
    * that keeps its attempts can hold across Engines.
    */
   readonly claim: number
+  /**
+   * The key of the list whose claim that is (`VerifiedLists.keyOf`): each
+   * list read on a state directory has claims of its own.
+   */
+  readonly listKey: string
 }
 
 /**
@@ -679,7 +684,8 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
     list: kept.value.list,
     listUrl,
     platform,
-    claim
+    claim,
+    listKey: VerifiedLists.keyOf(list)
   })
   if (current === undefined) return
   carried.installed = { handed: next.version, current }

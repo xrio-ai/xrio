@@ -7,12 +7,14 @@
  * (`BrowserBuilds.install`), and the next Engine that starts runs it. The
  * Engine's own browser, and every Session on it, keep the build they run,
  * which stays on disk: no build is replaced under an open Session. The
- * build's folder records that `autoUpdate` installed it, which
- * `GET /v1/engine` and `xrio status` give (`BrowserBuilds.lastAutoUpdate`).
+ * default file says that `autoUpdate` made the build the default, and when,
+ * which `GET /v1/engine` and `xrio status` give while it is the default
+ * (`BrowserBuilds.lastAutoUpdate`).
  */
 import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, type Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
+import { createHash } from "node:crypto"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { joinedAsWritten } from "./Folders.ts"
 import { printableLine } from "./Output.ts"
@@ -21,14 +23,27 @@ import { browserDirectoryOf, describeSource, type Reads } from "./Settings.ts"
 /** The start of the name of each attempt file in the state directory (`begin`). */
 const attemptStart = ".auto-update-attempt-"
 
-/** The attempt file of `version` under `claim`: its name holds both, so that one file is one attempt. */
-const attemptName = (claim: number, version: string) => `${attemptStart}${claim}-${version}`
+/**
+ * The part of an attempt file's name that names its list: the SHA-256 of
+ * the list's key (`ReleaseCheck.Update.listKey`), in hexadecimal, which a
+ * file's name can hold whatever the key's text.
+ */
+const listPart = (listKey: string) => createHash("sha256").update(listKey).digest("hex")
 
-/** The claim an attempt file's name `name` holds, if it is one (`attemptName`). */
-const claimOf = (name: string): number | undefined => {
+/**
+ * The attempt file of `update`: its name holds its list, its claim and its
+ * version, so that one file is one attempt, and each list's claims are its
+ * own.
+ */
+const attemptName = (update: ReleaseCheck.Update) =>
+  `${attemptStart}${listPart(update.listKey)}-${update.claim}-${update.version}`
+
+/** The list's part and the claim an attempt file's name `name` holds, if it is one (`attemptName`). */
+const attemptOf = (name: string): { readonly list: string; readonly claim: number } | undefined => {
   if (!name.startsWith(attemptStart)) return undefined
-  const claim = Number(name.slice(attemptStart.length).split("-")[0])
-  return Number.isSafeInteger(claim) ? claim : undefined
+  const [list = "", claimText = ""] = name.slice(attemptStart.length).split("-")
+  const claim = Number(claimText)
+  return Number.isSafeInteger(claim) ? { list, claim } : undefined
 }
 
 /** The state directory could not record an attempt, as `error` says. */
@@ -50,7 +65,7 @@ class AttemptProblem extends Schema.TaggedError<AttemptProblem>()("AttemptProble
 const begin = Effect.fn("AutoUpdate.begin")(function*(stateDirectory: string, update: ReleaseCheck.Update) {
   const fileSystem = yield* FileSystem.FileSystem
   const made = yield* fileSystem.writeFileString(
-    joinedAsWritten(stateDirectory, attemptName(update.claim, update.version)),
+    joinedAsWritten(stateDirectory, attemptName(update)),
     "",
     { flag: "wx", mode: Storage.privateFile }
   ).pipe(
@@ -63,10 +78,11 @@ const begin = Effect.fn("AutoUpdate.begin")(function*(stateDirectory: string, up
   const names = yield* fileSystem.readDirectory(stateDirectory).pipe(
     Effect.orElseSucceed((): ReadonlyArray<string> => [])
   )
+  const list = listPart(update.listKey)
   yield* Effect.forEach(
     names.filter((name) => {
-      const claim = claimOf(name)
-      return claim !== undefined && claim < update.claim
+      const attempt = attemptOf(name)
+      return attempt !== undefined && attempt.list === list && attempt.claim < update.claim
     }),
     (name) => Effect.ignore(fileSystem.remove(joinedAsWritten(stateDirectory, name))),
     { discard: true }
@@ -89,9 +105,10 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * claim; otherwise its download, as the list gives it, through
  * `BrowserBuilds.install`, which checks its length and SHA-256 before
  * anything of it is unpacked, and that it starts as the Engine starts a
- * browser, and removes no build. Its folder's record says that `autoUpdate`
- * installed it, and when (`BrowserBuilds.InstallOptions.installedBy`),
- * which `BrowserBuilds.lastAutoUpdate` reads. It says what it installed in
+ * browser, and removes no build. The default file it writes says that
+ * `autoUpdate` made the build the default, and when
+ * (`BrowserBuilds.InstallOptions.madeDefaultBy`), which
+ * `BrowserBuilds.lastAutoUpdate` reads. It says what it installed in
  * a warning, the level `xrio` writes, and so why it installed nothing where
  * the install failed, an attempt that cannot be recorded among them; where
  * a build that stands for it was the default already, or another install
@@ -118,7 +135,7 @@ const install = Effect.fn("AutoUpdate.install")(
       )
     }
     const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-      installedBy: "autoUpdate"
+      madeDefaultBy: "autoUpdate"
     })
     if (done.madeCurrentByAnother) return done.current
     yield* Effect.logWarning(

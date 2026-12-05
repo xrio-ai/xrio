@@ -905,7 +905,7 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * followers' events, sent as `sending` says (`RestHandlers.Sending`), its
  * default unless given, and the settings it runs with, `options.settings`, in
  * `GET /v1/engine`'s answer to a request `fromThisMachine` admits, which gives
- * every request it answers the last install `autoUpdate` made, as
+ * every request it answers the build `autoUpdate` made the default, as
  * `options.lastAutoUpdate` reads it; its proof that it holds the key file's
  * key, to any request on loopback (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its process
@@ -1154,9 +1154,10 @@ export type ServerOptions = Access & {
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
   /**
-   * A read of the last install `autoUpdate` made in the browser directory
-   * the Engine's settings name (`BrowserBuilds.lastAutoUpdate`), made for
-   * each `GET /v1/engine`, which gives it; none unless given.
+   * A read of the build `autoUpdate` made the default in the browser
+   * directory the Engine's settings name, while it is the default
+   * (`BrowserBuilds.lastAutoUpdate`), made for each `GET /v1/engine`, which
+   * gives it; none unless given.
    */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
   /**

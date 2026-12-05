@@ -171,8 +171,9 @@ export const describedBrowser = (
  * The parts of the Engine's description (`EngineDescription`,
  * `GET /v1/engine`) its server is given: the settings it runs with
  * (`Settings.comparable`), if it was given them, and which requests they are
- * given to (`Server.routes`); and a read of the last install `autoUpdate`
- * made in its browser directory, if it was given one, made for each request.
+ * given to (`Server.routes`); and a read of the build `autoUpdate` made the
+ * default in its browser directory, if it was given one, made for each
+ * request.
  * Its browser and its release check's state the handler takes from the
  * Engine itself.
  */
@@ -180,7 +181,7 @@ export interface Describing {
   readonly settings?: EngineSettings | undefined
   /** Whether `request` is given the settings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
-  /** The last install `autoUpdate` made in the browser directory (`BrowserBuilds.lastAutoUpdate`), as read now. */
+  /** The build `autoUpdate` made the default, while it is (`BrowserBuilds.lastAutoUpdate`), as read now. */
   readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
 }
 
