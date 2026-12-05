@@ -12,6 +12,7 @@ import { parseSync } from "rolldown/utils"
 import {
   type AdaptedCode,
   adaptedCode,
+  adaptedLeadingForms,
   adaptedMarkerForms,
   adaptedMarkersOf,
   embeddedPackages,
@@ -1448,14 +1449,14 @@ describe("adaptedMarkersOf", () => {
   })
 
   it("reads a leading form only as a comment's first word, right before an address", () => {
-    for (const mark of ["//", " *", "/*", "#"]) {
-      assert.deepStrictEqual(adaptedMarkersOf(`${mark} From ${projectAddress}/a.js#L1\n`), [
-        { line: 1, form: "From", address: `${projectAddress}/a.js#L1` }
-      ])
+    for (const form of adaptedLeadingForms) {
+      const first = `${form.slice(0, 1).toUpperCase()}${form.slice(1)}`
+      for (const mark of ["//", " *", "/*", "#"]) {
+        assert.deepStrictEqual(adaptedMarkersOf(`${mark} ${first} ${projectAddress}/a.js#L1\n`), [
+          { line: 1, form: first, address: `${projectAddress}/a.js#L1` }
+        ])
+      }
     }
-    assert.deepStrictEqual(adaptedMarkersOf(` * Source: ${projectAddress}/tree/1\n`), [
-      { line: 1, form: "Source:", address: `${projectAddress}/tree/1` }
-    ])
     for (
       const none of [
         `const x = from ${projectAddress}`,

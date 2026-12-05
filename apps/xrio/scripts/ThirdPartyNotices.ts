@@ -367,7 +367,7 @@ export interface AdaptedCode {
  * or says it otherwise, as "copied from" where an idea was "based on" it,
  * fails until it is read again.
  */
-export interface FoundByAddress {
+interface FoundByAddress {
   readonly _tag: "Address"
   readonly form: string
   readonly addresses: ReadonlyArray<string>
@@ -380,7 +380,7 @@ export interface FoundByAddress {
  * bundled, so that a release whose words name another version of the project
  * fails until it is read again.
  */
-export interface FoundByFile {
+interface FoundByFile {
   readonly _tag: "File"
   readonly file: string
   readonly says: string
@@ -390,7 +390,7 @@ export interface FoundByFile {
  * A notice this repository keeps, as `<origin's folder>/<file>` in
  * `embedded/adapted/`, under its license, with where it was taken from.
  */
-export interface KeptNotice {
+interface KeptNotice {
   readonly _tag: "Kept"
   readonly license: string
   readonly kept: string
@@ -398,7 +398,7 @@ export interface KeptNotice {
 }
 
 /** No notice, with the reason none is needed. */
-export interface NoNotice {
+interface NoNotice {
   readonly _tag: "None"
   readonly reason: string
 }
