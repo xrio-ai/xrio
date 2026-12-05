@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The location database a release gives beside its build of Xrio Browser,
- * fetched by `xrio browser update` into the place the setting gives by
- * default (`Folders.defaultLocationDatabase`), so that the Engine finds one
+ * fetched by `xrio browser install` and `update` into the place the setting
+ * gives by default (`Folders.defaultLocationDatabase`), through the step both
+ * take (`LocationDatabaseStep.take`), so that the Engine finds one
  * without downloading anything itself. The file the release list names is
  * DB-IP Lite City as DB-IP publishes it, compressed with gzip; it is
  * verified by the length and the SHA-256 the list gives before anything of
@@ -26,6 +27,12 @@ const notFetched = (message: string) => new LocationDatabaseNotFetched({ message
 
 /** How long a fetch waits for another to put its database in place before it gives up. */
 const lockWait = Duration.seconds(30)
+
+/** The lock file beside `file`'s database, which a fetch holds while it puts that database and its record in place. */
+const lockNameOf = (file: string) => `.${basename(file)}.lock`
+
+/** What a wait for that lock says where it gives up. */
+const lockBusy = "another xrio browser install or update is putting a location database"
 
 /**
  * What a fetch records beside the database it put in place, in a file of its
@@ -100,6 +107,48 @@ const asNew = (found: Option.Option<OnDisk>, buildEpoch: number): Option.Option<
   return Option.map(kept, (it) => it.buildEpoch)
 }
 
+/**
+ * Opens `file`'s folder as the browser directory is opened
+ * (`Storage.openStateDirectory` with `refuseShared`), as `fetchInto` says,
+ * and gives it with the path of `file` in it.
+ */
+const openFolderOf = Effect.fn("LocationDatabaseFetch.openFolderOf")(function*(file: string) {
+  const folder = yield* Storage.openStateDirectory(dirname(file), { refuseShared: true }).pipe(
+    Effect.mapError((error) => notFetched(`its folder ${error.path} cannot hold it: ${error.reason}`))
+  )
+  return { folder, target: joinedAsWritten(folder, basename(file)) }
+})
+
+/**
+ * The build time of the database at `file`, where it is as new as a
+ * release's built at `buildEpoch`, as `fetchInto` judges it (`asNew`), or
+ * none, where `fetchInto` would replace it. Its folder is opened first, as
+ * `fetchInto` opens it, and refused alike, so that a file is judged here
+ * only where `fetchInto` would judge it. It downloads nothing: a caller
+ * that knows a release's build time before it reads the list, as from the
+ * pin, reads the list only where this gives none.
+ *
+ * A fetch renames its record into place, then its database, under a lock
+ * (`OwnFiles.whileLocked`). A read between the two renames finds the one's
+ * file beside the other's record, which `asNew` replaces; it never finds a
+ * pair that it keeps and that no fetch left, since a file kept by its record
+ * is the file that record names, and a file with no record is judged by its
+ * own build time. So a database found as new is kept with no lock taken, and
+ * a lock left behind by a holder that cannot be told to have ended does not
+ * stop the database it finds from being kept. Only one it would replace is
+ * read again while this holds the lock, so that it is judged as one fetch
+ * left it.
+ */
+export const asNewAt = Effect.fn("LocationDatabaseFetch.asNewAt")(function*(file: string, buildEpoch: number) {
+  const { folder, target } = yield* openFolderOf(file)
+  const judged = Effect.map(onDisk(target), (found) => asNew(found, buildEpoch))
+  const first = yield* judged
+  if (Option.isSome(first)) return first
+  return yield* OwnFiles.whileLocked(folder, lockNameOf(file), lockWait, lockBusy, judged).pipe(
+    Effect.mapError((error) => notFetched(error.message))
+  )
+})
+
 /** What `fetchInto` did: the database there was as new as the release's, or it put the release's in place. */
 interface Outcome {
   readonly _tag: "AsNew" | "Installed"
@@ -148,10 +197,7 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const { database, url } = usable
-  const folder = yield* Storage.openStateDirectory(dirname(file), { refuseShared: true }).pipe(
-    Effect.mapError((error) => notFetched(`its folder ${error.path} cannot hold it: ${error.reason}`))
-  )
-  const target = joinedAsWritten(folder, basename(file))
+  const { folder, target } = yield* openFolderOf(file)
   const before = asNew(yield* onDisk(target), database.buildEpoch)
   if (Option.isSome(before)) return { _tag: "AsNew", buildEpoch: before.value } satisfies Outcome
   // A name of this fetch's own beside the file, which the Engine never reads.
@@ -188,9 +234,9 @@ export const fetchInto = Effect.fn("LocationDatabaseFetch.fetchInto")(function*(
     )
     return yield* OwnFiles.whileLocked(
       folder,
-      `.${basename(file)}.lock`,
+      lockNameOf(file),
       lockWait,
-      "another xrio browser update is putting a location database",
+      lockBusy,
       Effect.gen(function*() {
         const now = asNew(yield* onDisk(target), database.buildEpoch)
         if (Option.isSome(now)) return { _tag: "AsNew", buildEpoch: now.value } satisfies Outcome
