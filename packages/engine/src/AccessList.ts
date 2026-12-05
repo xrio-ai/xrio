@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Option, PlatformError, Result, Schema } from "effect"
 import { spawn } from "node:child_process"
-import { readdir } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { lstat, readdir, rmdir } from "node:fs/promises"
 import { win32 } from "node:path"
 import { createInterface } from "node:readline"
 
@@ -58,6 +59,12 @@ export interface Entry {
  */
 export interface AccessList {
   readonly entries: ReadonlyArray<Entry> | undefined
+  /**
+   * Whether it takes nothing from the folder above its entry (`P` among its
+   * flags), so that a grant made there later reaches neither the entry nor,
+   * for a folder, what it holds.
+   */
+  readonly protected: boolean
 }
 
 // The standard and generic rights a mask may hold, by the names Windows gives them.
@@ -165,6 +172,10 @@ const administrators: ReadonlySet<string> = new Set(["S-1-5-32-544", "LA"])
 /** `trustee` as a security identifier where its alias names one that is the same on every machine. */
 const identifierOf = (trustee: string) => aliases[trustee] ?? trustee
 
+/** `identifier`, a security identifier, as a refusal names it: with its group's name where it is a well-known one. */
+const named = (identifier: string) =>
+  groupNames[identifier] === undefined ? identifier : `${identifier} (${groupNames[identifier]})`
+
 /**
  * Whether `trustee` names `user`, a security identifier: as itself, or, for
  * the machine's own administrator account, whose identifier ends in `-500`,
@@ -173,6 +184,14 @@ const identifierOf = (trustee: string) => aliases[trustee] ?? trustee
  */
 const namesUser = (trustee: string, user: string) =>
   identifierOf(trustee) === user || (trustee === "LA" && /^S-1-5-21-\d+-\d+-\d+-500$/u.test(user))
+
+/**
+ * Whether a private folder's list may name `trustee`, a security identifier
+ * or `LA`, when it is private to `user`: as this user, the system, the
+ * administrators or OWNER RIGHTS.
+ */
+const mayBeNamed = (trustee: string, user: string) =>
+  namesUser(trustee, user) || trustee === system || trustee === ownerRights || administrators.has(trustee)
 
 /**
  * The list `text` holds, as `cacls /S` prints it, or `undefined` when
@@ -184,7 +203,7 @@ export const parse = (text: string): AccessList | undefined => {
   const match = /^D:([A-Z_]*)(.*)$/u.exec(text.trim())
   if (match === null) return undefined
   const [, flags = "", rest = ""] = match
-  if (flags.includes("NO_ACCESS_CONTROL")) return rest === "" ? { entries: undefined } : undefined
+  if (flags.includes("NO_ACCESS_CONTROL")) return rest === "" ? { entries: undefined, protected: false } : undefined
   if (!/^(P|AI|AR)*$/u.test(flags)) return undefined
   const entries: Array<Entry> = []
   let position = 0
@@ -204,7 +223,8 @@ export const parse = (text: string): AccessList | undefined => {
     entries.push(entry)
     position = end + 1
   }
-  return { entries }
+  // Of the flags read, only `P` holds the letter.
+  return { entries, protected: flags.includes("P") }
 }
 
 /** One entry, its text without the parentheses around it, or `undefined` when it is not one this module reads. */
@@ -279,9 +299,8 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
       if ((entry.rights & ~readControl) !== 0) changers.add("its owner")
       continue
     }
-    const named = groupNames[identifier] === undefined ? identifier : `${identifier} (${groupNames[identifier]})`
-    if ((entry.rights & changeRights) !== 0) changers.add(named)
-    else if ((entry.rights & readRights) !== 0) readers.add(named)
+    if ((entry.rights & changeRights) !== 0) changers.add(named(identifier))
+    else if ((entry.rights & readRights) !== 0) readers.add(named(identifier))
   }
   if (changers.size > 0) return `others may change it (its access list lets ${[...changers].join(", ")} change it)`
   if (readers.size > 0 && options.othersMayRead !== true) {
@@ -329,6 +348,42 @@ export const passOnProblem = (list: AccessList, user: string): string | undefine
   return undefined
 }
 
+/**
+ * Why `list`, a folder's own, is not in the one form in which a folder
+ * `xrio` opens is private to `user`, a security identifier, or `undefined`
+ * when it is:
+ *
+ * - protected, so that a grant made later on the folder above reaches
+ *   neither the folder nor what it holds;
+ * - holding no entry that denies, whoever it names: which groups this user
+ *   is in is not read, so a deny of any of them might keep this user from
+ *   what the Engine makes in the folder;
+ * - granting to no one but this user, the system, the administrators and
+ *   OWNER RIGHTS;
+ * - private to this user itself (`problemOf`), and making what is made in
+ *   it so (`passOnProblem`).
+ *
+ * An entry within a folder still takes its list from the folder, and is
+ * judged by `problemOf` as it stands.
+ */
+export const folderListProblem = (list: AccessList, user: string): string | undefined => {
+  if (list.entries === undefined) return problemOf(list, user)
+  if (!list.protected) {
+    return "it takes entries from the folder above it, so a grant made there later would reach it and all it holds"
+  }
+  if (list.entries.some((entry) => entry.type.endsWith("D"))) {
+    return "its access list holds an entry that denies, which may keep this user from what is made in it"
+  }
+  const others = new Set(
+    list.entries.map((entry) => identifierOf(entry.trustee)).filter((trustee) => !mayBeNamed(trustee, user))
+  )
+  if (others.size > 0) {
+    return `its access list names ${[...others].map(named).join(", ")}, where a private folder's names only this `
+      + "user, the system, the administrators and OWNER RIGHTS"
+  }
+  return problemOf(list, user) ?? passOnProblem(list, user)
+}
+
 /** How many of a program's last lines of output `runProgram` keeps for its failure. */
 const keptLines = 20
 
@@ -344,15 +399,21 @@ const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
  * and the failure is in the last. It is run from Windows' system folder, since by
  * name `PATH` could find another first, as Git for Windows puts its own
  * `whoami` before Windows'; and with Windows' folder alone as its
- * environment, which holds none of the Engine's settings, such as a
- * proxy's credentials, for a record of a crash to keep. Interrupted, it
- * ends the program, so that none is left running.
+ * environment, with `environment` beside it, which holds none of the
+ * Engine's settings, such as a proxy's credentials, for a record of a crash
+ * to keep. Interrupted, it ends the program, so that none is left running.
  */
-const runProgram = (path: string, name: string, args: ReadonlyArray<string>, line: (text: string) => boolean) =>
+const runProgram = (
+  path: string,
+  name: string,
+  args: ReadonlyArray<string>,
+  line: (text: string) => boolean,
+  environment: { readonly [Name in string]: string } = {}
+) =>
   Effect.callback<void, AccessListUnavailable>((resume) => {
     const child = spawn(win32.join(systemRoot(), "System32", name), [...args], {
       windowsHide: true,
-      env: { SystemRoot: systemRoot() },
+      env: { ...environment, SystemRoot: systemRoot() },
       stdio: ["ignore", "pipe", "pipe"]
     })
     let ended = false
@@ -457,14 +518,12 @@ export const privacyProblem = Effect.fn("AccessList.privacyProblem")(function*(
 })
 
 /**
- * Why the folder at `folder` is not private to this account itself, as
- * `problemOf` judges its list, or would not make what is made in it so
- * (`passOnProblem`), or `undefined` when it is and would.
+ * Why the folder at `folder`'s own list is not in the one form in which a
+ * folder is private to this account (`folderListProblem`), or `undefined`
+ * when it is.
  */
 const ownProblem = Effect.fn("AccessList.ownProblem")(function*(folder: string) {
-  const list = yield* read(folder)
-  const identifier = yield* user
-  return problemOf(list, identifier) ?? passOnProblem(list, identifier)
+  return folderListProblem(yield* read(folder), yield* user)
 })
 
 /** How many times `problemWithin` walks a folder whose walks stop at an entry within it. */
@@ -583,11 +642,15 @@ export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(
 
 const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
+/** The system's error code of `cause`, a failed file system call, when it has one. */
+const codeOf = (cause: unknown) =>
+  cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
+
 /**
  * Why the folder at `folder` is not private to this account, with all it
- * holds, or `undefined` when it is: its own list judged (`problemOf`,
- * `passOnProblem`), then, unless `within` is false, each entry's within it
- * (`problemWithin`).
+ * holds, or `undefined` when it is: its own list judged
+ * (`folderListProblem`), then, unless `within` is false, each entry's within
+ * it (`problemWithin`).
  */
 export const folderProblem = Effect.fn("AccessList.folderProblem")(function*(
   folder: string,
@@ -615,12 +678,13 @@ const icacls = (path: string, args: ReadonlyArray<string>) => runProgram(path, "
  * 0700` makes a folder private on Linux, in steps that each leave it no
  * wider than before: this user's, the system's and the owner's grants are
  * set, which all within it take from it; then what it took from above is
- * dropped, or kept as grants of its own, as `icacls` keeps them under a
+ * dropped, or kept as entries of its own, as `icacls` keeps them under a
  * user's temporary folder on a hosted runner; then each grant of its own to
- * an account but this user, the system and the administrators is removed.
- * An entry within keeps any grant of its own, which `problemWithin`
- * refuses. The folder's own list is then read again, and the call fails
- * unless it is private and passes privacy on.
+ * an account but this user, the system and the administrators is removed,
+ * and each entry of its own that denies, whoever it names. An entry within
+ * keeps any grant of its own, which `problemWithin` refuses. The folder's
+ * own list is then read again, and the call fails unless it is in the one
+ * form of a private folder (`folderListProblem`).
  */
 export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder: string) {
   const identifier = yield* user
@@ -632,19 +696,23 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
     `*${ownerRights}:(OI)(CI)(RC)`
   ])
   yield* icacls(folder, [folder, "/inheritance:r"])
-  const others = new Set(
-    ((yield* read(folder)).entries ?? []).map((entry) => identifierOf(entry.trustee)).filter((trustee) =>
-      trustee !== identifier && trustee !== system && trustee !== ownerRights && !administrators.has(trustee)
-    )
-  )
-  for (const trustee of others) {
-    if (!trustee.startsWith("S-")) {
-      return yield* new AccessListUnavailable({
-        path: folder,
-        reason: `it could not be made private: its access list names ${trustee}, which xrio cannot remove by name`
-      })
+  const grants = new Set<string>()
+  const denies = new Set<string>()
+  for (const entry of (yield* read(folder)).entries ?? []) {
+    const trustee = identifierOf(entry.trustee)
+    if (entry.type.endsWith("D")) denies.add(trustee)
+    else if (!mayBeNamed(trustee, identifier)) grants.add(trustee)
+  }
+  for (const [removal, trustees] of [["/remove:g", grants], ["/remove:d", denies]] as const) {
+    for (const trustee of trustees) {
+      if (!trustee.startsWith("S-")) {
+        return yield* new AccessListUnavailable({
+          path: folder,
+          reason: `it could not be made private: its access list names ${trustee}, which xrio cannot remove by name`
+        })
+      }
+      yield* icacls(folder, [folder, removal, `*${trustee}`])
     }
-    yield* icacls(folder, [folder, "/remove:g", `*${trustee}`])
   }
   const problem = yield* ownProblem(folder)
   return problem === undefined ? undefined : yield* new AccessListUnavailable({
@@ -654,8 +722,108 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
 })
 
 /**
+ * What Windows PowerShell runs to make a folder private in the one call that
+ * makes it, under a name no one can guess, and move it into place, printing
+ * `made`, or `there` when an entry of the folder's name was already there,
+ * which it leaves as it is. The paths and the list come from the
+ * environment, never as part of this text, so that nothing in a path is
+ * ever read as PowerShell. It calls .NET alone and no cmdlet: a cmdlet loads
+ * its module first, which with no more environment than Windows' folder
+ * took 13 s or more on a hosted runner, where this takes about 0.2 s.
+ */
+const makeFolderScript = [
+  "$ErrorActionPreference = 'Stop'",
+  "$security = [System.Security.AccessControl.DirectorySecurity]::new()",
+  "$security.SetSecurityDescriptorSddlForm($env:XRIO_FOLDER_LIST)",
+  "[void][System.IO.Directory]::CreateDirectory($env:XRIO_STAGED, $security)",
+  "try {",
+  "  [System.IO.Directory]::Move($env:XRIO_STAGED, $env:XRIO_FOLDER)",
+  "} catch [System.IO.IOException] {",
+  "  [System.IO.Directory]::Delete($env:XRIO_STAGED)",
+  "  if ([System.IO.Directory]::Exists($env:XRIO_FOLDER) -or [System.IO.File]::Exists($env:XRIO_FOLDER)) {",
+  "    'there'",
+  "    exit 0",
+  "  }",
+  "  throw",
+  "}",
+  "'made'"
+].join("\n")
+
+/**
+ * Makes the folder `folder`, which is missing, private to this account in
+ * the one call that makes it, with `privateList`'s list: a folder made first
+ * and given its list after takes what its parent passes on meanwhile, and
+ * under a parent that lets other accounts add to what it holds, as a
+ * drive's root does, another account could put an entry in it, such as a
+ * key file, before its list is set. `CreateDirectory` with a security
+ * descriptor, which .NET gives Windows PowerShell on every Windows, makes
+ * it so. Since that call gives back a folder already there as it is, the
+ * folder is made under a name no one can guess beside `folder`, and moved
+ * into place by `Directory.Move`, which refuses onto any entry already of
+ * that name, a file's as a folder's, where a rename would put the folder in
+ * a file's place. Gives `true` once it is in place, or `false` when an
+ * entry of that name appeared meanwhile, which it leaves as it is and the
+ * caller takes as one that was there before.
+ */
+export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
+  const identifier = yield* user
+  const staged = win32.join(win32.dirname(folder), `.xrio-${randomBytes(16).toString("hex")}`)
+  let printed = ""
+  yield* runProgram(
+    folder,
+    win32.join("WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-NoLogo",
+      "-EncodedCommand",
+      Buffer.from(makeFolderScript, "utf16le").toString("base64")
+    ],
+    (text) => {
+      if (text.trim() !== "") printed = text.trim()
+      return true
+    },
+    { XRIO_STAGED: staged, XRIO_FOLDER: folder, XRIO_FOLDER_LIST: privateList(identifier) }
+  ).pipe(
+    // Where the script ended before its move, as when it was interrupted, the folder it made is removed.
+    Effect.onExit(() => printed === "made" ? Effect.void : Effect.promise(() => rmdir(staged).catch(() => undefined)))
+  )
+  if (printed === "made") return true
+  if (printed === "there") return false
+  return yield* new AccessListUnavailable({
+    path: folder,
+    reason: `Windows PowerShell printed ${JSON.stringify(printed)}`
+  })
+})
+
+/**
+ * The first file within the folder at `folder`, at any depth, that has
+ * another name as well (a hard link), or `undefined` when none has. An
+ * entry removed meanwhile, as a running Engine removes what it caches, is
+ * passed over.
+ */
+const linkedWithin = Effect.fn("AccessList.linkedWithin")(function*(folder: string) {
+  const entries = yield* Effect.tryPromise({
+    try: () => readdir(folder, { recursive: true, withFileTypes: true }),
+    catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
+  })
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const path = win32.join(entry.parentPath, entry.name)
+    const info = yield* Effect.tryPromise({
+      try: () =>
+        lstat(path).catch((cause: unknown) => (codeOf(cause) === "ENOENT" ? undefined : Promise.reject(cause))),
+      catch: (cause) => new AccessListUnavailable({ path, reason: reasonOf(cause) })
+    })
+    if (info !== undefined && info.nlink > 1) return path
+  }
+  return undefined
+})
+
+/**
  * Makes the folder at `folder` private to this account, as `makePrivate`
- * does, unless its own list already is and passes privacy on. Unless
+ * does, unless its own list is already in the one form of a private folder
+ * (`folderListProblem`). Unless
  * `within` is false, as for a folder only just made in one already private,
  * it fails, naming the entry and changing nothing, when an entry within is
  * not private (`problemWithin`), since another account may already have read
@@ -668,6 +836,12 @@ export const makePrivate = Effect.fn("AccessList.makePrivate")(function*(folder:
  *   since what the folder then passes on keeps the owner out;
  * - after, where an entry's own list is all that can still give another
  *   account a right, or leave its owner its own.
+ *
+ * Before the folder's list is changed, whether `within` is false or not, a
+ * file within that has another name as well, a hard link, is refused,
+ * naming it, and nothing is changed: setting the folder's list passes it on
+ * to each file within, and a file's names share one list, so the list of a
+ * file outside the folder would change with it, as a hosted runner showed.
  *
  * Setting a list passes it on to every entry the folder holds, which takes
  * as long as the folder is large, so a folder already private is left as it
@@ -687,6 +861,14 @@ export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
         path: folder,
         reason: `${before}, so another account may have read or changed it: remove it, and xrio makes the folder `
           + "private"
+      })
+    }
+    const linked = yield* linkedWithin(folder)
+    if (linked !== undefined) {
+      return yield* new AccessListUnavailable({
+        path: linked,
+        reason: "it is also a file of another name, a hard link, whose access list it shares, so setting its folder's "
+          + "list would change that file's too: remove one of its names, and xrio makes the folder private"
       })
     }
     yield* makePrivate(folder)

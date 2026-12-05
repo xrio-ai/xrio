@@ -1899,7 +1899,10 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * folder another user owns, since what it holds, a key file among it, is only
  * as private as the folder; where the system gives no user id, as on Windows,
  * the owner is not checked. A folder that is missing is created with its
- * parents, as `mkdir(2)` reads the path; a `..` among its parts still missing
+ * parents, as `mkdir(2)` reads the path, itself private from the call that
+ * makes it: by its mode, or on Windows by its access list
+ * (`AccessList.makePrivateFolder`), so that no other account can put an
+ * entry in it first; a `..` among its parts still missing
  * is refused, since it would lead back to a folder that exists, perhaps
  * another user's, after a folder had been created in it, and the path can be
  * written without it. The folder is then made readable, writable and
@@ -1924,15 +1927,26 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   let resolved = yield* realPathOf(directory)
-  // A folder made here holds nothing of anyone's, and on Windows takes what its parent passes on until its list is
-  // set, so only one that was there before is refused as shared.
-  const existed = resolved !== undefined
+  // A folder made here holds nothing of anyone's, since it is private from the call that makes it, so only one that
+  // was there before is refused as shared, and on Windows one another process made in its place meanwhile.
+  let existed = resolved !== undefined
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
     yield* existingPart(directory)
-    yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
-      Effect.mapError(unavailable(directory))
-    )
+    if (onWindows) {
+      const paths = yield* Path.Path
+      const folder = paths.resolve(directory)
+      yield* fileSystem.makeDirectory(paths.dirname(folder), { recursive: true }).pipe(
+        Effect.mapError(unavailable(directory))
+      )
+      existed = !(yield* AccessList.makePrivateFolder(folder).pipe(
+        Effect.mapError((error) => new StorageUnavailable({ path: error.path, reason: error.reason }))
+      ))
+    } else {
+      yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
+        Effect.mapError(unavailable(directory))
+      )
+    }
     resolved = yield* realPathOf(directory)
     if (resolved === undefined) {
       return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })

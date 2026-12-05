@@ -105,7 +105,9 @@ export const accessProblem = (
  * account (`WindowsAccess`), or none on any other system. It is read by the
  * path, so a link at `file` is followed: a caller checks that the entry is
  * still the one it read, and only an account that may change the folder can
- * put another in its place meanwhile, which in a private folder is this one.
+ * put another in its place meanwhile, which in a private folder is this one:
+ * one `xrio` made is private from the call that made it, and one that was
+ * there before was refused if anything in it gave another account a right.
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined
