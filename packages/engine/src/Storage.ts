@@ -1894,8 +1894,8 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * A folder that exists is checked before anything is written in it or its
  * permissions changed: an entry that is not a folder is refused, and so is a
  * folder another user owns, since what it holds, a key file among it, is only
- * as private as the folder; where the system gives no user id, as on Windows,
- * the owner is not checked. A folder that is missing is created with its
+ * as private as the folder; on Windows, where the system gives no user id,
+ * the owner is read as below. A folder that is missing is created with its
  * parents, as `mkdir(2)` reads the path, each private from the call that
  * makes it, so that no other account can put an entry in one first; a `..`
  * among its parts still missing is refused, since it would lead back to a
@@ -1904,35 +1904,33 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * made readable, writable and searchable by this user only
  * (`restrictFolder`).
  *
- * On Windows, which keeps no mode, that is by access lists, and three rules
- * stand where Linux's owner check does, since the owner is not read: every
- * program Windows ships that gives it as an identifier takes longer than a
- * command's open may, Windows PowerShell about a fifth of a second once
- * warm and two seconds cold (`openOnWindows`):
+ * On Windows, which keeps no mode, that is by access lists and owners, by
+ * three rules (`openOnWindows`). An owner may change its folder's list
+ * whatever the list says, so each folder whose owner they read must be owned
+ * by this user, the system or the administrators (`AccessList.ownerProblem`):
  *
  * - the folder the state directory is in, or the first part of its path
- *   that is missing, must let no account but this user, the system and the
- *   administrators add, rename or delete what it holds, so that no other
- *   account made the folder or can put one of its own in its place;
+ *   that is missing, must be owned so, and let no account but this user,
+ *   the system and the administrators add, rename or delete what it holds,
+ *   so that no other account made the folder or can put one of its own in
+ *   its place;
  * - a part `xrio` makes is private from the call that makes it
  *   (`AccessList.makePrivateFolder`);
- * - a folder that was there is given the one private list, an access list
- *   that gives this user and the system every right, an owner other than
- *   this user only the reading of the list, and no one else any, only where
- *   its list names no other account; one that does is refused, with the
- *   `icacls` commands that make it private, and left as it is.
+ * - a folder that was there must be owned so, and is given the one private
+ *   list, an access list that gives this user and the system every right,
+ *   an owner other than this user only the reading of the list, and no one
+ *   else any, only where its list names no other account; one that another
+ *   account owns, or whose list names one, is refused, with what to do, and
+ *   left as it is.
  *
- * Any account may open a file by its full path through a folder it cannot
- * list, so an entry within that another account may read or change, by a
- * grant of its own, is refused, naming it, and left as it is, since it may
- * already have been read, as Linux refuses a key file others may read. What
- * these rules leave open where Linux's owner check would close it is a
- * folder on the path that another account owns, the folder the state
- * directory is in among them: an owner may rewrite a list that does not
- * name it, so that account could give itself the rights the rules refuse,
- * then put a folder of its own in the state directory's place; and a folder
- * above the state directory's own that another account may change, which
- * could put the whole path in another place.
+ * The owners are read through `node:ffi`, so on Windows a Node without it
+ * is refused, naming the release needed. Any account may open a file by its
+ * full path through a folder it cannot list, so an entry within that another
+ * account may read or change, by a grant of its own, is refused, naming it,
+ * and left as it is, since it may already have been read, as Linux refuses
+ * a key file others may read. No folder above the one the state directory
+ * is in is read: one of those that another account owns or may change could
+ * put the whole path in another place.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
@@ -1969,31 +1967,43 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
 /**
  * Refuses `folder`, a state directory or a browser directory, or a part of
  * its path, when `parent`, the folder it is in, lets another account add,
- * rename or delete what it holds (`AccessList.parentProblem`): that account
- * could make the folder before `xrio` does, or put one of its own in its
- * place, and on Windows the owner that would tell them apart is not read.
+ * rename or delete what it holds (`AccessList.parentProblem`), or when
+ * another account than this user, the system and the administrators owns
+ * `parent` (`AccessList.ownerProblem`), since its owner may change its list
+ * whatever the list says: that account could make the folder before `xrio`
+ * does, or put one of its own in its place.
  */
 const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(parent: string, folder: string) {
   const problem = yield* AccessList.parentProblem(parent).pipe(Effect.mapError(fromAccessList))
-  return problem === undefined ? undefined : yield* new StorageUnavailable({
+  if (problem !== undefined) {
+    return yield* new StorageUnavailable({
+      path: folder,
+      reason: `the folder it is in, ${parent}: ${problem}, so another account could make it, or put a folder of its `
+        + `own in its place: choose a folder within one only this user may change, as one under this user's `
+        + `profile, or take those rights away from ${parent}`
+    })
+  }
+  const owned = yield* AccessList.ownerProblem(parent).pipe(Effect.mapError(fromAccessList))
+  return owned === undefined ? undefined : yield* new StorageUnavailable({
     path: folder,
-    reason: `the folder it is in, ${parent}: ${problem}, so another account could make it, or put a folder of its `
-      + `own in its place: choose a folder within one only this user may change, as one under this user's profile, `
-      + `or take those rights away from ${parent}`
+    reason: `the folder it is in, ${parent}: ${owned}, so that account could make it, or put a folder of its own in `
+      + `its place: choose a folder within one this user, the system or the administrators own, as one under this `
+      + `user's profile`
   })
 })
 
 /**
- * `openStateDirectory` on Windows. The folder it is in must let no account
- * but this user, the system and the administrators add, rename or delete
- * what it holds (`refuseSharedParent`), or the folder is refused before
- * anything is made or changed. Each missing part of the path is made, from
+ * `openStateDirectory` on Windows. The folder it is in must be owned by
+ * this user, the system or the administrators, and let no other account
+ * add, rename or delete what it holds (`refuseSharedParent`), or the folder
+ * is refused before anything is made or changed. Each missing part of the
+ * path is made, from
  * the top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
  * one that was there before. A folder that was there is then made private
- * (`AccessList.ensurePrivate`), or, where its list names another account,
- * refused and left as it is.
+ * (`AccessList.ensurePrivate`), or, where another account owns it
+ * (`checkOwnFolder`) or its list names one, refused and left as it is.
  */
 const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   directory: string,
@@ -2025,8 +2035,8 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
 /**
  * Refuses `resolved`, a folder of mode `mode`, when other users may write in
  * it: by its mode, or on Windows by its access list (`AccessList.problemOf`),
- * whose owner is not asked about, since the list `openStateDirectory` gives
- * it next keeps the owner out.
+ * with no OWNER RIGHTS entry asked for, since its owner, read already
+ * (`checkOwnFolder`), is this user, the system or the administrators.
  */
 const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: string, mode: number) {
   const problem = onWindows
@@ -2058,8 +2068,9 @@ const refuseSharedParentOnWindows = Effect.fn("Storage.refuseSharedParentOnWindo
  * access list lets another account read or change it (`AccessList.problemOf`):
  * there no user id says whose it is, and its list is what keeps others from
  * reading it, changing it, or putting a file of theirs in place of one it
- * holds. Its owner is not asked about, as on Windows it is not anywhere
- * (`openStateDirectory`). Elsewhere its owner, checked already, says so.
+ * holds. No OWNER RIGHTS entry is asked for, since its owner, read already
+ * (`checkOwnFolder`), is this user, the system or the administrators.
+ * Elsewhere its owner, checked already, says whose it is.
  */
 const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
   if (!onWindows) return undefined
@@ -2081,9 +2092,11 @@ const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolve
 /**
  * Refuses `resolved`, a path as the system resolves it, unless it is a
  * folder this user owns (`StateDirectoryOptions.owner`), as
- * `openStateDirectory`, `findOwnFolder` and `findStateDirectory` check it;
- * where the system gives no user id, as on Windows, the owner is not
- * checked. Gives `undefined` for a folder gone since it was resolved.
+ * `openStateDirectory`, `findOwnFolder` and `findStateDirectory` check it.
+ * On Windows, where the system gives no user id, its owner must be this
+ * user, the system or the administrators (`AccessList.ownerProblem`), and a
+ * folder another account owns is refused and left as it is. Gives
+ * `undefined` for a folder gone since it was resolved.
  */
 const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
   resolved: string,
@@ -2098,6 +2111,14 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
   if (Option.isNone(found)) return undefined
   const info = found.value
   if (info.type !== "Directory") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
+  if (onWindows) {
+    const problem = yield* AccessList.ownerProblem(resolved).pipe(Effect.mapError(fromAccessList))
+    return problem === undefined ? info : yield* new StorageUnavailable({
+      path: resolved,
+      reason: `${problem}, so what the Engine keeps there would not be private, and xrio leaves it as it is: name a `
+        + "folder of this user's own"
+    })
+  }
   const owner = options.owner ?? process.geteuid?.()
   if (owner !== undefined && Option.isSome(info.uid) && info.uid.value !== owner) {
     return yield* new StorageUnavailable({

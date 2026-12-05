@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
 import { addressOfBytes, type Endpoint } from "./Address.ts"
+import * as NodeFfi from "./NodeFfi.ts"
 
 // The calls into the operating system that tell which processes hold a
 // machine's TCP sockets, where no file lists them as Linux's `/proc` does.
@@ -173,7 +174,7 @@ export class NodeWithoutFfi extends Schema.TaggedError<NodeWithoutFfi>()("NodeWi
   version: Schema.String
 }) {
   override get message() {
-    return `On ${this.system}, the Engine needs Node 26.12.1 or later, and this is Node ${this.version}: it learns ` +
+    return `On ${this.system}, the Engine needs Node ${NodeFfi.firstRelease} or later, and this is Node ${this.version}: it learns ` +
       "which user each connection to a Session's port comes from through Node's node:ffi, which this Node does " +
       "not have, so that another user of the machine cannot use a Session's proxy"
   }
@@ -262,47 +263,9 @@ const isFfi = (module: object | undefined): module is Ffi =>
   module !== undefined && "dlopen" in module && typeof module.dlopen === "function" &&
   "getRawPointer" in module && typeof module.getRawPointer === "function"
 
-/** Whether a warning Node emits is the one it gives, once a process, as `node:ffi` first loads. */
-const isFfiWarning = (warning: string | Error, rest: ReadonlyArray<unknown>) => {
-  const [options] = rest
-  const type = typeof options === "string"
-    ? options
-    : typeof options === "object" && options !== null && "type" in options
-    ? options.type
-    : warning instanceof Error
-    ? warning.name
-    : undefined
-  return type === "ExperimentalWarning" && (warning instanceof Error ? warning.message : warning).startsWith("FFI ")
-}
-
-/**
- * Loads `node:ffi` without the warning Node prints as it first loads it,
- * that the module is experimental: the warning is for the code that calls
- * it, which here keeps to the calls its tests run on each system, and a user
- * of the Engine can do nothing about it. Node emits it while the module
- * loads, through `process.emitWarning`, so only that warning, and only while
- * this loads, is held back; and since Node gives it once a process, no later
- * load prints it either.
- */
-const loadFfi = () => {
-  // Put back as it was, the very function, once the module has loaded.
-  const own = Object.getOwnPropertyDescriptor(process, "emitWarning")
-  const emitWarning = process.emitWarning.bind(process)
-  const withoutFfiWarning: typeof process.emitWarning = (warning: string | Error, ...rest: Array<unknown>) => {
-    if (!isFfiWarning(warning, rest)) Reflect.apply(emitWarning, process, [warning, ...rest])
-  }
-  process.emitWarning = withoutFfiWarning
-  try {
-    return process.getBuiltinModule("node:ffi")
-  } finally {
-    if (own === undefined) Reflect.deleteProperty(process, "emitWarning")
-    else Object.defineProperty(process, "emitWarning", own)
-  }
-}
-
 /** `node:ffi`, where this Node has it. */
 const ffi = Effect.suspend(() => {
-  const module = loadFfi()
+  const module = NodeFfi.load()
   return isFfi(module)
     ? Effect.succeed(module)
     : Effect.fail(

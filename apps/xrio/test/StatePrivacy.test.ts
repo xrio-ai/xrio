@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, Storage } from "@xrio-dev/engine"
+import { AccessList, FolderOwner, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Effect, FileSystem, Layer, Redacted } from "effect"
+import { Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
 import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, win32 } from "node:path"
@@ -22,6 +22,9 @@ const onWindows = process.platform === "win32"
 
 /** The Users group, every account of the machine. */
 const users = "S-1-5-32-545"
+
+/** LocalService, an account of Windows' own that is neither this user, the system nor an administrator. */
+const localService = "S-1-5-19"
 
 /** Runs Windows' own `icacls` with `args`. */
 const icacls = (...args: Array<string>) =>
@@ -233,6 +236,78 @@ describe("the Engine's private files", () => {
         assert.strictEqual(refused.path, browsers)
         assert.include(refused.reason, `the folder it is in, ${parent}`)
         assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses a state directory and a folder for builds in a folder another account owns, made or found, making nothing",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        // Its list lets only this user and the system change what it holds, so only its owner can say that another
+        // account could change that list, and so put a folder of its own in the state directory's place.
+        const owned = join(parent, "owned")
+        mkdirSync(owned)
+        icacls(
+          owned,
+          "/inheritance:r",
+          "/grant:r",
+          `*${yield* AccessList.user}:(OI)(CI)F`,
+          "*S-1-5-18:(OI)(CI)F",
+          "*S-1-3-4:(OI)(CI)(RC)"
+        )
+        const found = join(owned, "found")
+        mkdirSync(found)
+        icacls(owned, "/setowner", `*${localService}`)
+        const before = yield* AccessList.read(owned)
+        const refusals: ReadonlyArray<
+          Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
+        > = [
+          Storage.openStateDirectory(join(owned, "state")),
+          Storage.openStateDirectory(join(owned, "browsers"), { refuseShared: true }),
+          Storage.openStateDirectory(found),
+          Storage.findStateDirectory(found),
+          Storage.findOwnFolder(found)
+        ]
+        for (const refusal of refusals) {
+          const refused = yield* Effect.flip(refusal)
+          assert.include(
+            refused.reason,
+            `the folder it is in, ${owned}: it is owned by ${localService}, another account, which may change its `
+              + "access list whatever the list says"
+          )
+        }
+        assert.deepStrictEqual(readdirSync(owned), ["found"])
+        assert.deepStrictEqual(yield* AccessList.read(owned), before)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses a private state directory another account owns, to an Engine and to a look, and leaves it as it is",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+        yield* KeyFile.ensure(directory)
+        icacls(directory, "/setowner", `*${localService}`)
+        // Its list is still the one private form, which an owner may rewrite whatever it says.
+        assert.isUndefined(yield* AccessList.folderProblem(directory))
+        const list = yield* AccessList.read(directory)
+        const refusals: ReadonlyArray<
+          Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
+        > = [
+          Storage.openStateDirectory(directory),
+          Storage.openStateDirectory(directory, { refuseShared: true }),
+          Storage.findStateDirectory(directory),
+          Storage.findOwnFolder(directory)
+        ]
+        for (const refusal of refusals) {
+          const refused = yield* Effect.flip(refusal)
+          assert.strictEqual(refused.path, directory)
+          assert.include(refused.reason, `it is owned by ${localService}, another account`)
+          assert.include(refused.reason, "xrio leaves it as it is")
+        }
+        assert.deepStrictEqual(yield* AccessList.read(directory), list)
+        assert.strictEqual(yield* FolderOwner.ownerOf(directory), localService)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 

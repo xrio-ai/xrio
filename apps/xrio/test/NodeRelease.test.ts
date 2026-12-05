@@ -93,4 +93,36 @@ describe("the Node release xrio starts on", () => {
         assert.strictEqual(ran.stderr, "")
       }
     }))
+
+  it.effect("ends every command on Windows on a Node without node:ffi, naming the release it needs, whatever XRIO_SKIP_NODE_CHECK says", () =>
+    Effect.gen(function*() {
+      const withoutFfi = { windows: true, load: () => undefined }
+      for (const args of [["--version"], ["status"], ["serve"]]) {
+        for (const env of [{}, { [skipVariable]: "true" }]) {
+          const ran = yield* xrio(args, { nodeVersion: "24.22.1", ffiHost: withoutFfi, env })
+          assert.strictEqual(ran.code, unsupportedNode, args.join(" "))
+          assert.strictEqual(ran.stdout, "")
+          assert.strictEqual(
+            ran.stderr,
+            "xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node 24.22.1: it reads who owns the state "
+              + "directory, the browser directory and the folders they are in through Node's node:ffi, which this Node "
+              + "does not have, since an owner may change a folder's access list whatever the list says.\n"
+          )
+        }
+      }
+      // A module with no dlopen is no node:ffi the owner read can use.
+      const partial = yield* xrio(["--version"], { ffiHost: { windows: true, load: () => ({}) } })
+      assert.strictEqual(partial.code, unsupportedNode)
+    }))
+
+  it.effect("runs the command on Windows on a Node with node:ffi, and elsewhere on one without it", () =>
+    Effect.gen(function*() {
+      const ffi = { dlopen: () => ({ functions: {} }) }
+      for (const ffiHost of [{ windows: true, load: () => ffi }, { windows: false, load: () => undefined }]) {
+        const ran = yield* xrio(["--version"], { nodeVersion: "24.22.1", ffiHost })
+        assert.strictEqual(ran.code, 0, JSON.stringify(ffiHost.windows))
+        assert.include(ran.stdout, version)
+        assert.strictEqual(ran.stderr, "")
+      }
+    }))
 })

@@ -281,11 +281,11 @@ describe("AccessList.problemOf", () => {
     )
   })
 
-  it("refuses a list that leaves an owner it cannot see its rights, unless it is about to set its own", () => {
+  it("refuses a list that leaves an owner other than this user its rights, unless it is about to set its own", () => {
     const list = parsed(`D:P(A;;FA;;;${user})(A;;FA;;;SY)`)
     assert.strictEqual(
       AccessList.problemOf(list, user),
-      "its owner, which xrio does not read, may change its access list, since no OWNER RIGHTS entry keeps it out"
+      "its owner may change its access list, since no OWNER RIGHTS entry keeps it out"
     )
     assert.isUndefined(AccessList.problemOf(list, user, { ownerMayChange: true }))
   })
@@ -511,6 +511,29 @@ describe("AccessList.parentListProblem", () => {
       assert.include(AccessList.parentListProblem(list, user), named, entry)
     }
     assert.include(AccessList.parentListProblem({ entries: undefined, protected: false }, user), "no access list")
+  })
+})
+
+describe("AccessList.ownerProblemOf", () => {
+  it("takes this user, the system and the Administrators group as owners", () => {
+    for (const owner of [user, "S-1-5-18", "S-1-5-32-544"]) assert.isUndefined(AccessList.ownerProblemOf(owner, user))
+  })
+
+  it("refuses any other owner, naming it, a group by its name too", () => {
+    for (
+      const [owner, named] of [
+        ["S-1-5-21-3844424287-2097225502-1594716964-1002", "S-1-5-21-3844424287-2097225502-1594716964-1002"],
+        ["S-1-5-19", "S-1-5-19"],
+        ["S-1-5-32-545", "S-1-5-32-545 (Users)"],
+        // The machine's own administrator account is not the Administrators group, nor is TrustedInstaller.
+        ["S-1-5-21-3844424287-2097225502-1594716964-500", "S-1-5-21-3844424287-2097225502-1594716964-500"],
+        ["S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "S-1-5-80-956008885"]
+      ] as const
+    ) {
+      const problem = AccessList.ownerProblemOf(owner, user)
+      assert.include(problem, `it is owned by ${named}`, owner)
+      assert.include(problem, "another account, which may change its access list whatever the list says", owner)
+    }
   })
 })
 

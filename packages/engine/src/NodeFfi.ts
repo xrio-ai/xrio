@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// How the Engine loads Node's own foreign function interface, `node:ffi`,
+// which Node 26.1 added, for the calls into the operating system that no
+// module of Node's makes: which processes hold a machine's sockets, and on
+// Windows who owns a folder. Node 24, the oldest Node the packages take, has
+// no such module, so each caller checks the module for the part it uses.
+
+/** Whether a warning Node emits is the one it gives, once a process, as `node:ffi` first loads. */
+const isFfiWarning = (warning: string | Error, rest: ReadonlyArray<unknown>) => {
+  const [options] = rest
+  const type = typeof options === "string"
+    ? options
+    : typeof options === "object" && options !== null && "type" in options
+    ? options.type
+    : warning instanceof Error
+    ? warning.name
+    : undefined
+  return type === "ExperimentalWarning" && (warning instanceof Error ? warning.message : warning).startsWith("FFI ")
+}
+
+/**
+ * `node:ffi`, or `undefined` where this Node has none, loaded without the
+ * warning Node prints as it first loads it, that the module is experimental:
+ * the warning is for the code that calls it, which here keeps to the calls
+ * its tests run on each system, and a user of the Engine can do nothing
+ * about it. Node emits it while the module loads, through
+ * `process.emitWarning`, so only that warning, and only while this loads, is
+ * held back; and since Node gives it once a process, no later load prints it
+ * either.
+ */
+export const load = (): object | undefined => {
+  // Put back as it was, the very function, once the module has loaded.
+  const own = Object.getOwnPropertyDescriptor(process, "emitWarning")
+  const emitWarning = process.emitWarning.bind(process)
+  const withoutFfiWarning: typeof process.emitWarning = (warning: string | Error, ...rest: Array<unknown>) => {
+    if (!isFfiWarning(warning, rest)) Reflect.apply(emitWarning, process, [warning, ...rest])
+  }
+  process.emitWarning = withoutFfiWarning
+  try {
+    return process.getBuiltinModule("node:ffi")
+  } finally {
+    if (own === undefined) Reflect.deleteProperty(process, "emitWarning")
+    else Object.defineProperty(process, "emitWarning", own)
+  }
+}
+
+/** The first Node release the packages take that has `node:ffi`, as its users write it. */
+export const firstRelease = "26.12.1"

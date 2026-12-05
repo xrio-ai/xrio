@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto"
 import { lstat, readdir, rmdir } from "node:fs/promises"
 import { win32 } from "node:path"
 import { createInterface } from "node:readline"
+import * as FolderOwner from "./FolderOwner.ts"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
@@ -16,13 +17,15 @@ import { createInterface } from "node:readline"
  * the Security Descriptor Definition Language writes them, and judges them
  * as Linux's checks judge mode bits.
  *
- * It does not read an entry's owner: every program Windows ships that gives
- * it as an identifier takes longer than a command's open may, Windows
- * PowerShell about a fifth of a second once warm and two seconds cold.
- * The lists `makePrivate` sets give any owner other than this user nothing
- * but reading the list instead (OWNER RIGHTS), so that one `xrio` does not
- * know can neither read the folder, or what it holds, nor give itself the
- * right to; this user keeps its own grant. A folder's list does not keep
+ * An owner may read and change its entry's list whatever the list says,
+ * so the owner of a state directory or a browser directory, and of the
+ * folder it is in, is read too (`ownerProblem`), through `node:ffi`, and
+ * must be this user, the system or the administrators. What a folder holds
+ * may have another owner, as a file another account put in it before it was
+ * private: the lists `makePrivate` sets give any owner other than this user
+ * nothing but reading the list instead (OWNER RIGHTS), so that such an owner
+ * can neither read the entry nor give itself the right to; this user keeps
+ * its own grant. A folder's list does not keep
  * other accounts from what it holds as a `0700` folder does on Linux:
  * Windows lets any account open a file by its full path through folders it
  * may not list, so each entry within is only as private as its own list,
@@ -161,6 +164,9 @@ const groupNames: { readonly [Identifier in string]?: string } = {
   "S-1-15-2-1": "All Application Packages"
 }
 
+/** The Administrators group, the one owner of an entry besides this user and the system that a private folder may have. */
+const administratorsGroup = "S-1-5-32-544"
+
 /**
  * The Administrators group, and `LA`, the alias a list writes for the
  * machine's own administrator account, which is one of them. An
@@ -168,7 +174,7 @@ const groupNames: { readonly [Identifier in string]?: string } = {
  * to them opens nothing to anyone who could not reach it already, as on
  * Linux a mode does not keep root out.
  */
-const administrators: ReadonlySet<string> = new Set(["S-1-5-32-544", "LA"])
+const administrators: ReadonlySet<string> = new Set([administratorsGroup, "LA"])
 
 /** `trustee` as a security identifier where its alias names one that is the same on every machine. */
 const identifierOf = (trustee: string) => aliases[trustee] ?? trustee
@@ -267,8 +273,8 @@ export interface JudgeOptions {
   /** Whether others may read the entry, as long as none may change it. */
   readonly othersMayRead?: boolean
   /**
-   * Whether an owner `xrio` cannot see may keep the rights an owner always
-   * has, to read and change the list: so for a folder about to be given
+   * Whether an owner other than this user may keep the rights an owner
+   * always has, to read and change the list: so for a folder about to be given
    * `privateList`'s list, which takes them away.
    */
   readonly ownerMayChange?: boolean
@@ -308,7 +314,7 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
     return `other users may read it (its access list lets ${[...readers].join(", ")} read it)`
   }
   if (options.ownerMayChange !== true && !keepsOwnerOut(list)) {
-    return "its owner, which xrio does not read, may change its access list, since no OWNER RIGHTS entry keeps it out"
+    return "its owner may change its access list, since no OWNER RIGHTS entry keeps it out"
   }
   return undefined
 }
@@ -316,8 +322,8 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
 /**
  * Whether `list` gives the owner of its entry nothing but reading the list,
  * by an OWNER RIGHTS entry that holds for the entry itself, as
- * `privateList` does and passes on: without one, an owner `xrio` cannot see
- * could always read and change the list, and so give itself any right.
+ * `privateList` does and passes on: without one, an owner other than this
+ * user could always read and change the list, and so give itself any right.
  */
 export const keepsOwnerOut = (list: AccessList): boolean =>
   list.entries?.some((entry) => entry.type === "A" && !entry.inheritOnly && identifierOf(entry.trustee) === ownerRights)
@@ -426,6 +432,19 @@ export const parentListProblem = (list: AccessList, user: string): string | unde
 }
 
 /**
+ * Why an entry owned by `owner`, a security identifier, is not this user's
+ * to keep private, `user` being this user's, or `undefined` when it is: its
+ * owner must be this user, the system or the Administrators group, since an
+ * owner may change the entry's list whatever the list says, and so give
+ * itself any right, or put another entry in the place of one the folder
+ * holds. An administrator may take any entry's ownership anyway.
+ */
+export const ownerProblemOf = (owner: string, user: string): string | undefined =>
+  owner === user || owner === system || owner === administratorsGroup
+    ? undefined
+    : `it is owned by ${named(owner)}, another account, which may change its access list whatever the list says`
+
+/**
  * Each account `list` denies anything, by its security identifier, this
  * user's where the list writes it as `LA`, the alias of the machine's
  * administrator account.
@@ -447,7 +466,8 @@ const deniedIn = (list: AccessList, user: string): ReadonlySet<string> =>
  * entry in it, while its list was being changed, and one of its entries
  * might then pass as this user's. For the same reason it changes no folder
  * whose OWNER RIGHTS entry gives the owner more than reading the list, since
- * the owner may be another account. Nor does it change one that has no list
+ * that entry passes on to what the folder holds, whose owner may be another
+ * account. Nor does it change one that has no list
  * at all, or that denies an account it cannot name to `icacls`, as `LA`
  * where this user is not that account. The reason gives the `icacls`
  * commands that make the folder private, for the user to run once they have
@@ -480,8 +500,8 @@ export const repairRefusal = (folder: string, list: AccessList, user: string): s
     )
   ) {
     // The first command gives OWNER RIGHTS the reading of the list alone, in place of what it gave.
-    return `its access list gives its owner, which xrio does not read and may be another account, more than reading `
-      + `the list, by an OWNER RIGHTS entry, and ${unchanged}: check what it holds, then run ${steps([])}`
+    return `its access list gives the owner of it and of what it holds, which may be another account, more than `
+      + `reading the list, by an OWNER RIGHTS entry, and ${unchanged}: check what it holds, then run ${steps([])}`
   }
   const unnamed = [...deniedIn(list, user)].filter((trustee) => !trustee.startsWith("S-"))
   if (unnamed.length > 0) {
@@ -981,6 +1001,19 @@ export const ensurePrivate = Effect.fn("AccessList.ensurePrivate")(function*(
  */
 export const parentProblem = Effect.fn("AccessList.parentProblem")(function*(folder: string) {
   return parentListProblem(yield* read(folder), yield* user)
+})
+
+/**
+ * Why the file or folder at `path` is not this user's to keep private by its
+ * owner (`ownerProblemOf`), or `undefined` when it is. The owner is read
+ * through `node:ffi` (`FolderOwner.ownerOf`), so a Node without it fails
+ * here, naming the release needed.
+ */
+export const ownerProblem = Effect.fn("AccessList.ownerProblem")(function*(path: string) {
+  const owner = yield* FolderOwner.ownerOf(path).pipe(
+    Effect.mapError((error) => new AccessListUnavailable({ path: error.path, reason: error.reason }))
+  )
+  return ownerProblemOf(owner, yield* user)
 })
 
 /** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */

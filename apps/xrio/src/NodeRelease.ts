@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { FolderOwner, NodeFfi } from "@xrio-dev/engine"
 import { Config, Context, Effect, Option, Schema } from "effect"
 import { createRequire } from "node:module"
 import semver from "semver"
@@ -20,6 +21,16 @@ export const declaredRange: Option.Option<string> = Schema.decodeUnknownOption(
 export const NodeVersion = Context.Reference<string>("xrio/xrio/NodeVersion", {
   defaultValue: () => process.versions.node
 })
+
+/**
+ * Whether `xrio` runs on Windows, and how it loads `node:ffi` there, which
+ * gives `undefined` where this Node has none (`NodeFfi.load`); a test gives
+ * others.
+ */
+export const FfiHost = Context.Reference<{ readonly windows: boolean; readonly load: () => object | undefined }>(
+  "xrio/xrio/FfiHost",
+  { defaultValue: () => ({ windows: process.platform === "win32", load: NodeFfi.load }) }
+)
 
 /**
  * The variable that lets `xrio` run on a Node release outside the declared
@@ -62,14 +73,25 @@ export const refusalOf = (version: string, range: Option.Option<string>): Option
 /**
  * Ends `xrio` with `unsupportedNode` before it does anything else, saying
  * why on standard error as its other messages are written, when the running
- * Node is outside the declared range and `XRIO_SKIP_NODE_CHECK` is not true.
+ * Node is outside the declared range and `XRIO_SKIP_NODE_CHECK` is not true;
+ * and on Windows when it has no `node:ffi`, through which the state
+ * directory's owner and its folder's are read, whatever that variable says
+ * (`FolderOwner.withoutFfi`): most commands open or find the state
+ * directory, which fails without it, and one rule for every command is
+ * plainer than a list. The range cannot say so, since a manifest's `engines`
+ * names no system.
  * It runs once, as `xrio` starts: an Engine `xrio` starts is an `xrio serve`
  * of its own, which runs it in its own process, and no request runs it. A
  * value of the variable that is no boolean skips nothing, and the refusal
  * names one that does.
  */
 export const checkNodeRelease = Effect.fn("NodeRelease.check")(function*() {
-  const refusal = refusalOf(yield* NodeVersion, declaredRange)
+  const version = yield* NodeVersion
+  const refusal = refusalOf(version, declaredRange)
   const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))
-  return yield* Option.isSome(refusal) && !skipped ? endWith(refusal.value, unsupportedNode) : Effect.void
+  if (Option.isSome(refusal) && !skipped) return yield* endWith(refusal.value, unsupportedNode)
+  const host = yield* FfiHost
+  return yield* host.windows && !FolderOwner.hasFfi(host.load())
+    ? endWith(`${FolderOwner.withoutFfi(version)}.`, unsupportedNode)
+    : Effect.void
 })
