@@ -111,6 +111,8 @@ jobs:
       - run: python3 -B browser/tools/test-linux-font-set.py
       - run: python3 -B browser/tools/test-pack.py
       - run: python3 -B infra/image/test-check-archive.py
+      - run: bash infra/image/test-tag-run.sh
+      - run: node infra/image/test-image-workflow.mjs
       - name: Check the shell scripts
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
       - run: bash browser/tools/test-import-backups.sh
