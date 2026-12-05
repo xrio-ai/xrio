@@ -119,6 +119,8 @@ const stringsOf = (value) => {
   }
   return []
 }
+// How many times <read> names the secrets context, in any letter case.
+const secretsNamed = (read) => (read.match(/\bsecrets\b/giu) ?? []).length
 // Whether <job> runs on a runner GitHub hosts, used for one job and discarded.
 const hosted = (job) => typeof job?.["runs-on"] === "string" && /^ubuntu-[0-9.]+$/u.test(job["runs-on"])
 // The steps of <job> that <action>, upload or download, the run's artifact <name>.
@@ -213,8 +215,7 @@ const problems = (text) => {
     found.push("5: a secret reaches another step than sign's one step that signs with the release's key")
   }
   // GitHub reads a context's name in any case, and as secrets[...] or toJSON(secrets) as well as secrets.<name>.
-  const named = (read) => (read.match(/\bsecrets\b/giu) ?? []).length
-  if (named(text) !== 1 || named(stringsOf(workflow).join("\n")) !== 1) {
+  if (secretsNamed(text) !== 1 || secretsNamed(stringsOf(workflow).join("\n")) !== 1) {
     found.push("5: a secret is named outside that step's env")
   }
   if (JSON.stringify(workflow.env ?? {}).includes("secrets.")) {
@@ -568,8 +569,8 @@ for (const slip of slips) {
   }
 }
 for (const fine of [{}, { variable: "          KEY: ${{ secrets.ANOTHER_KEY }}" }]) {
-  const problems = otherProblems("a workflow", workflowWith(fine))
-  if (problems.length > 0) failures.push(`10: a workflow with ${JSON.stringify(fine)} fails: ${problems.join(", ")}`)
+  const found = otherProblems("a workflow", workflowWith(fine))
+  if (found.length > 0) failures.push(`10: a workflow with ${JSON.stringify(fine)} fails: ${found.join(", ")}`)
 }
 
 if (failures.length > 0) {
