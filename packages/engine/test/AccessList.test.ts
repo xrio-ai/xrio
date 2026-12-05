@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
+import * as FolderOwner from "../src/FolderOwner.ts"
 
 /** A user's security identifier, of the form Windows gives a local account's. */
 const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
@@ -844,7 +845,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("refuses, changing nothing, a folder that holds an entry named with a last period or space that another account owns", () =>
+  it.effect("reads the owner of an entry named with a last period or space, and refuses, changing nothing, a folder that holds one", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
         for (const name of ["key.", "key "]) {
@@ -856,10 +857,14 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           const entry = join(folder, name)
           writeFileSync(win32.toNamespacedPath(entry), "x")
           icacls(win32.toNamespacedPath(entry), "/setowner", "*S-1-5-19")
+          // Read as named, not as the entry without its last period or space, which does not exist.
+          assert.strictEqual(yield* FolderOwner.ownerOf(entry), "S-1-5-19", JSON.stringify(name))
           const folderList = yield* AccessList.read(folder)
+          // The walk of the lists within, which runs before any owner is read, refuses it first: cacls names the
+          // entry and cannot read its list, as a hosted runner showed, so the folder is refused with nothing changed.
           const refused = yield* Effect.flip(AccessList.ensurePrivate(folder))
-          assert.strictEqual(refused.path, entry, JSON.stringify(name))
-          assert.include(refused.reason, "it is owned by S-1-5-19, another account", JSON.stringify(name))
+          assert.strictEqual(refused.path, folder, JSON.stringify(name))
+          assert.include(refused.reason, entry, refused.reason)
           assert.deepStrictEqual(yield* AccessList.read(folder), folderList, JSON.stringify(name))
           assert.deepStrictEqual(readdirSync(folder), [name])
           rmSync(win32.toNamespacedPath(entry))
