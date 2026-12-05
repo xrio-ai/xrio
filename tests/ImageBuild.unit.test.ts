@@ -157,7 +157,11 @@ describe("build.sh", () => {
  * `save`, run from a copy of build.sh with a stand-in for check-image.sh
  * beside it and a stand-in for `docker` first on `PATH`, each logging its
  * arguments one to a line, so that the cases assert each call's exact words.
- * No container runs and nothing is saved by Docker.
+ * No container runs and nothing is saved by Docker. check-image.sh has its
+ * own test, CheckImage.unit.test.ts; the two joined for real, on a built
+ * image, need Docker, which the CI runners do not have, and run on the
+ * build server instead, where an image is saved for a release: there a good
+ * image is saved, and one check-image.sh refuses is not.
  */
 describe("build.sh save", () => {
   // Resolved before `PATH` changes, so that no stand-in is ever taken for it.
@@ -287,7 +291,8 @@ describe("build.sh save", () => {
  * `package`, run from a copy of build.sh with a stand-in for
  * infra/packages/pack.sh beside it, whose pack_package logs the arguments it
  * is given one to a line and packs nothing, so that the cases assert what
- * the package's build would be given.
+ * the package's build would be given. pack_package builds and packs for real
+ * in infra/packages/test-check-packed.sh.
  */
 describe("build.sh package", () => {
   let folder = ""
