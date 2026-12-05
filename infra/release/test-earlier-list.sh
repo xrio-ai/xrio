@@ -96,7 +96,7 @@ token_kept "a page that cannot be read"
 # taking the run for the first release's.
 for tool in awk sort; do
   FAKE_TOOL_FAILS=$tool FAKE_RELEASES="[$older, $newer]" refused "the releases of o/r cannot be read" \
-    "a $tool that fails while the releases are read"
+    "$tool failing while the releases are read"
 done
 FAKE_RELEASES="[$newer]" FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
 
