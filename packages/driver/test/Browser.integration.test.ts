@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Logger, References, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
+import { realpathSync } from "node:fs"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -139,8 +140,10 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
  * `executable` using `userDataDir`: the browser, whose parent is this
  * process; each helper, whose parent is the browser; and each of Crashpad's
  * handlers, whose parent the system became, by the app's own handler and its
- * crash database in `userDataDir`. Each with its id, its command line, its
- * type, and whether it is one of the helpers the AperitifHelpers feature runs.
+ * crash database in `userDataDir`, which the browser gives it by its real
+ * path, as `/private/var/...` for a directory under `/var`. Each with its id,
+ * its command line, its type, and whether it is one of the helpers the
+ * AperitifHelpers feature runs.
  */
 const listedOnMac = (executable: string, userDataDir: string) => {
   const listed = spawnSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n")
@@ -155,10 +158,11 @@ const listedOnMac = (executable: string, userDataDir: string) => {
   )
   if (browser === undefined) return []
   const app = executable.slice(0, executable.lastIndexOf("/Contents/MacOS/"))
+  const database = ` --database=${realpathSync(userDataDir)}/Crash Reports `
   const isHandler = ({ commandLine, parent }: typeof browser) =>
     parent === 1 && commandLine.startsWith(`${app}/Contents/Frameworks/`)
     && commandLine.includes("/Helpers/chrome_crashpad_handler ")
-    && commandLine.includes(` --database=${userDataDir}/Crash Reports `)
+    && commandLine.includes(database)
   return [browser, ...listed.filter((found) => found.parent === browser.id || isHandler(found))].map((found) => ({
     id: found.id,
     commandLine: found.commandLine,
