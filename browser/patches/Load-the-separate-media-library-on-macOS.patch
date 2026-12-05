@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 21:01:49 +0300
+Subject: Load the separate media library on macOS
+
+Xrio Browser builds FFmpeg as a library of its own, libffmpeg.dylib on
+macOS, so that it can be swapped without rebuilding the browser. Chromium
+names the library @rpath/libffmpeg.dylib on macOS when the rest of the
+build is static, but gives no binary a path to it and leaves it out of
+Chromium.app. Without this, the V8 context snapshot generator, which the
+build runs, stops with "no LC_RPATH's found", and the app's framework
+could not load either.
+
+Every binary now also looks for the library beside itself, as component
+builds do for every library, which is where an unbundled binary of the
+output directory finds it. The framework carries the library in its
+Libraries directory, beside the ANGLE, SwiftShader and Vulkan libraries,
+and looks for it there.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; browser/tools/build.sh on macOS
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ build/config/mac/BUILD.gn |  6 ++++++
+ chrome/BUILD.gn           | 16 ++++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/build/config/mac/BUILD.gn b/build/config/mac/BUILD.gn
+index 7114fd817a76ecaf095712f96c2cfdd662ce1e93..de66d2bf74561d13aa73e712add92b7e6afd59ba 100644
+--- a/build/config/mac/BUILD.gn
++++ b/build/config/mac/BUILD.gn
+@@ -9,6 +9,7 @@ import("//build/config/mac/mac_sdk.gni")
+ import("//build/config/sysroot.gni")
+ import("//build/toolchain/rbe.gni")
+ import("//build/toolchain/siso.gni")
++import("//third_party/ffmpeg/ffmpeg_options.gni")
+ 
+ # This is included by reference in the //build/config/compiler config that
+ # is applied to all targets. It is here to separate out the logic.
+@@ -87,6 +88,11 @@ config("mac_dynamic_flags") {
+                        get_label_info(":mac_dynamic_flags", "root_out_dir"),
+                        root_build_dir) ]
+     }
++  } else if (is_component_ffmpeg) {
++    # FFmpeg is a library of its own here, whose install name is
++    # @rpath/libffmpeg.dylib: every binary looks for it beside itself, where
++    # an unbundled binary of the output directory finds it.
++    ldflags += [ "-Wl,-rpath,@loader_path/." ]
+   }
+ }
+ 
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index d98c86e5dace91937c62c5428084686c666ab0d4..dd55730db9e4d90af42ff323ce5ace5f3c932208 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -27,6 +27,7 @@ import("//services/on_device_model/on_device_model.gni")
+ import("//services/shape_detection/features.gni")
+ import("//third_party/angle/gni/angle.gni")
+ import("//third_party/blink/public/public_features.gni")
++import("//third_party/ffmpeg/ffmpeg_options.gni")
+ import("//third_party/widevine/cdm/widevine.gni")
+ import("//tools/resources/generate_resource_allowlist.gni")
+ import("//tools/v8_context_snapshot/v8_context_snapshot.gni")
+@@ -1180,6 +1181,16 @@ if (is_win) {
+     public_deps = [ "//ui/gl:vulkan_loader_library_copy" ]
+   }
+ 
++  # FFmpeg as a library of its own, which the framework links, in the
++  # framework's Libraries beside the other libraries Chromium.app carries.
++  if (is_component_ffmpeg) {
++    bundle_data("ffmpeg_library") {
++      sources = [ "$root_out_dir/libffmpeg.dylib" ]
++      outputs = [ "{{bundle_contents_dir}}/Libraries/{{source_file_part}}" ]
++      public_deps = [ "//third_party/ffmpeg" ]
++    }
++  }
++
+   if (bundle_widevine_cdm) {
+     bundle_data("widevine_cdm_library_binaries") {
+       sources = [ "$root_out_dir/$widevine_cdm_path/libwidevinecdm.dylib" ]
+@@ -1429,6 +1440,11 @@ if (is_win) {
+       # Specify a sensible install_name for static builds. The library is
+       # dlopen()ed so this is not used to resolve the module.
+       ldflags += [ "-Wl,-install_name,@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/$chrome_framework_name" ]
++
++      if (is_component_ffmpeg) {
++        bundle_deps += [ ":ffmpeg_library" ]
++        ldflags += [ "-Wl,-rpath,@loader_path/Libraries" ]
++      }
+     } else {
+       # In the component build, both the :chrome_app and various
+       # :chrome_helper* targets directly link to the Framework target. Use
