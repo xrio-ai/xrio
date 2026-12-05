@@ -4,9 +4,10 @@
  * person publishes the release (`DraftListCheck`):
  *
  *   node scripts/check-draft-list.ts --downloads-at URL --location-database FILE
- *     [--earlier LIST] LIST PLATFORM=ARCHIVE...
+ *     --unsigned TEXT [--earlier LIST] LIST PLATFORM=ARCHIVE...
  *
- * LIST is the draft's `release-list.json`, as it is served, signed. Its
+ * LIST is the draft's `release-list.json`, as it is served, signed, and it
+ * must sign TEXT, the draft's `release-list.unsigned.json`, byte for byte. Its
  * newest build must be the one the list's writer writes from each ARCHIVE,
  * as its PLATFORM's download, and from FILE, as its location database, with
  * their URLs under `--downloads-at`. `--earlier` is the list of the release

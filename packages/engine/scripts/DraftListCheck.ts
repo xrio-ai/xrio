@@ -4,7 +4,10 @@
  * before a person publishes the release. The list is read as an Engine reads
  * it: no longer than an Engine reads, its signature verified by a key this
  * release of `xrio` trusts, and not refused by an Engine that kept the list
- * of the release published before it. Its newest build must be the one the
+ * of the release published before it. It must sign, byte for byte, the
+ * text the list's writer wrote in the release's run, so that every field the
+ * writer wrote, as whether the build fixes a security issue, is the one
+ * signed. Its newest build must be the one the
  * list's writer writes from the release's own files: each platform's
  * archive as that platform's download and the location database as the
  * build's, each read as the writer reads it, with its whole URL under the
@@ -156,6 +159,12 @@ export interface CheckOptions {
   readonly served: Uint8Array
   /** The list of the release published before this one, as it is served, or none before the first release. */
   readonly earlier: Uint8Array | undefined
+  /**
+   * The list's text as the list's writer wrote it in the release's run: the
+   * bytes of the draft's `release-list.unsigned.json`, which the signed list
+   * must sign unchanged.
+   */
+  readonly unsigned: Uint8Array
   /** The URL of the folder this release's files are downloaded from, ending in `/`. */
   readonly downloadsAt: string
   /** The release's archives, each with its platform. */
@@ -177,6 +186,13 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
   const keys = yield* ReleaseKeys.Trusted
   const read = openedOf("The draft's list", options.served, keys)
   if (Result.isFailure(read)) return yield* refused(read.failure)
+  // Every field the writer wrote, `security` among them, which no other file of the draft states.
+  if (!Buffer.from(read.success.text, "utf8").equals(options.unsigned)) {
+    return yield* refused(
+      "The draft's list does not sign, byte for byte, the text the list's writer wrote in the run, "
+        + "its release-list.unsigned.json"
+    )
+  }
   const earlier = options.earlier === undefined
     ? Result.succeed(undefined)
     : openedOf("The earlier list", options.earlier, keys)
@@ -217,6 +233,7 @@ const readFile = (path: string) =>
 const run = Effect.fn("checkDraftList")(function*(input: {
   readonly downloadsAt: string
   readonly earlier: Option.Option<string>
+  readonly unsigned: string
   readonly locationDatabase: string
   readonly list: string
   readonly archives: ReadonlyArray<string>
@@ -230,6 +247,7 @@ const run = Effect.fn("checkDraftList")(function*(input: {
   const { list, signedBy } = yield* checkedList({
     served: yield* readFile(input.list),
     earlier: Option.isSome(input.earlier) ? yield* readFile(input.earlier.value) : undefined,
+    unsigned: yield* readFile(input.unsigned),
     downloadsAt: input.downloadsAt,
     archives,
     locationDatabase: input.locationDatabase
@@ -243,6 +261,11 @@ const run = Effect.fn("checkDraftList")(function*(input: {
 const command = Command.make("check-draft-list", {
   downloadsAt: Flag.String("downloads-at").pipe(
     Flag.withDescription("The URL of the folder this release's files are downloaded from, ending in /")
+  ),
+  unsigned: Flag.String("unsigned").pipe(
+    Flag.withDescription(
+      "The list's text as the list's writer wrote it in the run: the draft's release-list.unsigned.json"
+    )
   ),
   earlier: Flag.String("earlier").pipe(
     Flag.optional,

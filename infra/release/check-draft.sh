@@ -31,7 +31,9 @@
 #    attested at another commit under the same tag would pass.
 # 6. release-list.json passes the draft list's check (check-draft-list.ts in
 #    this repository's packages/engine/scripts): read as an Engine of this
-#    repository reads it, its newest build the one the list's writer writes
+#    repository reads it, signing release-list.unsigned.json, the text the
+#    list's writer wrote in the run, byte for byte, so that every field the
+#    writer wrote is the one signed; its newest build the one the list's writer writes
 #    from the archives and the location database, and the rest of it the
 #    list of the newest published release in <saved>, which is downloaded, or
 #    nothing with none published.
@@ -237,6 +239,8 @@ while read -r id name; do
     "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
 done <"$work/assets"
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
+[[ -f $folder/release-list.unsigned.json ]] ||
+  die "the draft holds no release-list.unsigned.json, the text the list's writer wrote in the run, which the signed list must sign"
 notice=$folder/LOCATION_DATABASE_NOTICE.txt
 [[ -f $notice ]] || die "the draft holds no LOCATION_DATABASE_NOTICE.txt, the location database's credit"
 credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit"
@@ -283,7 +287,8 @@ for archive in "${archives[@]}"; do
 done
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
-  --location-database "${databases[0]}" ${earlier_list[@]+"${earlier_list[@]}"} \
+  --location-database "${databases[0]}" --unsigned "$folder/release-list.unsigned.json" \
+  ${earlier_list[@]+"${earlier_list[@]}"} \
   "$folder/release-list.json" "${platformed[@]}" || die "release-list.json fails the draft list's check"
 
 # 7: read again, from one answer.

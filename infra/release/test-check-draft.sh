@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks check-draft.sh against fixtures/curl.sh and fixtures/gh.sh,
 # stand-ins for curl and gh that answer as GitHub's REST API and
-# `gh attestation verify` do and record each call, and stand-ins for mv and
-# sort that fail where a case asks. Nothing reaches the network. The script runs from a copy of this repository's layout whose
+# `gh attestation verify` do and record each call, and stand-ins for mv,
+# sort and awk that fail where a case asks. Nothing reaches the network. The script runs from a copy of this repository's layout whose
 # draft list check is this repository's, trusting a key made by this test,
 # since no test holds a private half of the keys a release trusts.
 set -euo pipefail
@@ -46,17 +46,22 @@ main([key.success])
 EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
-# mv and sort as the system's, each failing where FAKE_TOOL_FAILS names it, as
-# when temporary storage is full, sort once it has read its input; each
-# resolved before PATH holds the stand-ins.
-for tool in mv sort; do
-  read_input=:
-  [[ $tool != sort ]] || read_input="cat >/dev/null"
+# mv, sort and awk as the system's, each failing where FAKE_TOOL_FAILS names
+# it, as when temporary storage is full: sort once it has read its input,
+# and awk only where it reads the saved releases, as the check's lookup of the
+# newest published release does. Each is resolved before PATH holds the
+# stand-ins.
+for tool in mv sort awk; do
+  when=":"
+  [[ $tool != sort ]] || when="cat >/dev/null"
+  only=true
+  # shellcheck disable=SC2016 # the stand-in's own expansion, not this shell's
+  [[ $tool != awk ]] || only='[[ ${!#} == */saved ]]'
   # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
-    "$tool" "$read_input" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]] && %s; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$only" "$when" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
 done
-chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort"
+chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort" "$work/bin/awk"
 
 # A key pair of the test's: the public half's 32 bytes in base64, and the private half.
 key=$(node -e '
@@ -80,7 +85,6 @@ draft_files() {
   ' "$work/draft" "$archive" "$database" "$repository"
   rm -rf "$work/draft/$archive.tree"
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
-  printf '{}\n' >"$work/draft/release-list.unsigned.json"
   (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
 }
 
@@ -122,7 +126,8 @@ earlier_list() { # [<change>]
   ' "$earlier" "${1:-}" | sign "$work/earlier-list.json"
 }
 
-# Writes the draft's release-list.json: the earlier list, or none when <on>
+# Writes the draft's release-list.json, and release-list.unsigned.json, the
+# text it signs: the earlier list, or none when <on>
 # is "none", with a build added first that names the draft's archive and
 # database under the folder of <at>, a tag, issued later; signed as <signing>
 # says (sign), after <change>, a JavaScript statement, changes it.
@@ -145,8 +150,10 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
     const list = { ...earlier, issuedAt: 1764900000000, builds: [newest, ...earlier.builds] }
     new Function("list", change)(list)
     console.log(JSON.stringify(list))
-  ' "$work/draft" "$archive" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" |
-    sign "$work/draft/release-list.json" "${3:-signed}"
+  ' "$work/draft" "$archive" "$database" "$1" "${2:-earlier}" "${4:-}" "$work/earlier-list.json" >"$work/text"
+  # The writer's text, as the run uploads it beside the signed list.
+  head -c -1 "$work/text" >"$work/draft/release-list.unsigned.json"
+  sign "$work/draft/release-list.json" "${3:-signed}" <"$work/draft/release-list.unsigned.json"
 }
 
 # The releases as GitHub lists them: <earlier>, published, with its list,
@@ -411,10 +418,27 @@ refused "gives $archive other executable than the list's writer reads from the f
 # A predecessor in the saved file, and a list of the newest build alone, as a first release's.
 signed_list "$tag" none
 refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
+# The lookup of that release failing stops the check, rather than taking the list as a first release's.
+FAKE_TOOL_FAILS="awk" refused "the newest published release in $work/saved cannot be read" \
+  "a list of its build alone, with the lookup of the release published before failing"
 signed_list "$tag"
 rm "$work/earlier-list.json"
 refused "the release-list.json of $earlier cannot be downloaded" "an earlier list that cannot be downloaded"
 earlier_list
+# The signed list says the build fixes no security issue, where the writer's text says it does.
+signed_list "$tag" earlier signed 'list.builds[0].security = false'
+node -e '
+  const fs = require("node:fs")
+  const list = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+  list.builds[0].security = true
+  fs.writeFileSync(process.argv[1], JSON.stringify(list))
+' "$work/draft/release-list.unsigned.json"
+refused "The draft's list does not sign, byte for byte, the text the list's writer wrote in the run" \
+  "a signed list that says another security than the writer's text"
+signed_list "$tag"
+rm "$work/draft/release-list.unsigned.json"
+refused "the draft holds no release-list.unsigned.json" "a draft without the writer's text"
+signed_list "$tag"
 signed_list "$tag"
 earlier_list 'list.builds[0].version = "150.0.7800.10"'
 refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"

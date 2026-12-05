@@ -28,7 +28,7 @@ const databasePath = databaseIn(folder)
 const archive = { name: basename(archivePath), bytes: readFileSync(archivePath) }
 const database = { name: basename(databasePath), bytes: readFileSync(databasePath) }
 
-/** A file's record as the list's writer gives it, under `folder`. */
+/** A file's record as the list's writer gives it, under `at`. */
 const recordOf = (file: { name: string; bytes: Uint8Array }) => ({
   url: `${at}${file.name}`,
   sha256: sha256(file.bytes),
@@ -93,13 +93,28 @@ const draftList = (build: unknown = newest(), fields: Readonly<Record<string, un
   ...fields
 })
 
-/** The check of `options`, of the release's files: its refusal's message, or "passed". */
+/** The text `served`, a list as it is served, signs, as the list's writer wrote it; none where it is no such list. */
+const textOf = (served: Uint8Array): Uint8Array => {
+  try {
+    const { list } = JSON.parse(Buffer.from(served).toString("utf8"))
+    return typeof list === "string" ? Buffer.from(list, "utf8") : Buffer.alloc(0)
+  } catch {
+    return Buffer.alloc(0)
+  }
+}
+
+/**
+ * The check of `options`, of the release's files and, unless `options` give
+ * another, of the text `options.served` signs as the writer's: its refusal's
+ * message, or "passed".
+ */
 const check = (options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>
   checkedList({
     earlier: signed(earlierList),
     downloadsAt: at,
     archives: [{ platform: "linux-x64", path: archivePath }],
     locationDatabase: databasePath,
+    unsigned: textOf(options.served),
     ...options
   }).pipe(
     Effect.map(() => "passed"),
@@ -231,7 +246,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       })
     }))
 
-  it.effect("refuses a newest build with downloads for other platforms than the archives', or none an Engine reads", () =>
+  it.effect("refuses a newest build with downloads for other platforms than the archives', or a record left out", () =>
     Effect.gen(function*() {
       yield* refuses("has downloads for linux-arm64, linux-x64, not for linux-x64", {
         served: signed(draftList(newest({ others: { "linux-arm64": recordOf(archive) } })))
@@ -242,6 +257,20 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       yield* refuses(`location database gives ${database.name} other buildEpoch, sha256, size, url than`, {
         served: signed(draftList(newest({ database: null })))
       })
+    }))
+
+  it.effect("refuses a list that does not sign the writer's text byte for byte, as one that says another security", () =>
+    Effect.gen(function*() {
+      const notWritten = "The draft's list does not sign, byte for byte, the text the list's writer wrote in the run"
+      const written = JSON.stringify(draftList())
+      // The writer marked the build a security one, and the list signed says it is not.
+      yield* refuses(notWritten, {
+        served: signed(draftList({ ...newest(), security: false })),
+        unsigned: Buffer.from(written)
+      })
+      // The same list, as JSON, with one more byte.
+      yield* refuses(notWritten, { served: signed(draftList()), unsigned: Buffer.from(`${written}\n`) })
+      assert.strictEqual(yield* check({ served: signed(written), unsigned: Buffer.from(written) }), "passed")
     }))
 
   it.effect("refuses a newest build whose fields are not those the list's writer reads from the files", () =>
