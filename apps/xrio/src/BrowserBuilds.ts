@@ -563,9 +563,18 @@ export interface InstallOptions {
    * Whether the build this release runs by default, read again while the
    * lock is held, as another install may have made it current, is kept in
    * place of this one: by default where it stands for this build, as new and
-   * one this release runs (`ReleaseList.standsFor`).
+   * one this release runs, and, of its version, not a build that `order`
+   * lists after this one (`ReleaseList.standsFor`).
    */
   readonly keeps?: ((installed: Default) => boolean) | undefined
+  /**
+   * The identifiers the release list gives the build's version, in its
+   * order, newest first (`ReleaseList.ListedBuilds.inOrder`), by which the
+   * default `keeps` tells a rebuild from the build it replaces: none by
+   * default, with which a default of the build's version is kept, whatever
+   * its identifier.
+   */
+  readonly order?: ReadonlyArray<string> | undefined
   /**
    * Who makes it the default, where not a command: `autoUpdate`, which the
    * default file then says, with when, read while the lock is held right
@@ -737,8 +746,9 @@ const startTimeout = Duration.seconds(30)
  * - Then, while this install alone holds the folder's lock
  *   (`OwnFiles.whileLocked`), the build this release runs by default is read
  *   again: one that `options.keeps` keeps, by default a build as new or newer
- *   that this release runs (`runnable`, by `ReleaseList.standsFor`), as
- *   another install may have made it, is kept, and this one left; any other
+ *   that this release runs (`runnable`, by `ReleaseList.standsFor`), and, of
+ *   this build's version, not one that `options.order` lists after this one,
+ *   as another install may have made it, is kept, and this one left; any other
  *   is installed over, its folder kept. Otherwise the folder takes the
  *   build's version as its name, or, where a folder of that version is there
  *   already, a name of its own beside it, and this release's default file
@@ -843,7 +853,9 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         const kept = yield* keptDefault(
           resolved,
           runnable,
-          options.keeps ?? ((installed) => ReleaseList.standsFor(runnable, installed.version, version))
+          options.keeps ??
+            ((installed) =>
+              ReleaseList.standsFor(runnable, installed, { version, build: listed.build }, options.order ?? []))
         )
         // Another install made a build that stands for this one current meanwhile.
         if (Option.isSome(kept)) return kept.value

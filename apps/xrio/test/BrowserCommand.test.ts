@@ -357,6 +357,109 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("installs a rebuild of the version installed, listed before its build, and keeps the rebuild once installed", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      const rebuilt = yield* rebuildOf(later)
+      // The list's writer puts a rebuild of a version before the build it replaces.
+      const { asked, list } = yield* releases([
+        { version: later, archive: rebuilt, build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      const { contents, currentFile, directory, update } = yield* setUp
+      installedBefore(directory, later, { build: listedBuild, sha256: sha256(archive) })
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.include(
+        ran.stdout,
+        `Installed Xrio Browser ${later}, its build ${rebuiltBuild}, which replaces its build ${listedBuild}, at `
+      )
+      assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz"])
+      const current = JSON.parse(yield* currentFile())
+      assert.strictEqual(current.build, rebuiltBuild)
+      assert.strictEqual(current.sha256, sha256(rebuilt))
+      // The build it replaces is kept, the rebuild beside it.
+      assert.lengthOf(yield* contents(), 3)
+      // Once the rebuild is the default, the build listed after it replaces nothing.
+      const again = yield* update(list)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.include(again.stdout, `Xrio Browser ${later} is up to date`)
+      assert.deepStrictEqual(asked, ["/releases.json", "/rebuilt.tar.gz", "/releases.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a named browser's identifier from its archive's file, and installs the rebuild that replaces it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = yield* archiveOf(later)
+      const rebuilt = yield* rebuildOf(later)
+      const { list } = yield* releases([
+        { version: later, archive: rebuilt, build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      for (const [named, expected] of [[listedBuild, "installed"], [rebuiltBuild, "up to date"]] as const) {
+        // A build of `later` unpacked where a setting names it, with its library and the file that names its build.
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        yield* fileSystem.writeFileString(`${folder}/chrome`, browserScript(later), { mode: 0o755 })
+        libraryIn(folder, later)
+        yield* fileSystem.writeFileString(`${folder}/xrio-build.json`, JSON.stringify({ version: later, build: named }))
+        const { update } = yield* setUp
+        const ran = yield* update(list, "--browser", `${folder}/chrome`)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(
+          ran.stdout,
+          expected === "installed"
+            ? `Installed Xrio Browser ${later}, its build ${rebuiltBuild}, which replaces its build ${listedBuild}, at `
+            : `Xrio Browser ${later} is up to date`,
+          named
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a rebuild of the version installed in a Persona schema this release does not read, and keeps it", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      // A rebuild in a later schema, listed first, as the list's writer puts a new build.
+      const { asked, list } = yield* releases([
+        {
+          version: later,
+          archive: yield* rebuildOf(later),
+          build: rebuiltBuild,
+          file: "rebuilt.tar.gz",
+          personaSchema: 2
+        },
+        { version: later, archive }
+      ])
+      const { currentFile, directory, update } = yield* setUp
+      installedBefore(directory, later, { build: listedBuild, sha256: sha256(archive) })
+      const before = yield* currentFile()
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, notUpdated, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: Xrio Browser ${later}, its build ${rebuiltBuild}, needs a newer release of xrio: its Persona library is `
+          + "in Persona schema 2, and this release reads schema 1\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      assert.strictEqual(yield* currentFile(), before)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("compares by version alone a build whose identifier is not known or not listed, as one packed by hand", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      const { asked, list } = yield* releases([
+        { version: later, archive: yield* rebuildOf(later), build: rebuiltBuild, file: "rebuilt.tar.gz" },
+        { version: later, archive }
+      ])
+      for (const identity of [{}, { build: passedOverBuild, sha256: sha256(archive) }]) {
+        const { directory, update } = yield* setUp
+        installedBefore(directory, later, identity)
+        const ran = yield* update(list)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        assert.include(ran.stdout, `Xrio Browser ${later} is up to date`, JSON.stringify(identity))
+      }
+      assert.deepStrictEqual(asked, ["/releases.json", "/releases.json"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   // Where Sessions present Personas, as the Engine reads a build's library only there.
   it.effect.skipIf(!presentsPersonas)(
     "installs a build it runs in place of a named build whose own library it cannot use, though that one is newer",

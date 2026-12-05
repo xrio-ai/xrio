@@ -35,8 +35,19 @@ import * as VerifiedLists from "./VerifiedLists.ts"
 export interface Update {
   /** The build's version. */
   readonly version: string
+  /**
+   * The build's identifier, as the list's record of it gives it, where it
+   * does: so that a rebuild of the version installed is told from it.
+   */
+  readonly build: string | undefined
   /** The version of the browser the Engine runs, which it replaces. */
   readonly replaces: string
+  /**
+   * Where the build is a rebuild of the version the Engine runs
+   * (`ReleaseList.Next`'s `Rebuild`), the identifier of the build it runs,
+   * which the rebuild replaces; none for a build of another version.
+   */
+  readonly replacesBuild: string | undefined
   /** The list that names it, its signature verified by a key this release trusts. */
   readonly list: ReleaseList.ReleaseList
   /** The list's URL, which its download's URL is read against. */
@@ -69,20 +80,22 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * each turn of the check that does not fail, it is handed the build
    * `ReleaseList.nextBuild` chooses for the Engine's browser from the list
    * this release goes by, where that build replaces the browser, is newer
-   * than it, and its download can be installed (`Update`): once for each
-   * claim of the day's read at most, which this Engine holds, and which the
-   * claim `Update` carries lets an installer hold across Engines, so that an
-   * install that failed is tried again at the first day's claim after it has
-   * ended, and never for a list no key this release trusts verifies, since
-   * none is kept; and never while an install it was handed still runs. It
-   * gives the version of the build it made the default, or found the
-   * default, where that build stands for the one handed, as new and one this
-   * release runs, whoever installed it, or none, which the check's warning
-   * says, as done, from then on. It runs beside the check's turns, so that
-   * the next claim comes when it is due however long it takes. An Engine
-   * that closes interrupts it, and so does the check's end once Storage
-   * finds a newer Engine's version of the database (`run`), with no warning:
-   * a newer release's Engine on the state directory checks for itself. What
+   * than it, as a later version or a rebuild of its own, and its download can
+   * be installed (`Update`): once for each claim of the day's read at most,
+   * which this Engine holds, and which the claim `Update` carries lets an
+   * installer hold across Engines, so that an install that failed is tried
+   * again at the first day's claim after it has ended, and never for a list
+   * no key this release trusts verifies, since none is kept; and never while
+   * an install it was handed still runs. It gives the version of the build it
+   * made the default, or found the default, where that build stands for the
+   * one handed, as new, one this release runs, and not a build of its
+   * version that the list puts after it (`ReleaseList.standsFor`), whoever
+   * installed it, or none, which the check's warning says, as done, from then
+   * on. It runs beside the check's turns, so that the next claim comes when
+   * it is due however long it takes. An Engine that closes interrupts it,
+   * and so does the check's end once Storage finds a newer Engine's version
+   * of the database (`run`), with no warning: a newer release's Engine on the
+   * state directory checks for itself. What
    * it did, or why it did nothing, is its own to say; a failure of it is
    * warned of, and the check goes on. It may need the state directory as
    * the Engine's Storage opened it, which the check gives it, to keep there
@@ -97,6 +110,14 @@ export interface RunningBrowser {
   readonly xrioBrowser: boolean
   /** Its version, such as `156.0.8078.80`. */
   readonly version: string
+  /**
+   * Its build's identifier, as its archive's file gives it
+   * (`SessionPool.browserBuild`), where it does, so that a rebuild of its
+   * version on the list is told from it; none for any other browser. It is
+   * the pool's first browser's, as its version is: a later browser of
+   * another build is not compared, as the contract's `EngineBrowser` says.
+   */
+  readonly build: string | undefined
   /**
    * Which builds this release of `xrio` runs, as `SessionPool.runnableBuilds`
    * says. A build it does not run needs the release made for it.
@@ -215,27 +236,34 @@ const releaseWords = (next: Extract<ReleaseList.Next, { readonly _tag: "NeedsRel
  * its major version with a library in a later Persona schema than it reads,
  * and an earlier one for a build of an earlier major version or schema; or,
  * where that version cannot be told, the release made for it, with no
- * direction. Each is `newer`, of a build newer than the browser, but the
- * last, of a build this release is made for that is not newer than the
- * browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
+ * direction. With no newer build, a rebuild of the browser's own version in
+ * a Persona schema this release does not read is told the same way, by both
+ * builds' identifiers. Each is `newer`, of a build newer than the browser,
+ * but the last, of a build this release is made for that is not newer than
+ * the browser it is not made for, which is `notMadeFor` (`ReleaseCheckState`).
  * Where `autoUpdate` said, for the build chosen, which build it made the
  * default (`installed`), that is said, as done, in place of the update: what
  * the default is now, which a later install may have changed, is
  * `xrio browser path`'s to say.
  */
 const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed: Installed | undefined) => {
-  const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
+  const next = ReleaseList.nextBuild(found, browser, browser.runnable)
   if (next === undefined) return undefined
   const { version } = next
   if (next._tag === "NeedsRelease") {
-    const text = `A newer security build of Xrio Browser, ${version}, is available for ${releaseWords(next)}: this `
-      + `Engine runs ${browser.version}`
+    // A rebuild of the browser's own version, in a Persona schema this release does not read, is told by both builds.
+    const rebuild = "rebuild" in next ? next.rebuild : undefined
+    const text = rebuild === undefined
+      ? `A newer security build of Xrio Browser, ${version}, is available for ${releaseWords(next)}: this Engine runs `
+        + browser.version
+      : `A newer security build of Xrio Browser ${version}, its build ${rebuild.build}, is available for `
+        + `${releaseWords(next)}: this Engine runs its build ${rebuild.replaces}`
     return { state: "newer", version, text } as const
   }
   // The list says its library's Persona schema, which this release reads; whether its entries pass this release's
   // checks only its archive shows, which the update reads before it installs anything where Sessions present
   // Personas.
-  const installs = installed?.handed === version
+  const installs = installed?.handed === handedKey(next)
     ? `, and Xrio Browser ${installed.current} was made the default for the Engines that start after it: xrio `
       + "browser path names the default now"
     : next.installable
@@ -256,6 +284,12 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
       + `which this release of xrio is not made for, and the security build ${version} is one it is made for`
       + installs
     return { state: "newer", version: newer, text } as const
+  }
+  // A rebuild of the browser's own version, which only the builds' identifiers tell apart.
+  if (next._tag === "Rebuild") {
+    const text = `A newer security build of Xrio Browser ${version}, its build ${next.build}, is available: this `
+      + `Engine runs its build ${next.replaces}${installs}`
+    return { state: "newer", version, text } as const
   }
   if (ReleaseList.isNewer(version, browser.version)) {
     const text = `A newer security build of Xrio Browser, ${version}, is available: this Engine runs ${browser.version}`
@@ -299,9 +333,18 @@ const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept
     ? Option.none()
     : Option.some(refusal === undefined ? unkept : { claim: unkept.claim, read: Option.none() })
 
+/**
+ * The key of `next`, a build handed to `autoUpdate`, by which it is handed
+ * once for each claim: its version and its identifier joined by a space, the
+ * identifier empty where the list gives none, so that a rebuild of a version
+ * handed already is handed too. It is compared whole and read nowhere else.
+ */
+const handedKey = (next: { readonly version: string; readonly build: string | undefined }) =>
+  `${next.version} ${next.build ?? ""}`
+
 /** What `autoUpdate` said of a build it was handed: the build it found or made the default in its place. */
 interface Installed {
-  /** The build handed. */
+  /** The build handed, by its key (`handedKey`). */
   readonly handed: string
   /** The version of the build made the default, which stands for it. */
   readonly current: string
@@ -323,7 +366,7 @@ interface Carried {
    * and every build handed under it, so that one build is handed once for
    * each claim at most.
    */
-  handed: { readonly claim: number; readonly versions: Set<string> } | undefined
+  handed: { readonly claim: number; readonly builds: Set<string> } | undefined
   /** Whether an install `autoUpdate` was handed still runs, while which it is handed nothing more. */
   installing: boolean
   /** What `autoUpdate` last said of the build it made or found the default, which the warning says. */
@@ -690,16 +733,21 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   if (row === undefined || Option.isNone(kept)) return
   const listUrl = new URL(list)
   const found = ReleaseList.foundIn(kept.value.list, listUrl, platform, browser.runnable.personaSchema)
-  const next = ReleaseList.nextBuild(found, browser.version, browser.runnable)
-  if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewer(next.version, browser.version)) return
+  const next = ReleaseList.nextBuild(found, browser, browser.runnable)
+  // A newer build, or a rebuild of the browser's own version, that the update can install.
+  if (next === undefined || next._tag === "NeedsRelease" || !next.installable) return
+  if (next._tag === "Replaces" && !ReleaseList.isNewer(next.version, browser.version)) return
   const claim = row.checked_at
-  const handed = carried.handed?.claim === claim ? carried.handed.versions : new Set<string>()
-  if (handed.has(next.version)) return
-  handed.add(next.version)
-  carried.handed = { claim, versions: handed }
+  const handed = carried.handed?.claim === claim ? carried.handed.builds : new Set<string>()
+  const key = handedKey(next)
+  if (handed.has(key)) return
+  handed.add(key)
+  carried.handed = { claim, builds: handed }
   const current = yield* autoUpdate({
     version: next.version,
+    build: next.build,
     replaces: browser.version,
+    replacesBuild: next._tag === "Rebuild" ? next.replaces : undefined,
     list: kept.value.list,
     listUrl,
     platform,
@@ -707,7 +755,7 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
     listKey: VerifiedLists.keyOf(list)
   })
   if (current === undefined) return
-  carried.installed = { handed: next.version, current }
+  carried.installed = { handed: key, current }
   // From a new look, since turns ran beside the install and may have told of a later list; where it fails,
   // nothing new is told, and the next turn tells it.
   const now = yield* VerifiedLists.newest(list).pipe(
@@ -894,7 +942,7 @@ export const layer = (
               ? undefined
               : (update) => autoUpdate(update).pipe(Effect.provideService(StateDirectory, stateDirectory))
           },
-          { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, runnable },
+          { xrioBrowser: pool.xrioBrowser, version: pool.browserVersion, build: pool.browserBuild, runnable },
           ReleaseList.thisPlatform(),
           (state) => Ref.set(found, state)
         )

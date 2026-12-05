@@ -60,6 +60,7 @@ const list = signedList({
 const running: ReleaseCheck.RunningBrowser = {
   xrioBrowser: true,
   version: "156.0.8078.80",
+  build: undefined,
   runnable: { madeFor: "156.0.8078.80", personaSchema: 1 }
 }
 
@@ -2051,11 +2052,13 @@ describe("ReleaseCheck's autoUpdate", () => {
       const served = installableList(["156.0.8078.80", "156.0.8078.90", "156.0.8078.95", "157.0.8100.10"])
       const { server, storage } = yield* setUp(() => [200, json, served])
       const url = `${server.origin}/releases.json`
-      const { handed } = yield* updating(storage, url)
+      // Its build known, so that a newer version is seen to replace no build by its identifier.
+      const { handed } = yield* updating(storage, url, { ...running, build: "b".repeat(16) })
       yield* eventually(() => handed.length === 1, "the build handed")
       const [update] = handed
       assert.strictEqual(update?.version, "156.0.8078.95")
       assert.strictEqual(update?.replaces, "156.0.8078.80")
+      assert.isUndefined(update?.replacesBuild)
       assert.strictEqual(update?.platform, "linux-x64")
       assert.strictEqual(update?.listUrl.href, url)
       // The claim it is handed under, this Engine's own read's.
@@ -2085,6 +2088,81 @@ describe("ReleaseCheck's autoUpdate", () => {
       assert.lengthOf(logged, 2)
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
+
+  it.effect("warns of a rebuild of the browser's version listed before its build, and is handed it by its identifier", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+      // The list's writer puts a rebuild of a version before the build it replaces.
+      const served = signedList({
+        issuedAt: 1,
+        builds: [rebuilt, built].map((build) => ({
+          version: "156.0.8078.80",
+          security: true,
+          downloads: { "linux-x64": { ...installable("156.0.8078.80"), build } }
+        }))
+      })
+      const { server, storage } = yield* setUp(() => [200, json, served])
+      const url = `${server.origin}/releases.json`
+      const { handed } = yield* updating(storage, url, { ...running, build: built })
+      yield* eventually(() => handed.length === 1, "the rebuild handed")
+      assert.strictEqual(handed[0]?.version, "156.0.8078.80")
+      assert.strictEqual(handed[0]?.build, rebuilt)
+      assert.strictEqual(handed[0]?.replaces, "156.0.8078.80")
+      assert.strictEqual(handed[0]?.replacesBuild, built)
+      yield* eventually(() => logged.length === 1, "the warning")
+      assert.deepStrictEqual(logged, [
+        `A newer security build of Xrio Browser 156.0.8078.80, its build ${rebuilt}, is available: this Engine runs its `
+        + `build ${built}, and xrio browser update installs it where this release can use its Persona library`
+      ])
+    }).pipe(Effect.scoped, Effect.provide(layer))
+  })
+
+  it.effect("tells of a rebuild of the browser's version in a later Persona schema as needing a newer release", () =>
+    Effect.gen(function*() {
+      const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+      const served = signedList({
+        issuedAt: 1,
+        builds: [[rebuilt, 2], [built, 1]].map(([build, personaSchema]) => ({
+          version: "156.0.8078.80",
+          security: true,
+          downloads: { "linux-x64": { ...installable("156.0.8078.80"), build, personaSchema } }
+        }))
+      })
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp(() => [200, json, served])
+      yield* checking(storage, `${server.origin}/releases.json`, { ...running, build: built }, "linux-x64", report)
+      yield* eventually(() => reported.length > 0, "a report")
+      assert.deepStrictEqual(reported.at(-1), {
+        state: "newer",
+        version: "156.0.8078.80",
+        warning: `A newer security build of Xrio Browser 156.0.8078.80, its build ${rebuilt}, is available for a newer `
+          + `release of xrio: this Engine runs its build ${built}`
+      })
+    }).pipe(Effect.scoped))
+
+  it.effect("tells of no rebuild to the rebuild itself or to a browser whose build is not known", () =>
+    Effect.gen(function*() {
+      const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+      const served = signedList({
+        issuedAt: 1,
+        builds: [rebuilt, built].map((build) => ({
+          version: "156.0.8078.80",
+          security: true,
+          downloads: { "linux-x64": { ...installable("156.0.8078.80"), build } }
+        }))
+      })
+      for (const build of [rebuilt, undefined]) {
+        const { report, reported } = reports()
+        yield* Effect.gen(function*() {
+          const { server, storage } = yield* setUp(() => [200, json, served])
+          const url = `${server.origin}/releases.json`
+          yield* checking(storage, url, { ...running, build }, "linux-x64", report)
+          yield* eventually(() => reported.length > 0, "a report")
+          assert.deepStrictEqual(reported.at(-1), { state: "current" }, build)
+        }).pipe(Effect.scoped)
+      }
+    }))
 
   it.effect("is handed a build another Engine's read kept, with no read of its own", () =>
     Effect.gen(function*() {

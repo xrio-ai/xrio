@@ -156,13 +156,16 @@ export const sayDatabaseStep = (
  * browser this release is not made for, of any version, since its patches are
  * made for another major version; with none on the list, it says so, and
  * fails. Where the build installed already stands for the one chosen, as new
- * and one this release runs (`ReleaseList.standsFor`), it downloads no build,
+ * and one this release runs, and not a build of its version that the list
+ * puts after it (`ReleaseList.standsFor`), it downloads no build,
  * and says that a setting naming another browser wins over it. Where the list
  * names a newer security build, or, with no browser to compare with, any, but
  * no build this release runs qualifies by its version, the newest of them is
  * refused before any build is downloaded, naming the release of `xrio` it
- * needs; a build that qualifies is chosen whatever its download, which may
- * then fail its check. A build whose archive's Persona library this release
+ * needs, and so is a rebuild of the browser's own version whose Persona
+ * library is in a schema this release does not read, the browser kept; a
+ * build that qualifies is chosen whatever its download, which may then fail
+ * its check. A build whose archive's Persona library this release
  * cannot use, which the list cannot show, is said and passed over, by its
  * identifier, for the next that qualifies, another record of its version
  * among them, and with none left the update fails; a named build of Xrio
@@ -221,6 +224,14 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       && (yield* BrowserBuilds.carriesUnusableLibrary(namedFile, said))
     ? undefined
     : said
+  // Its build's identifier, where it is known, so that a rebuild of its version is told from it: a named browser's
+  // from its archive's file, the build installed's from the default file.
+  const runningBuild: ReleaseList.KnownBuild | undefined = running === undefined ? undefined : {
+    version: running,
+    build: namedFile !== undefined
+      ? yield* SessionPool.buildIdentifierOf(namedFile)
+      : Option.getOrUndefined(Option.map(installed, ({ build }) => build))
+  }
   const wins = stillWins(reads.browser)
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
@@ -260,13 +271,10 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   for (;;) {
     // The list without its downloads of the builds passed over, which every choice below reads.
     const left = ReleaseList.withoutBuilds(list, platform, passedOver)
-    const next = ReleaseList.nextBuild(
-      ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema),
-      running,
-      runnable
-    )
+    const found = ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema)
+    const next = ReleaseList.nextBuild(found, runningBuild, runnable)
     // Once a build is passed over, only another that replaces the browser is tried: none left is a failure.
-    if (passedOver.size > 0 && next?._tag !== "Replaces") {
+    if (passedOver.size > 0 && next?._tag !== "Replaces" && next?._tag !== "Rebuild") {
       return yield* failedThenDatabase(
         `No other security build for ${platform} that this release of xrio runs is on the release list`
           + (running === undefined ? "" : ` in place of Xrio Browser ${running}`)
@@ -298,9 +306,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       }
       const release = ReleaseList.releaseNeeded(next) === "newer" ? "a newer" : "an earlier"
       if ("personaSchema" in next) {
+        // A rebuild of the browser's own version is told by its build, the browser it would replace kept.
+        const which = next.rebuild === undefined ? "" : `, its build ${next.rebuild.build},`
         return yield* failedThenDatabase(
-          `Xrio Browser ${next.version} needs ${release} release of xrio: its Persona library is in Persona schema `
-            + `${next.personaSchema}, and this release reads schema ${next.reads}`
+          `Xrio Browser ${next.version}${which} needs ${release} release of xrio: its Persona library is in Persona `
+            + `schema ${next.personaSchema}, and this release reads schema ${next.reads}`
         )
       }
       return yield* failedThenDatabase(
@@ -312,7 +322,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     }
     // A build installed already counts only where this release runs it, by its version and, where Sessions present
     // Personas, by its library (`BrowserBuilds.current`), as an Engine would refuse another.
-    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value.version, next.version)) {
+    // The identifiers of its version's builds, in the list's order, which tell a rebuild from the build it replaces.
+    const order = found.builds.get(next.version)?.inOrder ?? []
+    if (Option.isSome(installed) && ReleaseList.standsFor(runnable, installed.value, next, order)) {
       // Installed already: no build to download.
       return yield* thenDatabase(
         `Xrio Browser ${installed.value.version} is installed already, at `
@@ -324,7 +336,9 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     if (Result.isFailure(usable)) {
       return yield* failedThenDatabase(`Xrio Browser ${next.version} cannot be installed: ${usable.failure}`)
     }
-    const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable).pipe(
+    const outcome = yield* BrowserBuilds.install(directory, next.version, usable.success, listUrl, runnable, {
+      order
+    }).pipe(
       Effect.map(Option.some),
       // A library the list could not show unusable: said, and the build passed over for the next this release runs.
       Effect.catchTag(
@@ -346,8 +360,14 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
         true
       )
     }
+    // A rebuild of the version it replaces is told from it by the builds' identifiers.
+    const replaces = next._tag === "Rebuild"
+      ? `, its build ${next.build}, which replaces its build ${next.replaces},`
+      : runningBuild === undefined
+      ? ""
+      : `, which replaces ${runningBuild.version},`
     return yield* thenDatabase(
-      `Installed Xrio Browser ${next.version}${running === undefined ? "" : `, which replaces ${running},`} at `
+      `Installed Xrio Browser ${next.version}${replaces} at `
         + printableLine(done.executablePath)
         + (wins === "" ? "; xrio runs it from the next Engine that starts" : wins),
       true,

@@ -22,6 +22,7 @@ import {
   Schema,
   Scope
 } from "effect"
+import { execFileSync } from "node:child_process"
 import { CountryCode, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
@@ -83,7 +84,12 @@ describe("runnableBuilds", () => {
 })
 
 /** A pool on a stand-in Xrio Browser of `version` at `executablePath`, made in the test's scope. */
-const poolOfXrioBrowser = (executablePath: string, version: string) =>
+const poolOfXrioBrowser = (
+  executablePath: string,
+  version: string,
+  launchOf: (launch: StandInBrowser["launch"]) => NonNullable<SessionPool.SessionPoolOptions["launch"]> = (launch) =>
+    launch
+) =>
   Effect.gen(function*() {
     const browser = yield* makeStandInBrowser(
       (command) =>
@@ -93,7 +99,7 @@ const poolOfXrioBrowser = (executablePath: string, version: string) =>
     const provided = yield* Layer.build(yield* services)
     return yield* SessionPool.make({
       browser: { executablePath, screen: { width: 1, height: 1 }, environment: {} },
-      launch: browser.launch
+      launch: launchOf(browser.launch)
     }).pipe(Effect.provide(provided))
   })
 
@@ -141,6 +147,88 @@ describe("buildLibrary", () => {
       // As the system resolves it: on macOS the temporary folder is behind a link.
       assert.strictEqual(refused.entry, path.join(yield* fileSystem.realPath(path.dirname(bare)), "personas"))
       assert.strictEqual(refused.reason, "there is no such folder")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads a build's identifier from its archive's file beside it, as its library is found, or none", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const identifier = "0123456789abcdef"
+      const folder = yield* fileSystem.makeTempDirectoryScoped()
+      const build = path.join(folder, "chrome")
+      yield* fileSystem.writeFileString(build, "")
+      const buildFile = path.join(folder, "xrio-build.json")
+      yield* fileSystem.writeFileString(buildFile, JSON.stringify({ version: "156.0.8078.80", build: identifier }))
+      assert.strictEqual(yield* SessionPool.buildIdentifierOf(build), identifier)
+      // A link to it in a folder with no such file, as one on PATH: the build's own is read.
+      const onPath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "xrio-browser")
+      yield* fileSystem.symlink(build, onPath)
+      assert.strictEqual(yield* SessionPool.buildIdentifierOf(onPath), identifier)
+      // None where the file is not there, as for Chrome or a build run from its output directory, and none where it
+      // is no JSON or gives no identifier of 16 lowercase hexadecimal digits.
+      const bare = path.join(yield* fileSystem.makeTempDirectoryScoped(), "chrome")
+      yield* fileSystem.writeFileString(bare, "")
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(bare))
+      for (const text of ["not json", "{}", JSON.stringify({ build: identifier.toUpperCase() })]) {
+        yield* fileSystem.writeFileString(buildFile, text)
+        assert.isUndefined(yield* SessionPool.buildIdentifierOf(build), text)
+      }
+      // None where a file past the bound, or a folder, is in its place, as the file's own text is a few hundred bytes.
+      yield* fileSystem.writeFileString(buildFile, JSON.stringify({ build: identifier, padding: " ".repeat(65_536) }))
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
+      yield* fileSystem.remove(buildFile)
+      yield* fileSystem.makeDirectory(buildFile)
+      assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // A named pipe in a folder exists on macOS and Linux alone.
+  it.effect.skipIf(process.platform === "win32")(
+    "reads a named pipe in place of a build's file as no identifier, without waiting for a writer",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const build = `${folder}/chrome`
+        yield* fileSystem.writeFileString(build, "")
+        // No process opens it to write: a read that waits for one would wait until the test's time ends.
+        yield* Effect.sync(() => execFileSync("mkfifo", [`${folder}/xrio-build.json`]))
+        assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("gives the identifier of the build a link names, and none where the link is changed while it starts", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { newer } = yield* versions
+      // Two builds of `newer`, each with its library and the file that names its build.
+      const buildOf = (identifier: string) =>
+        Effect.gen(function*() {
+          const executable = yield* executableOfBuildCarrying(forVersion(newer))
+          yield* fileSystem.writeFileString(executable, "")
+          yield* fileSystem.writeFileString(
+            path.join(path.dirname(executable), "xrio-build.json"),
+            JSON.stringify({ version: newer, build: identifier })
+          )
+          return executable
+        })
+      const [first, second] = ["1".repeat(16), "2".repeat(16)]
+      const [firstBuild, secondBuild] = [yield* buildOf(first), yield* buildOf(second)]
+      // A link to the first, as one on PATH.
+      const link = path.join(yield* fileSystem.makeTempDirectoryScoped(), "xrio-browser")
+      yield* fileSystem.symlink(firstBuild, link)
+      assert.strictEqual((yield* poolOfXrioBrowser(link, newer)).browserBuild, first)
+      // Changed to the second as the browser starts: which of the two runs cannot be told.
+      const switched = yield* poolOfXrioBrowser(
+        link,
+        newer,
+        (launch) => (options) =>
+          Effect.andThen(
+            Effect.andThen(fileSystem.remove(link), fileSystem.symlink(secondBuild, link)).pipe(Effect.orDie),
+            launch(options)
+          )
+      )
+      assert.isUndefined(switched.browserBuild)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a library for another version than the build's, and one this release cannot read", () =>

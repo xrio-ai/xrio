@@ -233,8 +233,19 @@ export const thisPlatform = (): string => `${process.platform}-${process.arch}`
 interface Records {
   /** The versions of its security builds with a download for the platform, in the list's order. */
   readonly versions: Array<string>
-  /** Each of those versions' download records for the platform, in the list's order. */
-  readonly byVersion: Map<string, Array<unknown>>
+  /** Each version's download records for the platform, in the list's order (`OfVersion`). */
+  readonly byVersion: Map<string, OfVersion>
+}
+
+/** One version's download records for a platform, in the list's order. */
+interface OfVersion {
+  /** Those of its security builds, which the update chooses among. */
+  readonly security: Array<unknown>
+  /**
+   * Those of its security builds and its others alike, which tell which of
+   * two builds of the version is the later (`ListedBuilds.inOrder`).
+   */
+  readonly every: Array<unknown>
 }
 
 /**
@@ -247,13 +258,14 @@ const recordsOf = (list: ReleaseList): Map<string, Records> => {
   const all = new Map<string, Records>()
   for (const build of list.builds) {
     for (const platform of Object.keys(build.downloads)) {
-      const records: Records = all.get(platform) ?? { versions: [], byVersion: new Map<string, Array<unknown>>() }
+      const records: Records = all.get(platform) ?? { versions: [], byVersion: new Map<string, OfVersion>() }
       all.set(platform, records)
+      const ofVersion = records.byVersion.get(build.version) ?? { security: [], every: [] }
+      records.byVersion.set(build.version, ofVersion)
+      ofVersion.every.push(build.downloads[platform])
       if (!build.security) continue
       records.versions.push(build.version)
-      const ofVersion = records.byVersion.get(build.version) ?? []
-      records.byVersion.set(build.version, ofVersion)
-      ofVersion.push(build.downloads[platform])
+      ofVersion.security.push(build.downloads[platform])
     }
   }
   return all
@@ -319,9 +331,11 @@ export const PersonaSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, max
  * build's version, its identifier, its variant, by which no DCHECK build
  * reaches a user, and the Persona schema its library is in. The list's
  * writer and the library's check each decode the fields they need from this
- * one shape. Two shell tools read the file for themselves:
- * `infra/release/release-files.sh` its version and the build's inputs, which
- * the packer also writes and no script here reads, and
+ * one shape. The Engine reads the identifier of the build it runs from the
+ * file for itself, as its browser starts, with nothing else of it
+ * (`SessionPool.buildIdentifierOf`). Two shell tools read the file for
+ * themselves: `infra/release/release-files.sh` its version and the build's
+ * inputs, which the packer also writes and no script here reads, and
  * `infra/ci-runner/stage-browser.sh` its identifier.
  */
 export const BuildFile = Schema.Struct({
@@ -413,8 +427,8 @@ export const downloadOf = (
   platform: string,
   personaSchema: number | undefined
 ): Result.Result<Usable, string> => {
-  const records = recordsOf(list).get(platform)?.byVersion.get(version)
-  if (records === undefined) return Result.fail(`the list gives no download of it for ${platform}`)
+  const records = recordsOf(list).get(platform)?.byVersion.get(version)?.security ?? []
+  if (records.length === 0) return Result.fail(`the list gives no download of it for ${platform}`)
   return usableOf(chosenOf(records, personaSchema), listUrl, platform)
 }
 
@@ -559,12 +573,48 @@ const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Resul
  * The security builds a list names for a platform, as an Engine of this
  * release judges them (`foundIn`): their versions; of those the versions
  * whose download `xrio browser update` can install, as `downloadOf` judges
- * it; and for each of those, the Persona schema its archive's library is in.
+ * it; for each of those, the Persona schema its archive's library is in; and
+ * for each version, the builds its records hold (`ListedBuilds`).
  */
 export interface Found {
   readonly versions: ReadonlyArray<string>
   readonly installable: ReadonlyArray<string>
   readonly personaSchemas: ReadonlyMap<string, number>
+  readonly builds: ReadonlyMap<string, ListedBuilds>
+}
+
+/**
+ * The builds a list's records of one version hold for a platform, by their
+ * identifiers (`BuildIdentifier`): the one the update takes (`chosenOf`) of
+ * its security builds, where its record gives one, and every one its
+ * records give, of a security build or not, in the list's order, newest
+ * first, as the list's writer puts a rebuild of a version before the build
+ * it replaces. So a security rebuild listed before a build that fixed no
+ * security issue is told as the later of the two.
+ */
+export interface ListedBuilds {
+  readonly chosen: string | undefined
+  /**
+   * The newest security build of the version, its first record, whatever its
+   * Persona schema: its identifier and its library's schema, where its record
+   * gives them, so that a rebuild in a schema this release does not read is
+   * told of as needing its release (`nextBuild`).
+   */
+  readonly newest: { readonly build: string | undefined; readonly personaSchema: number | undefined }
+  readonly inOrder: ReadonlyArray<string>
+}
+
+/**
+ * A build as the release check and `xrio browser update` compare it with the
+ * list: its version, and its identifier (`BuildIdentifier`) where that is
+ * known, as from the `xrio-build.json` of a build unpacked from its archive,
+ * or the default file of one `xrio` installed. Chrome, a build run from its
+ * output directory and a build installed before its identifier was recorded
+ * have none, and are compared by their version alone.
+ */
+export interface KnownBuild {
+  readonly version: string
+  readonly build: string | undefined
 }
 
 /**
@@ -582,16 +632,79 @@ export const foundIn = (
   personaSchema: number | undefined
 ): Found => {
   const records = recordsOf(list).get(platform)
-  if (records === undefined) return { versions: [], installable: [], personaSchemas: new Map() }
+  if (records === undefined) return { versions: [], installable: [], personaSchemas: new Map(), builds: new Map() }
   const { byVersion, versions } = records
-  const personaSchemas = new Map(
-    [...byVersion].flatMap(([version, ofVersion]) => {
-      const usable = usableOf(chosenOf(ofVersion, personaSchema), listUrl, platform)
-      return Result.isSuccess(usable) ? [[version, usable.success.download.personaSchema] as const] : []
+  const personaSchemas = new Map<string, number>()
+  const builds = new Map<string, ListedBuilds>()
+  for (const [version, { every, security }] of byVersion) {
+    // A version of no security build is none the update or the check names.
+    if (security.length === 0) continue
+    const chosen = chosenOf(security, personaSchema)
+    const usable = usableOf(chosen, listUrl, platform)
+    if (Result.isSuccess(usable)) personaSchemas.set(version, usable.success.download.personaSchema)
+    const [newest] = security
+    builds.set(version, {
+      chosen: identifierOf(chosen),
+      newest: { build: identifierOf(newest), personaSchema: personaSchemaOf(newest) },
+      inOrder: every.flatMap((record) => identifierOf(record) ?? [])
     })
-  )
-  return { versions, installable: versions.filter((version) => personaSchemas.has(version)), personaSchemas }
+  }
+  return {
+    versions,
+    installable: versions.filter((version) => personaSchemas.has(version)),
+    personaSchemas,
+    builds
+  }
 }
+
+/** The identifier of the build a download record holds, where it gives one that reads as one. */
+const identifierOf = (record: unknown): string | undefined =>
+  Option.getOrUndefined(Option.map(decodeIdentified(record), ({ build }) => build))
+
+const decodePersonaSchema = Schema.decodeUnknownOption(Schema.Struct({ personaSchema: PersonaSchema }))
+
+/** The Persona schema of the library a download record's archive holds, where it gives one that reads as one. */
+const personaSchemaOf = (record: unknown): number | undefined =>
+  Option.getOrUndefined(Option.map(decodePersonaSchema(record), ({ personaSchema }) => personaSchema))
+
+/**
+ * Whether the build of `version` that the update takes from `found`
+ * (`ListedBuilds.chosen`) is a rebuild that replaces `running`, a build of
+ * that version: its identifier is another, and `running`'s is listed after
+ * it, as the list puts a rebuild before the build it replaces. A running
+ * build whose identifier is unknown, or that the list does not name, as one
+ * packed by hand, is replaced by none of its version, since the list does
+ * not say which of the two came later.
+ */
+const rebuildReplaces = (found: Found, version: string, running: KnownBuild): boolean => {
+  const listed = found.builds.get(version)
+  return version === running.version && listed !== undefined
+    && listedBefore(listed.inOrder, listed.chosen, running.build)
+}
+
+/**
+ * Whether `inOrder`, the identifiers of one version's builds in the list's
+ * order (`ListedBuilds.inOrder`), names both `later` and `earlier`, `later`
+ * first: the list's writer puts a rebuild first, so `later` was made after.
+ * Neither unknown nor unlisted comes before or after anything.
+ */
+export const listedBefore = (
+  inOrder: ReadonlyArray<string>,
+  later: string | undefined,
+  earlier: string | undefined
+): boolean => {
+  if (later === undefined || earlier === undefined) return false
+  const [first, second] = [inOrder.indexOf(later), inOrder.indexOf(earlier)]
+  return first !== -1 && second !== -1 && first < second
+}
+
+/**
+ * Whether the build of `version` that the update takes from `found` is newer
+ * than `running`: of a newer version, or a rebuild of its version that
+ * replaces it (`rebuildReplaces`).
+ */
+export const isNewerBuild = (found: Found, version: string, running: KnownBuild): boolean =>
+  isNewer(version, running.version) || rebuildReplaces(found, version, running)
 
 /**
  * Which builds of Xrio Browser this release of `xrio` runs
@@ -627,14 +740,26 @@ export const runsBuild = (runnable: Runnable, found: Found, version: string): bo
 }
 
 /**
- * Whether a build of `installed`, there already, stands for `version`, the
- * build chosen: as new, and one this release runs. `xrio browser update`
- * then downloads nothing, and an install keeps such a build where another
- * made it current meanwhile; a build this release does not run is installed
- * over, whatever its version.
+ * Whether `installed`, a build there already, stands for `chosen`, the build
+ * chosen: as new, and one this release runs. Of one version, it does unless
+ * `inOrder`, the identifiers the list gives that version's builds in its
+ * order (`ListedBuilds.inOrder`), puts `chosen` before it (`listedBefore`),
+ * as a rebuild of the build installed: so a rebuild is installed in place of
+ * the build it replaces, and a later rebuild another install made the
+ * default meanwhile is kept in place of an earlier one. Where the build
+ * installed stands for the chosen one, `xrio browser update` downloads
+ * nothing, and an install keeps it where another made it current meanwhile;
+ * a build this release does not run is installed over, whatever its version.
  */
-export const standsFor = (runnable: Runnable, installed: string, version: string): boolean =>
-  !isNewer(version, installed) && runs(runnable, installed)
+export const standsFor = (
+  runnable: Runnable,
+  installed: KnownBuild,
+  chosen: KnownBuild,
+  inOrder: ReadonlyArray<string>
+): boolean =>
+  !isNewer(chosen.version, installed.version)
+  && runs(runnable, installed.version)
+  && !(chosen.version === installed.version && listedBefore(inOrder, chosen.build, installed.build))
 
 /**
  * The builds this release runs, as `runnable` says, as a name: its major
@@ -662,6 +787,20 @@ export type Next =
     readonly _tag: "Replaces"
     /** The build's version. */
     readonly version: string
+    /** The build's identifier, as the record the update takes gives it (`ListedBuilds.chosen`), where it does. */
+    readonly build: string | undefined
+    /** Whether `xrio browser update` can install its download (`Found.installable`). */
+    readonly installable: boolean
+  }
+  | {
+    /** A rebuild of the browser's own version, which the list puts before the build it runs (`isNewerBuild`). */
+    readonly _tag: "Rebuild"
+    /** The version of both builds. */
+    readonly version: string
+    /** The rebuild's identifier, as the record the update takes gives it (`ListedBuilds.chosen`). */
+    readonly build: string
+    /** The identifier of the build the browser runs, which the rebuild replaces. */
+    readonly replaces: string
     /** Whether `xrio browser update` can install its download (`Found.installable`). */
     readonly installable: boolean
   }
@@ -691,6 +830,12 @@ export type Next =
     readonly personaSchema: number
     /** The Persona schema this release reads. */
     readonly reads: number
+    /**
+     * Where the build is a rebuild of the browser's own version, which the
+     * list puts before the build it runs, the rebuild's identifier and the
+     * running build's, which it replaces; none for a build of another version.
+     */
+    readonly rebuild: { readonly build: string; readonly replaces: string } | undefined
   }
 
 /**
@@ -725,7 +870,7 @@ export const needsRelease = (
   const personaSchema = found.personaSchemas.get(version)
   if (majorOf(version) === majorOf(madeFor) && personaSchema !== undefined && reads !== undefined) {
     const reason = personaSchema > reads ? "LaterSchema" : "EarlierSchema"
-    return { _tag: "NeedsRelease", version, reason, personaSchema, reads }
+    return { _tag: "NeedsRelease", version, reason, personaSchema, reads, rebuild: undefined }
   }
   const reason = majorOf(version) > majorOf(madeFor) ? "LaterMajor" : "EarlierMajor"
   return { _tag: "NeedsRelease", version, reason, madeFor }
@@ -736,32 +881,77 @@ export const newestNewer = (found: Found, running: string): string | undefined =
   newestOf(found.versions, (version) => isNewer(version, running))
 
 /**
- * What a browser of `running` is to be told of `found`, its security builds,
- * where this release runs the builds `runnable` says (`runsBuild`): the
- * newest newer build it runs, which replaces it, and whether the update can
- * install it. A browser this release does not run is replaced by the newest
- * build it runs of any version, an earlier one among them, since its patches
- * are made for another major version; so is none, where no build is installed
- * for this release. Otherwise the newest newer build of all, or, with no
- * browser to compare with, the newest of all, which needs the release of
- * `xrio` made for it, with why (`needsRelease`); or none. The release check's
- * warning and `xrio browser update` both go by it, each with its own inputs:
- * its browser, its read of the list and the builds its release runs. So the
- * two apply one rule, and may choose differently where those inputs differ.
+ * What a browser, the build `running`, is to be told of `found`, its security
+ * builds, where this release runs the builds `runnable` says (`runsBuild`):
+ * the newest build it runs that is newer than the browser (`isNewerBuild`),
+ * which replaces it, and whether the update can install it, a rebuild of the
+ * browser's own version told as a `Rebuild`, with both identifiers. A
+ * browser this release does not run is replaced by the newest build it runs
+ * of any version, an earlier one among them, since its patches are made for
+ * another major version; so is none, where no build is installed for this
+ * release. Otherwise the newest newer build of all, or, with no browser to
+ * compare with, the newest of all, which needs the release of `xrio` made
+ * for it, with why (`needsRelease`), or else a rebuild of the browser's own
+ * version that needs it (`rebuildNeedsRelease`); or none. The release
+ * check's warning and `xrio browser update` both go by it, each with its own
+ * inputs: its browser, its read of the list and the builds its release runs.
+ * So the two apply one rule, and may choose differently where those inputs
+ * differ.
  */
-export const nextBuild = (found: Found, running: string | undefined, runnable: Runnable): Next | undefined => {
+export const nextBuild = (
+  found: Found,
+  running: KnownBuild | undefined,
+  runnable: Runnable
+): Next | undefined => {
   // Any build it runs replaces none, or a browser it does not run; otherwise a newer one alone.
   const replaces = newestOf(
     found.versions,
     (version) =>
       runsBuild(runnable, found, version)
-      && (running === undefined || !runs(runnable, running) || isNewer(version, running))
+      && (running === undefined || !runs(runnable, running.version) || isNewerBuild(found, version, running))
   )
   if (replaces !== undefined) {
-    return { _tag: "Replaces", version: replaces, installable: found.installable.includes(replaces) }
+    const build = found.builds.get(replaces)?.chosen
+    const installable = found.installable.includes(replaces)
+    // Of the browser's own version only as a rebuild of it (`isNewerBuild`), which gives both identifiers.
+    return running?.version === replaces && running.build !== undefined && build !== undefined
+      ? { _tag: "Rebuild", version: replaces, build, replaces: running.build, installable }
+      : { _tag: "Replaces", version: replaces, build, installable }
   }
-  const needs = running === undefined ? newestOf(found.versions, () => true) : newestNewer(found, running)
-  return needs === undefined ? undefined : needsRelease(needs, runnable, found)
+  const needs = running === undefined ? newestOf(found.versions, () => true) : newestNewer(found, running.version)
+  if (needs !== undefined) return needsRelease(needs, runnable, found)
+  return running === undefined ? undefined : rebuildNeedsRelease(found, running, runnable)
+}
+
+/**
+ * The newest security build of the version `running` is of, where it is a
+ * rebuild of it in a Persona schema this release, as `runnable` says, does
+ * not read, which the list puts before `running`: told as needing the
+ * release of `xrio` that reads its schema, with both identifiers. None
+ * otherwise, as for a browser this release does not run, whose own version
+ * nothing replaces.
+ */
+const rebuildNeedsRelease = (
+  found: Found,
+  running: KnownBuild,
+  runnable: Runnable
+): Extract<Next, { readonly _tag: "NeedsRelease" }> | undefined => {
+  const listed = found.builds.get(running.version)
+  const { build, personaSchema } = listed?.newest ?? {}
+  const reads = runnable.personaSchema
+  if (
+    listed === undefined || !runs(runnable, running.version) || build === undefined || running.build === undefined
+    || personaSchema === undefined || reads === undefined || personaSchema === reads
+    || !listedBefore(listed.inOrder, build, running.build)
+  ) return undefined
+  return {
+    _tag: "NeedsRelease",
+    version: running.version,
+    reason: personaSchema > reads ? "LaterSchema" : "EarlierSchema",
+    personaSchema,
+    reads,
+    rebuild: { build, replaces: running.build }
+  }
 }
 
 /**
