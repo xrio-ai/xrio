@@ -209,8 +209,14 @@ archive_refuses() { # <mode, and its Team ID> <what the refusal says> <the case>
 }
 archive_refuses "developer-id ABCDE12345" "helper-app carries $dlv, which a signature with the Developer ID never does" \
   "the rehearsal's signature"
-archive_refuses "developer-id ABCDE12345" "Chromium.app/Contents/MacOS/Chromium names the team not set, not ABCDE12345" \
-  "an ad-hoc app's executable, which names no team"
+archive_refuses "developer-id ABCDE12345" "app names the team not set, not ABCDE12345" \
+  "the app, whose ad-hoc signature names no team"
+# The app's own part, not a helper's, which the line above also matches; and
+# named once, by its part, not again by its executable's path.
+grep -qE -- "(: |; )app names the team not set, not ABCDE12345" "$work/archive.log" ||
+  fail "check-mac-archive.sh developer-id does not name the app's part as naming no team"
+[[ $(grep -oF -- "Chromium.app/Contents/MacOS/Chromium names the team" "$work/archive.log" | wc -l) -eq 0 ]] ||
+  fail "the app's executable is named twice: by its part and by its path"
 cp -R "$work/out/Chromium.app" "$work/changed.app"
 echo changed >"$work/changed.app/Contents/Resources-added"
 mkdir "$work/changed"

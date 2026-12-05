@@ -358,13 +358,33 @@ def mach_o_files(app):
                     yield path
 
 
-def check_every_mach_o(root, app_dir, team):
+def main_executable(path):
+    """The file whose signature is the signature of the part at PATH: the
+    file itself, an app's executable as its Info.plist names it, or a
+    framework's binary; None where there is none."""
+    if path.is_file():
+        return path.resolve()
+    info = path / "Contents" / "Info.plist"
+    if info.is_file():
+        with open(info, "rb") as file:
+            name = plistlib.load(file).get("CFBundleExecutable")
+        found = path / "Contents" / "MacOS" / name if isinstance(name, str) and name else None
+    else:
+        found = path / path.stem if path.suffix == ".framework" else None
+    return found.resolve() if found is not None and found.is_file() else None
+
+
+def check_every_mach_o(root, app_dir, team, read):
     """Problems of every Mach-O file in ROOT's app, signed with a
-    certificate: unsigned, carrying an entitlement a signature with the
+    certificate, but those in READ, the parts' own files, whose problems
+    the check of each part has named already, so that a refusal names each
+    problem once: unsigned, carrying an entitlement a signature with the
     Developer ID never carries, or, with TEAM, naming another team. A list
-    of parts can miss a file; this reads them all."""
+    of parts can miss a file; this reads every other one."""
     problems = []
     for path in mach_o_files(root / app_dir):
+        if path.resolve() in read:
+            continue
         name = path.relative_to(root)
         try:
             details, entitlements = signature_of(path)
@@ -428,7 +448,8 @@ def check_signatures(chromium, config, root, ad_hoc, team=None):
         if team is not None and (named := team_of(details)) != team:
             problems.append(f"{name} names the team {named}, not {team}")
     if not ad_hoc:
-        problems += check_every_mach_o(root, config.app_dir, team)
+        read = {main_executable(root / part.path) for part in products.values()} - {None}
+        problems += check_every_mach_o(root, config.app_dir, team, read)
     if problems:
         raise Refused("; ".join(problems))
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")

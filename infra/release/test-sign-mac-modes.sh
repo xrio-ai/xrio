@@ -253,6 +253,9 @@ for part in "Helpers/Chromium Helper.app" "Helpers/Chromium Helper (Renderer).ap
   Libraries/libvulkan.dylib Libraries/libffmpeg.dylib; do
   echo part >"$framework/$part"
 done
+# One part a Mach-O file, which the check of every Mach-O file also reaches,
+# so that a problem of that part is shown named once.
+printf '\xcf\xfa\xed\xfe' >"$framework/Libraries/libvulkan.dylib"
 cp -R "$work/stand-ins/signing" "$input/Chromium Packaging/"
 python3 -I -c '
 import plistlib, sys
@@ -283,6 +286,15 @@ refused() { # <what the refusal says> <the case> <sign-mac-app.py's arguments>
   grep -qF -- "$1" "$work/stderr" || {
     cat "$work/stderr" >&2
     fail "Refused without saying \"$1\": $2"
+  }
+}
+# Fails unless the last refusal names <problem> exactly once.
+named_once() { # <problem> <the case>
+  local count
+  count=$(grep -oF -- "$1" "$work/stderr" | wc -l)
+  ((count == 1)) || {
+    cat "$work/stderr" >&2
+    fail "The refusal names \"$1\" $count times, not once: $2"
   }
 }
 # Whether the part <part>, by its path from the app on, is signed with the
@@ -373,6 +385,7 @@ PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json FAKE_TEAM=ZZZZZ99999 
   "$work/identity/$vulkan"
 refused "libvulkan.dylib names the team ZZZZZ99999, not $team" "a part re-signed by another team" \
   check developer-id --team "$team" "$input" "$work/identity"
+named_once "names the team ZZZZZ99999" "a part re-signed by another team"
 # A Mach-O file that no part of Chromium's list names: refused unsigned, or
 # signed by another team, and passed once signed by the team.
 cp "$work/identity.json" "$work/signatures.json"
@@ -408,6 +421,7 @@ del signatures[part]
 json.dump(signatures, open(store, "w"))
 ' "$work/signatures.json" "$vulkan"
 refused "libvulkan.dylib is not signed" "a part of the list that is not signed" check developer-id --team "$team" "$input" "$work/identity"
+named_once "is not signed" "a part of the list that is not signed"
 cp "$work/identity.json" "$work/signatures.json"
 rm "$work/identity/$extra"
 
