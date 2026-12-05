@@ -68,12 +68,15 @@ const profileWithRoom = Effect.fn("ComponentUpdate.profileWithRoom")(function*()
  */
 const observation = "15 seconds"
 
+/** A page of the fixture's, opened in the regular profile. */
+type FixturePage = Effect.Success<ReturnType<typeof openRegularPage>>
+
 /**
  * What `expression` gives in `page` within `bound`, read as the parity
  * harness's probe reads a call (`answerWithin`).
  */
 const settle = Effect.fn("ComponentUpdate.settle")(function*(
-  page: Effect.Success<ReturnType<typeof openRegularPage>>,
+  page: FixturePage,
   expression: string,
   userGesture: boolean,
   bound: Duration.Input
@@ -271,9 +274,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     pageRequests: () => pageRequests
   }
 })
-
-/** A page of the fixture's, opened in the regular profile. */
-type FixturePage = Effect.Success<ReturnType<typeof openRegularPage>>
 
 /**
  * What `read` gives in the fixture's page at `path`, in the browser at
