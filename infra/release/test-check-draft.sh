@@ -47,11 +47,14 @@ EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
 # mv and sort as the system's, each failing where FAKE_FAILS names it, as
-# when temporary storage is full; each resolved before PATH holds the stand-ins.
+# when temporary storage is full, sort once it has read its input; each
+# resolved before PATH holds the stand-ins.
 for tool in mv sort; do
+  read_input=:
+  [[ $tool != sort ]] || read_input="cat >/dev/null"
   # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_FAILS:-} == %s ]]; then echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
-    "$tool" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$read_input" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
 done
 chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort"
 
