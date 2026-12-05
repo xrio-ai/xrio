@@ -16,8 +16,10 @@
 // 4. every action is pinned by its commit;
 // 5. one secret, the release's signing key, reaches one step: sign's step
 //    that signs with it, as RELEASE_LIST_SIGNING_KEY in its env, which runs
-//    sign-list.mjs alone and only while the repository is public, so that no
-//    run signs with it before the first public release; no other step, job
+//    sign-list.mjs alone and only while the repository is public, so that it
+//    signs nothing while the repository is private, and first signs the list
+//    of the first release made once it is public, while that release is
+//    still a draft; no other step, job
 //    or the workflow names a secret; and of the steps that name the job's
 //    token, the three that call GitHub's API alone do, as GITHUB_TOKEN in
 //    their env, never in a command's text or the workflow's or a job's env.
@@ -291,7 +293,7 @@ const problems = (text) => {
   const signRuns = signSteps.filter((step) => step.run !== undefined)
   if (
     JSON.stringify(signRuns.map((step) => step.run.trim())) !== JSON.stringify([checkRun, signRun, throwawayRun])
-    || signRuns[0].env?.SHA256 !== "${{ needs.files.outputs.list }}"
+    || signRuns[0].env?.SHA256 !== "${{ needs.files.outputs.list }}" || "if" in signRuns[0]
   ) {
     found.push(
       "8: sign runs more than sign-list.mjs, or signs a text it has not checked against the SHA-256 files gave"
@@ -350,12 +352,21 @@ const problems = (text) => {
 
 // 10. What a workflow other than release.yml must not hold, each in any
 // letter case, read in its text and in every key and string YAML reads in
-// it, so that a quote or an escape hides nothing.
+// it, so that a quote or an escape hides nothing: the key's name, and every
+// secret read at once.
 const keyForms = [
   [/RELEASE_LIST_SIGNING_KEY/iu, "names the signing key"],
-  [/secrets\s*:\s*inherit/iu, "passes every secret on with secrets: inherit"],
   [/toJSON\s*\(\s*secrets\s*\)/iu, "reads every secret with toJSON(secrets)"]
 ]
+// Whether a job of the parsed <workflow> passes every secret on, by a key
+// and a value each read in any letter case.
+const inheritsSecrets = (workflow) =>
+  Object.values(workflow?.jobs ?? {}).some((job) =>
+    job !== null && typeof job === "object"
+    && Object.entries(job).some(([key, value]) =>
+      key.trim().toLowerCase() === "secrets" && typeof value === "string" && value.trim().toLowerCase() === "inherit"
+    )
+  )
 const otherProblems = (name, text) => {
   let workflow
   try {
@@ -364,13 +375,9 @@ const otherProblems = (name, text) => {
     return [`10: ${name} cannot be read as YAML`]
   }
   const read = [text, ...stringsOf(workflow)].join("\n")
-  const inherits = Object.values(workflow?.jobs ?? {}).some((job) =>
-    typeof job?.secrets === "string" && job.secrets.trim().toLowerCase() === "inherit"
-  )
   const found = keyForms.flatMap(([form, what]) => form.test(read) ? [`10: ${name} ${what}`] : [])
-  return inherits && found.every((problem) => !problem.includes("inherit"))
-    ? [...found, `10: ${name} passes every secret on with secrets: inherit`]
-    : found
+  const inherits = /secrets\s*:\s*inherit/iu.test(text) || inheritsSecrets(workflow)
+  return inherits ? [...found, `10: ${name} passes every secret on with secrets: inherit`] : found
 }
 const folder = dirname(path)
 const others = readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name) && name !== "release.yml")
@@ -512,6 +519,11 @@ const edits = [
   ],
   ["8", "  upload-list:\n", "  upload-list:\n    continue-on-error: true\n"],
   [
+    "8",
+    "      - name: Check the list's text against the SHA-256 files gave\n",
+    "      - name: Check the list's text against the SHA-256 files gave\n        if: github.run_attempt == 0\n"
+  ],
+  [
     "9",
     "    needs: [files, sign]\n    runs-on: ubuntu-24.04",
     "    needs: [files, sign]\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
@@ -561,7 +573,8 @@ const slips = [
   { job: "    secrets: inherit" },
   { job: "    secrets: \"inherit\"" },
   { job: "    \"secrets\": inherit" },
-  { job: "    \"secr\\x65ts\": 'inherit'" }
+  { job: "    \"secr\\x65ts\": 'inherit'" },
+  { job: "    \"Secrets\": \"Inherit\"" }
 ]
 for (const slip of slips) {
   if (otherProblems("a workflow", workflowWith(slip)).length === 0) {

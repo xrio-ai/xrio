@@ -145,6 +145,7 @@ refused_args() { # <what the refusal says> <the case> <argument>...
 }
 TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" 7 "$sha256" "$list"
 refused_args "usage:" "five arguments" o/r "$tag" "$commit" "$sha256" "$list"
+refused_args "is not <owner>/<name>" "a repository with no owner" o "$tag" "$commit" 7 "$sha256" "$list"
 refused_args "is not of letters, digits, dots, dashes and underscores" "a tag with a slash" \
   o/r "a/b" "$commit" 7 "$sha256" "$list"
 refused_args "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc 7 "$sha256" "$list"

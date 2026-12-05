@@ -202,6 +202,9 @@ FAKE_TAG_ANNOTATED=2 FAKE_TAG_SHAS=$moved refused "names $moved before the draft
 # A release GitHub made otherwise than as a draft is named.
 FAKE_DRAFT=false refused "is not a draft" "a release that is not a draft"
 [[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a release that is not a draft"
+# One whose id is not a number, which this script prints for the signed list's upload.
+FAKE_DRAFT_ID='"seven"' refused "names the release seven, which is no release's id" "a release whose id is no number"
+[[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a release whose id is no number"
 
 # A failed upload fails the script, and the token stays out of its output.
 FAKE_FAILS=SHA256SUMS refused "SHA256SUMS was not uploaded" "a failed upload"
