@@ -4583,6 +4583,8 @@ describe("JobQueue", () => {
         // span. Its next comes each minute of the test's clock, which does not
         // move, and SQLite's own checkpoint is off, so nothing empties the log
         // while the case measures.
+        // The span is found by its name in Storage: should Storage rename it,
+        // the case waits here until its limit, and that is where to look.
         const checkpointed = yield* Deferred.make<void>()
         const tracer = Tracer.make({
           span(options) {
