@@ -2,6 +2,7 @@
 import { Deferred, Effect, Exit, Schema } from "effect"
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
 import { connect, createServer, type Socket } from "node:net"
+import { fileURLToPath } from "node:url"
 
 /** A server on 127.0.0.1 that holds the connections it accepts. */
 export interface HoldingServer {
@@ -88,62 +89,38 @@ const clientScript = [
   "setTimeout(() => socket.destroy(), 30_000).unref()"
 ].join("\n")
 
-// Runs the command in XRIO_RUN_AS_COMMAND, a JSON array of a program and its
-// arguments, as the local account XRIO_TEST_OTHER_ACCOUNT names, as
-// `<machine>\<name>`, with the password XRIO_TEST_OTHER_ACCOUNT_PASSWORD
-// gives: the account a Windows test job makes to stand in for another user.
-// It passes its own input on to the command, and the command's output back,
-// and gives the command only the system's own variables, so that none of the
-// test's environment, the password among it, reaches another account.
-// The tests' commands end once their input does, as when the test that
-// started them ends: stopping this script would leave the command running,
-// and the script cannot stop another account's process.
-const runAsScript = [
-  "$ErrorActionPreference = 'Stop'",
-  "$command = @($env:XRIO_RUN_AS_COMMAND | ConvertFrom-Json)",
-  "$account = $env:XRIO_TEST_OTHER_ACCOUNT.Split([char]'\\', 2)",
-  "$start = [System.Diagnostics.ProcessStartInfo]::new($command[0])",
-  "foreach ($argument in ($command | Select-Object -Skip 1)) { $start.ArgumentList.Add($argument) }",
-  "$start.Domain = $account[0]",
-  "$start.UserName = $account[1]",
-  "$start.Password = ConvertTo-SecureString $env:XRIO_TEST_OTHER_ACCOUNT_PASSWORD -AsPlainText -Force",
-  "$start.UseShellExecute = $false",
-  "$start.CreateNoWindow = $true",
-  "$start.RedirectStandardInput = $true",
-  "$start.RedirectStandardOutput = $true",
-  "$start.WorkingDirectory = $env:SystemRoot",
-  "$start.Environment.Clear()",
-  "foreach ($name in 'SystemRoot', 'SystemDrive', 'windir', 'PATH', 'PATHEXT') {",
-  "  $start.Environment[$name] = [Environment]::GetEnvironmentVariable($name)",
-  "}",
-  "$child = [System.Diagnostics.Process]::Start($start)",
-  "$copied = $child.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())",
-  "[Console]::OpenStandardInput().CopyTo($child.StandardInput.BaseStream)",
-  "$child.StandardInput.Close()",
-  "$child.WaitForExit()",
-  "$copied.Wait()",
-  "exit $child.ExitCode"
-].join("\n")
+// The script that runs a program as another local account on Windows.
+const runAsAccount = fileURLToPath(new URL("../../../infra/ci-runner/run-as-account.ps1", import.meta.url))
 
 /**
- * The program and arguments that run `command` as `user`: through `sudo -n`
- * on Linux and macOS, and on Windows as the account a test job made, which
- * `user` names as `<machine>\<name>`, through PowerShell, with the
- * environment that program needs. On Windows the command gets the
- * program's input.
+ * The program, arguments, environment and folder that run `command` as
+ * `user`: through `sudo -n` on Linux and macOS, from `/`; and on Windows as
+ * the account a test job made, which `user` names as `<machine>\<name>`,
+ * through run-as-account.ps1, with the password in
+ * XRIO_TEST_OTHER_ACCOUNT_PASSWORD, from the system's folder, which any
+ * account may enter. On Windows the command gets the program's input and
+ * none of its environment but the system's own variables, so that no
+ * password reaches another account; it ends once its input does, since the
+ * script cannot stop another account's process.
  */
 export const commandAs = (user: string, command: ReadonlyArray<string>) =>
   process.platform === "win32"
     ? {
       file: "pwsh",
-      args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", runAsScript],
-      env: {
-        ...process.env,
-        XRIO_TEST_OTHER_ACCOUNT: user,
-        XRIO_RUN_AS_COMMAND: JSON.stringify(command)
-      }
+      args: [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        runAsAccount,
+        "XRIO_TEST_OTHER_ACCOUNT",
+        "-PassInput",
+        ...command
+      ],
+      env: { ...process.env, XRIO_TEST_OTHER_ACCOUNT: user },
+      cwd: process.env["SystemRoot"]
     }
-    : { file: "sudo", args: ["-n", "-u", user, ...command], env: process.env }
+    : { file: "sudo", args: ["-n", "-u", user, ...command], env: process.env, cwd: "/" }
 
 /**
  * On Windows, the local account a test job made to stand in for another
@@ -187,10 +164,10 @@ export const connectFromChild = (port: number, options: { readonly user?: string
   Effect.acquireRelease(
     Effect.callback<{ readonly connection: ChildConnection; readonly stop: () => void }, ChildFailed>((resume) => {
       const command = [process.execPath, "--eval", clientScript, String(port), options.request ?? ""]
-      const { file, args, env } = options.user === undefined
-        ? { file: process.execPath, args: command.slice(1), env: process.env }
+      const { file, args, env, cwd } = options.user === undefined
+        ? { file: process.execPath, args: command.slice(1), env: process.env, cwd: "/" }
         : commandAs(options.user, command)
-      const child = spawn(file, args, { cwd: "/", env, stdio: ["pipe", "pipe", "inherit"] })
+      const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "inherit"] })
       const closed = Deferred.makeUnsafe<number, ChildFailed>()
       let printed = ""
       child.stdout.setEncoding("utf8").on("data", (data: string) => {
@@ -216,8 +193,8 @@ export const connectFromChild = (port: number, options: { readonly user?: string
 
 /** Whether this process can run a program as `user`, as {@link commandAs} runs it, without being asked a password. */
 export const canRunAs = (user: string) => {
-  const { file, args, env } = commandAs(user, [process.execPath, "--eval", ""])
-  return spawnSync(file, args, { cwd: "/", env, stdio: "ignore" }).status === 0
+  const { file, args, env, cwd } = commandAs(user, [process.execPath, "--eval", ""])
+  return spawnSync(file, args, { cwd, env, stdio: "ignore" }).status === 0
 }
 
 /** Whether `user` can read the file at `path`, as a check of whether a program there can run as that user. */

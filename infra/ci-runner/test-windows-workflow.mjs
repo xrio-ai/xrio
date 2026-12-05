@@ -28,15 +28,16 @@
 //    masks each password before anything uses it; each file that holds the
 //    cases with another account, which require-cases.mjs lists and the rule
 //    checks against the files, runs as the runner's account and again as the
-//    standard account, in steps that no condition turns off, of which each
-//    after the first runs whatever the one before it ended with, that may not
-//    fail and still pass, and that leave out neither file, in their left_out
-//    lists or after --except; each run that reaches them writes Vitest's JSON
-//    report, which require-cases.mjs then reads for that file's cases, with
-//    its failure failing the step, so that what holds is that the cases ran
-//    and passed, whatever could have left one out; and, as a second guard,
-//    each line that runs them is read as Vitest's own parser reads it, from
-//    the subset of bash that shellWords reads, and its name filter, in any
+//    standard account, on a line that gives run-as-account.ps1 that account's
+//    variable, in steps that no condition turns off, of which each after the
+//    first runs whatever the one before it ended with, that may not fail and
+//    still pass, and that leave out neither file, in their left_out lists or
+//    after --except; each run that reaches them writes Vitest's JSON report,
+//    which require-cases.mjs then reads for that file's cases, with its
+//    failure failing the step, so that what holds is that the cases ran and
+//    passed, whatever could have left one out; and, as a second guard, each
+//    line that runs them is read as Vitest's own parser reads it, from the
+//    subset of bash that shellWords reads, and its name filter, in any
 //    spelling, must match the full name of each such case as Vitest joins it,
 //    with " > "; the rule is shown failing on copies of the job that break
 //    each of these, passing on filters that keep the cases, and failing on a
@@ -380,8 +381,16 @@ const requires = (line, report, file, lastLine) => {
     && (split.rest === "" || (split.rest === "|| status=1" && lastLine === "exit \"$status\""))
 }
 const ranAlways = "${{ !cancelled() }}"
+// Whether a line runs its command as the standard account: through
+// run-as-account.ps1, which takes the variable that names its account as its
+// first word, and runs as the account that stands in for another user too.
+const runsAsStandard = (line) => {
+  const words = shellWords(line)?.words ?? []
+  const at = words.indexOf("infra/ci-runner/run-as-account.ps1")
+  return at !== -1 && words[at + 1] === "XRIO_STANDARD_ACCOUNT"
+}
 // Whether a step runs tests as the standard account.
-const asStandard = (step) => typeof step.run === "string" && step.run.includes("run-as-account.ps1")
+const asStandard = (step) => typeof step.run === "string" && meaningful(step.run).some(runsAsStandard)
 const accountProblems = (id, job) => {
   const steps = job?.steps ?? []
   const made = steps.findIndex(makesAccounts)
@@ -414,7 +423,7 @@ const accountProblems = (id, job) => {
         if (run.excepted.some((path) => reaches(path, file))) {
           problems.push(`accounts: ${where} leaves out ${file} after --except`)
         } else if (run.paths.some((path) => reaches(path, file))) {
-          ran[asStandard({ run: line }) ? "standard" : "runner"].add(file)
+          ran[runsAsStandard(line) ? "standard" : "runner"].add(file)
           problems.push(...filterProblems(where, run.pattern, file))
           if (run.report === undefined) {
             problems.push(`accounts: ${where} runs ${file} with no JSON report for require-cases.mjs to read`)
@@ -477,6 +486,14 @@ for (const [id, job] of jobs.filter(([name]) => name !== "engine")) {
     [
       "no run as the standard account",
       edited(engine ?? { steps: [] }, (run) => run.replaceAll(/^.*run-as-account\.ps1.*$/gm, ""))
+    ],
+    [
+      "the run as the other account in place of the standard one",
+      edited(
+        engine ?? { steps: [] },
+        (run) =>
+          run.replaceAll("run-as-account.ps1 XRIO_STANDARD_ACCOUNT ", "run-as-account.ps1 XRIO_TEST_OTHER_ACCOUNT ")
+      )
     ],
     [
       "a name filter spelled --test-name-pattern that leaves out the cases with another account",

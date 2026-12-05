@@ -69,7 +69,7 @@ const expectedEntries = new Map([
   ["ci.yml", "100644 e8269df2b8f5c28ab4dcc39f7a604f20c8531cae"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release.yml", "100644 96f42e3b50d45d3eaa91a170258454c0aab6301e"],
-  ["windows.yml", "100644 f65e62c2e178536460d9171c6a5abee60fb50aa9"]
+  ["windows.yml", "100644 ec0747ddee4ffde27340f24647e098c88cab19f5"]
 ])
 // The longest the job may run, in minutes.
 const maxMinutes = 5
