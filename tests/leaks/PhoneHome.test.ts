@@ -335,6 +335,20 @@ const share = Effect.fn("PhoneHome.share")(function*(connection: Connection.Conn
   return { answer, checks }
 })
 
+/**
+ * What `share` must give. Where Chromium offers Web Share, as on macOS, it
+ * checks the page's URL with Safe Browsing once, against Safe Browsing's
+ * database, which this browser keeps empty, so the check answers safe, `0`
+ * in Chromium's enumeration of its results, where a check that waited for an
+ * answer and timed out would count as `2`; it then hands the file to the
+ * system's share picker, which a headless browser shows no one, so the
+ * share waits. On Linux, Chromium offers no Web Share: the call fails, and
+ * nothing is checked.
+ */
+const sharedAsExpected = process.platform === "linux"
+  ? { answer: "threw TypeError: navigator.share is not a function", checks: [] }
+  : { answer: "pending", checks: [{ result: 0, count: 1 }] }
+
 /** Whether the echo server has served `session` the executable to download. */
 const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => () =>
   requests.some((request) => request.session === session && request.path === "/setup.exe")
@@ -345,8 +359,8 @@ const downloaded = (requests: ReadonlyArray<EchoRequest>, session: string) => ()
  * each on a fresh load of the page, then types into the spell-checked field
  * and runs `discover`, which leaves the page open with its peer connection,
  * `prompted` and `started`, waits for the embedded PDF's viewer to reply, makes
- * `componentCalls`, and downloads the executable, returning how each call and
- * the download ended. In the regular profile the download completes, through Chrome's
+ * `componentCalls`, shares a file, and downloads the executable, returning how
+ * each call, the share and the download ended. In the regular profile the download completes, through Chrome's
  * download protection, which checks it as it completes; in a Session,
  * Chromium's headless browser cancels the save prompt it shows every
  * off-the-record profile, so the download ends canceled before it.
@@ -565,8 +579,9 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * Whether the browser contacts any host of its own accord: an idle browser,
  * and one whose page, in a Session on a public host or in the regular profile
  * on a local one, is used as a person would use it, a file downloaded from it,
- * a PDF of only an image opened in it and the calls that ask the component
- * updater for a component among that, and then fails to load
+ * a PDF of only an image opened in it, the calls that ask the component
+ * updater for a component and a file shared through `navigator.share()`
+ * among that, and then fails to load
  * a page whose TLS fails and a page whose name does not resolve, may contact
  * no host but the page's. Each browser is launched as the Engine launches it,
  * and several witnesses watch it, each of which a control shows can fail:
@@ -606,7 +621,12 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * it either: DevTools' download handling, which that puts in Chrome's place,
  * completes a download without that check.
  *
- * On macOS also: the browser is not cut off, so a request it makes leaves
+ * On Linux also: Chromium offers no Web Share there, so the share's Safe
+ * Browsing check is held on macOS alone.
+ *
+ * On macOS also: a shared file goes no further than the system's share
+ * picker, which a headless browser shows no one, so whatever a target
+ * chosen in it would do is not reached; the browser is not cut off, so a request it makes leaves
  * the Mac; a lookup another service makes for the browser,
  * which the system log gives as that service's, though its answer carries
  * the browser; syspolicyd's check of a new build at its first launch; every
@@ -695,6 +715,14 @@ layer(
           { session: session.used.components, regular: regular.used.components },
           { session: componentAnswers, regular: componentAnswers },
           "The calls the component updater answers did not end as in Chrome without its update server"
+        )
+        // Where Chromium offers Web Share, the shared file reached its Safe
+        // Browsing check, which the browser counted as it answered, or the
+        // silence of everything else would not cover that check.
+        assert.deepStrictEqual(
+          { session: session.used.shared, regular: regular.used.shared },
+          { session: sharedAsExpected, regular: sharedAsExpected },
+          "The shared file did not reach Web Share's Safe Browsing check as the case expects"
         )
         // Each failed load failed as it was made to, at TLS and at the name,
         // or the requests Chromium makes after such failures would not be
