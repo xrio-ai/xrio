@@ -29,7 +29,7 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
-import { statSync } from "node:fs"
+import { appendFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { maxBatchPageRequestBytes, maxBatchPageResultBytes } from "xrio-contract"
@@ -4596,6 +4596,48 @@ describe("JobQueue", () => {
         assert.isAbove(most, 17 * 4_120)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
+  )
+
+  // PROBE (not to merge): where the case above spends its time.
+  it.effect(
+    "PROBE the time of the one-item case's steps",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const storage = yield* diskStorage(directory)
+        const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
+        yield* storage.sql.unsafe("PRAGMA wal_autocheckpoint = 0")
+        const logFile = join(directory, `${Storage.databaseFile}-wal`)
+        const word = "x".repeat(378)
+        const spent = { checkpoint: 0, submit: 0, stat: 0 }
+        const worst = { checkpoint: 0, submit: 0 }
+        let over20 = 0
+        const started = performance.now()
+        for (let job = 0; job < 1_500; job++) {
+          const begun = performance.now()
+          let t = performance.now()
+          yield* storage.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)")
+          spent.checkpoint += performance.now() - t
+          worst.checkpoint = Math.max(worst.checkpoint, performance.now() - t)
+          t = performance.now()
+          yield* queue.submit(Sited, [word])
+          spent.submit += performance.now() - t
+          worst.submit = Math.max(worst.submit, performance.now() - t)
+          t = performance.now()
+          statSync(logFile)
+          spent.stat += performance.now() - t
+          if (performance.now() - begun > 20) over20++
+        }
+        const total = performance.now() - started
+        const line = `PROBE ${process.platform}: total ${Math.round(total)} ms; checkpoint ${
+          Math.round(spent.checkpoint)
+        }, submit ${Math.round(spent.submit)}, stat ${Math.round(spent.stat)}; worst checkpoint ${
+          Math.round(worst.checkpoint)
+        }, worst submit ${Math.round(worst.submit)}; iterations over 20 ms: ${over20}\n`
+        appendFileSync(process.env["XRIO_PROBE_OUT"] ?? join(directory, "probe.txt"), line)
+        process.stdout.write(line)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    600_000
   )
 
   it.effect("cancels, claims and ends items of large inputs writing a few pages to the log, not their inputs", () =>

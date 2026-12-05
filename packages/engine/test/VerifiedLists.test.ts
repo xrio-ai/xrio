@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
+import { afterAll, assert, describe, it } from "@effect/vitest"
 import { Context, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { createHash } from "node:crypto"
 import * as ReleaseList from "../src/ReleaseList.ts"
@@ -618,127 +618,161 @@ const inboxAs = (keys: ReadonlyArray<TestKey>) =>
 const refusedOf = (step: typeof Step.Type) =>
   step.refused === "key" ? keyIds[step.refusedKey] : step.refused === "inbox" ? "*" : undefined
 
+// PROBE (not to merge): each run of the property, timed, and a 1 ms sleep's real length.
+const probeRuns: Array<{ ms: number; steps: number; overlaps: number }> = []
+afterAll(async () => {
+  const sleeps: Array<number> = []
+  for (let i = 0; i < 100; i++) {
+    const t = performance.now()
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    sleeps.push(performance.now() - t)
+  }
+  const runs = probeRuns.toSorted((a, b) => b.ms - a.ms)
+  const total = probeRuns.reduce((sum, run) => sum + run.ms, 0)
+  process.stdout.write(
+    `PROBE ${process.platform}: property runs ${probeRuns.length}, total ${total} ms, slowest ${
+      JSON.stringify(runs.slice(0, 6))
+    }; ` +
+      `a 1 ms sleep took median ${sleeps.toSorted((a, b) => a - b)[50]?.toFixed(2)} ms, max ${
+        Math.max(...sleeps).toFixed(2)
+      } ms\n`
+  )
+})
+
 describe("VerifiedLists properties", () => {
   // On the live clock, by which Storage waits for the lock.
   it.live.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
     ([steps]) =>
-      Effect.gen(function*() {
-        // Two Engines on one state directory, each with its connection.
-        const [ours, theirs] = yield* twoEngines
-        // What each release has gone by, and the texts refused for it.
-        const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
-        const refusedFor: Array<Set<string>> = releases.map(() => new Set())
-        // Each key that verified an inbox's list a release looked at, with that list, which it holds from then on.
-        const raisedFor: Array<{ readonly key: TestKey; readonly list: ReleaseList.Verified }> = []
-        /**
-         * Runs `step`, the `index`th, on `storage`, and checks what it gives
-         * against what its release went by, as it ends: the list it goes by
-         * is never earlier, no list once refused for it is taken, and a list
-         * taken is the greatest its keys keep as it ends.
-         */
-        const run = (
-          step: typeof Step.Type,
-          index: number,
-          storage: Layer.Layer<Storage.Storage>,
-          writesRefused: boolean
-        ) =>
-          Effect.gen(function*() {
-            const keys = releases[step.release] ?? []
-            const why = `step ${index} of ${JSON.stringify(steps)}`
-            const before = wentBy[step.release]
-            if (step.action === "look") {
-              // The inbox's list as the look finds it, which a look that can write keeps for each key that verified it.
-              const offered = yield* inboxAs(keys)
-              const looked = yield* VerifiedLists.newestKept(url).pipe(trusting(keys))
-              if (offered !== undefined && !writesRefused) {
-                for (const id of offered.signedBy) {
-                  const key = keys.find(({ trusted }) => trusted.id === id)
-                  if (key !== undefined) raisedFor.push({ key, list: offered })
+      Effect.suspend(() => {
+        const probeStarted = performance.now()
+        return Effect.gen(function*() {
+          // Two Engines on one state directory, each with its connection.
+          const [ours, theirs] = yield* twoEngines
+          // What each release has gone by, and the texts refused for it.
+          const wentBy: Array<ReleaseList.Verified | undefined> = releases.map(() => undefined)
+          const refusedFor: Array<Set<string>> = releases.map(() => new Set())
+          // Each key that verified an inbox's list a release looked at, with that list, which it holds from then on.
+          const raisedFor: Array<{ readonly key: TestKey; readonly list: ReleaseList.Verified }> = []
+          /**
+           * Runs `step`, the `index`th, on `storage`, and checks what it gives
+           * against what its release went by, as it ends: the list it goes by
+           * is never earlier, no list once refused for it is taken, and a list
+           * taken is the greatest its keys keep as it ends.
+           */
+          const run = (
+            step: typeof Step.Type,
+            index: number,
+            storage: Layer.Layer<Storage.Storage>,
+            writesRefused: boolean
+          ) =>
+            Effect.gen(function*() {
+              const keys = releases[step.release] ?? []
+              const why = `step ${index} of ${JSON.stringify(steps)}`
+              const before = wentBy[step.release]
+              if (step.action === "look") {
+                // The inbox's list as the look finds it, which a look that can write keeps for each key that verified it.
+                const offered = yield* inboxAs(keys)
+                const looked = yield* VerifiedLists.newestKept(url).pipe(trusting(keys))
+                if (offered !== undefined && !writesRefused) {
+                  for (const id of offered.signedBy) {
+                    const key = keys.find(({ trusted }) => trusted.id === id)
+                    if (key !== undefined) raisedFor.push({ key, list: offered })
+                  }
                 }
+                if (Option.isNone(looked)) return
+                assert.isFalse(before !== undefined && VerifiedLists.greater(before, looked.value), why)
+                wentBy[step.release] = looked.value
+                return
               }
-              if (Option.isNone(looked)) return
-              assert.isFalse(before !== undefined && VerifiedLists.greater(before, looked.value), why)
-              wentBy[step.release] = looked.value
-              return
+              const readable = ReleaseList.opened(
+                Buffer.from(served[step.list]?.[step.signers] ?? ""),
+                keys.map(({ trusted }) => trusted)
+              )
+              // A list the release's keys do not verify is no list it reads.
+              if (Result.isFailure(readable)) return
+              const read = readable.success
+              const kept = yield* Effect.exit(VerifiedLists.keepNewer(url, read).pipe(trusting(keys)))
+              if (Exit.isFailure(kept)) return
+              if (kept.value !== undefined) {
+                refusedFor[step.release]?.add(read.text)
+                return
+              }
+              assert.isFalse(refusedFor[step.release]?.has(read.text), why)
+              assert.isFalse(before !== undefined && VerifiedLists.greater(before, read), why)
+              const greatest = yield* VerifiedLists.newest(url).pipe(trusting(keys))
+              assert.isTrue(Option.isSome(greatest) && !VerifiedLists.greater(greatest.value, read), why)
+              wentBy[step.release] = read
+            }).pipe(Effect.provide(storage))
+          let index = 0
+          while (index < steps.length) {
+            const step = steps[index]
+            if (step === undefined) break
+            const during = steps.slice(index + 1, index + 1 + step.overlap)
+            // Writes are refused in a step run alone: in the other Engine's transaction, a write that ends the
+            // transaction would undo steps of it that already ended, as no path of the Engine's nests them.
+            const refused = during.length === 0 && step.refused !== "none"
+            if (refused) yield* refusing(refusedOf(step), step.how).pipe(Effect.provide(ours))
+            if (during.length === 0) {
+              yield* run(step, index, ours, refused)
+            } else {
+              // The other Engine takes the lock first; this step then looks at what is committed, and its write waits
+              // until the other's steps are committed.
+              const held = yield* Deferred.make<void>()
+              const go = yield* Deferred.make<void>()
+              const at = index
+              const holder = yield* Effect.forkChild(
+                Effect.flatMap(Storage.Storage, ({ sql }) =>
+                  sql.withTransaction(
+                    Effect.andThen(
+                      Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(go)),
+                      Effect.forEach(during, (each, offset) => run(each, at + 1 + offset, theirs, false), {
+                        discard: true
+                      })
+                    )
+                  )).pipe(Effect.provide(theirs))
+              )
+              yield* Deferred.await(held)
+              const waiting = yield* Effect.forkChild(run(step, index, ours, false))
+              yield* pause(30)
+              yield* Deferred.succeed(go, undefined)
+              yield* Fiber.join(holder)
+              yield* Fiber.join(waiting)
             }
-            const readable = ReleaseList.opened(
-              Buffer.from(served[step.list]?.[step.signers] ?? ""),
-              keys.map(({ trusted }) => trusted)
-            )
-            // A list the release's keys do not verify is no list it reads.
-            if (Result.isFailure(readable)) return
-            const read = readable.success
-            const kept = yield* Effect.exit(VerifiedLists.keepNewer(url, read).pipe(trusting(keys)))
-            if (Exit.isFailure(kept)) return
-            if (kept.value !== undefined) {
-              refusedFor[step.release]?.add(read.text)
-              return
+            if (refused) yield* refusingNoMore.pipe(Effect.provide(ours))
+            // Whatever any release did, what each has gone by is still kept for it.
+            for (const [release, keysOf] of releases.entries()) {
+              const went = wentBy[release]
+              if (went === undefined) continue
+              const kept = yield* VerifiedLists.newest(url).pipe(trusting(keysOf), Effect.provide(ours))
+              assert.isTrue(
+                Option.isSome(kept) && !VerifiedLists.greater(went, kept.value),
+                `after step ${index} of ${JSON.stringify(steps)}, release ${release}`
+              )
             }
-            assert.isFalse(refusedFor[step.release]?.has(read.text), why)
-            assert.isFalse(before !== undefined && VerifiedLists.greater(before, read), why)
-            const greatest = yield* VerifiedLists.newest(url).pipe(trusting(keys))
-            assert.isTrue(Option.isSome(greatest) && !VerifiedLists.greater(greatest.value, read), why)
-            wentBy[step.release] = read
-          }).pipe(Effect.provide(storage))
-        let index = 0
-        while (index < steps.length) {
-          const step = steps[index]
-          if (step === undefined) break
-          const during = steps.slice(index + 1, index + 1 + step.overlap)
-          // Writes are refused in a step run alone: in the other Engine's transaction, a write that ends the
-          // transaction would undo steps of it that already ended, as no path of the Engine's nests them.
-          const refused = during.length === 0 && step.refused !== "none"
-          if (refused) yield* refusing(refusedOf(step), step.how).pipe(Effect.provide(ours))
-          if (during.length === 0) {
-            yield* run(step, index, ours, refused)
-          } else {
-            // The other Engine takes the lock first; this step then looks at what is committed, and its write waits
-            // until the other's steps are committed.
-            const held = yield* Deferred.make<void>()
-            const go = yield* Deferred.make<void>()
-            const at = index
-            const holder = yield* Effect.forkChild(
-              Effect.flatMap(Storage.Storage, ({ sql }) =>
-                sql.withTransaction(
-                  Effect.andThen(
-                    Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(go)),
-                    Effect.forEach(during, (each, offset) => run(each, at + 1 + offset, theirs, false), {
-                      discard: true
-                    })
-                  )
-                )).pipe(Effect.provide(theirs))
-            )
-            yield* Deferred.await(held)
-            const waiting = yield* Effect.forkChild(run(step, index, ours, false))
-            yield* pause(30)
-            yield* Deferred.succeed(go, undefined)
-            yield* Fiber.join(holder)
-            yield* Fiber.join(waiting)
+            // Each key that verified an inbox's list a release looked at holds it, or a greater list.
+            for (const { key, list } of raisedFor) {
+              const kept = yield* VerifiedLists.newest(url).pipe(trusting([key]), Effect.provide(ours))
+              assert.isTrue(
+                Option.isSome(kept) && !VerifiedLists.greater(list, kept.value),
+                `after step ${index} of ${JSON.stringify(steps)}, key ${keyIds.indexOf(key.trusted.id)}`
+              )
+            }
+            index += 1 + during.length
           }
-          if (refused) yield* refusingNoMore.pipe(Effect.provide(ours))
-          // Whatever any release did, what each has gone by is still kept for it.
-          for (const [release, keysOf] of releases.entries()) {
-            const went = wentBy[release]
-            if (went === undefined) continue
-            const kept = yield* VerifiedLists.newest(url).pipe(trusting(keysOf), Effect.provide(ours))
-            assert.isTrue(
-              Option.isSome(kept) && !VerifiedLists.greater(went, kept.value),
-              `after step ${index} of ${JSON.stringify(steps)}, release ${release}`
-            )
-          }
-          // Each key that verified an inbox's list a release looked at holds it, or a greater list.
-          for (const { key, list } of raisedFor) {
-            const kept = yield* VerifiedLists.newest(url).pipe(trusting([key]), Effect.provide(ours))
-            assert.isTrue(
-              Option.isSome(kept) && !VerifiedLists.greater(list, kept.value),
-              `after step ${index} of ${JSON.stringify(steps)}, key ${keyIds.indexOf(key.trusted.id)}`
-            )
-          }
-          index += 1 + during.length
-        }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(NodeServices.layer),
+          Effect.ensuring(Effect.sync(() =>
+            probeRuns.push({
+              ms: Math.round(performance.now() - probeStarted),
+              steps: steps.length,
+              overlaps: steps.filter((step) => step.overlap > 0).length
+            })
+          ))
+        )
+      }),
     { arbitrary: { runs: 60 } }
   )
 })
