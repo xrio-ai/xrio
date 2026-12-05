@@ -8,6 +8,7 @@ import { type EntryJson, forVersion, libraryInto } from "@xrio-dev/engine/test/B
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { makeTestKey, signedList, testKey, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Duration, Effect, Exit, Fiber, FileSystem, Option, Result, Schema, Sink, Stdio } from "effect"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -35,16 +36,7 @@ import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
-import {
-  archiveOf,
-  browserScript,
-  listedBuild,
-  listText,
-  macExecutable,
-  platform,
-  releases,
-  sha256
-} from "./ServedBuilds.ts"
+import { archiveOf, browserScript, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**

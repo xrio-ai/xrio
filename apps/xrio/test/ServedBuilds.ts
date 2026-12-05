@@ -7,6 +7,7 @@
  */
 import { type EntryJson, executableOfBuildCarrying, forVersion } from "@xrio-dev/engine/test/BuildFolder"
 import { buildEpoch } from "@xrio-dev/engine/test/MaxMindDb"
+import { macBundle, macExecutable } from "@xrio-dev/engine/test/ReleaseFiles"
 import { signedList } from "@xrio-dev/engine/test/ReleaseSigning"
 import { Effect, FileSystem } from "effect"
 import { execFileSync } from "node:child_process"
@@ -86,12 +87,6 @@ interface ArchiveOptions {
    */
   readonly library?: ((entry: EntryJson) => EntryJson) | "empty" | "none"
 }
-
-/** The app bundle at the top of a macOS build's archive, as the packing tool names it. */
-const macBundle = "Chromium.app"
-
-/** The app bundle's executable, which the list gives as a macOS build's. */
-export const macExecutable = `${macBundle}/Contents/MacOS/Chromium`
 
 /**
  * A build's archive, as `tar` makes it: `chrome` at its top, the stand-in

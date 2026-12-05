@@ -15,7 +15,6 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo/apps/xrio"
 cp -R "$repo/browser" "$work/repo/browser"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
-inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
 version=150.0.7800.12
 
 fail() {
@@ -23,9 +22,18 @@ fail() {
   exit 1
 }
 
-# A release's folder, as a maintainer packs it: an archive of this
-# repository's build of $version, as pack.py makes one, with a build file
-# and a chrome at its top, the location database and the security file.
+# The copy's browser inputs made its own, by a line added to the native test
+# list, so that only a release-files.sh given the working directory as the
+# repository, as gather-release.sh promises, takes the archive below.
+echo >>"$work/repo/browser/unit_tests.txt"
+inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
+[[ $inputs != "$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$repo")" ]] ||
+  fail "The copy's browser inputs are this repository's"
+
+# A release's folder, as a maintainer packs it: a stand-in for an archive of
+# the copy's build of $version that holds what release-files.sh reads of
+# one, a build file and a chrome at its top; the location database and the
+# security file.
 archive=xrio-browser-$version-linux-x64.tar.xz
 database=dbip-city-lite-2026-12.mmdb.gz
 mkdir "$work/packed" "$work/tree"

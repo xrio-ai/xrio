@@ -30,25 +30,34 @@ type MachineReader = (head: Buffer) => number | undefined
 
 /**
  * How the machine an executable is built for is read from its first bytes,
- * for each format a platform's executable is in.
+ * for each format a platform's executable is in. Each needs its format's
+ * whole header, so that a file cut short within it, which no system loads,
+ * is none.
  */
 const machineOf = {
-  /** A 64-bit little-endian ELF file: its magic, then 64-bit (2) and little-endian (1), and its machine at byte 18. */
+  /**
+   * A 64-bit little-endian ELF file, whose header is 64 bytes: its magic,
+   * then 64-bit (2) and little-endian (1), and its machine at byte 18.
+   */
   ELF: (head) =>
-    head.length >= 20 && head.readUInt32BE(0) === 0x7f454c46 && head[4] === 2 && head[5] === 1
+    head.length >= 64 && head.readUInt32BE(0) === 0x7f454c46 && head[4] === 2 && head[5] === 1
       ? head.readUInt16LE(18)
       : undefined,
   /**
-   * A 64-bit little-endian Mach-O executable: its magic, `MH_MAGIC_64`
-   * written little-endian, its file type `MH_EXECUTE` (2) at byte 12, and
-   * its CPU type at byte 4. A universal file, which holds one such file for
-   * each processor, is none: the packing tool refuses one.
+   * A 64-bit little-endian Mach-O executable, whose header is 32 bytes: its
+   * magic, `MH_MAGIC_64` written little-endian, its file type `MH_EXECUTE`
+   * (2) at byte 12, and its CPU type at byte 4. A universal file, which
+   * holds one such file for each processor, is none: the packing tool
+   * refuses one.
    */
   "Mach-O": (head) =>
-    head.length >= 16 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(12) === 2
+    head.length >= 32 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(12) === 2
       ? head.readUInt32LE(4)
       : undefined
 } satisfies Record<string, MachineReader>
+
+/** How much of an executable `machineOf` reads: the longest of its formats' headers, ELF's. */
+const headLength = 64
 
 /** What an archive for a platform holds: its browser's executable, the format it is in, and the machine it is built for. */
 interface Layout {
@@ -241,7 +250,7 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
   if (listed.length !== 1 || !/^-..x/u.test(listed[0] ?? "")) {
     return yield* problem(`${path} holds ${executable} other than as one file its user may run`)
   }
-  const head = yield* tar(archive, ["-xO", executable], `${path}'s ${executable} cannot be read`, 20)
+  const head = yield* tar(archive, ["-xO", executable], `${path}'s ${executable} cannot be read`, headLength)
   if (machineOf[layout.format](head) !== layout.machine) {
     return yield* problem(`${path}'s ${executable} is no ${layout.format} executable built for ${platform}`)
   }

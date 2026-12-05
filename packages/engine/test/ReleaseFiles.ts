@@ -18,7 +18,7 @@ export const firstBuild = "0123456789abcdef"
 /** The ELF machines of the two Linux platforms: x86-64 and AArch64. */
 export const [x64, arm64] = [62, 183]
 
-/** The start of a 64-bit little-endian ELF executable for `machine`, as far as the writer reads one. */
+/** The header of a 64-bit little-endian ELF executable for `machine`, whole, as far as the writer reads one. */
 export const elfFor = (machine: number) => {
   const header = Buffer.alloc(64)
   header.write("\u007fELF", 0, "latin1")
@@ -33,8 +33,8 @@ export const [machOArm64, machOX64] = [0x0100000c, 0x01000007]
 
 /**
  * The start of a 64-bit little-endian Mach-O file for `cpu`, of the file
- * type `fileType`, an executable (`MH_EXECUTE`) by default, as far as the
- * writer reads one.
+ * type `fileType`, an executable (`MH_EXECUTE`) by default: its header,
+ * whole, as far as the writer reads one.
  */
 export const machOFor = (cpu: number, fileType = 2) => {
   const header = Buffer.alloc(32)
@@ -54,7 +54,7 @@ export const universalArm64 = (() => {
 })()
 
 /** The app bundle at the top of a macOS build's archive, as the packing tool names it. */
-const macBundle = "Chromium.app"
+export const macBundle = "Chromium.app"
 
 /** The app bundle's executable, which the list gives as a macOS build's. */
 export const macExecutable = `${macBundle}/Contents/MacOS/Chromium`
@@ -89,7 +89,7 @@ export interface Contents {
    * script; a link; a folder holding an executable; two executables of that
    * name; or none.
    */
-  readonly chrome?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
+  readonly executable?: "runnable" | "not runnable" | "script" | "link" | "folder" | "twice" | "none"
   /**
    * How each entry of the Persona library it carries, `personas`, the
    * Engine's own for its build's version, is changed; with none given it
@@ -131,7 +131,7 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     libraryInto(tree, (entry) => carried(forVersion(contents.version ?? archiveVersion)(entry)))
     entries.push("personas")
   }
-  const chrome = contents.chrome ?? "runnable"
+  const kind = contents.executable ?? "runnable"
   const macOS = contents.macOS === true
   const executable = macOS ? macExecutable : "chrome"
   const bytes = contents.executableBytes ?? (macOS ? machOFor(machOArm64) : elfFor(contents.machine ?? x64))
@@ -143,25 +143,26 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     symlinkSync("A", `${framework}/Versions/Current`)
     mkdirSync(`${tree}/${macBundle}/Contents/MacOS`)
   }
-  if (chrome === "link") symlinkSync(macOS ? "../Info.plist" : "resources.pak", `${tree}/${executable}`)
-  else if (chrome === "folder") {
+  if (kind === "link") symlinkSync(macOS ? "../Info.plist" : "resources.pak", `${tree}/${executable}`)
+  else if (kind === "folder") {
     mkdirSync(`${tree}/${executable}`)
     writeFileSync(`${tree}/${executable}/chrome`, bytes, { mode: 0o755 })
-  } else if (chrome !== "none") {
-    writeFileSync(`${tree}/${executable}`, chrome === "script" ? "#!/bin/sh\n" : bytes, {
-      mode: chrome === "not runnable" ? 0o644 : 0o755
+  } else if (kind !== "none") {
+    writeFileSync(`${tree}/${executable}`, kind === "script" ? "#!/bin/sh\n" : bytes, {
+      mode: kind === "not runnable" ? 0o644 : 0o755
     })
   }
   if (macOS) {
     writeFileSync(`${tree}/${macBundle}/Contents/Info.plist`, "<plist/>")
     // The whole bundle, each folder before what it holds, as the packing tool writes it.
     entries.push(macBundle)
-  } else if (chrome === "folder") entries.push("chrome/chrome")
-  // A folder's file alone, with no entry for the folder, as an archive may hold it.
-  else if (chrome !== "none") entries.push("chrome")
+  } else if (kind === "folder") {
+    // A folder's file alone, with no entry for the folder, as an archive may hold it.
+    entries.push("chrome/chrome")
+  } else if (kind !== "none") entries.push("chrome")
   const archive = `${folder}/${name}`
   // Named twice, the executable goes in twice, each a file of its own rather than a link to the first.
-  const [options, again] = chrome === "twice" ? [["--hard-dereference"], [executable]] : [[], []]
+  const [options, again] = kind === "twice" ? [["--hard-dereference"], [executable]] : [[], []]
   execFileSync("tar", [...options, "-cJf", archive, "-C", tree, ...entries, ...again])
   return archive
 }

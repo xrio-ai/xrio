@@ -28,7 +28,10 @@
  * Linux build's executable must stay there, where an AppArmor profile for a
  * host that restricts unprivileged user namespaces is to cover it: a `chrome`
  * at the top of a build's own folder in the browser directory. A build whose
- * executable is elsewhere would not be covered by that profile.
+ * executable is elsewhere would not be covered by that profile. On macOS,
+ * it is the app bundle's, `Chromium.app/Contents/MacOS/Chromium`, with the
+ * build's file and library beside the bundle at the archive's top, as the
+ * writer's table says (`ReleaseListWriter.ts`).
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).

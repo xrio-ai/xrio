@@ -455,32 +455,32 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         ],
         [
           "an archive without its chrome",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "none" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "none" })],
           "holds no chrome"
         ],
         [
           "an archive whose chrome is only a folder's file",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "folder" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "folder" })],
           "holds no chrome"
         ],
         [
           "an archive that holds chrome twice",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "twice" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "twice" })],
           "holds chrome other than as one file its user may run"
         ],
         [
           "an archive whose chrome may not be run",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "not runnable" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "not runnable" })],
           "holds chrome other than as one file its user may run"
         ],
         [
           "an archive whose chrome is a link",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "link" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "link" })],
           "holds chrome other than as one file its user may run"
         ],
         [
           "an archive whose chrome is no ELF executable",
-          (at: string) => [one(at, "linux-x64", "a.tar.xz", { chrome: "script" })],
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executable: "script" })],
           "'s chrome is no ELF executable built for linux-x64"
         ],
         [
@@ -500,17 +500,17 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         ],
         [
           "a macOS archive without its app's executable",
-          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "none" })],
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executable: "none" })],
           `holds no ${macExecutable}`
         ],
         [
           "a macOS archive whose app's executable is a link",
-          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "link" })],
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executable: "link" })],
           `holds ${macExecutable} other than as one file its user may run`
         ],
         [
           "a macOS archive whose app's executable may not be run",
-          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, chrome: "not runnable" })],
+          (at: string) => [one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executable: "not runnable" })],
           `holds ${macExecutable} other than as one file its user may run`
         ],
         [
@@ -537,11 +537,18 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
         ],
         [
-          "a macOS archive whose app's executable is cut short",
+          // A byte short of its 32-byte header, though its magic, CPU type and file type are whole.
+          "a macOS archive whose app's executable is cut short within its header",
           (at: string) => [
-            one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: machOFor(machOArm64).subarray(0, 15) })
+            one(at, "darwin-arm64", "a.tar.xz", { macOS: true, executableBytes: machOFor(machOArm64).subarray(0, 31) })
           ],
           `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
+        ],
+        [
+          // A byte short of its 64-byte header, though its magic and machine are whole.
+          "an archive whose chrome is cut short within its header",
+          (at: string) => [one(at, "linux-x64", "a.tar.xz", { executableBytes: elfFor(x64).subarray(0, 63) })],
+          "'s chrome is no ELF executable built for linux-x64"
         ],
         [
           "an archive for a platform without archives",
