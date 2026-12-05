@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:06:36 +0000
+Subject: Write no core files on macOS
+
+The patch "Write no core files" sets the core size limit in the Linux
+entry point alone. On macOS the app and its usual helpers start in
+chrome_exe_main_mac.cc, and kept the limit they inherited: read in each
+process of a build without this, a soft limit of 0 and an unlimited hard
+limit, so whoever launches the browser could raise the soft limit for it
+and every process it starts.
+
+A process that crashes on macOS has its whole memory, pages' data
+included, saved as the core file kern.corefile names, /cores/core.<pid>
+by default, outside the browser's user data directory, when its limit
+allows, its signature lets it be debugged (the get-task-allow
+entitlement) and it may write there. Measured on macOS 27.2.1, whose
+/cores is root's with mode 755, so as root: a small program signed with
+get-task-allow left a 7.2 GB core under an unlimited limit and none
+under a limit of 1 byte or 0; signed without it, none under any limit.
+No executable or library of a macOS release build of Xrio Browser
+carries an entitlement today, as codesign reads them; a build signed
+for debugging carries get-task-allow.
+
+The app's entry point now sets the limit to 1 byte, soft and hard, as
+the Linux one does, at the start of main, before the browser starts any
+process, so every process inherits it and none can raise it: the
+helpers, which the browser starts, the Aperitif helpers among them,
+whose own entry point is chrome_exe_main_mac.c. A browser started with
+a hard limit of 0 cannot raise it, and keeps 0, under which macOS writes
+no core either.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "starts every process with a core size limit of 1 byte" and "starts every Aperitif helper with a core size limit of 1 byte"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/app/chrome_exe_main_mac.cc | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
+index 1b476471618a77816529f2282e12be4c1f66c4bf..c192a34a64648dcf88eb447a0dd3208e524876bc 100644
+--- a/chrome/app/chrome_exe_main_mac.cc
++++ b/chrome/app/chrome_exe_main_mac.cc
+@@ -16,6 +16,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ 
+ #include <memory>
+@@ -145,6 +146,17 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[216 * 1024] = {};
+ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
+   partition_alloc::EarlyMallocZoneRegistration();
+ 
++  // Xrio Browser writes no core files. A process that crashes has its whole
++  // memory, pages' data included, saved as the core file kern.corefile
++  // names, outside the browser's user data directory, when its core size
++  // limit allows and its signature lets it be debugged, as a build signed
++  // for debugging does. With a limit of 1 byte, the system writes none.
++  // Every process the browser starts inherits the limit, and none can raise
++  // it. A browser started with a hard limit of 0 cannot raise it to 1, and
++  // keeps 0, under which the system writes none either.
++  const struct rlimit no_core_files = {1, 1};
++  setrlimit(RLIMIT_CORE, &no_core_files);
++
+ #if defined(RENDERER_HELPER_EXECUTABLE)
+   SetLLVMProfileProcessType(ProfileProcessType::kRenderer);
+ #endif
