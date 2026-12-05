@@ -342,7 +342,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         assert.includeMembers(
           processes.map(({ type }) => type),
           process.platform === "darwin"
-            ? ["browser", "gpu-process", "utility", "renderer"]
+            ? ["browser", "crashpad-handler", "gpu-process", "utility", "renderer"]
             : ["browser", "crashpad-handler", "zygote", "gpu-process", "utility", "renderer"]
         )
         assert.deepStrictEqual(processes.filter(({ core }) => core !== "1 1"), [])
