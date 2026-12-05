@@ -162,12 +162,16 @@ const finish = Effect.fn("Browsers.finish")(function*(
 /**
  * Starts a browser over its DevTools pipe with `switches`, and returns its
  * connection, which closes the browser when the scope closes, its version,
- * its process's ID, and an effect that waits for its exit code.
+ * its process's ID, and an effect that waits for its exit code. `spawned`,
+ * when given, runs with that ID as soon as the process exists, before the
+ * browser has answered over its pipe, so that what watches the browser
+ * sees it from its start.
  */
-export const start = Effect.fn("Browsers.start")(function*(
+export const start = Effect.fn("Browsers.start")(function*<E = never, R = never>(
   executablePath: string,
   switches: ReadonlyArray<string>,
-  environment: Readonly<Record<string, string>>
+  environment: Readonly<Record<string, string>>,
+  spawned?: (pid: number) => Effect.Effect<void, E, R>
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const handle = yield* spawner.spawn(
@@ -185,6 +189,7 @@ export const start = Effect.fn("Browsers.start")(function*(
       }
     })
   )
+  if (spawned !== undefined) yield* spawned(handle.pid)
   const connection = yield* Connection.make(yield* PipeTransport.make(handle))
   yield* Effect.addFinalizer(() =>
     connection.send("Browser.close", {}, { timeout: Duration.seconds(5) }).pipe(

@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Effect, FileSystem, type PlatformError, type Scope } from "effect"
-import type { ChildProcessSpawner } from "effect/process"
+import { Duration, Effect, FileSystem, type PlatformError, type Scope } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { createSocket } from "node:dgram"
 import { promises as dns } from "node:dns"
 import { createServer } from "node:http"
-import {
-  type CapturedPacket,
-  describedSent,
-  listenerKey,
-  reachesListener,
-  sentFor,
-  shownAddress,
-  startCapture
-} from "./Capture.ts"
+import { shownAddress } from "./Addresses.ts"
+import { type CapturedPacket, describedSent, listenerKey, reachesListener, sentFor, startCapture } from "./Capture.ts"
 import { type CommandError, output } from "./Command.ts"
 import {
   counts,
@@ -27,9 +20,18 @@ import {
   withoutSearchDomains
 } from "./Fixtures.ts"
 import { isNamed, type MacBrowser, macBrowser } from "./MacBrowser.ts"
-import { connectedAmong, listeningAmong, macMemberships, macSockets, type OpenSocket, socketsOf } from "./MacSockets.ts"
+import {
+  connectedAmong,
+  listeningAmong,
+  macMemberships,
+  macProcessesOfType,
+  macSockets,
+  type OpenSocket,
+  socketsOf,
+  udpOffLoopback
+} from "./MacSockets.ts"
 import { sentBetween, sentOffLoopback } from "./Packets.ts"
-import { asFindings, poll, type Readings } from "./Poll.ts"
+import { asFindings, poll, type Readings, untilUnchanged } from "./Poll.ts"
 import {
   describedListening,
   isLoopback,
@@ -37,12 +39,15 @@ import {
   type ListeningSocket,
   listeningSockets,
   type Membership,
-  multicastGroups
+  multicastGroups,
+  processesOfType,
+  type UdpSocket,
+  udpSockets
 } from "./Sockets.ts"
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
 
 /** How a witness fails to read what it reads: a command, a fixture or a file. */
-type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
+export type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
 
 /** What the witnesses need from the test's layer. */
 type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
@@ -68,8 +73,9 @@ interface Watch {
 }
 
 /**
- * How the phone-home check watches the machine its browsers run on, beyond
- * each browser's NetLog and its Session's proxy: which names are looked up,
+ * How the leak tests and the phone-home check watch the machine their
+ * browsers run on, beyond each browser's own reports and its Session's
+ * proxy: which names are looked up,
  * which packets leave, which sockets listen and which multicast groups are
  * joined. Linux's runs in a network namespace that only the test uses, so
  * its witnesses read the whole namespace; macOS's reads the whole Mac, and
@@ -89,21 +95,68 @@ export interface Machine {
    * nothing the browser sends reaches past the namespace.
    */
   readonly connected: (root: number) => Effect.Effect<ReadonlyArray<string>, WitnessError, Requirements>
+  /**
+   * The UDP sockets of the browser whose process is `root` off the loopback,
+   * connected or not, as a check reads them at one moment, such as while a
+   * page's peer connection is open.
+   */
+  readonly udpSockets: (root: number) => Effect.Effect<ReadonlyArray<UdpSocket>, WitnessError, Requirements>
+  /** The processes of `type`, as `Sockets.processType` names it, among the process `root` and its descendants. */
+  readonly processesOfType: (
+    root: number,
+    type: string
+  ) => Effect.Effect<ReadonlyArray<number>, WitnessError, Requirements>
   /** Whether a browser's join of a group shows however many processes already hold it, as one of the controls needs. */
   readonly seesEveryJoin: boolean
+  /**
+   * Whether the machine has an IPv6 address WebRTC gathers on, so that a
+   * peer connection without the WebRTC policy sends STUN over IPv6: Linux's
+   * namespace gives it one, while a Mac's own network may have none.
+   */
+  readonly gathersOverIpv6: boolean
   /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
   readonly cutsOff: boolean
+  /**
+   * Waits until what a control's browser left the machine to send has been
+   * sent, so that a later watch does not count it: on Linux, until no packet
+   * has left the namespace for `settledAfter`, within `settledBound`, since
+   * the kernel reports a group's leave again some time after the process
+   * that left it has exited; on macOS nothing, where the capture tells each
+   * packet's process.
+   */
+  readonly settled: Effect.Effect<void, WitnessError, Requirements>
   /** The findings of a run in which nothing was seen. */
   readonly quiet: Findings
 }
 
+/** How long no packet may leave the namespace for `Machine.settled` to take it as settled. */
+const settledAfter = Duration.seconds(3)
+
+/** How long `Machine.settled` waits for the namespace to settle. */
+const settledBound = Duration.seconds(15)
+
 /**
- * Whether the check runs here: on Linux, in the namespace `network.sh`
- * gives it; on macOS, where `tcpdump` runs through `sudo` without a
- * password, as on a build machine whose user has it; nowhere else.
+ * Whether the leak tests and the phone-home check run here: on Linux, in
+ * the namespace `network.sh` gives them; on macOS, where `tcpdump` runs
+ * through `sudo` without a password, as on a build machine whose user has
+ * it; nowhere else.
  */
 export const machineRunsHere = process.platform === "linux" ||
   (process.platform === "darwin" && spawnSync("sudo", ["-n", "tcpdump", "--version"]).status === 0)
+
+/**
+ * Whether the controls that start a browser without the Engine's WebRTC
+ * policy run here. Each opens WebRTC's sockets on every interface of the
+ * machine but the loopback, and lets its mDNS responder announce a name on
+ * them: on Linux, in the test's network namespace, whose devices lead
+ * nowhere. On macOS they would open on the Mac's own network, any VPN's or
+ * tailnet's interface among them, which reaches past the local network, so
+ * they are skipped there until runs on a Mac may open such sockets. Until
+ * then, the witnesses those controls show can fail stand on macOS without
+ * them: the sockets witness, the groups witness's reading of the browser's
+ * mDNS socket, and the leak tests' STUN server and lookups of a peer's names.
+ */
+export const webRtcControlsRunHere = process.platform === "linux"
 
 /** Each line of `lines` once, with how many times it was there. */
 const tallied = (lines: ReadonlyArray<string>) => {
@@ -149,7 +202,9 @@ const linux: Machine = {
             name === each || withoutSearchDomains(name ?? "", domains) === `${each}.<search domain>`
           )
         return {
-          resolved: counts(resolverQueries().filter((query) => !isExpected(query.name)), domains),
+          // Since the watch started: the namespace's log is shared by every
+          // file `network.sh` runs, and an earlier file's controls are in it.
+          resolved: counts(resolverQueries().slice(askedBefore).filter((query) => !isExpected(query.name)), domains),
           sent: yield* sent,
           joined: asFindings(yield* groups.stop)
         }
@@ -160,8 +215,25 @@ const linux: Machine = {
     return offLoopback(yield* listeningSockets(root))
   }),
   connected: Effect.fn("Machine.connected")(() => Effect.succeed<ReadonlyArray<string>>([])),
+  udpSockets: Effect.fn("Machine.udpSockets")(function*(root: number) {
+    return (yield* udpSockets(root)).filter((socket) => !isLoopback(socket.local.address))
+  }),
+  processesOfType,
   seesEveryJoin: true,
+  gathersOverIpv6: true,
   cutsOff: true,
+  settled: untilUnchanged(
+    // Each device's count of the packets it has sent, as one reading.
+    Effect.map(sentOffLoopback(), (now) => sentBetween(new Map(), now).join()),
+    settledAfter,
+    settledBound
+  ).pipe(Effect.flatMap((quiet) =>
+    quiet ? Effect.void : Effect.fail(
+      new LeakSetupError({
+        message: `Packets went on leaving the namespace for ${Duration.format(settledBound)} after a control`
+      })
+    )
+  )),
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
 
@@ -281,12 +353,53 @@ const connectControlSocket = Effect.fn("Machine.connectControlSocket")(function*
 })
 
 /**
+ * A service type no one offers, which the macOS control browses for, as the
+ * system browses for cast devices for the browser: its name names nothing.
+ */
+const controlServiceType = "_qv7ht._tcp"
+
+/** How long `dns-sd` may take to exit once it is asked to end. */
+const browseEndBound = Duration.seconds(5)
+
+/**
+ * Starts a browse for `controlServiceType` through mDNSResponder with
+ * `dns-sd`, for the macOS control of the lookups witness's reading of a
+ * browse. Gives its process's ID, which mDNSResponder's log names it by,
+ * and `end`, which asks it to end and fails unless it has exited within
+ * `browseEndBound`. Should the control fail first, it is asked to end as
+ * the scope closes.
+ */
+const startBrowse = Effect.fn("Machine.startBrowse")(function*() {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const handle = yield* spawner.spawn(
+    ChildProcess.make("dns-sd", ["-B", controlServiceType], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+  )
+  // dns-sd ends by the signal, whose exit the spawner gives as a failure:
+  // that an exit is given at all is what shows it ended.
+  const ended = handle.kill({ killSignal: "SIGTERM" }).pipe(
+    Effect.andThen(Effect.exit(handle.exitCode)),
+    Effect.timeoutOption(browseEndBound)
+  )
+  yield* Effect.addFinalizer(() => Effect.ignore(ended))
+  return {
+    pid: Number(handle.pid),
+    end: Effect.flatMap(ended, (exited) =>
+      exited._tag === "Some"
+        ? Effect.void
+        : Effect.fail(
+          new LeakSetupError({ message: `dns-sd's browse did not exit within ${Duration.format(browseEndBound)}` })
+        ))
+  }
+})
+
+/**
  * macOS's witnesses, which read the whole Mac and tell the browsers'
  * processes by `browser`'s executables' names and bundle identifier:
  *
  * - mDNSResponder's log, which names the process each lookup is for and a
  *   hash of the name, the same hash the test reads by looking the name up
- *   itself;
+ *   itself, and each browse for a service type, as the system makes one
+ *   for the browser's discovery of cast devices, by a hash of the type;
  * - a capture of every interface through `pktap`, with the process the
  *   system marks each packet with, and the process a service such as
  *   trustd sends it for: no packet of the browsers' may leave the Mac, nor
@@ -351,6 +464,18 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
           ),
           `lsof's listing of the test's UDP socket connected to ${controlPeer.address}, which sent nothing`
         )
+      }))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const entriesBefore = (yield* log.entries).length
+        const browse = yield* startBrowse()
+        yield* until(
+          Effect.map(
+            log.entries,
+            (entries) => lookupsAmong(entries.slice(entriesBefore)).some((lookup) => lookup.pid === browse.pid)
+          ),
+          `mDNSResponder's record of the test's browse for ${controlServiceType}`
+        )
+        yield* browse.end
       }))
       yield* Effect.scoped(Effect.gen(function*() {
         yield* joinControlGroup()
@@ -430,8 +555,14 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
     connected: Effect.fn("Machine.connected")(function*(root: number) {
       return describedConnected(yield* macSockets(root, browser.executables))
     }),
+    udpSockets: Effect.fn("Machine.udpSockets")(function*(root: number) {
+      return udpOffLoopback(yield* macSockets(root, browser.executables))
+    }),
+    processesOfType: macProcessesOfType,
     seesEveryJoin: false,
+    gathersOverIpv6: false,
     cutsOff: false,
+    settled: Effect.void,
     quiet: { lookups: [], sent: [], joined: [], downloadSessions: [] }
   } satisfies Machine
 })

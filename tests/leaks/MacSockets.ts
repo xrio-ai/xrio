@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
+import { isIPv6 } from "node:net"
 import { basename } from "node:path"
-import { output } from "./Command.ts"
+import { CommandError, outcome, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
-import { type Endpoint, isLoopback, type ListeningSocket, type Membership } from "./Sockets.ts"
+import {
+  type Endpoint,
+  isLoopback,
+  type ListeningSocket,
+  type Membership,
+  processType,
+  type UdpSocket
+} from "./Sockets.ts"
 
 /** A process as `ps -axo pid=,ppid=,comm=` lists it: its ID, its parent's, and its executable's name. */
 export interface ListedProcess {
@@ -12,15 +20,29 @@ export interface ListedProcess {
   readonly name: string
 }
 
-/** The processes `ps -axo pid=,ppid=,comm=` lists, one on each line, the executable's path last. */
-export const listedProcesses = (text: string): ReadonlyArray<ListedProcess> =>
+/** A process as `ps -axo pid=,ppid=,<field>=` lists it: its ID, its parent's, and the rest of its line. */
+interface ProcessLine {
+  readonly pid: number
+  readonly parent: number
+  readonly rest: string
+}
+
+/** The processes `ps -axo pid=,ppid=,<field>=` lists, one on each line, `<field>` last. */
+const processLines = (text: string): ReadonlyArray<ProcessLine> =>
   text.split("\n").flatMap((line) => {
     const parts = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
-    return parts === null ? [] : [{ pid: Number(parts[1]), parent: Number(parts[2]), name: basename(parts[3] ?? "") }]
+    return parts === null ? [] : [{ pid: Number(parts[1]), parent: Number(parts[2]), rest: parts[3] ?? "" }]
   })
 
+/** The processes `ps -axo pid=,ppid=,comm=` lists, one on each line, the executable's path last. */
+export const listedProcesses = (text: string): ReadonlyArray<ListedProcess> =>
+  processLines(text).map(({ parent, pid, rest }) => ({ pid, parent, name: basename(rest) }))
+
 /** `root` and its descendants among `processes`, root first. */
-export const descendants = (processes: ReadonlyArray<ListedProcess>, root: number): ReadonlyArray<ListedProcess> => {
+export const descendants = <P extends { readonly pid: number; readonly parent: number }>(
+  processes: ReadonlyArray<P>,
+  root: number
+): ReadonlyArray<P> => {
   const found = processes.filter((process) => process.pid === root)
   for (let index = 0; index < found.length; index++) {
     const parent = found[index]?.pid
@@ -163,11 +185,61 @@ export const macSockets = Effect.fn("MacSockets.macSockets")(function*(root: num
   return yield* socketsOf(processes.map((process) => process.pid))
 })
 
+/**
+ * The UDP sockets among `sockets` off the loopback, connected or not, as
+ * `Sockets.ts` reads a UDP socket on Linux: one that is not connected has
+ * a remote end of all zeros.
+ */
+export const udpOffLoopback = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArray<UdpSocket> =>
+  sockets.flatMap((socket) =>
+    socket.protocol !== "udp" || isLoopback(socket.local.address) ? [] : [{
+      process: `${socket.process} ${socket.pid}`,
+      local: socket.local,
+      remote: socket.remote ?? { address: isIPv6(socket.local.address) ? "::" : "0.0.0.0", port: 0 }
+    }]
+  )
+
+/**
+ * The processes of `type`, as `processType` names it from each one's
+ * command line, among the process `root` and its descendants, in the
+ * output of `ps -axo pid=,ppid=,command=`.
+ */
+export const processesOfTypeIn = (text: string, root: number, type: string): ReadonlyArray<number> =>
+  descendants(processLines(text), root).filter(({ rest }) => processType(rest) === type).map(({ pid }) => pid)
+
+/** The processes of `type` among the process `root` and its descendants, as `processesOfTypeIn` finds them. */
+export const macProcessesOfType = Effect.fn("MacSockets.macProcessesOfType")(function*(root: number, type: string) {
+  return processesOfTypeIn(yield* output("ps", ["-axo", "pid=,ppid=,command="]), root, type)
+})
+
+/**
+ * The sentence `lsof` writes to its error output after a warning when what
+ * it lists may lack some of what it was asked, whatever its exit code.
+ */
+const incompleteListing = "Output information may be incomplete"
+
+/**
+ * What `lsof` listed, from what it printed and its exit code: with 1 and
+ * nothing on its error output, no socket, as when every process asked of
+ * has exited; with 1 and something there, it could not read what it was
+ * asked, which fails; with any code, a listing it says may be incomplete
+ * fails too, so that a reading it could not take whole is not one that
+ * found nothing. Any other warning with 0 leaves the listing as it is.
+ */
+export const lsofListing = (
+  ran: { readonly stdout: string; readonly stderr: string; readonly exitCode: number }
+): Effect.Effect<string, CommandError> =>
+  (ran.exitCode === 1 && ran.stderr.trim() !== "") || ran.stderr.includes(incompleteListing)
+    ? Effect.fail(new CommandError({ message: `lsof could not list the sockets: ${ran.stderr.trim()}` }))
+    : Effect.succeed(ran.stdout)
+
 /** The TCP and UDP sockets of the processes `pids`, from `lsof`, none for none. */
 export const socketsOf = Effect.fn("MacSockets.socketsOf")(function*(pids: ReadonlyArray<number>) {
   if (pids.length === 0) return []
   return openSockets(
-    yield* output("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+    yield* lsofListing(
+      yield* outcome("lsof", ["-n", "-P", "-a", "-p", pids.join(","), "-i", "-T", "s", "-F", "pctPnT"], [0, 1])
+    )
   )
 })
 

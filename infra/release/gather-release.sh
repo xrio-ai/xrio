@@ -12,8 +12,9 @@
 # repository: that writes the files into <out> and the release's text to
 # <notes>, and prints the build's arguments to the list's writer, which this
 # script prints too. It appends to <outputs>, a job's GITHUB_OUTPUT, the
-# output sums, <out>/SHA256SUMS, by which draft checks that it uploads the
-# archives files gathered, and attest attests them.
+# output sums, <out>/SHA256SUMS: files gives them, and draft checks against
+# them that it gathered the archives files gathered. attest attests the
+# sums draft uploads, those of the signed macOS archive where there is one.
 set -euo pipefail
 
 die() {

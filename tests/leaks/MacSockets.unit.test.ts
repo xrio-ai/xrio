@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import {
   browserProcesses,
   connectedAmong,
@@ -8,7 +8,10 @@ import {
   listedMemberships,
   listedProcesses,
   listeningAmong,
-  openSockets
+  lsofListing,
+  openSockets,
+  processesOfTypeIn,
+  udpOffLoopback
 } from "./MacSockets.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
@@ -62,6 +65,26 @@ describe("listedProcesses and descendants", () => {
       assert.deepStrictEqual(listedProcesses(`${line}\n`), [{ pid, parent, name: parts.at(-1) ?? "" }])
     }
   )
+})
+
+describe("processesOfTypeIn", () => {
+  // As ps -axo pid=,ppid=,command= lists a browser, two of its helpers and a
+  // helper of another browser, each command line with its switches.
+  const helper = "/Applications/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Versions/1/Helpers/" +
+    "Chromium Helper.app/Contents/MacOS/Chromium Helper"
+  const listing = [
+    "  100     1 /Applications/Chromium.app/Contents/MacOS/Chromium --headless --user-data-dir=/tmp/a b",
+    `  101   100 ${helper} --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US`,
+    `  102   100 ${helper} --type=gpu-process --lang=en-US`,
+    `  300     1 ${helper} --type=utility --utility-sub-type=network.mojom.NetworkService`
+  ].join("\n")
+
+  it("finds the processes of a type among a browser's, by their switches, spaces in the path among them", () => {
+    assert.deepStrictEqual(processesOfTypeIn(listing, 100, "utility network.mojom.NetworkService"), [101])
+    assert.deepStrictEqual(processesOfTypeIn(listing, 100, "gpu-process"), [102])
+    assert.deepStrictEqual(processesOfTypeIn(listing, 100, "browser"), [100])
+    assert.deepStrictEqual(processesOfTypeIn(listing, 999, "browser"), [])
+  })
 })
 
 describe("openSockets, listeningAmong and connectedAmong", () => {
@@ -232,4 +255,76 @@ describe("listedMemberships", () => {
       { device: "en0", group: "ff02::fb%en0" }
     ])
   })
+})
+
+describe("udpOffLoopback", () => {
+  it("keeps the UDP sockets off the loopback, connected or not, an unconnected one with a remote end of zeros", () => {
+    const listed = [
+      "p88571",
+      "cChromium Helper",
+      "f20",
+      "tIPv6",
+      "PUDP",
+      "n*:5353",
+      "f21",
+      "tIPv4",
+      "PUDP",
+      "n192.168.1.20:50111->203.0.113.9:3478",
+      "f22",
+      "tIPv4",
+      "PUDP",
+      "n127.0.0.1:60434",
+      "f23",
+      "tIPv4",
+      "PTCP",
+      "n*:8080",
+      "TST=LISTEN"
+    ].join("\n")
+    assert.deepStrictEqual(udpOffLoopback(openSockets(listed)), [
+      {
+        process: "Chromium Helper 88571",
+        local: { address: "::", port: 5353 },
+        remote: { address: "::", port: 0 }
+      },
+      {
+        process: "Chromium Helper 88571",
+        local: { address: "192.168.1.20", port: 50111 },
+        remote: { address: "203.0.113.9", port: 3478 }
+      }
+    ])
+  })
+})
+
+describe("lsofListing", () => {
+  it.effect("reads an exit of 1 with nothing on the error output as no socket", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(yield* lsofListing({ stdout: "", stderr: "", exitCode: 1 }), "")
+    }))
+
+  it.effect("reads an exit of 0 with a warning that leaves the listing whole as the listing", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(
+        yield* lsofListing({ stdout: "p1\n", stderr: "lsof: WARNING: -S time (1) changed to 2\n", exitCode: 0 }),
+        "p1\n"
+      )
+    }))
+
+  it.effect("fails an exit of 1 with something on the error output", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(
+        lsofListing({ stdout: "", stderr: "lsof: can't read kernel memory\n", exitCode: 1 })
+      )
+      assert.include(failure.message, "lsof could not list the sockets: lsof: can't read kernel memory")
+    }))
+
+  it.effect("fails a listing lsof says may be incomplete, with an exit of 0 and a socket listed", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(lsofListing({
+        stdout: "p1\nf20\ntUDP\nn127.0.0.1:5353\n",
+        stderr: "lsof: WARNING: can't stat() smbfs file system /Volumes/share\n" +
+          "      Output information may be incomplete.\n",
+        exitCode: 0
+      }))
+      assert.include(failure.message, "Output information may be incomplete")
+    }))
 })

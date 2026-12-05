@@ -174,6 +174,16 @@ export const ScreenshotRequest = Schema.Struct({
    * `mousemove` events where the pointer rests, in up to 3 of 20 pages a run,
    * and in none without a capture.
    *
+   * The browser sets the viewport to one pixel by one and back in two steps.
+   * Where a frame or more of the page's run between them, as on a loaded
+   * machine, a page that runs a frame loop gets the `resize` at its window,
+   * the one at its `visualViewport` and each such `change` twice: first a
+   * `resize` in which `innerWidth` and `innerHeight` read 1, each `change`'s
+   * `matches` its result at that size; that size read in each of the page's
+   * frames until the next step, a run with no other size in it; then a
+   * `resize` in which they read as before, each `change`'s `matches` as
+   * before, before the next frame's read.
+   *
    * These events are a signal a site can read, and note the Session and its
    * exit for later. A window a person resizes can give a `resize` with
    * `innerWidth`, `innerHeight` and `devicePixelRatio` as before, at a

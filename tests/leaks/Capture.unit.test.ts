@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Duration, Effect, Schema } from "effect"
+import { shownAddress } from "./Addresses.ts"
 import {
+  askedCounts,
   type CapturedPacket,
   capturedPacket,
+  catchUp,
+  type Counts,
   describedSent,
   droppedIn,
   listenerKey,
   reachesListener,
-  sentFor,
-  shownAddress
+  reportedCounts,
+  sentFor
 } from "./Capture.ts"
+import { CommandError } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 
 const Byte = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
@@ -242,4 +247,99 @@ describe("droppedIn", () => {
       assert.strictEqual(droppedIn(others), 0)
     }
   )
+})
+
+describe("reportedCounts", () => {
+  it("reads the counts tcpdump reports while it runs, and nothing of the lines it writes as it ends", () => {
+    // As tcpdump wrote them when asked by SIGINFO, then as it ended.
+    assert.deepStrictEqual(
+      reportedCounts("tcpdump: 44 packets captured, 44 packets received by filter, 0 packets dropped by kernel"),
+      { captured: 44, received: 44, dropped: 0 }
+    )
+    assert.deepStrictEqual(
+      reportedCounts("tcpdump: 1 packet captured, 3 packets received by filter, 1 packet dropped by kernel"),
+      { captured: 1, received: 3, dropped: 1 }
+    )
+    assert.isUndefined(reportedCounts("70 packets captured"))
+    assert.isUndefined(reportedCounts("71 packets received by filter"))
+    assert.isUndefined(reportedCounts("tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP)"))
+  })
+
+  it.prop(
+    "reads any counts, however padded",
+    [Count, Count, Count, Padding],
+    ([captured, received, dropped, padding]) => {
+      const line = `${" ".repeat(padding)}tcpdump: ${counted(captured, "captured")}, ${
+        counted(received, "received by filter")
+      }, ${counted(dropped, "dropped by kernel")}`
+      assert.deepStrictEqual(reportedCounts(line), { captured, received, dropped })
+    }
+  )
+})
+
+/**
+ * An ask that gives `answers` in turn, the last again once they run out,
+ * each after its delay in milliseconds, and fails where that delay is
+ * past the time it is given.
+ */
+const scripted = (answers: ReadonlyArray<readonly [number, Counts]>) => {
+  let next = 0
+  return (within: Duration.Duration) => {
+    const [delay, counts] = answers[Math.min(next++, answers.length - 1)] ??
+      [0, { captured: 0, received: 0, dropped: 0 }]
+    return Effect.sleep(Duration.millis(delay)).pipe(
+      Effect.as(counts),
+      Effect.timeoutOption(within),
+      Effect.flatMap((answered) =>
+        answered._tag === "Some"
+          ? Effect.succeed(answered.value)
+          : Effect.fail(new CommandError({ message: "no counts within the time given" }))
+      )
+    )
+  }
+}
+const counts = (captured: number, received: number): Counts => ({ captured, received, dropped: 0 })
+
+describe("catchUp", () => {
+  it.live("waits while tcpdump reads its backlog, and gives both counts once it has caught up", () =>
+    Effect.gen(function*() {
+      const caught = yield* catchUp(
+        scripted([[10, counts(5, 10)], [10, counts(8, 12)], [10, counts(11, 15)]]),
+        Duration.seconds(2)
+      )
+      assert.deepStrictEqual(caught, { taken: 10, read: 11 })
+    }))
+
+  it.live("fails where tcpdump would say it caught up only after the bound", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(
+        catchUp(scripted([[10, counts(5, 10)], [400, counts(10, 12)]]), Duration.millis(300))
+      )
+      assert.instanceOf(failure, CommandError)
+      assert.strictEqual(failure.message, "no counts within the time given")
+    }))
+
+  it.live("fails where tcpdump is still behind once the bound has passed", () =>
+    Effect.gen(function*() {
+      const failure = yield* Effect.flip(catchUp(scripted([[10, counts(5, 10)]]), Duration.millis(300)))
+      assert.instanceOf(failure, CommandError)
+      assert.include(failure instanceof CommandError ? failure.message : "", "read 5 of the 10 packets")
+    }))
+})
+
+describe("askedCounts", () => {
+  it.live("gives the report that comes after it asks, within the time given", () =>
+    Effect.gen(function*() {
+      const reports: Array<Counts> = [counts(1, 1)]
+      const ask = Effect.sleep("10 millis").pipe(Effect.andThen(Effect.sync(() => reports.push(counts(2, 2)))))
+      assert.deepStrictEqual(yield* askedCounts(ask, reports, Duration.millis(500)), counts(2, 2))
+    }))
+
+  it.live("fails where the signal's own command outlasts the time given, though a report came meanwhile", () =>
+    Effect.gen(function*() {
+      const reports: Array<Counts> = [counts(1, 1)]
+      const ask = Effect.sync(() => reports.push(counts(2, 2))).pipe(Effect.andThen(Effect.sleep("400 millis")))
+      const failure = yield* Effect.flip(askedCounts(ask, reports, Duration.millis(200)))
+      assert.instanceOf(failure, CommandError)
+    }))
 })

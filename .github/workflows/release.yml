@@ -30,10 +30,10 @@ name: Release
 # infra/release/sign-mac.sh; that job alone holds the certificate and the
 # notary key. Before then, a rehearsal signs the app ad hoc and sends
 # nothing to Apple. The job draft takes the signed app, checked, to put in
-# place of the unsigned archive, so that the draft's macOS archive, its
-# SHA-256 and the list are those of the signed app; until it can pack the
-# app into its archive, its step "Put the signed macOS archive in place"
-# refuses a release that holds a macOS archive. The unsigned archive and
+# place of the unsigned archive, packed by browser/tools/pack.py --signed
+# once it has checked the signed app against the unsigned one, so that the
+# draft's macOS archive, SHA256SUMS, the list and the attestation are those
+# of the signed app. The unsigned archive and
 # the signed app pass between the jobs as the run's artifacts, which, while
 # the repository is public, any signed-in GitHub user can download; the job
 # remove-artifacts deletes both once the jobs that use them have ended,
@@ -227,7 +227,7 @@ jobs:
       # To make the draft release and upload its files.
       contents: write
     outputs:
-      sums: ${{ steps.gather.outputs.sums }}
+      sums: ${{ steps.sums.outputs.sums }}
       list: ${{ steps.list.outputs.sha256 }}
       draft: ${{ steps.upload.outputs.draft }}
     steps:
@@ -265,14 +265,25 @@ jobs:
             exit 1
           }
           echo "$SHA256  $RUNNER_TEMP/macos-signed/macos-signed.tar" | sha256sum --check --strict
-      # So that no draft holds a macOS archive whose app is not signed.
+      # So that no draft holds a macOS archive whose app is not signed: the
+      # signed archive takes the unsigned one's name, and SHA256SUMS is
+      # written again.
       - name: Put the signed macOS archive in place
         if: needs.files.outputs.macos != ''
         env:
           MACOS: ${{ needs.files.outputs.macos }}
         run: |
-          echo "::error::$MACOS is released signed, and this workflow does not yet pack the signed app into its archive."
-          exit 1
+          bash infra/release/place-signed-mac.sh "$RUNNER_TEMP/release" "$MACOS" \
+            "$RUNNER_TEMP/macos-signed/macos-signed.tar"
+      # The SHA-256s of the archives this job uploads, which attest attests.
+      - name: Give the SHA-256s of the archives uploaded
+        id: sums
+        run: |
+          {
+            echo "sums<<SHA256SUMS"
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            echo SHA256SUMS
+          } >>"$GITHUB_OUTPUT"
       # Its release's tag and the list's id go in earlier, empty with no release published.
       - name: Fetch the list of the newest published release
         env:

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
-import { entryIn, entryOf } from "./SystemLog.ts"
+import { Effect, Schema, Stream } from "effect"
+import { entryIn, entryOf, readSystemLog } from "./SystemLog.ts"
 
 const Hash = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{6}$/))
 const Pid = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 99999 }))
@@ -90,4 +90,31 @@ describe("entryIn", () => {
     assert.isUndefined(entryIn("{not json"))
     assert.isUndefined(entryIn(JSON.stringify({ eventMessage: started("pcY4nA", "A", 7, "x") })))
   })
+})
+
+describe("readSystemLog", () => {
+  const lines = [
+    "Filtering the log data using \"process == \\\"mDNSResponder\\\"\"",
+    JSON.stringify({
+      processImagePath: "/usr/sbin/mDNSResponder",
+      eventMessage: started("pcY4nA", "A", 86867, "Chromium Helper")
+    })
+  ]
+
+  it.live("gives what it has read while the log goes on", () =>
+    Effect.gen(function*() {
+      const log = yield* readSystemLog(Stream.concat(Stream.fromIterable(lines), Stream.never))
+      yield* Effect.sleep("50 millis")
+      assert.deepStrictEqual(yield* log.entries, [
+        { _tag: "Lookup", hash: "pcY4nA", pid: 86867, process: "Chromium Helper" }
+      ])
+    }).pipe(Effect.scoped))
+
+  it.live("fails once the log has ended, rather than read a quiet machine", () =>
+    Effect.gen(function*() {
+      const log = yield* readSystemLog(Stream.fromIterable(lines))
+      yield* Effect.sleep("50 millis")
+      const failure = yield* Effect.flip(log.entries)
+      assert.include(failure.message, "log stream ended while the machine was watched")
+    }).pipe(Effect.scoped))
 })

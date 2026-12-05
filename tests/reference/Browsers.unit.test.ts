@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit } from "effect"
-import { checkRoute, type Reading, type Route, sameVersion } from "./Browsers.ts"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it, layer } from "@effect/vitest"
+import { Effect, Exit, FileSystem } from "effect"
+import { checkRoute, type Reading, type Route, sameVersion, start } from "./Browsers.ts"
 import type { From } from "./Fixture.ts"
 
 /** A reading with one request and one TLS connection to the fixtures, from `from`, and `proxied` to the proxy. */
@@ -81,4 +82,54 @@ describe("sameVersion", () => {
       )
       assert.include(error.message, "xrio is version 156.0.8078.80 and headless 155.0.1.2")
     }))
+})
+
+/**
+ * A stand-in for a browser that answers late, run by Node, over the
+ * DevTools pipe: it answers `Browser.getVersion` only once the file its
+ * argument names exists, with the file's text as its version, or after two
+ * seconds without it, as `unmarked`. Every other command it answers with an
+ * empty result, and it exits once it has answered `Browser.close`.
+ */
+const lateBrowser = `
+const fs = require("node:fs")
+const mark = process.argv[1]
+const answer = (id, result) => fs.writeSync(4, JSON.stringify({ id, result }) + "\\0")
+let pending = ""
+fs.createReadStream(null, { fd: 3 }).on("data", (chunk) => {
+  pending += chunk
+  for (let end = pending.indexOf("\\0"); end !== -1; end = pending.indexOf("\\0")) {
+    const { id, method } = JSON.parse(pending.slice(0, end))
+    pending = pending.slice(end + 1)
+    if (method === "Browser.getVersion") {
+      const began = Date.now()
+      const version = () => {
+        if (!fs.existsSync(mark) && Date.now() - began < 2000) return setTimeout(version, 20)
+        const read = fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "unmarked"
+        answer(id, { protocolVersion: "1.3", product: "StandIn/" + read, revision: "", userAgent: "", jsVersion: "" })
+      }
+      version()
+    } else {
+      answer(id, {})
+      if (method === "Browser.close") process.exit(0)
+    }
+  }
+})
+`
+
+layer(NodeServices.layer, { excludeTestServices: true })("start", (it) => {
+  it.effect("runs what it is given with the process's ID before the browser has answered over its pipe", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const mark = `${yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-start-" })}/spawned`
+      // The stand-in's version is what the hook wrote before it answered:
+      // `unmarked` if the hook had not run by then.
+      const started = yield* start(
+        process.execPath,
+        ["-e", lateBrowser, mark],
+        {},
+        (pid) => fileSystem.writeFileString(mark, String(pid))
+      )
+      assert.strictEqual(started.version, String(started.pid))
+    }).pipe(Effect.scoped))
 })

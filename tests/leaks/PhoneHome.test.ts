@@ -29,7 +29,7 @@ import {
   until,
   withoutSearchDomains
 } from "./Fixtures.ts"
-import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
+import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere } from "./Machine.ts"
 import { asFindings, poll, type Readings } from "./Poll.ts"
 
 /**
@@ -1101,39 +1101,50 @@ layer(
         exit.targets.some((target) => Destinations.hostOf(target) === otherName),
         "The exit was not asked for the other host"
       )
-
-      // A peer connection without the WebRTC policy, which gathers through a
-      // STUN server off the machine, at an address reserved for
-      // documentation, joins the mDNS group to name the local addresses it
-      // hides, and listens on the any-address. On macOS, mDNSResponder
-      // already holds that group, so the join adds nothing `netstat` lists:
-      // there, the machine's controls show its group witness can fail.
-      const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
-        const watch = yield* machine.watch
-        const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
-          Effect.flatMap(
-            openRegularPage(connection, regularUrl),
-            (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
-          ), {
-          webRtcPolicy: "default",
-          watch: ({ listening }) =>
-            Effect.gen(function*() {
-              return (yield* watch.sent).length > 0 && (yield* listening).found.length > 0 &&
-                (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
-            })
-        })
-        return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
-      }))
-      assert.isNotEmpty(sent, "No packet left the machine")
-      assert.isNotEmpty(
-        peer.listened.found,
-        `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
-      )
-      if (machine.seesEveryJoin) {
-        assert.isNotEmpty(
-          groups.found,
-          `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
-        )
-      }
     }).pipe(Effect.scoped), { timeout: 180_000 })
+
+  it.effect.skipIf(!machineRunsHere || !webRtcControlsRunHere)(
+    "the sockets, packets and groups witnesses fail for a peer connection without the WebRTC policy",
+    () =>
+      Effect.gen(function*() {
+        const machine = yield* machineHere()
+        const echo = yield* serveEcho(formsPage)
+        const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`
+
+        // A peer connection without the WebRTC policy, which gathers through a
+        // STUN server off the machine, at an address reserved for
+        // documentation, joins the mDNS group to name the local addresses it
+        // hides, and listens on the any-address. On macOS, mDNSResponder
+        // already holds that group, so the join adds nothing `netstat` lists:
+        // there, the machine's controls show its group witness can fail.
+        const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
+          const watch = yield* machine.watch
+          const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
+            Effect.flatMap(
+              openRegularPage(connection, regularUrl),
+              (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
+            ), {
+            webRtcPolicy: "default",
+            watch: ({ listening }) =>
+              Effect.gen(function*() {
+                return (yield* watch.sent).length > 0 && (yield* listening).found.length > 0 &&
+                  (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
+              })
+          })
+          return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
+        }))
+        assert.isNotEmpty(sent, "No packet left the machine")
+        assert.isNotEmpty(
+          peer.listened.found,
+          `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
+        )
+        if (machine.seesEveryJoin) {
+          assert.isNotEmpty(
+            groups.found,
+            `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
+          )
+        }
+      }).pipe(Effect.scoped),
+    { timeout: 180_000 }
+  )
 })

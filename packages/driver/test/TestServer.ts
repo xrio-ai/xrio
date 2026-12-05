@@ -164,8 +164,9 @@ window.readSibling = async (change) => {
  * A page exactly `height` CSS pixels tall, and `width` wide when given,
  * that writes in `#viewport` the size of its viewport, its width without a
  * scroll bar and its device pixel ratio as it loads, and in `#resized` each
- * `resize` event and each other size it reads on any frame after, so that a
- * test can tell whether anything changed what the page's scripts read.
+ * `resize` event and each other size it reads on any frame after, each led by
+ * the number of frames the page had run when it came, so that a test can tell
+ * whether anything changed what the page's scripts read, and in which frame.
  */
 const tall = (height: number, width?: number) =>
   measured(
@@ -185,10 +186,11 @@ ${content}
 <script>
 const size = () => [innerWidth, innerHeight, document.documentElement.clientWidth, devicePixelRatio].join(" ")
 const first = size()
-const changed = (what) => { document.getElementById("resized").textContent += what + ";" }
+let framesRun = 0
+const changed = (what) => { document.getElementById("resized").textContent += framesRun + " " + what + ";" }
 document.getElementById("viewport").textContent = first
 addEventListener("resize", () => changed("resize " + size()))
-const watch = () => { if (size() !== first) changed(size()); requestAnimationFrame(watch) }
+const watch = () => { framesRun++; if (size() !== first) changed(size()); requestAnimationFrame(watch) }
 requestAnimationFrame(watch)
 </script>`
 
@@ -196,13 +198,17 @@ requestAnimationFrame(watch)
  * A page 3,000 CSS pixels tall that writes in `#heard` each event it gets of
  * its window's and its `visualViewport`'s size, with the sizes it then
  * reads, and each `change` of its media queries, with what the query then
- * matches, so that a test can tell what drawing it fired at the page. One
- * query, of the reduced motion the page prefers, is of nothing a size
- * changes. Two frames after it loads, by when the events of its own first
- * layout have reached it, it writes in `#settled` the same sizes and what
- * each query matches. It runs a frame loop, which keeps a whole-page
- * capture from laying it out for a frame at one pixel by one, as a still
- * page now and then is, which would add events of that size.
+ * matches, each led by the number of frames the page had run when it came,
+ * so that a test can tell what drawing it fired at the page, and in which
+ * frame. One query, of the reduced motion the page prefers, is of nothing a
+ * size changes. Two frames after it loads, by when the events of its own
+ * first layout have reached it, it writes in `#settled` the same sizes and
+ * what each query matches. It runs a frame loop, which keeps a whole-page
+ * capture from laying it out at one pixel by one for a frame as a still
+ * page now and then is. It is laid out at that size only where a frame or
+ * more of its own run between the browser's two steps, a view of one pixel
+ * by one and then its own, as on a loaded machine, and then hears each
+ * event twice, as `Page.screenshot` says.
  */
 const listens = `<style>body { margin: 0 } p { position: absolute; top: 0; margin: 0 }</style>
 <div style="height: 3000px"></div><p id="heard"></p><p id="settled"></p>
@@ -210,15 +216,16 @@ const listens = `<style>body { margin: 0 } p { position: absolute; top: 0; margi
 const queries = ["(max-width: 10px)", "(orientation: portrait)", "(prefers-reduced-motion: reduce)"]
 const lists = queries.map((query) => matchMedia(query))
 const sizes = () => [innerWidth, innerHeight, devicePixelRatio, visualViewport.width, visualViewport.height].join(" ")
-const heard = (what) => { document.getElementById("heard").textContent += what + ";" }
+let framesRun = 0
+const heard = (what) => { document.getElementById("heard").textContent += framesRun + " " + what + ";" }
 addEventListener("resize", () => heard("resize " + sizes()))
 visualViewport.addEventListener("resize", () => heard("visualViewport resize " + sizes()))
 for (const list of lists) list.addEventListener("change", () => heard("change " + list.media + " " + list.matches))
 addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => {
   document.getElementById("settled").textContent = [sizes(), ...lists.map((list) => list.media + " " + list.matches)].join(";")
 })))
-const frame = () => requestAnimationFrame(frame)
-frame()
+const frame = () => { framesRun++; requestAnimationFrame(frame) }
+requestAnimationFrame(frame)
 </script>`
 
 /**
@@ -358,6 +365,32 @@ document.body.append(other)
 </script>`
 
 /**
+ * A log of a page's own frames and of the wheel's notches on its box with
+ * the id `box`, kept apart from the page's other log, which cases read whole:
+ * the time each frame of the page's frame loop ran, and the time the browser
+ * made each trusted wheel event the box or a box in it takes, its
+ * `timeStamp`, since the page may run its listener only with its next frame;
+ * both on the page's clock. By it a case tells a scroll that stopped because
+ * the page drew no frame in time from one that stopped early with its frame
+ * in time.
+ */
+const framesAndNotches = (box: string) =>
+  `<pre id="timing" hidden></pre>
+<script>
+{
+  const timing = document.getElementById("timing")
+  const note = (what, time) => timing.append(what + " " + time + "\\n")
+  requestAnimationFrame(function drawn() {
+    note("frame", performance.now())
+    requestAnimationFrame(drawn)
+  })
+  document.getElementById(${JSON.stringify(box)}).addEventListener("wheel", (event) => {
+    if (event.isTrusted) note("notch", event.timeStamp)
+  }, { passive: true })
+}
+</script>`
+
+/**
  * A page of boxes to scroll: a box in a box, each with 200 pixels to scroll;
  * a box with 50 whose scroll goes no further at its end
  * (`overscroll-behavior: contain`); a frame of the page's own site and one
@@ -365,7 +398,8 @@ document.body.append(other)
  * bottom (`column-reverse`), with 300 pixels to scroll up; and a box that
  * scrolls sideways, whose second half is a box that scrolls 100 pixels down.
  * The page itself scrolls below them all. It logs where each box, its own
- * frame and the page have scrolled to.
+ * frame and the page have scrolled to, and times its frames and the notches
+ * on the outer box, as `framesAndNotches` says.
  */
 const inputScrolling = `<style>body { margin: 0 } div { overflow: auto }</style>
 <pre id="log" style="position: fixed; top: 0; right: 0; width: 400px; height: 300px; overflow: hidden; margin: 0"></pre>
@@ -389,7 +423,8 @@ for (const id of ["outer", "inner", "contained", "reversed", "sideways", "uprigh
   box.addEventListener("scroll", () => log("scrolled " + id + " " + box.scrollTop + " " + box.scrollLeft))
 }
 addEventListener("scroll", () => log("scrolled page " + scrollY))
-</script>`
+</script>
+${framesAndNotches("outer")}`
 
 /**
  * A second page of boxes to scroll, beside one another so that each is in
@@ -427,7 +462,8 @@ addEventListener("scroll", () => log("scrolled page " + scrollY))
  * root is zoomed to half; and an element of SVG's namespace named `iframe`. The page itself
  * scrolls below them. It logs where each box, the frames and the page have
  * scrolled to, and each turn of the wheel on the pairs, with the box it came
- * to.
+ * to; and times its frames and the notches on the box that swaps, as
+ * `framesAndNotches` says.
  */
 const inputScrollingMore = `<style>body { margin: 0; display: flex; flex-wrap: wrap } body > * { margin: 4px }
 .box { width: 300px; height: 100px; overflow: auto }</style>
@@ -537,7 +573,8 @@ document.getElementById("leaving").addEventListener("wheel", () => {
 // An element of SVG's namespace named as a frame is, which is no frame.
 document.body.append(document.createElementNS("http://www.w3.org/2000/svg", "iframe"))
 addEventListener("scroll", () => log("scrolled page " + scrollY))
-</script>`
+</script>
+${framesAndNotches("swapping")}`
 
 /**
  * A frame holding, side by side, a box with 600 pixels to scroll, under its
