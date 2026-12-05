@@ -58,10 +58,25 @@ class BrowserInputsTest(unittest.TestCase):
         uname.chmod(0o755)
         return {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
 
-    def hash(self, variant="release", **kwargs):
+    def hash(self, variant="release", *system, **kwargs):
         return subprocess.run(
-            ["bash", str(REPO / "infra/ci-runner/browser-inputs.sh"), str(self.root), variant],
+            ["bash", str(REPO / "infra/ci-runner/browser-inputs.sh"), str(self.root), variant, *system],
             capture_output=True, text=True, check=False, **kwargs)
+
+    def test_a_windows_builds_hash_adds_its_settings_alone(self):
+        (self.browser / "args/win.gn").write_text('target_os = "win"\n')
+        before, windows = self.hash().stdout, self.hash("release", "win").stdout
+        self.assertRegex(windows, r"^[0-9a-f]{16}\n$")
+        self.assertNotEqual(windows, before)
+        (self.browser / "args/win.gn").write_text('target_os = "win"\ntarget_cpu = "x64"\n')
+        self.assertEqual(self.hash().stdout, before)
+        self.assertNotEqual(self.hash("release", "win").stdout, windows)
+
+    def test_refuses_a_target_system_other_than_windows(self):
+        result = self.hash("release", "mac")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("win or left out, not 'mac'", result.stderr)
 
     def assert_refused(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout)
