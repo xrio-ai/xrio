@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The command that loads an unpacked archive's own Persona library as the
-// Engine loads it (scripts/check-build-library.ts): on the library pack.py
-// writes for an archive of this commit, and on libraries made to be refused.
+// Engine loads it (scripts/check-build-library.ts), on libraries made to be
+// refused. PackedLibrary.test.ts runs it on the library pack.py writes.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option } from "effect"
@@ -14,10 +14,6 @@ import { personaLibraryVersion } from "../src/SessionPool.ts"
 import { type EntryJson, forVersion, libraryInto } from "./BuildFolder.ts"
 
 const script = fileURLToPath(new URL("../scripts/check-build-library.ts", import.meta.url))
-
-/** This repository's root, and its packing tool, which writes what an archive of it carries. */
-const repository = fileURLToPath(new URL("../../..", import.meta.url))
-const packer = join(repository, "browser/tools/pack.py")
 
 /** The version the Engine's own library is for: the tests' archives are of it. */
 const version = Option.getOrThrow(
@@ -50,21 +46,6 @@ const checked = (
 }
 
 describe("check-build-library", () => {
-  // What an archive of this commit carries of its library is the commit's own, as `pack.py` writes it, so this
-  // commit's Engine loading it holds every archive packed from this commit, before any build is made.
-  it("passes the library pack.py writes for an archive of this commit", () => {
-    const folder = join(mkdtempSync(join(tmpdir(), "xrio-packed-library-")), "library")
-    try {
-      const written = spawnSync("python3", ["-B", packer, "--library", repository, folder], { encoding: "utf8" })
-      assert.strictEqual(written.status, 0, written.stderr)
-      const ran = spawnSync(process.execPath, [script, folder], { encoding: "utf8" })
-      assert.strictEqual(ran.status, 0, ran.stderr)
-      assert.include(ran.stdout, "passes this Engine's checks for Xrio Browser ")
-    } finally {
-      rmSync(join(folder, ".."), { recursive: true, force: true })
-    }
-  })
-
   it("passes a library the Engine loads for the version the archive gives", () => {
     const ran = checked()
     assert.strictEqual(ran.status, 0, ran.stderr)
@@ -83,9 +64,10 @@ describe("check-build-library", () => {
     ) {
       const ran = checked(carried)
       assert.strictEqual(ran.status, 1, `${why}: ${ran.stdout}`)
+      const library = join(ran.folder, "personas")
       assert.include(
         ran.stderr,
-        `check-build-library: The Persona library ${ran.folder}/personas is refused for Xrio Browser ${version}: `
+        `check-build-library: The Persona library ${library} is refused for Xrio Browser ${version}: `
       )
       assert.include(ran.stderr, why)
     }
