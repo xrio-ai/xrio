@@ -23,6 +23,10 @@
 # build/win_toolchain.json, with depot_tools' own script, which checks the
 # toolchain's hash and downloads nothing here.
 
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+
 # Where builds, CI's staging (~/xrio/ci) and the copies that builds and tests
 # run from are kept on a machine that builds the browser: ~/xrio and each
 # folder directly in it, each on its own, since any of them may be a link to,
