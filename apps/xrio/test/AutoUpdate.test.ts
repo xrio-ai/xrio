@@ -24,7 +24,7 @@ import {
   Schema
 } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
@@ -184,12 +184,18 @@ const buildOf = (list: string, version: string) =>
     return usable._tag === "Success" ? usable.success.download.build : assert.fail(usable.failure)
   })
 
-/** The bytes of every file of a build's folder, by name, to tell whether anything in it changed. */
+/**
+ * The bytes of every file of a build's folder, by its path there, its
+ * Persona library's among them, to tell whether anything in it changed.
+ */
 const filesOf = (folder: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
-    const names = (yield* fileSystem.readDirectory(folder)).toSorted()
-    return names.map((name) => [name, readFileSync(`${folder}/${name}`).toString("base64")])
+    const names = (yield* fileSystem.readDirectory(folder, { recursive: true })).toSorted()
+    return names.filter((name) => statSync(`${folder}/${name}`).isFile()).map((name) => [
+      name,
+      readFileSync(`${folder}/${name}`).toString("base64")
+    ])
   })
 
 /** A browser directory whose default is `version`, installed from a list on 127.0.0.1, with its folder. */

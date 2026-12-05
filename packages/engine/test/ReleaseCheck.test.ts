@@ -1520,17 +1520,26 @@ describe("ReleaseCheck", () => {
 
   it.effect("names xrio browser update for no build whose download the update refuses", () =>
     Effect.gen(function*() {
-      const usable = { url: "b.tar.gz", sha256: "0".repeat(64), size: 1, executable: "chrome", build: "0".repeat(16) }
+      const usable = {
+        url: "b.tar.gz",
+        sha256: "0".repeat(64),
+        size: 1,
+        executable: "chrome",
+        build: "0".repeat(16),
+        personaSchema: 1
+      }
       for (
-        const download of [
+        const [download, said] of [
+          // The download as the update takes it, named, so that each below is refused for its own field alone.
+          [usable, `${newer}, and xrio browser update installs it where this release can use its Persona library`],
           // On this machine over plain http, from a list at another host: the update asks nothing of it.
-          { ...usable, url: "http://127.0.0.2:9/b.tar.gz" },
+          [{ ...usable, url: "http://127.0.0.2:9/b.tar.gz" }, newer],
           // A NUL in its executable's path, which no path the system reads holds.
-          { ...usable, executable: "chrome\u0000" },
+          [{ ...usable, executable: "chrome\u0000" }, newer],
           // A path that names a folder, the archive's own, or ends in one.
-          { ...usable, executable: "./" },
-          { ...usable, executable: "bin/." }
-        ]
+          [{ ...usable, executable: "./" }, newer],
+          [{ ...usable, executable: "bin/." }, newer]
+        ] as const
       ) {
         const { layer, logged } = warnings()
         yield* Effect.gen(function*() {
@@ -1541,7 +1550,7 @@ describe("ReleaseCheck", () => {
           const { server, storage } = yield* setUp(() => [200, json, refused])
           yield* checking(storage, `${server.origin}/releases.json`)
           yield* eventually(() => logged.length === 1)
-          assert.deepStrictEqual(logged, [newer])
+          assert.deepStrictEqual(logged, [said])
         }).pipe(Effect.scoped, Effect.provide(layer))
       }
     }))
@@ -1962,7 +1971,8 @@ const installable = (version: string) => ({
   sha256: "0".repeat(64),
   size: 1,
   executable: "chrome",
-  build: "0".repeat(16)
+  build: "0".repeat(16),
+  personaSchema: 1
 })
 
 /**
@@ -2208,7 +2218,10 @@ describe("ReleaseCheck's autoUpdate", () => {
           const installed = `${newer}, and Xrio Browser ${current} was made the default for the Engines that start `
             + "after it: xrio browser path names the default now"
           yield* eventually(() => logged.length === 2, "the warning of the build installed")
-          assert.deepStrictEqual(logged, [`${newer}, and xrio browser update installs it`, installed])
+          assert.deepStrictEqual(logged, [
+            `${newer}, and xrio browser update installs it where this release can use its Persona library`,
+            installed
+          ])
           assert.deepStrictEqual(reported.at(-1), { state: "newer", version: "156.0.8078.95", warning: installed })
         }).pipe(Effect.scoped, Effect.provide(layer))
       }
@@ -2282,7 +2295,7 @@ describe("ReleaseCheck's autoUpdate", () => {
           sql`UPDATE release_checks SET read_claim = checked_at`
         ))
       yield* TestClock.adjust("5 seconds")
-      const later = `${newer}, and xrio browser update installs it`
+      const later = `${newer}, and xrio browser update installs it where this release can use its Persona library`
       yield* eventually(() => logged.at(-1) === later, "the later list's warning")
       // The install of .90 ends: what is told stays the later list's.
       yield* Deferred.succeed(ends, "156.0.8078.90")
