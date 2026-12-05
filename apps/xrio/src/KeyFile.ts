@@ -4,6 +4,7 @@ import { Clock, Duration, Effect, FileSystem, Option, Path, Redacted, Schema } f
 import { randomUUID } from "node:crypto"
 import { EngineKey, keyFileName, makeEngineKey, maxKeyFileBytes } from "xrio-contract"
 import * as PrivateFile from "./PrivateFile.ts"
+import * as WindowsMove from "./WindowsMove.ts"
 
 /**
  * The key file's name in the state directory. It holds the key a local
@@ -29,13 +30,13 @@ export { maxKeyFileBytes }
  * a stopped Engine left behind and removed: far longer than writing 44 bytes
  * takes, so that an Engine starting beside another is unlikely to remove the
  * other's. One that does, as when the other was held past it between writing
- * its key and linking it, makes the other write its key again (`ensure`).
+ * its key and placing it, makes the other write its key again (`ensure`).
  */
 const strayAfter = Duration.minutes(1)
 
 /**
  * How many times a start writes its key when each is removed before it is
- * linked: each removal needs another start's sweep to find that key a minute
+ * placed: each removal needs another start's sweep to find that key a minute
  * old, so a third in a row means something else removes them.
  */
 const placeAttempts = 3
@@ -133,11 +134,11 @@ const checked = (file: string, found: PrivateFile.Found | undefined, options: Ke
  * creates nor changes, so that the key file is in the one folder the
  * database is. Keys a stopped Engine left half written are removed first. A
  * new key is written whole to a file of its own, created `0600`, and then
- * linked into place, which fails if a key is there already, so that a client
- * never reads half of one and Engines starting at once on one state
- * directory end with the key of the first to link it. The key file is then
- * read and checked as `read` does; removing it with every Engine stopped
- * makes a new key at the next start.
+ * put in place by a step that fails if a key is there already, so that a
+ * client never reads half of one and Engines starting at once on one state
+ * directory end with the key of the first to place it (`publish`). The key
+ * file is then read and checked as `read` does; removing it with every
+ * Engine stopped makes a new key at the next start.
  */
 export const ensure = Effect.fn("KeyFile.ensure")(function*(
   stateDirectory: string,
@@ -150,10 +151,10 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
     new KeyFileUnavailable({ path: file, reason: error.message })
   yield* removeStrays(stateDirectory)
 
-  // A key written whole beside the key file, then linked into its place,
-  // which fails if a key is there already: that one is the key. One removed
-  // before it is linked, by a start that took it for a stopped Engine's, as
-  // when this one was held past `strayAfter`, is written again.
+  // A key written whole beside the key file, then put in its place, which
+  // fails if a key is there already: that one is the key. One removed before
+  // it is placed, by a start that took it for a stopped Engine's, as when
+  // this one was held past `strayAfter`, is written again.
   const place = Effect.gen(function*() {
     const partial = path.join(stateDirectory, `${fileName}.${randomUUID()}`)
     yield* Effect.gen(function*() {
@@ -162,7 +163,7 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
         flag: "wx",
         mode: Storage.privateFile
       })
-      yield* Effect.andThen(fileSystem.chmod(partial, Storage.privateFile), fileSystem.link(partial, file)).pipe(
+      yield* Effect.andThen(fileSystem.chmod(partial, Storage.privateFile), publish(partial, file)).pipe(
         // Removed by another start's sweep since it was written.
         Effect.catchReason("PlatformError", "NotFound", () => Effect.void)
       )
@@ -183,6 +184,20 @@ export const ensure = Effect.fn("KeyFile.ensure")(function*(
   }
   return yield* checked(file, found, options)
 })
+
+/**
+ * Puts the key written whole at `partial` in place as the key file, `file`,
+ * in the same folder, failing with `AlreadyExists` where a key file is there:
+ * on Linux and macOS by a hard link, whose second name `ensure` then
+ * removes; on Windows by one move that does not replace
+ * (`WindowsMove.moveWithoutReplacing`), since there a private folder refuses
+ * a file of two names, as the key file would be if a start stopped between
+ * the link and the removal, or another start opened the folder meanwhile.
+ */
+const publish = (partial: string, file: string) =>
+  process.platform === "win32"
+    ? WindowsMove.moveWithoutReplacing(partial, file)
+    : Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.link(partial, file))
 
 /** The name of a key being written: the key file's, a dot and a UUID, as `ensure` names it, and no other. */
 const isPartial = (name: string) =>

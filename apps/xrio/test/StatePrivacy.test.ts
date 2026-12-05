@@ -3,7 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { AccessList, FolderOwner, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
-import { Effect, FileSystem, Layer, type Path, Redacted } from "effect"
+import { assertNoRightGained, printedCommands, runInPowerShell, statementsOf } from "@xrio-dev/engine/test/PrintedSteps"
+import { ConfigProvider, Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
 import {
   chmodSync,
@@ -18,6 +19,7 @@ import {
 } from "node:fs"
 import { join, win32 } from "node:path"
 import * as EngineRecord from "../src/EngineRecord.ts"
+import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 
 /**
@@ -64,7 +66,10 @@ const openToChanging = (path: string) => openTo(path, "M")
 /** Whether only this user may read or change `path`: by its mode, or on Windows its access list. */
 const isPrivate = (path: string) =>
   onWindows
-    ? Effect.map(AccessList.privacyProblem(path), (problem) => problem === undefined)
+    ? Effect.map(
+      Effect.all([AccessList.read(path), AccessList.user]),
+      ([list, user]) => AccessList.problemOf(list, user) === undefined
+    )
     : Effect.succeed((statSync(path).mode & 0o077) === 0)
 
 /** A new folder, resolved as the system reads it, removed when the scope closes. */
@@ -76,29 +81,31 @@ const folder = Effect.flatMap(
 describe("the Engine's private files", () => {
   it.effect("makes a state directory this user made private on Linux, and on Windows once the commands its refusal gives have run", () =>
     Effect.gen(function*() {
-      const given = join(yield* folder, "state")
+      // A space, quotes, a dollar sign and a backtick, each of which PowerShell would read in a command's text.
+      const given = join(yield* folder, "it's $HOME `x \u2019state")
       mkdirSync(given)
+      const notes = join(given, "notes")
+      writeFileSync(notes, "x")
       if (onWindows) {
         // Made as a user makes a folder, it takes its list from the folder above, and is left as it is.
-        const before = yield* AccessList.read(given)
+        const identifier = yield* AccessList.user
+        let lists = { folder: yield* AccessList.read(given), notes: yield* AccessList.read(notes) }
         const refused = yield* Effect.flip(Storage.openStateDirectory(given))
         assert.strictEqual(refused.path, given)
         assert.include(refused.reason, "no OWNER RIGHTS entry keeps it out")
-        const steps = [
-          [given, "/reset"],
-          [given, "/grant:r", `*${yield* AccessList.user}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-3-4:(OI)(CI)(RC)"],
-          [given, "/inheritance:r"]
-        ]
-        assert.include(
-          refused.reason,
-          steps.map(([path, ...rest]) => `icacls "${path}" ${rest.join(" ")}`).join(", then ")
-        )
-        assert.deepStrictEqual(yield* AccessList.read(given), before)
-        for (const step of steps) icacls(...step)
+        assert.deepStrictEqual(yield* AccessList.read(given), lists.folder)
+        // As printed, in the shell they are written for, each step taking rights away from all but this user.
+        for (const statement of statementsOf(printedCommands(refused.reason))) {
+          runInPowerShell(statement)
+          const after = { folder: yield* AccessList.read(given), notes: yield* AccessList.read(notes) }
+          assertNoRightGained(lists.folder, after.folder, identifier, `the folder, after ${statement}`)
+          assertNoRightGained(lists.notes, after.notes, identifier, `what it holds, after ${statement}`)
+          lists = after
+        }
       }
       const directory = yield* Storage.openStateDirectory(given)
       assert.isTrue(yield* isPrivate(directory))
-      if (onWindows) assert.isUndefined(yield* AccessList.folderProblem(directory))
+      if (onWindows) yield* AccessList.requirePrivate(directory)
       yield* Layer.build(Storage.layer(directory))
       assert.isTrue(yield* isPrivate(join(directory, Storage.databaseFile)))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -114,7 +121,7 @@ describe("the Engine's private files", () => {
         const before = yield* AccessList.read(given)
         const refused = yield* Effect.flip(Storage.openStateDirectory(given))
         assert.include(refused.reason, `${users} (Users)`)
-        assert.include(refused.reason, `icacls "${given}" /reset`)
+        assert.include(refused.reason, `icacls '${given}' /grant:r`)
         assert.deepStrictEqual(yield* AccessList.read(given), before)
         return
       }
@@ -248,7 +255,7 @@ describe("the Engine's private files", () => {
         const directory = yield* Storage.openStateDirectory(join(parent, "state"))
         openToChanging(parent)
         // Its own list, which takes nothing from above, is still private.
-        assert.isUndefined(yield* AccessList.folderProblem(directory))
+        yield* AccessList.requirePrivate(directory)
         const refused = yield* Effect.flip(Storage.findStateDirectory(directory))
         assert.strictEqual(refused.path, directory)
         assert.include(refused.reason, `the folder it is in, ${parent}`)
@@ -263,7 +270,7 @@ describe("the Engine's private files", () => {
         const parent = yield* folder
         const browsers = yield* Storage.openStateDirectory(join(parent, "browsers"), { refuseShared: true })
         openToChanging(parent)
-        assert.isUndefined(yield* AccessList.folderProblem(browsers))
+        yield* AccessList.requirePrivate(browsers)
         const refused = yield* Effect.flip(Storage.findOwnFolder(browsers))
         assert.strictEqual(refused.path, browsers)
         assert.include(refused.reason, `the folder it is in, ${parent}`)
@@ -323,9 +330,12 @@ describe("the Engine's private files", () => {
         icacls(directory, "/setowner", `*${localService}`)
         // A change of owner leaves its OWNER RIGHTS entry holding for the folder no longer, as a hosted runner showed,
         // so the entry is given again: its list is then the one private form, which only its owner read can refuse.
-        assert.include(yield* AccessList.folderProblem(directory), "no OWNER RIGHTS entry keeps it out")
+        assert.include(
+          (yield* Effect.flip(AccessList.requirePrivate(directory))).reason,
+          "no OWNER RIGHTS entry keeps it out"
+        )
         icacls(directory, "/grant:r", "*S-1-3-4:(OI)(CI)(RC)")
-        assert.isUndefined(yield* AccessList.folderProblem(directory))
+        yield* AccessList.requirePrivate(directory)
         const list = yield* AccessList.read(directory)
         const refusals: ReadonlyArray<
           Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
@@ -365,7 +375,7 @@ describe("the Engine's private files", () => {
           const refused = yield* Effect.flip(refusal)
           assert.strictEqual(refused.path, directory)
           assert.include(refused.reason, "its access list holds an entry that denies")
-          assert.include(refused.reason, `icacls "${directory}" /reset`)
+          assert.include(refused.reason, `icacls '${directory}' /grant:r`)
         }
         assert.deepStrictEqual(yield* AccessList.read(directory), list)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -420,7 +430,7 @@ describe("the Engine's private files", () => {
           ))
         assert.isTrue(made)
         assert.strictEqual(opened, yield* systemPath(gone))
-        assert.isUndefined(yield* AccessList.folderProblem(opened))
+        yield* AccessList.requirePrivate(opened)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -431,7 +441,7 @@ describe("the Engine's private files", () => {
         const parent = yield* folder
         const directory = yield* Storage.openStateDirectory(join(parent, "work", "state"))
         for (const part of [join(parent, "work"), directory]) {
-          assert.isUndefined(yield* AccessList.folderProblem(part, { within: false }), part)
+          assert.isUndefined(AccessList.folderListProblem(yield* AccessList.read(part), yield* AccessList.user), part)
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -450,6 +460,88 @@ describe("the Engine's private files", () => {
         assert.strictEqual(refused.path, directory)
         assert.include(refused.reason, `${entry} within it has a name that ends in a period or a space`)
         rmSync(win32.toNamespacedPath(entry))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses by its name a state directory a junction leads to whose name ends in a period, beside one without, reading no list",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        // A private folder of the name an ordinary path reads, and one of the name as written that Users may read,
+        // made through the extended form, which keeps a last period; the junction leads to the latter.
+        const plain = yield* Storage.openStateDirectory(join(parent, "state"))
+        const dotted = join(parent, "state.")
+        mkdirSync(win32.toNamespacedPath(dotted))
+        icacls(win32.toNamespacedPath(dotted), "/grant", `*${users}:(OI)(CI)(R)`)
+        const junction = join(parent, "link")
+        symlinkSync(dotted, junction, "junction")
+        const list = yield* AccessList.read(plain)
+        const refusals: ReadonlyArray<
+          Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
+        > = [
+          Storage.openStateDirectory(junction),
+          Storage.openStateDirectory(junction, { refuseShared: true }),
+          Storage.openStateDirectory(join(junction, "inner")),
+          Storage.findStateDirectory(junction),
+          Storage.findOwnFolder(junction)
+        ]
+        for (const refusal of refusals) {
+          const refused = yield* Effect.flip(refusal)
+          assert.strictEqual(refused.path, dotted)
+          assert.include(refused.reason, `its part "state." ends in a period or a space`)
+        }
+        assert.deepStrictEqual(readdirSync(win32.toNamespacedPath(dotted)), [])
+        assert.deepStrictEqual(yield* AccessList.read(plain), list)
+        rmSync(junction)
+        rmSync(win32.toNamespacedPath(dotted), { recursive: true })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "opens the default folder for builds and the location database's default folder, each private, neither in the other",
+    () =>
+      Effect.gen(function*() {
+        const local = yield* folder
+        const fromEnv = ConfigProvider.fromEnv({ env: { LOCALAPPDATA: local } })
+        const [browsers, database] = yield* Effect.all([
+          Folders.defaultBrowserDirectory("win32", local),
+          Folders.defaultLocationDatabase("win32", local)
+        ]).pipe(Effect.provideService(ConfigProvider.ConfigProvider, fromEnv))
+        assert.isTrue(browsers.startsWith(local))
+        // As xrio browser update opens them: the folder for builds, the database's folder as its fetch opens it, then
+        // the folder for builds again, each refused if it held the other, made private with a list of its own.
+        for (const opened of [browsers, win32.dirname(database), browsers]) {
+          yield* Storage.openStateDirectory(opened, { refuseShared: true })
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "places the key file by one move that does not replace, so that it has one name if a start stops or starts race",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+        const file = join(directory, KeyFile.fileName)
+        // A start that stops once its key is in place, before it removes anything, as each removal is skipped.
+        const stopped = yield* Effect.flatMap(FileSystem.FileSystem, (live) =>
+          KeyFile.ensure(directory).pipe(
+            Effect.provideService(FileSystem.FileSystem, { ...live, remove: () => Effect.void })
+          ))
+        assert.deepStrictEqual(readdirSync(directory), [KeyFile.fileName])
+        assert.strictEqual(statSync(file).nlink, 1)
+        yield* Storage.openStateDirectory(directory)
+        assert.strictEqual(Redacted.value(yield* KeyFile.ensure(directory)), Redacted.value(stopped))
+        // Starts at once, with no key file, end with one key, in a file of one name, which the next open takes.
+        rmSync(file)
+        const keys = yield* Effect.all(Array.from({ length: 8 }, () => KeyFile.ensure(directory)), {
+          concurrency: "unbounded"
+        })
+        assert.strictEqual(new Set(keys.map((key) => Redacted.value(key))).size, 1)
+        assert.deepStrictEqual(readdirSync(directory), [KeyFile.fileName])
+        assert.strictEqual(statSync(file).nlink, 1)
+        yield* Storage.openStateDirectory(directory)
+        assert.strictEqual(Redacted.value(yield* KeyFile.read(directory)), Redacted.value(keys[0] ?? stopped))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -513,7 +605,7 @@ describe("the Engine's private files", () => {
         // Another account may already have read what it holds, so the look says how the user makes it private.
         const refused = yield* Effect.flip(Storage.findStateDirectory(given))
         assert.include(refused.reason, `${users} (Users)`)
-        assert.include(refused.reason, `icacls "${given}" /reset`)
+        assert.include(refused.reason, `icacls '${given}' /grant:r`)
         yield* Effect.flip(Storage.openStateDirectory(given))
         assert.include((yield* Effect.flip(Storage.findStateDirectory(given))).reason, `${users} (Users)`)
         return

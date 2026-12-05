@@ -1939,15 +1939,20 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  *   (`AccessList.makePrivateFolder`);
  * - a folder that was there must be owned so, and is never changed: it is
  *   used only where its access list is already the one private form, which
- *   gives this user and the system every right, an owner other than this
- *   user only the reading of the list, and no one else any, and each entry
+ *   gives this user every right, may give the system and the
+ *   administrators any, gives an owner other than this user only the
+ *   reading of the list, and gives no one else any, and each entry
  *   within takes its list from the folder alone, with no entry of its own,
  *   no second name, no link and no name that ends in a period or a space
  *   (`AccessList.requirePrivate`). Any other is refused, with the `icacls`
- *   commands that make it private, and left as it is.
+ *   commands, for Windows PowerShell, that make it private, and left as it
+ *   is.
  *
- * The owners are read through `node:ffi`, so on Windows a Node without it
- * is refused, naming the release needed. Any account may open a file by its
+ * A path any part of which, as the system resolves it, ends in a period or
+ * a space is refused by that part's name before any list or owner is read,
+ * since Windows reads such a name by an ordinary path as another
+ * (`refuseAnotherName`). The owners are read through `node:ffi`, so on
+ * Windows a Node without it is refused, naming the release needed. Any account may open a file by its
  * full path through a folder it cannot list, and what a folder not yet
  * private holds may already have been read, as Linux refuses a key file
  * others may read. No folder above the one the state directory is in is
@@ -2015,12 +2020,35 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
 })
 
 /**
+ * On Windows, refuses `resolved`, a path as the system resolves it, by the
+ * name of its first part that ends in a period or a space
+ * (`AccessList.readAsAnotherName`), before any list or owner is read: a
+ * junction may lead to such a folder, and the system's resolution keeps the
+ * name as it is, but `cacls` reads it by an ordinary path, which reaches the
+ * folder of the name without it, while an owner is read by the extended
+ * path, which reaches the folder as named, so that the two would judge two
+ * folders. Elsewhere a name is read as it is written.
+ */
+const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resolved: string) {
+  if (!onWindows) return undefined
+  const part = resolved.slice(win32.parse(resolved).root.length).split(win32.sep).find(AccessList.readAsAnotherName)
+  return part === undefined ? undefined : yield* new StorageUnavailable({
+    path: resolved,
+    reason: `its part ${JSON.stringify(part)} ends in a period or a space, which Windows drops from a name it reads by `
+      + "an ordinary path, so that its access list could be read of another folder: name a folder whose path has no "
+      + "such part"
+  })
+})
+
+/**
  * `openStateDirectory` on Windows. The folder it is in must be owned by
  * this user, the system or the administrators, and let no other account
  * add, rename or delete what it holds (`refuseSharedParent`), or the folder
- * is refused before anything is made or changed. Each missing part of the
- * path is made, from
- * the top down, private in the call that makes it
+ * is refused before anything is made or changed, and so is a path any
+ * part of which, as the system resolves it, ends in a period or a space,
+ * by that part's name, before any list or owner is read
+ * (`refuseAnotherName`). Each missing part of the path is made, from the
+ * top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
  * one that was there before. A part that is a link or a junction to nothing
@@ -2041,6 +2069,7 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     const { missing, resolved: reached } = yield* existingPart(directory)
     const [next] = missing
     if (next === undefined) break
+    yield* refuseAnotherName(reached)
     yield* refuseSharedParent(reached, directory)
     const part = paths.join(reached, next)
     // A link or a junction that leads to nothing that exists reads as a missing part, and each make would find it
@@ -2067,6 +2096,7 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   if (resolved === undefined) {
     return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
   }
+  yield* refuseAnotherName(resolved)
   yield* refuseSharedParent(paths.dirname(resolved), resolved)
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
@@ -2165,7 +2195,8 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
  * it, when it exists, without creating it or changing its permissions:
  * refused unless it is a folder this user owns that no other user may write
  * in, so that what it holds was put there by this user, and on Windows
- * unless the folder it is in lets no other account change what it holds
+ * unless no part of its path ends in a period or a space
+ * (`refuseAnotherName`), the folder it is in lets no other account change what it holds
  * (`refuseSharedParentOnWindows`) and its access list makes it private
  * (`refuseNotPrivate`). None when it is missing. For a folder whose files
  * `xrio` runs, as the browser directory's.
@@ -2176,6 +2207,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
 ) {
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return Option.none<string>()
+  yield* refuseAnotherName(resolved)
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return Option.none<string>()
   yield* refuseSharedParentOnWindows(resolved)
@@ -2189,6 +2221,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
  * only looks in a state directory, such as `xrio status`: read as the system
  * reads it and checked as `openStateDirectory` checks it, an entry that is
  * not a folder and a folder another user owns refused, and on Windows one
+ * a part of whose path ends in a period or a space (`refuseAnotherName`), one
  * in a folder that lets another account change what it holds
  * (`refuseSharedParentOnWindows`) or one its access list does not make
  * private (`refuseNotPrivate`), but neither created nor its permissions
@@ -2201,6 +2234,7 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
 ) {
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return undefined
+  yield* refuseAnotherName(resolved)
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return undefined
   yield* refuseSharedParentOnWindows(resolved)
