@@ -80,6 +80,24 @@ grep -qF "Xrio Browser $version" "$work/notes.md" || fail "The release's text do
 printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
   "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
 cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were not printed"
+# Every name it gives a file is one check-draft.sh allows a draft, with the
+# databases' names it takes among them.
+# shellcheck source=release-names.sh
+source "$here/release-names.sh"
+for name in DB_IP.city-lite.mmdb.gz -.mmdb.gz dbip-city-lite-2026-12.mmdb.gz; do
+  packed
+  [[ $name == "${database##*/}" ]] || mv "$database" "$work/packed/$name"
+  run || fail "A database named $name was refused"
+  for file in "$work/out"/*; do
+    allowed_name "${file##*/}" || fail "${file##*/}, a name it gave a file, is one check-draft.sh does not allow"
+  done
+done
+# A database named otherwise, which check-draft.sh would refuse in a draft.
+for name in "dbip city.mmdb.gz" .mmdb.gz .hidden.mmdb.gz "dbip+city.mmdb.gz"; do
+  packed
+  mv "$database" "$work/packed/$name"
+  refused "$name is neither" "a database named $name"
+done
 packed
 echo no >"$work/packed/security"
 run || fail "A build that fixes no security issue was refused"

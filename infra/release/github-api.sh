@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 # Sourced by the release scripts that talk to GitHub's REST API with curl,
-# which the runner's image has, after they define die. GITHUB_API_URL names
-# the API, as in GitHub Actions; by default https://api.github.com.
+# which the runner's image has, after they define die and set pipefail,
+# which the helpers that end in a pipeline need for a failed step to fail
+# them. GITHUB_API_URL names the API, as in GitHub Actions; by default
+# https://api.github.com.
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 api=${GITHUB_API_URL:-https://api.github.com}
@@ -69,56 +71,98 @@ tag_commit() { # <owner/name> <tag>
   done
 }
 
-# Reads every page of the releases of <owner/name> once, drafts among them,
-# which GitHub lists only to those who can write, and prints two lines:
+# Every page of the releases of <owner/name>, drafts among them, which
+# GitHub lists only to those who can write, joined as one JSON array in
+# <out>. Any read or write that fails fails it.
+all_releases() { # <owner/name> <out>
+  local page_file page count
+  page_file=$(mktemp) || return 1
+  if ! echo '[]' >"$2"; then
+    rm -f "$page_file"
+    return 1
+  fi
+  for ((page = 1; ; page++)); do
+    if ! github --fail-with-body --output "$page_file" "$api/repos/$1/releases?per_page=100&page=$page" ||
+      ! count=$(json 'return Array.isArray(value) ? value.length : undefined' <"$page_file") ||
+      ! json 'return JSON.stringify([...value, ...JSON.parse(require("node:fs").readFileSync(args[0], "utf8"))])' \
+        "$page_file" <"$2" >"$2.next" ||
+      ! mv -- "$2.next" "$2"; then
+      rm -f "$page_file" "$2.next"
+      return 1
+    fi
+    ((count == 100)) || break
+  done
+  rm -f "$page_file"
+}
+
+# The browser releases of <releases>, as all_releases joins them, in its
+# order, a line each, tab-separated: when it was published, or "draft"; its
+# tag; and its release-list.json's id and last change, or nothing without
+# one. A browser tag starts with browser- and a digit, as the release
+# workflow's trigger has them. browser_tag is read as a JavaScript RegExp
+# here and as a bash pattern in check-draft.sh, so it keeps to what both
+# read alike.
+browser_tag='^browser-[0-9]'
+browser_lines() { # <releases>
+  json '
+    const browser = new RegExp(args[0], "u")
+    return value.filter((release) => browser.test(release.tag_name ?? "")).map((release) => {
+      const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
+      return [
+        release.draft === true ? "draft" : release.published_at,
+        release.tag_name,
+        lists.map((asset) => asset.id + " " + asset.updated_at).join(",")
+      ].join("\t")
+    }).join("\n")
+  ' "$browser_tag" <"$1"
+}
+
+# The tag of the first draft among browser_lines' lines in <lines>, or
+# nothing with none.
+pending_draft() { # <lines>
+  awk -F '\t' '$1 == "draft" { print $2; exit }' "$1"
+}
+
+# The newest published release among browser_lines' lines in <lines>, by
+# when it was published, as "<tag> <the id of its release-list.json, or
+# none>", or nothing with none published. A line with no time published is
+# no published release's. The id is the first word of the release's one
+# release-list.json: none without one, or with more than one, which
+# browser_lines joins with commas.
+newest_published() { # <lines>
+  awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' "$1" |
+    LC_ALL=C sort | tail -n 1 | cut -d ' ' -f 2-
+}
+
+# Reads every page of the releases of <owner/name> once, and prints two
+# lines:
 # - "same" when <tag> has a release, draft or not; otherwise "pending
 #   <the draft's tag>" when another browser tag has a draft; otherwise "none";
 # - the newest published browser release, as "<tag> <the id of its
 #   release-list.json, or none>", or nothing with none published.
-# A browser tag starts with browser- and a digit, as the release workflow's
-# trigger has them. Newest is by when it was published: GitHub's own latest
-# release is a setting a person may leave off when publishing, and a draft
-# or another tag's release is never one. Each list is written on the one
-# published before it, so this is the list the next is written on.
+# Newest is by when it was published: GitHub's own latest release is a
+# setting a person may leave off when publishing, and a draft or another
+# tag's release is never one. Each list is written on the one published
+# before it, so this is the list the next is written on. Each step that
+# reads the releases or their lines fails it when it fails, so that a failed
+# read is never taken for no release; the removal of its temporary folder
+# after them is not checked.
 browser_releases() { # <owner/name> [<tag>]
-  local releases_page page found count state page_state newest
-  releases_page=$(mktemp)
-  page=1
-  state=none
-  newest=
-  while :; do
-    github --fail-with-body --output "$releases_page" "$api/repos/$1/releases?per_page=100&page=$page" || {
-      rm -f "$releases_page"
-      return 1
-    }
-    # The page's length; "same", "pending <tag>" or "none" for the page; then
-    # each published browser release, as "<when published> <tag> <list's id>".
-    found=$(json '
-      if (!Array.isArray(value)) return undefined
-      const [tag] = args
-      const browser = value.filter((release) => /^browser-[0-9]/u.test(release.tag_name ?? ""))
-      const same = tag !== "" && value.some((release) => release.tag_name === tag)
-      const pending = browser.find((release) => release.draft === true)
-      const state = same ? "same" : pending ? "pending " + pending.tag_name : "none"
-      const lines = browser
-        .filter((release) => release.draft === false && typeof release.published_at === "string")
-        .map((release) => {
-          const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-          return [release.published_at, release.tag_name, lists.length === 1 ? lists[0].id : "none"].join(" ")
-        })
-      return [value.length, state, ...lines].join("\n")
-    ' "${2-}" <"$releases_page") || {
-      rm -f "$releases_page"
-      return 1
-    }
-    count=$(head -n 1 <<<"$found")
-    page_state=$(sed -n 2p <<<"$found")
-    [[ $state == same || $page_state == none ]] || state=$page_state
-    newest=$(printf '%s\n%s\n' "$newest" "$(tail -n +3 <<<"$found")" | LC_ALL=C sort | tail -n 1)
-    ((count == 100)) || break
-    page=$((page + 1))
-  done
-  rm -f "$releases_page"
-  echo "$state"
-  [[ -z $newest ]] || echo "${newest#* }"
+  local folder same pending newest
+  folder=$(mktemp -d) || return 1
+  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/lines" ||
+    ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
+    ! pending=$(pending_draft "$folder/lines") || ! newest=$(newest_published "$folder/lines"); then
+    rm -rf "$folder"
+    return 1
+  fi
+  rm -rf "$folder"
+  if [[ -n $same ]]; then
+    echo same
+  elif [[ -n $pending ]]; then
+    echo "pending $pending"
+  else
+    echo none
+  fi
+  [[ -z $newest ]] || echo "$newest"
 }
