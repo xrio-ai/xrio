@@ -89,7 +89,7 @@ export const downloadsAtProblem = (value: string): string | undefined => {
 }
 
 /** One archive as the list gives it: the platform it is for, its build's version and its download. */
-interface ArchiveRead {
+export interface ArchiveRead {
   readonly platform: string
   readonly version: string
   readonly download: ReleaseList.Download
@@ -232,11 +232,10 @@ export const readCopy = Effect.fn("ReleaseListWriter.readCopy")(function*(
 })
 
 /** The URL a file given as `path` is downloaded from: its name in the folder `downloadsAt` names. */
-export const downloadUrl = (path: string, downloadsAt: string) =>
-  new URL(encodeURIComponent(basename(path)), downloadsAt).href
+const downloadUrl = (path: string, downloadsAt: string) => new URL(encodeURIComponent(basename(path)), downloadsAt).href
 
 /** The SHA-256 and length of `file`'s copy, read in one pass. */
-export const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
+const digestOf = Effect.fn("ReleaseListWriter.digestOf")(function*(file: CopiedFile) {
   const fileSystem = yield* FileSystem.FileSystem
   const hash = createHash("sha256")
   let size = 0
@@ -323,7 +322,7 @@ export const readLocationDatabase = Effect.fn("ReleaseListWriter.readLocationDat
 })
 
 /** What the location database at `path` gives the list (`readLocationDatabase`), read from a copy made in `copiesIn`. */
-const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
+export const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
   path: string,
   downloadsAt: string,
   copiesIn: string
@@ -332,7 +331,7 @@ const readDatabase = Effect.fn("ReleaseListWriter.readDatabase")(function*(
 }, Effect.scoped)
 
 /** What `archive` gives its download in the list (`readCopy`), read from a copy made in `copiesIn` and removed after. */
-const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
+export const readArchive = Effect.fn("ReleaseListWriter.readArchive")(function*(
   archive: Archive,
   downloadsAt: string,
   copiesIn: string

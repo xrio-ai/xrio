@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks check-draft.sh against fixtures/curl.sh and fixtures/gh.sh,
 # stand-ins for curl and gh that answer as GitHub's REST API and
-# `gh attestation verify` do and record each call. Nothing reaches the
-# network. The script runs from a copy of this repository's layout whose
+# `gh attestation verify` do and record each call, and stand-ins for mv and
+# sort that fail where a case asks. Nothing reaches the network. The script runs from a copy of this repository's layout whose
 # draft list check is this repository's, trusting a key made by this test,
 # since no test holds a private half of the keys a release trusts.
 set -euo pipefail
@@ -46,14 +46,14 @@ main([key.success])
 EOF
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
-# mv and sort as the system's, each failing where FAKE_FAILS names it, as
+# mv and sort as the system's, each failing where FAKE_TOOL_FAILS names it, as
 # when temporary storage is full, sort once it has read its input; each
 # resolved before PATH holds the stand-ins.
 for tool in mv sort; do
   read_input=:
   [[ $tool != sort ]] || read_input="cat >/dev/null"
   # shellcheck disable=SC2016 # the stand-in's own expansions, not this shell's
-  printf '#!/usr/bin/env bash\nif [[ ${FAKE_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
+  printf '#!/usr/bin/env bash\nif [[ ${FAKE_TOOL_FAILS:-} == %s ]]; then %s; echo "%s: No space left on device" >&2; exit 1; fi\nexec %q "$@"\n' \
     "$tool" "$read_input" "$tool" "$(command -v "$tool")" >"$work/bin/$tool"
 done
 chmod +x "$work/bin/curl" "$work/bin/gh" "$work/bin/mv" "$work/bin/sort"
@@ -70,8 +70,15 @@ key=$(node -e '
 draft_files() {
   rm -rf "$work/draft"
   mkdir "$work/draft"
-  printf 'the archive' >"$work/draft/$archive"
-  printf 'the database' >"$work/draft/$database"
+  # As the packing tool and DB-IP make them, since the check reads each as the list's writer does.
+  node --input-type=module -e '
+    const { pathToFileURL } = await import("node:url")
+    const [folder, archive, database, repository] = process.argv.slice(1)
+    const files = await import(pathToFileURL(repository + "/packages/engine/test/ReleaseFiles.ts").href)
+    files.archiveIn(folder, archive, { version: "150.0.7800.12" })
+    files.databaseIn(folder, database)
+  ' "$work/draft" "$archive" "$database" "$repository"
+  rm -rf "$work/draft/$archive.tree"
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
   printf '{}\n' >"$work/draft/release-list.unsigned.json"
   (cd "$work/draft" && sha256sum --binary -- "$archive" >SHA256SUMS)
@@ -132,7 +139,7 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
     const newest = {
       version: "150.0.7800.12", security: true,
       downloads: { "linux-x64": { ...file(archive), executable: "chrome", build: "0123456789abcdef" } },
-      locationDatabase: { ...file(database), buildEpoch: 1764547200 }
+      locationDatabase: { ...file(database), buildEpoch: 1759536000 }
     }
     const earlier = on === "none" ? { builds: [] } : JSON.parse(JSON.parse(fs.readFileSync(earlierFile, "utf8")).list)
     const list = { ...earlier, issuedAt: 1764900000000, builds: [newest, ...earlier.builds] }
@@ -148,7 +155,8 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
 # text, or R_BODY, holding each file of $work/draft, uploaded by the
 # workflow's token during the run, by its SHA-256. R_REPLACED names a file
 # whose SHA-256 is R_DIGEST instead; R_BY a file uploaded by someone else;
-# R_LATE a file uploaded after the run ended.
+# R_LATE a file uploaded after the run ended; R_RELEASE_ID the release's
+# id, 7 by default, and R_FIRST_ASSET its first file's, 1 by default.
 releases() {
   node -e '
     const { createHash } = require("node:crypto")
@@ -159,9 +167,10 @@ releases() {
     if (env.R_DRAFT !== "none") {
       const names = fs.readdirSync(folder).sort()
       releases.push({
-        tag_name: tag, draft: true, published_at: null, body: env.R_BODY ?? "The notes.\n" + credit + ".",
+        id: Number(env.R_RELEASE_ID ?? 7), tag_name: tag, draft: true, published_at: null,
+        body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
-          id: i + 1, name, updated_at: "2026-12-05T01:00:00Z",
+          id: i + Number(env.R_FIRST_ASSET ?? 1), name, updated_at: "2026-12-05T01:00:00Z",
           created_at: name === env.R_LATE ? "2026-12-05T03:00:00Z" : "2026-12-05T01:00:00Z",
           uploader: { login: name === env.R_BY ? "someone" : "github-actions[bot]" },
           digest: "sha256:" + (name === env.R_REPLACED ? env.R_DIGEST : createHash("sha256").update(fs.readFileSync(folder + "/" + name)).digest("hex"))
@@ -268,7 +277,7 @@ if FAKE_RELEASES='{"message": "not a list"}' save; then fail "The save went on w
 # A page that cannot be joined to those before it, or lines that cannot be
 # sorted, leave no file.
 for tool in mv sort; do
-  if FAKE_FAILS=$tool save; then fail "The save went on with a $tool that failed"; fi
+  if FAKE_TOOL_FAILS=$tool save; then fail "The save went on with a $tool that failed"; fi
   grep -qF "the releases of o/r cannot be read" "$work/stderr" || fail "A $tool that failed was not said"
   [[ ! -e $work/saved ]] || fail "A save with a $tool that failed wrote its file"
 done
@@ -335,6 +344,12 @@ refused "the draft holds no LOCATION_DATABASE_NOTICE.txt" "a draft without the d
 draft_files
 signed_list "$tag"
 R_BODY="The notes." refused "the draft's text does not give DB-IP's credit line" "a draft whose text lost the credit"
+printf 'The credit, without its line.\n' >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
+refused "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit" "a credit file without DB-IP's line"
+draft_files
+signed_list "$tag"
+FAKE_RELEASES=$(node -e 'const r = JSON.parse(process.argv[1]); r.push({ ...r[0], id: 8 }); console.log(JSON.stringify(r))' "$(releases)") \
+  refused "$tag has no draft release, or more than one release" "two drafts of the tag"
 FAKE_RELEASES=$(releases | sed 's/"draft":true/"draft":false/') refused "$tag has no draft" "a release of the tag already published"
 
 # 4: SHA256SUMS.
@@ -389,7 +404,17 @@ signed_list "$tag" earlier signed '
 '
 refused "Its newest build's download for linux-x64 is not $archive of this release" "the archive's and the database's records swapped"
 signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].sha256 = "e".repeat(64)'
-refused "gives $archive a SHA-256 or length other than the file's" "a list naming another SHA-256"
+refused "gives $archive other sha256 than the list's writer reads from the file" "a list naming another SHA-256"
+# An executable the archive does not hold, which an Engine would fail to run once installed.
+signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].executable = "chrome-wrapper"'
+refused "gives $archive other executable than the list's writer reads from the file" "a list naming another executable"
+# A predecessor in the saved file, and a list of the newest build alone, as a first release's.
+signed_list "$tag" none
+refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
+signed_list "$tag"
+rm "$work/earlier-list.json"
+refused "the release-list.json of $earlier cannot be downloaded" "an earlier list that cannot be downloaded"
+earlier_list
 signed_list "$tag"
 earlier_list 'list.builds[0].version = "150.0.7800.10"'
 refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"
@@ -411,6 +436,11 @@ FAKE_RELEASES_LATER=$(R_REPLACED=release-list.json R_DIGEST="$(printf 'f%.0s' {1
   refused "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked" \
   "the signed list replaced during the check"
 FAKE_RELEASES_LATER=$(R_REPLACED=$archive R_DIGEST=none releases) refused "are not the files checked" "a file GitHub keeps no SHA-256 for"
+# A draft made again with the same files and text during the check, or one file uploaded again.
+FAKE_RELEASES_LATER=$(R_RELEASE_ID=8 R_FIRST_ASSET=101 releases) \
+  refused "the draft at the end is not the release checked, with the same files by their ids" "a draft made again during the check"
+FAKE_RELEASES_LATER=$(R_FIRST_ASSET=101 releases) \
+  refused "the draft at the end is not the release checked" "the draft's files uploaded again during the check"
 FAKE_RELEASES_LATER=$(R_BODY="The notes. $credit. And a line more." releases) \
   refused "the draft's text changed during the check" "the draft's text changed during the check"
 FAKE_TAG_SHAS="$commit $moved" refused "$tag names $moved at the end, not $commit" "a tag moved during the check"

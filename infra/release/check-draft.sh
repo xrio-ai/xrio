@@ -3,8 +3,8 @@
 # Checks a browser release's draft before a person publishes it, and ends 0
 # only where they may:
 #
-#   GITHUB_TOKEN=... check-draft.sh save <owner/name> <saved>
-#   GITHUB_TOKEN=... check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
+#   GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>
+#   GITHUB_TOKEN=... bash infra/release/check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
 #
 # save, run before the tag is pushed, writes to <saved>, a new file, the
 # repository's browser releases as they are, a line each (release_lines);
@@ -31,14 +31,16 @@
 #    attested at another commit under the same tag would pass.
 # 6. release-list.json passes the draft list's check (check-draft-list.ts in
 #    this repository's packages/engine/scripts): read as an Engine of this
-#    repository reads it, its newest build naming each archive as its
-#    platform's download and the location database as the build's, and the
-#    rest of it the list of the newest published release in <saved>, which is
-#    downloaded, or nothing with none published.
+#    repository reads it, its newest build the one the list's writer writes
+#    from the archives and the location database, and the rest of it the
+#    list of the newest published release in <saved>, which is downloaded, or
+#    nothing with none published.
 # 7. Read again, right before it ends, from one answer: the browser releases
-#    are still <saved>'s with this draft; the draft's files, by the SHA-256
-#    GitHub keeps for each, are exactly the files checked; and its text is
-#    unchanged. Then <tag> still names the run's commit.
+#    are still <saved>'s with this draft; the draft is the same release, with
+#    the same files by their ids, so that a draft made again with the same
+#    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
+#    for each, are exactly the files checked; and its text is unchanged. Then
+#    <tag> still names the run's commit.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -117,6 +119,16 @@ draft_of() { # <releases> <tag>
   ' "$2" <"$1"
 }
 
+# The release's id and each file's id and name, of the release on standard
+# input as draft_of gives it, a line each, so that a release made again,
+# or a file uploaded again, is told from the one checked by its id.
+identity() {
+  json '
+    const assets = (value.assets ?? []).map((asset) => asset.id + " " + asset.name).toSorted()
+    return ["release " + value.id, ...assets].join("\n")
+  '
+}
+
 # The files a release run uploads, and the signed list, by name: each
 # platform's archive, SHA256SUMS, the list's text and its signed form, the
 # location database and its credit.
@@ -128,7 +140,7 @@ allowed_name() { # <name>
 }
 
 if [[ ${1-} == save ]]; then
-  (($# == 3)) || die "usage: GITHUB_TOKEN=... check-draft.sh save <owner/name> <saved>"
+  (($# == 3)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>"
   repository=$2
   saved=$3
   github_needs "$repository"
@@ -146,7 +158,7 @@ if [[ ${1-} == save ]]; then
 fi
 
 [[ ${1-} == check && $# == 6 ]] ||
-  die "usage: GITHUB_TOKEN=... check-draft.sh save <owner/name> <saved>, or check <owner/name> <tag> <run> <saved> <folder>"
+  die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>, or check <owner/name> <tag> <run> <saved> <folder>"
 repository=$2
 tag=$3
 run=$4
@@ -206,6 +218,7 @@ tag_on_run "at the start"
 # 3: the draft, each of its files uploaded by this run, and each downloaded once.
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release, or more than one release"
 json 'return value.body ?? ""' <"$work/draft.json" >"$work/body" || die "the draft's text cannot be read"
+identity <"$work/draft.json" >"$work/identity" || die "the draft's ids cannot be read"
 json '
   const [uploader, started, ended] = args
   const assets = value.assets ?? []
@@ -250,7 +263,10 @@ for archive in "${archives[@]}"; do
 done
 
 # 6: the signed list, read as an Engine reads it, on the newest published release's list.
-read -r _ earlier list < <(awk -F '\t' '$1 != "draft"' "$saved" | LC_ALL=C sort | tail -n 1) || true
+# <saved> is sorted, as as_saved held it at the start, so the last published line is the newest.
+newest_line=$(awk -F '\t' '$1 != "draft" { line = $0 } END { print line }' "$saved") ||
+  die "the newest published release in $saved cannot be read"
+IFS=$'\t' read -r _ earlier list <<<"$newest_line" || true
 earlier_list=()
 if [[ -n ${earlier-} ]]; then
   [[ ${list-} =~ ^([0-9]+)\  ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
@@ -260,8 +276,10 @@ if [[ -n ${earlier-} ]]; then
 fi
 platformed=()
 for archive in "${archives[@]}"; do
-  [[ ${archive##*/} =~ -([a-z0-9]+-[a-z0-9]+)\.tar\.xz$ ]] || die "${archive##*/} names no platform"
-  platformed+=("${BASH_REMATCH[1]}=$archive")
+  # allowed_name let in xrio-browser-<version>-<platform>.tar.xz alone, its version without a dash.
+  name=${archive##*/}
+  name=${name%.tar.xz}
+  platformed+=("${name#xrio-browser-*-}=$archive")
 done
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
@@ -272,6 +290,8 @@ node "$root/packages/engine/scripts/check-draft-list.ts" \
 all_releases "$repository" "$work/releases.json" || die "the releases of $repository cannot be read at the end"
 as_saved "$work/releases.json" "at the end"
 draft_of "$work/releases.json" "$tag" >"$work/draft.json" || die "$tag has no draft release at the end"
+identity <"$work/draft.json" | cmp -s - "$work/identity" ||
+  die "the draft at the end is not the release checked, with the same files by their ids: it was made again, or a file uploaded again, during the check"
 json '
   return (value.assets ?? []).map((asset) => {
     const digest = typeof asset.digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(asset.digest) ? asset.digest.slice(7) : "none"

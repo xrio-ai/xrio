@@ -7,12 +7,14 @@
  *     [--earlier LIST] LIST PLATFORM=ARCHIVE...
  *
  * LIST is the draft's `release-list.json`, as it is served, signed. Its
- * newest build must give each ARCHIVE as its PLATFORM's download and FILE as
- * its location database, each by its URL under `--downloads-at` and its
- * SHA-256 and length. `--earlier` is the list of the release published before
- * this one, as it is served: LIST must be that list with one build added
- * first, issued later; without it, LIST must hold its newest build alone. It
- * exits 0 only when every check passes, and otherwise prints why and exits 1.
+ * newest build must be the one the list's writer writes from each ARCHIVE,
+ * as its PLATFORM's download, and from FILE, as its location database, with
+ * their URLs under `--downloads-at`. `--earlier` is the list of the release
+ * published before this one, as it is served: LIST must be that list with
+ * one build added first, and one an Engine that kept that list takes, issued
+ * later or at once with the greater signed text; without it, LIST must hold
+ * its newest build alone. It exits 0 only when every check passes, and
+ * otherwise prints why and exits 1.
  */
 import { main } from "./DraftListCheck.ts"
 

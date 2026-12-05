@@ -3,24 +3,36 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { afterAll } from "vitest"
 import { checkedList, type CheckOptions } from "../scripts/DraftListCheck.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
+import { buildEpoch } from "./MaxMindDb.ts"
+import { archiveIn, databaseIn, firstBuild } from "./ReleaseFiles.ts"
 import { makeTestKey, signedList, testKey } from "./ReleaseSigning.ts"
 
 const at = "https://github.com/o/r/releases/download/browser-150.0.7800.12/"
 const earlierAt = "https://github.com/o/r/releases/download/browser-150.0.7800.11/"
-const archive = { name: "xrio-browser-150.0.7800.12-linux-x64.tar.xz", bytes: "the archive" }
-const database = { name: "dbip-city-lite-2026-12.mmdb.gz", bytes: "the database" }
-const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
+const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex")
+
+// The release's files, made once for this file's tests, as the packing tool and DB-IP make them.
+const folder = mkdtempSync(join(tmpdir(), "draft-list-"))
+afterAll(() => rmSync(folder, { recursive: true, force: true }))
+const archivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-linux-x64.tar.xz", { version: "150.0.7800.12" })
+const databasePath = databaseIn(folder)
+const archive = { name: basename(archivePath), bytes: readFileSync(archivePath) }
+const database = { name: basename(databasePath), bytes: readFileSync(databasePath) }
 
 /** A file's record as the list's writer gives it, under `folder`. */
-const recordOf = (file: { name: string; bytes: string }, folder = at) => ({
-  url: `${folder}${file.name}`,
+const recordOf = (file: { name: string; bytes: Uint8Array }) => ({
+  url: `${at}${file.name}`,
   sha256: sha256(file.bytes),
-  size: Buffer.byteLength(file.bytes)
+  size: file.bytes.length
 })
 
 /** How a test's newest build differs from the one the writer would give. */
@@ -38,12 +50,12 @@ const newest = (changes: Changes = {}) => ({
   version: "150.0.7800.12",
   security: true,
   downloads: {
-    "linux-x64": { ...recordOf(archive), executable: "chrome", build: "0123456789abcdef", ...changes.archive },
+    "linux-x64": { ...recordOf(archive), executable: "chrome", build: firstBuild, ...changes.archive },
     ...changes.others
   },
   ...(changes.database === null
     ? {}
-    : { locationDatabase: { ...recordOf(database), buildEpoch: 1764547200, ...changes.database } })
+    : { locationDatabase: { ...recordOf(database), buildEpoch, ...changes.database } })
 })
 
 /** The list of the release published before this one, with a field the Engine does not read. */
@@ -81,23 +93,18 @@ const draftList = (build: unknown = newest(), fields: Readonly<Record<string, un
   ...fields
 })
 
-/** The check of `options`, with the release's two files written to a new folder: its refusal's message, or "passed". */
+/** The check of `options`, of the release's files: its refusal's message, or "passed". */
 const check = (options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>
-  Effect.gen(function*() {
-    const fileSystem = yield* FileSystem.FileSystem
-    const folder = yield* fileSystem.makeTempDirectoryScoped()
-    for (const file of [archive, database]) yield* fileSystem.writeFileString(`${folder}/${file.name}`, file.bytes)
-    return yield* checkedList({
-      earlier: signed(earlierList),
-      downloadsAt: at,
-      archives: [{ platform: "linux-x64", path: `${folder}/${archive.name}` }],
-      locationDatabase: `${folder}/${database.name}`,
-      ...options
-    }).pipe(
-      Effect.map(() => "passed"),
-      Effect.catchTag("DraftListRefused", (error) => Effect.succeed(error.message))
-    )
-  }).pipe(Effect.scoped)
+  checkedList({
+    earlier: signed(earlierList),
+    downloadsAt: at,
+    archives: [{ platform: "linux-x64", path: archivePath }],
+    locationDatabase: databasePath,
+    ...options
+  }).pipe(
+    Effect.map(() => "passed"),
+    Effect.catchTag("DraftListRefused", (error) => Effect.succeed(error.message))
+  )
 
 const refuses = (why: string, options: Partial<CheckOptions> & Pick<CheckOptions, "served">) =>
   Effect.map(check(options), (found) => assert.include(found, why))
@@ -216,11 +223,11 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
 
   it.effect("refuses a newest build whose SHA-256 or length is not the file's", () =>
     Effect.gen(function*() {
-      yield* refuses(`gives ${archive.name} a SHA-256 or length other than the file's`, {
+      yield* refuses(`gives ${archive.name} other sha256 than the list's writer reads from the file`, {
         served: signed(draftList(newest({ archive: { sha256: "e".repeat(64) } })))
       })
-      yield* refuses(`gives ${database.name} a SHA-256 or length other than the file's`, {
-        served: signed(draftList(newest({ database: { size: Buffer.byteLength(database.bytes) + 1 } })))
+      yield* refuses(`gives ${database.name} other size than the list's writer reads from the file`, {
+        served: signed(draftList(newest({ database: { size: database.bytes.length + 1 } })))
       })
     }))
 
@@ -229,11 +236,34 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       yield* refuses("has downloads for linux-arm64, linux-x64, not for linux-x64", {
         served: signed(draftList(newest({ others: { "linux-arm64": recordOf(archive) } })))
       })
-      yield* refuses("download for linux-x64 is not one an Engine installs", {
+      yield* refuses(`download for linux-x64 gives ${archive.name} other executable than`, {
         served: signed(draftList(newest({ archive: { executable: undefined } })))
       })
-      yield* refuses("gives no location database an Engine downloads", {
+      yield* refuses(`location database gives ${database.name} other buildEpoch, sha256, size, url than`, {
         served: signed(draftList(newest({ database: null })))
+      })
+    }))
+
+  it.effect("refuses a newest build whose fields are not those the list's writer reads from the files", () =>
+    Effect.gen(function*() {
+      yield* refuses(
+        "Its newest build is 150.0.7800.13, but xrio-browser-150.0.7800.12-linux-x64.tar.xz holds a build of 150.0.7800.12",
+        {
+          served: signed(draftList({ ...newest(), version: "150.0.7800.13" }))
+        }
+      )
+      // An executable the archive does not hold, as the Engine would fail to run it once installed.
+      yield* refuses(`gives ${archive.name} other executable than`, {
+        served: signed(draftList(newest({ archive: { executable: "chrome-wrapper" } })))
+      })
+      yield* refuses(`gives ${archive.name} other build than`, {
+        served: signed(draftList(newest({ archive: { build: "fedcba9876543210" } })))
+      })
+      yield* refuses(`gives ${archive.name} other note than`, {
+        served: signed(draftList(newest({ archive: { note: "a field the writer does not write" } })))
+      })
+      yield* refuses(`gives ${database.name} other buildEpoch than`, {
+        served: signed(draftList(newest({ database: { buildEpoch: buildEpoch + 86_400 } })))
       })
     }))
 

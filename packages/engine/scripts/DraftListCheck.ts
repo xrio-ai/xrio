@@ -4,14 +4,16 @@
  * before a person publishes the release. The list is read as an Engine reads
  * it: no longer than an Engine reads, its signature verified by a key this
  * release of `xrio` trusts, and not refused by an Engine that kept the list
- * of the release published before it. Its newest build must name the
- * release's own files, each platform's archive as that platform's download
- * and the location database as the build's, by its whole URL under the
- * release's folder and by its SHA-256 and length; and the rest of the list
- * must be that earlier list's, as the list's writer keeps it. So the check
- * refuses a draft whose list an Engine would refuse, whose list was written
- * for other files, or whose list was written on another list than the one
- * published before it.
+ * of the release published before it. Its newest build must be the one the
+ * list's writer writes from the release's own files: each platform's
+ * archive as that platform's download and the location database as the
+ * build's, each read as the writer reads it, with its whole URL under the
+ * release's folder, its SHA-256 and length, the archive's version, build
+ * identifier and executable, and the database's build time; and the rest of
+ * the list must be that earlier list's, as the list's writer keeps it. So
+ * the check refuses a draft whose list an Engine would refuse, whose list
+ * was written for other files or gives them fields they do not have, or
+ * whose list was written on another list than the one published before it.
  */
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
@@ -19,11 +21,19 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import { basename } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { type Archive, archiveOf, digestOf, downloadsAtProblem, downloadUrl } from "./ReleaseListWriter.ts"
+import {
+  type Archive,
+  archiveOf,
+  type ArchiveRead,
+  downloadsAtProblem,
+  readArchive,
+  readDatabase
+} from "./ReleaseListWriter.ts"
 
 /** A draft's list is refused before its release is published, and why. */
 class DraftListRefused extends Schema.TaggedError<DraftListRefused>()("DraftListRefused", {
@@ -32,64 +42,67 @@ class DraftListRefused extends Schema.TaggedError<DraftListRefused>()("DraftList
 
 const refused = (message: string) => new DraftListRefused({ message })
 
-/** One file of the release, as its list must name it: its URL, SHA-256 and length. */
-interface ReleaseFile {
-  readonly name: string
-  readonly url: string
-  readonly sha256: string
-  readonly size: number
-}
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 
-/** The file at `path` as the list's writer names it under `downloadsAt`, with its SHA-256 and length. */
-const releaseFileOf = Effect.fn("DraftListCheck.releaseFileOf")(function*(path: string, downloadsAt: string) {
-  // The writer's own reading and naming, so that the two are compared as text.
-  const { sha256, size } = yield* digestOf({ path, copy: path }).pipe(
-    Effect.mapError((error) => refused(error.message))
-  )
-  return { name: path.slice(path.lastIndexOf("/") + 1), url: downloadUrl(path, downloadsAt), sha256, size }
-})
-
-/** Why `record`, a file's record as a list gives it, does not name `file`, or none. */
-const namesProblem = (what: string, record: { url: string; sha256: string; size: number }, file: ReleaseFile) => {
-  if (record.url !== file.url) {
-    const whole = ReleaseList.wholeUrlProblem(record.url)
-    return `${what} is not ${file.name} of this release, but ${
-      whole === undefined ? record.url : `a URL that ${whole}`
-    }`
-  }
-  return record.sha256 === file.sha256 && record.size === file.size
-    ? undefined
-    : `${what} gives ${file.name} a SHA-256 or length other than the file's`
-}
-
-const decodeDownload = Schema.decodeUnknownOption(ReleaseList.Download)
-const decodeDatabase = Schema.decodeUnknownOption(ReleaseList.LocationDatabaseDownload)
+/** `value` as an object's fields, or none where it is no object. */
+const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> =>
+  Option.getOrElse(decodeRecord(value), () => ({}))
 
 /**
- * Why `build`, the newest of the list, does not name exactly the release's
- * files, or none: a download for each archive's platform and no other, each
- * that archive's, and the location database as the build's.
+ * Why `listed`, a record of the newest build as the list gives it, is not
+ * `written`, the record the list's writer gives the file `name`, or none:
+ * the fields in which the two differ, or, where its URL differs, that URL.
+ */
+const recordProblem = (what: string, name: string, listed: unknown, written: Readonly<Record<string, unknown>>) => {
+  const record = fieldsOf(listed)
+  const fields = [...new Set([...Object.keys(record), ...Object.keys(written)])]
+    .filter((field) => !isDeepStrictEqual(record[field], written[field]))
+    .toSorted()
+  if (fields.length === 0) return undefined
+  if (fields.includes("url") && typeof record.url === "string") {
+    const whole = ReleaseList.wholeUrlProblem(record.url)
+    return `${what} is not ${name} of this release, but ${whole === undefined ? record.url : `a URL that ${whole}`}`
+  }
+  return `${what} gives ${name} other ${fields.join(", ")} than the list's writer reads from the file`
+}
+
+/** An archive of the release as the list's writer reads it, with its file's name. */
+interface ArchiveFound extends ArchiveRead {
+  readonly name: string
+}
+
+/**
+ * Why `newest`, the newest build as the list gives it, is not the build the
+ * list's writer writes from the release's files, or none: its version is
+ * each archive's build's; it has a download for each archive's platform and
+ * no other, each the record the writer gives that archive, with its URL,
+ * SHA-256, length, executable and build identifier; and its location
+ * database is the record the writer gives the database, with its build
+ * time. So a list that names a file in another's place, or gives a file
+ * fields the file does not have, is refused, though its URLs and digests be
+ * right.
  */
 const newestProblem = (
-  build: ReleaseList.Build,
-  archives: ReadonlyArray<{ readonly platform: string; readonly file: ReleaseFile }>,
-  database: ReleaseFile
+  newest: Readonly<Record<string, unknown>>,
+  archives: ReadonlyArray<ArchiveFound>,
+  database: { readonly name: string; readonly record: ReleaseList.LocationDatabaseDownload }
 ): string | undefined => {
-  const named = Object.keys(build.downloads).toSorted()
+  const other = archives.find(({ version }) => version !== newest.version)
+  if (other !== undefined) {
+    return `Its newest build is ${String(newest.version)}, but ${other.name} holds a build of ${other.version}`
+  }
+  const downloads = fieldsOf(newest.downloads)
+  const named = Object.keys(downloads).toSorted()
   const given = archives.map(({ platform }) => platform).toSorted()
   if (!isDeepStrictEqual(named, given)) {
-    return `Its newest build, ${build.version}, has downloads for ${named.join(", ") || "no platform"}, `
+    return `Its newest build has downloads for ${named.join(", ") || "no platform"}, `
       + `not for ${given.join(", ")}, the platforms of this release's archives`
   }
-  for (const { file, platform } of archives) {
-    const download = Option.getOrUndefined(decodeDownload(build.downloads[platform]))
-    if (download === undefined) return `Its newest build's download for ${platform} is not one an Engine installs`
-    const problem = namesProblem(`Its newest build's download for ${platform}`, download, file)
+  for (const { download, name, platform } of archives) {
+    const problem = recordProblem(`Its newest build's download for ${platform}`, name, downloads[platform], download)
     if (problem !== undefined) return problem
   }
-  const listed = Option.getOrUndefined(decodeDatabase(build.locationDatabase))
-  if (listed === undefined) return `Its newest build, ${build.version}, gives no location database an Engine downloads`
-  return namesProblem("Its newest build's location database", listed, database)
+  return recordProblem("Its newest build's location database", database.name, newest.locationDatabase, database.record)
 }
 
 /** The list a verified text holds, as JSON, with every field the Engine's decoder leaves out. */
@@ -168,16 +181,31 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
     ? Result.succeed(undefined)
     : openedOf("The earlier list", options.earlier, keys)
   if (Result.isFailure(earlier)) return yield* refused(earlier.failure)
+  // As the list's writer reads them, each from a copy of its own, so that what is compared is what it would write.
+  const fileSystem = yield* FileSystem.FileSystem
+  const copiesIn = yield* fileSystem.makeTempDirectoryScoped().pipe(
+    Effect.mapError((error) => refused(`No folder for the files' copies can be made: ${error.message}`))
+  )
   const archives = yield* Effect.forEach(
     options.archives,
-    ({ path, platform }) => Effect.map(releaseFileOf(path, options.downloadsAt), (file) => ({ platform, file }))
+    (archive) =>
+      readArchive(archive, options.downloadsAt, copiesIn).pipe(
+        Effect.map((found) => ({ ...found, name: basename(archive.path) })),
+        Effect.mapError((error) => refused(error.message))
+      )
   )
-  const database = yield* releaseFileOf(options.locationDatabase, options.downloadsAt)
-  const [newest] = read.success.list.builds
-  if (newest === undefined) return yield* refused("The draft's list names no build")
-  const problem = earlierProblem(read.success, earlier.success) ?? newestProblem(newest, archives, database)
+  const database = {
+    name: basename(options.locationDatabase),
+    record: yield* readDatabase(options.locationDatabase, options.downloadsAt, copiesIn).pipe(
+      Effect.mapError((error) => refused(error.message))
+    )
+  }
+  if (read.success.list.builds.length === 0) return yield* refused("The draft's list names no build")
+  const builds = rawOf(read.success.text).builds
+  const problem = earlierProblem(read.success, earlier.success)
+    ?? newestProblem(fieldsOf(Array.isArray(builds) ? builds[0] : undefined), archives, database)
   return problem === undefined ? read.success : yield* refused(problem)
-})
+}, Effect.scoped)
 
 const readFile = (path: string) =>
   Effect.flatMap(
