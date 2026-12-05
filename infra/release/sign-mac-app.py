@@ -164,15 +164,17 @@ def chromium_of(input_folder, into):
 
     class BuildPropsCodeSignConfig(config.CodeSignConfig):
         """What build_props_config.py gives, for a build of Xrio Browser: not
-        Google Chrome's, with no updater, and with ANGLE as libraries, as
-        the GN arguments in browser/args leave them."""
+        Google Chrome's, with no updater, and with ANGLE linked in, so with
+        no libEGL.dylib or libGLESv2.dylib to sign, as the GN arguments in
+        browser/args leave them: they do not set use_static_angle, whose
+        default is true (ui/gl/features.gni)."""
 
         @staticmethod
         def is_chrome_branded():
             return False
 
         enable_updater = False
-        use_static_angle = False
+        use_static_angle = True
         app_product = product = app.name.removesuffix(".app")
         version = app_version
         base_bundle_id = app_bundle

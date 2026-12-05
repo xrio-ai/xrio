@@ -43,7 +43,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The packaging folder, as chrome/installer/mac:copies writes it for a build
-# that is not Google Chrome's and holds no updater, with ANGLE as a library.
+# that is not Google Chrome's and holds no updater, with ANGLE linked in.
 packaging=$work/input/Chromium\ Packaging
 mkdir -p "$packaging/signing"
 sources=$(sed -n '/^mac_signing_sources = \[/,/^\]/s/^ *"\(signing\/[a-z_]*\.py\)",$/\1/p' \
@@ -53,7 +53,7 @@ while IFS= read -r source; do cp "$src/chrome/installer/mac/$source" "$packaging
 # shellcheck source=/dev/null
 version=$(source "$src/chrome/VERSION" && echo "$MAJOR.$MINOR.$BUILD.$PATCH")
 sed -e 's/@GEN_HEADER@/Made by test-sign-mac-app.sh./' -e 's/@IS_CHROME_BRANDED@/False/' \
-  -e 's/@ENABLE_UPDATER@/False/' -e 's/@USE_STATIC_ANGLE@/False/' -e 's/@PRODUCT_FULLNAME@/Chromium/' \
+  -e 's/@ENABLE_UPDATER@/False/' -e 's/@USE_STATIC_ANGLE@/True/' -e 's/@PRODUCT_FULLNAME@/Chromium/' \
   -e 's/@MAC_BUNDLE_ID@/org.chromium.Chromium/' -e "s/@MAJOR@.@MINOR@.@BUILD@.@PATCH@/$version/" \
   "$src/chrome/installer/mac/signing/build_props_config.py.in" >"$packaging/signing/build_props_config.py"
 ! grep -nE '@[A-Z_]+@' "$packaging/signing/build_props_config.py" || fail "build_props_config.py.in has a setting not filled in"
@@ -103,7 +103,7 @@ done
 for tool in chrome_crashpad_handler app_mode_loader web_app_shortcut_copier; do
   cp "$work/helper" "$current/Helpers/$tool"
 done
-for library in libaperitif libvk_swiftshader libvulkan libEGL libGLESv2 libffmpeg; do
+for library in libaperitif libvk_swiftshader libvulkan libffmpeg; do
   cc -dynamiclib -install_name "@rpath/$library.dylib" -o "$current/Libraries/$library.dylib" "$work/library.c"
 done
 
@@ -137,7 +137,7 @@ expected=(
   "$signed_framework/Helpers/app_mode_loader|$hardened|$dlv"
   "$signed_framework/Helpers/web_app_shortcut_copier|$hardened|$dlv"
 )
-for library in libaperitif libvk_swiftshader libvulkan libEGL libGLESv2 libffmpeg; do
+for library in libaperitif libvk_swiftshader libvulkan libffmpeg; do
   expected+=("$signed_framework/Libraries/$library.dylib|adhoc|")
 done
 for line in "${expected[@]}"; do

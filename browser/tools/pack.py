@@ -6,6 +6,7 @@ carries Linux archives alone so far: its writer refuses the others.
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
+    pack.py --signed UNSIGNED SIGNED ARCHIVE
 
 SRC is the src directory of the Chromium checkout the build was made from,
 with git on PATH, and depot_tools' gn for a Linux build; REPO the copy of
@@ -28,6 +29,25 @@ made no pseudo-locale pack. The rest, the inputs, the browser's checksum
 and each file's time, are the packing's. Staging lists the files to hold
 them to its own checks while it runs the build's native tests, before it
 packs the build.
+
+With --signed, it writes ARCHIVE, which must not exist, from UNSIGNED, the
+archive it wrote of a macOS build, and SIGNED, a tar file of that build's
+app alone as the release signed it, on a Mac, with the scripts of the
+packaging folder UNSIGNED carries. It needs no Mac, no build and no
+checkout. It checks the signed app against the unsigned one first: the
+same files, links, link targets and modes; each Mach-O file the same bytes
+up to where its code signature starts, at the same place, but for the
+signature's length and the size of the segment that holds it; the app's
+Info.plist, which Chromium's signing writes again in its own format, the
+same keys and values of the same types; every other file the same bytes;
+and no file more but the seals signing adds to the app's own bundles and
+framework version and the notarization ticket it staples. The
+signature itself is codesign's to verify, on a Mac. Then it packs that app
+with the unsigned archive's Persona library, and leaves the packaging
+folder out: the archive's xrio-build.json gives the same version, variant,
+inputs and Persona schema, and the identifier of what this archive ships,
+so that the release list, SHA256SUMS and an install's checks are those of
+the signed archive.
 
 With --library, it writes into FOLDER, which must not exist, what an
 archive of REPO's browser version carries of its Persona library: its
@@ -134,7 +154,8 @@ it stands: a checkout moved on since the build, while OUT still holds it,
 may list fewer files, and would have the build packed without them.
 
 A macOS build, whose record names chrome_app, build.sh's checksum of the
-whole Chromium.app, is packed as that app bundle, as Chromium's own
+whole Chromium.app, and chrome_packaging, its checksum of the packaging
+folder, is packed as that app bundle, as Chromium's own
 packaging takes it, copying the whole bundle with rsync --archive
 (chrome/installer/mac/signing/pipeline.py, by commands.copy_files): every
 file and symbolic link in it, at its path in OUT, its copy held to that
@@ -154,7 +175,10 @@ with mode 0755 where the build gave it any execute bit, and 0644
 otherwise. Its Mach-O files are stripped of their local and debugging
 symbols with SRC's own llvm-strip, -x -S, as Chromium's official build
 strips every binary it links (build/config/apple/BUILD.gn's strip_all); so
-it packs on the Mac, with the checkout it was built in. To them it adds
+it packs on the Mac, with the checkout it was built in. Beside the bundle,
+it takes the packaging folder, Chromium Packaging, whose scripts and
+entitlements files a release signs the app with, the same way, held to the
+record's checksum of that folder: --signed leaves it out. To them it adds
 the Persona library and the build file, and no fonts, since a macOS build
 applies no Persona and a Session on a Mac presents the Mac's own.
 
@@ -177,14 +201,17 @@ file has appeared meanwhile.
 
 import argparse
 import configparser
+import filecmp
 import fnmatch
 import hashlib
 import json
 import lzma
 import os
+import plistlib
 import posixpath
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -194,6 +221,7 @@ import types
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, NamedTuple, Optional
+from xml.parsers.expat import ExpatError
 
 # What the installer installs that the archive leaves out, by the name it
 # installs it under, with why.
@@ -262,6 +290,13 @@ MICROSOFT_FILES = (
 # its executable, which only loads the framework inside it.
 MAC_BUNDLE = "Chromium.app"
 MAC_EXECUTABLE = f"{MAC_BUNDLE}/Contents/MacOS/Chromium"
+# The folder Chromium's chrome/installer/mac:copies writes beside the bundle:
+# the scripts and entitlements files that sign it.
+MAC_PACKAGING = "Chromium Packaging"
+# The app's Info.plist, which Chromium's signing writes again, in its own
+# format, with the same keys and values for an unbranded build
+# (chrome/installer/mac/signing/modification.py's _modify_plists).
+MAC_INFO_PLIST = f"{MAC_BUNDLE}/Contents/Info.plist"
 
 # The checkout's own llvm-strip, the one Chromium's build strips with.
 LLVM_STRIP = "third_party/llvm-build/Release+Asserts/bin/llvm-strip"
@@ -595,28 +630,39 @@ def holds_anything(folder):
 
 def mac_files(src, out, record):
     """The files and symbolic links of the app bundle the macOS build in OUT,
-    whose record is RECORD, made: everything in it build.sh's checksum
-    covers, by its path in OUT, which is its path in the archive; a Mach-O
-    file to be stripped, and each file EXECUTABLE where the build gave it
-    any execute bit and REGULAR otherwise. The bundle is its own list, so
-    SRC is not read. Refused: a name the checksum would write escaped,
-    anything but a file, a folder or a link, a link that is absolute, is not
-    written in its shortest form, leaves the bundle by its text or by where
-    the system resolves it, names nothing in it or a folder that holds
-    nothing, a pseudo-locale's folder, and a bundle without its executable."""
-    bundle = out / MAC_BUNDLE
-    if not bundle.is_dir():
-        raise PackError(f"{out} has no {MAC_BUNDLE}: build chrome with build.sh")
+    whose record is RECORD, made, and of its packaging folder beside it,
+    each as folder_files() takes a folder's. The bundle and the folder are
+    their own list, so SRC is not read. Refused: a bundle without its
+    executable."""
+    files = {**folder_files(out, MAC_BUNDLE), **folder_files(out, MAC_PACKAGING)}
+    if not isinstance(files.get(MAC_EXECUTABLE), File):
+        raise PackError(f"{out} has no {MAC_EXECUTABLE}: build chrome with build.sh")
+    return files
+
+
+def folder_files(out, folder):
+    """The files and symbolic links of FOLDER, a folder of OUT a macOS build
+    made: everything in it build.sh's checksum covers, by its path in OUT,
+    which is its path in the archive; a Mach-O file to be stripped, and each
+    file EXECUTABLE where the build gave it any execute bit and REGULAR
+    otherwise. Refused: a name the checksum would write escaped, anything
+    but a file, a folder or a link, a link that is absolute, is not written
+    in its shortest form, leaves FOLDER by its text or by where the system
+    resolves it, names nothing in it or a folder that holds nothing, and a
+    pseudo-locale's folder."""
+    top = out / folder
+    if not top.is_dir():
+        raise PackError(f"{out} has no {folder}: build chrome with build.sh")
     # A link's target as the system resolves it, through any other link,
-    # against the bundle's own resolved path.
-    resolved_bundle = Path(os.path.realpath(bundle))
+    # against the folder's own resolved path.
+    resolved_folder = Path(os.path.realpath(top))
     files = {}
-    for path in below(bundle):
+    for path in below(top):
         name = path.relative_to(out).as_posix()
         # sha256sum escapes such a name, which the checksum then holds as
-        # no path of the bundle.
+        # no path of the folder.
         if "\n" in name or "\\" in name:
-            raise PackError(f"{name!r} is a name build.sh's checksum of {MAC_BUNDLE} writes escaped")
+            raise PackError(f"{name!r} is a name build.sh's checksum of {folder} writes escaped")
         locale = next((part for part in PurePosixPath(name).parts if pseudo_locale_folder(part)), None)
         if locale is not None:
             raise PackError(
@@ -627,9 +673,9 @@ def mac_files(src, out, record):
             target = os.readlink(path)
             inside = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
             resolved = Path(os.path.realpath(path))
-            if (posixpath.isabs(target) or not inside.startswith(f"{MAC_BUNDLE}/")
-                    or not resolved.is_relative_to(resolved_bundle)):
-                raise PackError(f"{name} links to {target}, outside {MAC_BUNDLE}")
+            if (posixpath.isabs(target) or not inside.startswith(f"{folder}/")
+                    or not resolved.is_relative_to(resolved_folder)):
+                raise PackError(f"{name} links to {target}, outside {folder}")
             # A target in its shortest form passes only through the folders
             # above its link and down through what it names, all of which the
             # archive holds; one that enters a folder only to leave it again
@@ -640,7 +686,7 @@ def mac_files(src, out, record):
                     f"{posixpath.normpath(target)}, so a folder it passes through may not be in the archive"
                 )
             if not path.exists():
-                raise PackError(f"{name} links to {target}, which is nothing in {MAC_BUNDLE}")
+                raise PackError(f"{name} links to {target}, which is nothing in {folder}")
             if resolved.is_dir() and not holds_anything(resolved):
                 raise PackError(
                     f"{name} links to {target}, a folder that holds nothing, which the archive cannot hold, "
@@ -652,8 +698,6 @@ def mac_files(src, out, record):
             files[name] = File(path, EXECUTABLE if built & 0o111 else REGULAR, has_local_symbols_in(path) is not None)
         else:
             raise PackError(f"{name} is neither a file, a folder nor a link")
-    if not isinstance(files.get(MAC_EXECUTABLE), File):
-        raise PackError(f"{out} has no {MAC_EXECUTABLE}: build chrome with build.sh")
     return files
 
 
@@ -1041,13 +1085,12 @@ MOST_ARCHITECTURES = 20
 MOST_COMMAND_BYTES = 1 << 24
 
 
-def has_local_symbols(read):
-    """Whether the Mach-O file whose bytes READ(offset, length) gives has
-    local symbols, which `strip -x` removes, as its LC_DYSYMTAB command
-    counts them; with no such command, whether it has any symbol, as its
-    LC_SYMTAB counts them. None for a file that is not Mach-O; refused for
-    one of a form no arm64 build makes, or whose load commands are cut short
-    or run past their size."""
+def load_commands(read):
+    """The load commands of the Mach-O file whose bytes READ(offset, length)
+    gives, as its header and the bytes of its commands, and each command's
+    kind and offset among those bytes. None for a file that is not Mach-O;
+    refused for one of a form no arm64 build makes, or whose load commands
+    are cut short or run past their size."""
     header = read(0, 32)
     magic = header[:4]
     if magic in OTHER_MACH_O or (
@@ -1064,19 +1107,113 @@ def has_local_symbols(read):
     commands = read(32, size)
     if len(commands) < size:
         raise PackError("a Mach-O file's load commands are cut short")
-    offset, symbols, local = 0, None, None
+    offset, kinds = 0, []
     for _ in range(count):
         if offset + 8 > size:
             raise PackError("a Mach-O file's load commands run past their size")
         command, length = struct.unpack_from("<II", commands, offset)
         if length < 8 or offset + length > size:
             raise PackError("a Mach-O file's load commands run past their size")
+        kinds.append((command, offset, length))
+        offset += length
+    return header, commands, kinds
+
+
+def has_local_symbols(read):
+    """Whether the Mach-O file whose bytes READ(offset, length) gives has
+    local symbols, which `strip -x` removes, as its LC_DYSYMTAB command
+    counts them; with no such command, whether it has any symbol, as its
+    LC_SYMTAB counts them. None for a file that is not Mach-O; refused as
+    load_commands() refuses one."""
+    found = load_commands(read)
+    if found is None:
+        return None
+    _, commands, kinds = found
+    symbols, local = None, None
+    for command, offset, length in kinds:
         if command == LC_SYMTAB and length >= 16:
             symbols, = struct.unpack_from("<I", commands, offset + 12)
         elif command == LC_DYSYMTAB and length >= 16:
             local, = struct.unpack_from("<I", commands, offset + 12)
-        offset += length
     return local > 0 if local is not None else bool(symbols)
+
+
+LC_SEGMENT_64 = 0x19
+LC_CODE_SIGNATURE = 0x1D
+
+
+class Signature(NamedTuple):
+    """Where a Mach-O file's code signature is, as its LC_CODE_SIGNATURE
+    gives it: from START, for LENGTH bytes; HEAD, the bytes of its header and
+    load commands; and FIELDS, the offset and length in HEAD of each field
+    signing it again may change: that command's length of the signature, and
+    the virtual and file sizes of its __LINKEDIT segment, which holds the
+    signature."""
+
+    start: int
+    length: int
+    head: bytes
+    fields: tuple
+
+
+def signature_of(path, name):
+    """The Signature of the Mach-O file at PATH, NAME in the app, which its linker signs, as
+    every arm64 build's is: refused if it has not one LC_CODE_SIGNATURE and
+    one __LINKEDIT segment, or the signature is not in the segment's bytes,
+    after the load commands, nor where the file ends."""
+    with open(path, "rb") as file:
+        def read(offset, length):
+            file.seek(offset)
+            return file.read(length)
+
+        found = load_commands(read)
+        size = os.fstat(file.fileno()).st_size
+    if found is None:
+        raise PackError(f"{name} is not a Mach-O file")
+    header, commands, kinds = found
+    signatures = [offset for command, offset, length in kinds if command == LC_CODE_SIGNATURE and length >= 16]
+    segments = [
+        offset for command, offset, length in kinds
+        if command == LC_SEGMENT_64 and length >= 72 and commands[offset + 8 : offset + 24].rstrip(b"\0") == b"__LINKEDIT"
+    ]
+    if len(signatures) != 1 or len(segments) != 1:
+        raise PackError(f"{name} has {len(signatures)} code signatures and {len(segments)} __LINKEDIT segments, not one of each")
+    start, length = struct.unpack_from("<II", commands, signatures[0] + 8)
+    segment_start, segment_length = struct.unpack_from("<QQ", commands, segments[0] + 40)
+    if not (32 + len(commands) <= segment_start <= start and start + length == segment_start + segment_length == size):
+        raise PackError(f"{name}'s code signature is not at the end of its __LINKEDIT segment and of the file")
+    head = header + commands
+    fields = ((32 + signatures[0] + 12, 4), (32 + segments[0] + 32, 8), (32 + segments[0] + 48, 8))
+    return Signature(start, length, head, fields)
+
+
+def same_but_signature(built, signed, name):
+    """Whether the Mach-O file at SIGNED, NAME in the app, is the one at
+    BUILT, signed again: the same bytes up to where its code signature
+    starts, at the same place, but for the fields Signature names. The
+    signature itself, which holds the hashes of those bytes, is codesign's
+    to verify, on a Mac."""
+    before, after = signature_of(built, name), signature_of(signed, name)
+    if before.start != after.start or len(before.head) != len(after.head):
+        return False
+    heads = []
+    for found in (before, after):
+        head = bytearray(found.head)
+        for offset, length in found.fields:
+            head[offset : offset + length] = bytes(length)
+        heads.append(head)
+    if heads[0] != heads[1]:
+        return False
+    with open(built, "rb") as first, open(signed, "rb") as second:
+        for file in (first, second):
+            file.seek(len(before.head))
+        left = before.start - len(before.head)
+        while left > 0:
+            block = min(left, 1 << 20)
+            if first.read(block) != second.read(block):
+                return False
+            left -= block
+    return True
 
 
 def read_with(reader, path):
@@ -1189,13 +1326,14 @@ WINDOWS = System(
 )
 
 # A macOS build leaves nothing of its bundle out, as Chromium's packaging
-# copies it whole (chrome/installer/mac/signing/pipeline.py). Its build
-# records no target system, and its inputs are hashed as a Linux build's,
+# copies it whole (chrome/installer/mac/signing/pipeline.py), and nothing of
+# the packaging folder its release signs the bundle with. Its build records
+# no target system, and its inputs are hashed as a Linux build's,
 # browser-inputs.sh knowing no other. A macOS build applies no Persona, so a
 # Session on a Mac presents the Mac's fonts.
 MACOS = System(
     executable=MAC_EXECUTABLE,
-    identity=(("chrome_app", MAC_BUNDLE),),
+    identity=(("chrome_app", MAC_BUNDLE), ("chrome_packaging", MAC_PACKAGING)),
     graph=(),
     inputs=(),
     taken=mac_files,
@@ -1468,6 +1606,186 @@ def pack(src, repo, out, archive, variant="release"):
     return build, sizes, record.system.executable, built
 
 
+class Tree(NamedTuple):
+    """An archive as unpacked() unpacks it: the FOLDER its files are written
+    in, and the MODES of its files and the TARGETS of its symbolic links, each
+    by its path in the archive."""
+
+    folder: Path
+    modes: dict
+    targets: dict
+
+
+def unpacked(archive, folder):
+    """Unpacks ARCHIVE, a tar file, compressed or not, into FOLDER, which it
+    makes: its Tree, each file's mode EXECUTABLE where the archive gives it
+    any execute bit and REGULAR otherwise. It makes no link on disk, so that
+    nothing is written through one. Refused: an entry other than a file, a
+    folder or a link, a name that is not a relative path in its shortest
+    form, a name given twice, a folder's too, and an entry below a file or a
+    link, or a file or a link where a folder is."""
+    modes, targets, given, folders = {}, {}, set(), set()
+    folder.mkdir()
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            name = member.name
+            if name in ("", ".") or name != posixpath.normpath(name) or posixpath.isabs(name) or ".." in name.split("/"):
+                raise PackError(f"{archive} holds {name!r}, which is not a relative path in its shortest form")
+            if name in given:
+                raise PackError(f"{archive} holds {name} twice")
+            given.add(name)
+            parents = {str(parent) for parent in PurePosixPath(name).parents} - {"."}
+            if parents & ({*modes} | {*targets}):
+                raise PackError(f"{archive} holds {name} below a file or a link")
+            if member.isdir():
+                folders |= parents | {name}
+                continue
+            if name in folders:
+                raise PackError(f"{archive} holds {name} as a folder and as a file or a link")
+            folders |= parents
+            if member.issym():
+                targets[name] = member.linkname
+            elif member.isfile():
+                path = folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as content, open(path, "xb") as written:
+                    shutil.copyfileobj(content, written)
+                modes[name] = EXECUTABLE if member.mode & 0o111 else REGULAR
+            else:
+                raise PackError(f"{archive} holds {name}, which is neither a file, a folder nor a link")
+    return Tree(folder, modes, targets)
+
+
+def made_by_signing(name, built):
+    """Whether NAME, a path in the signed app, is a file signing adds to the
+    app whose files BUILT names: the seal of an app the build holds,
+    <app>/Contents/_CodeSignature/CodeResources, or the notarization ticket
+    stapled to one, <app>/Contents/CodeResources, where the build holds the
+    app's Contents/Info.plist; or the seal of a framework version the build
+    holds a file in, <framework>/Versions/<version>/_CodeSignature/CodeResources."""
+    path = PurePosixPath(name)
+    if path.name != "CodeResources":
+        return False
+    sealed = path.parent.name == "_CodeSignature"
+    folder = path.parent.parent if sealed else path.parent
+    if folder.name == "Contents" and folder.parent.suffix == ".app":
+        return f"{folder}/Info.plist" in built
+    framework_version = sealed and folder.parent.name == "Versions" and folder.parent.parent.suffix == ".framework"
+    return framework_version and any(other.startswith(f"{folder}/") for other in built)
+
+
+def same_plist(built, signed):
+    """Whether the plist files at BUILT and SIGNED hold the same keys and
+    values, each of the same type, in any format: as plistlib writes each
+    again in its binary format, with its keys sorted, which writes a true
+    and a 1 differently, though Python's == takes them for equal, and keeps
+    a date's fraction of a second, which its XML format drops. An unreadable
+    one is not."""
+    try:
+        with open(built, "rb") as before, open(signed, "rb") as after:
+            return plistlib.dumps(plistlib.load(before), fmt=plistlib.FMT_BINARY) == plistlib.dumps(
+                plistlib.load(after), fmt=plistlib.FMT_BINARY
+            )
+    except (plistlib.InvalidFileException, ValueError, TypeError, OverflowError, ExpatError):
+        return False
+
+
+def same_as_built(built, signed, name):
+    """Whether the file at SIGNED, NAME in the signed app, is the one at
+    BUILT as signing leaves it: a Mach-O file signed again, as
+    same_but_signature() reads it; the app's Info.plist, which Chromium's
+    signing writes again, as same_plist() reads it; any other file the same,
+    byte for byte."""
+    if has_local_symbols_in(built) is not None:
+        return same_but_signature(built, signed, name)
+    if name == MAC_INFO_PLIST:
+        return same_plist(built, signed)
+    return filecmp.cmp(built, signed, shallow=False)
+
+
+def check_signed_app(built, signed):
+    """Refuses SIGNED, the Tree of the signed app, unless it is the app of
+    BUILT, the Tree of the unsigned archive, signed: the same links, files
+    and modes, each file as same_as_built() reads it, and no file more than
+    those made_by_signing() names. Gives those."""
+    prefix = f"{MAC_BUNDLE}/"
+    outside = sorted(name for name in {*signed.modes, *signed.targets} if not name.startswith(prefix))
+    if outside:
+        raise PackError(f"the signed app holds what is not in {MAC_BUNDLE}: {outside}")
+    app = {name: mode for name, mode in built.modes.items() if name.startswith(prefix)}
+    targets = {name: target for name, target in built.targets.items() if name.startswith(prefix)}
+    problems = []
+    other = sorted(name for name in {*signed.targets, *targets} if signed.targets.get(name) != targets.get(name))
+    if other:
+        problems.append(f"its links differ from the build's: {other}")
+    missing = sorted(set(app) - set(signed.modes))
+    if missing:
+        problems.append(f"it lacks {missing}")
+    added = sorted(set(signed.modes) - set(app))
+    unsigned_added = [name for name in added if not made_by_signing(name, app)]
+    if unsigned_added:
+        problems.append(f"it holds {unsigned_added}, which signing does not add")
+    for name in sorted(set(app) & set(signed.modes)):
+        if signed.modes[name] != app[name]:
+            problems.append(f"{name} has the mode {signed.modes[name]:o}, not {app[name]:o} as built")
+            continue
+        try:
+            if not same_as_built(built.folder / name, signed.folder / name, name):
+                problems.append(f"{name} differs from the build's")
+        except PackError as error:
+            problems.append(str(error))
+    if problems:
+        raise PackError(f"the signed app is not the build's, signed: {'; '.join(problems)}")
+    return added
+
+
+def pack_signed(unsigned, signed, archive):
+    """Packs into ARCHIVE the macOS build whose archive pack() wrote as
+    UNSIGNED, with its app as signed in SIGNED, a tar file of that app
+    alone, once check_signed_app() has checked it: the signed app, the
+    unsigned archive's Persona library, and a build file that gives the
+    same version, variant, inputs and Persona schema, and the identifier of
+    what this archive ships. The packaging folder stays out. Gives the
+    archive's identifier, and the sizes of its files by their paths in it."""
+    if archive.exists():
+        raise PackError(f"{archive} exists already")
+    with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
+        built = unpacked(unsigned, Path(scratch) / "built")
+        known = {MAC_BUNDLE, MAC_PACKAGING, PERSONAS, BUILD_FILE}
+        unknown = sorted(name for name in {*built.modes, *built.targets} if name.split("/")[0] not in known)
+        if MAC_EXECUTABLE not in built.modes or BUILD_FILE not in built.modes or unknown:
+            raise PackError(f"{unsigned} is no archive of a macOS build that pack.py wrote: it holds {unknown}")
+        try:
+            with open(built.folder / BUILD_FILE) as file:
+                said = json.load(file)
+        except ValueError:
+            said = None
+        if not (isinstance(said, dict) and all(isinstance(said.get(key), str) for key in ("version", "variant", "inputs"))
+                and type(said.get("personaSchema")) is int):
+            raise PackError(f"{unsigned}'s {BUILD_FILE} gives no version, variant, inputs and Persona schema")
+        tree = unpacked(signed, Path(scratch) / "tree")
+        for name in check_signed_app(built, tree):
+            tree.modes[name] = REGULAR
+        for name in sorted(name for name in built.modes if name.startswith(f"{PERSONAS}/")):
+            copy_hashed(built.folder / name, tree.folder / name)
+            tree.modes[name] = built.modes[name]
+        build = payload_identifier(said["inputs"], tree.folder, tree.modes, tree.targets)
+        build_file = {
+            "version": said["version"],
+            "build": build,
+            "variant": said["variant"],
+            "inputs": said["inputs"],
+            "personaSchema": said["personaSchema"],
+        }
+        (tree.folder / BUILD_FILE).write_text(json.dumps(build_file, indent=2) + "\n")
+        tree.modes[BUILD_FILE] = REGULAR
+        partial = Path(scratch) / "archive.tar.xz"
+        write(partial, tree.folder, tree.modes, tree.targets)
+        sizes = check(partial, tree.modes, tree.targets)
+        publish(partial, archive)
+    return build, sizes
+
+
 def build_paths(src, out):
     """The paths in OUT of the files and links the archive takes from the
     build itself, sorted, for a build of any variant: what --list prints. A
@@ -1481,6 +1799,23 @@ def build_paths(src, out):
 
 
 def main(arguments):
+    if arguments[:1] == ["--signed"]:
+        parser = argparse.ArgumentParser(
+            prog="pack.py --signed",
+            description="Pack a macOS build's archive again with its app as signed.",
+        )
+        parser.add_argument("unsigned", type=Path, help="the archive pack.py wrote of the macOS build")
+        parser.add_argument("signed", type=Path, help="a tar file of the signed app alone")
+        parser.add_argument("archive", type=Path, help="the .tar.xz to write")
+        options = parser.parse_args(arguments[1:])
+        try:
+            build, sizes = pack_signed(options.unsigned, options.signed, options.archive)
+        except (PackError, OSError, tarfile.TarError) as error:
+            print(f"pack.py: {error}", file=sys.stderr)
+            return 1
+        print(f"archive {options.archive}: build {build}, {options.archive.stat().st_size} bytes")
+        print(f"unpacked: {sum(sizes.values())} bytes in {len(sizes)} files")
+        return 0
     if arguments[:1] == ["--library"]:
         parser = argparse.ArgumentParser(
             prog="pack.py --library",

@@ -47,6 +47,8 @@ arguments = sys.argv[1:]
 store = os.environ["FAKE_SIGNATURES"]
 signatures = json.load(open(store)) if os.path.exists(store) else {}
 part = arguments[-1][arguments[-1].index("Chromium.app"):]
+if not os.path.exists(arguments[-1]):
+    sys.exit(arguments[-1] + ": No such file or directory")
 if "--sign" in arguments:
     options = arguments[arguments.index("--options") + 1].split(",") if "--options" in arguments else []
     flags = sorted({"library": "library-validation"}.get(option, option) for option in options)
@@ -188,6 +190,12 @@ def get_parts(config):
         "helper-renderer-app": CodeSignedProduct(helpers + " Helper (Renderer).app", "renderer", hardened, "helper-renderer-entitlements.plist"),
         "helper-gpu-app": CodeSignedProduct(helpers + " Helper (GPU).app", "gpu", hardened, "helper-gpu-entitlements.plist"),
         "libvulkan.dylib": CodeSignedProduct(config.framework_dir + "/Libraries/libvulkan.dylib", "libvulkan"),
+        # As Chromium's list names ANGLE's libraries, for a build that does
+        # not link ANGLE in.
+        **({} if config.use_static_angle else {
+            name: CodeSignedProduct(config.framework_dir + "/Libraries/" + name, name)
+            for name in ("libEGL.dylib", "libGLESv2.dylib")
+        }),
     }
 EOF
 cat >"$work/stand-ins/signing/pipeline.py" <<'EOF'
