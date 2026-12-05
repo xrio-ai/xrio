@@ -308,7 +308,17 @@ describe("build.sh package", () => {
   const git = (...args: ReadonlyArray<string>) => {
     const ran = spawnSync(
       "git",
-      ["-C", pathOf("tree"), "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+      [
+        "-C",
+        pathOf("tree"),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        ...args
+      ],
       { encoding: "utf8", env: gitEnvironment }
     )
     assert.strictEqual(ran.status, 0, ran.stderr)
@@ -352,12 +362,18 @@ describe("build.sh package", () => {
     return { status: ran.status, stderr: ran.stderr, given }
   }
 
-  /** Asserts that package refused, saying `reason`, before it built anything. */
-  const assertRefused = (ran: ReturnType<typeof packageWith>, reason: string) => {
-    assert.strictEqual(ran.status, 1, ran.stderr)
-    assert.include(ran.stderr, reason)
-    assert.strictEqual(ran.given, undefined)
-  }
+  /**
+   * What a run of package did, to compare with `refusal`: its status, whether
+   * it built anything, and whether its standard error says `reason`, or else
+   * the whole of its standard error, which a failing case then shows.
+   */
+  const outcome = (ran: ReturnType<typeof packageWith>, reason: string) => ({
+    status: ran.status,
+    built: ran.given !== undefined,
+    said: ran.stderr.includes(reason) || ran.stderr
+  })
+  /** A refusal that says its reason, made before package built anything. */
+  const refusal = { status: 1, built: false, said: true as const }
 
   it("gives the package's build the release list by its whole path, so that the package pins its build", () => {
     const { given, status, stderr } = packageWith(["xrio.tgz", head, "--release-list", "release-list.json"])
@@ -374,9 +390,15 @@ describe("build.sh package", () => {
   })
 
   it("refuses a release list that is not a file, and another option, before it builds anything", () => {
-    assertRefused(packageWith(["xrio.tgz", head, "--release-list", "missing.json"]), "missing.json is not a file")
-    assertRefused(packageWith(["xrio.tgz", head, "--list", "release-list.json"]), "usage:")
-    assertRefused(packageWith(["xrio.tgz"]), "usage:")
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head, "--release-list", "missing.json"]), "missing.json is not a file"),
+      refusal
+    )
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head, "--list", "release-list.json"]), "usage:"),
+      refusal
+    )
+    assert.deepStrictEqual(outcome(packageWith(["xrio.tgz"]), "usage:"), refusal)
   })
 
   it("packs a checkout whose ignored files are all it holds besides its commit", () => {
@@ -387,68 +409,103 @@ describe("build.sh package", () => {
   })
 
   it("refuses a commit not given by its full name, before it builds anything", () => {
-    assertRefused(packageWith(["xrio.tgz", head.slice(0, 12)]), "is not a commit's full name")
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head.slice(0, 12)]), "is not a commit's full name"),
+      refusal
+    )
   })
 
   it("refuses a checkout whose HEAD is not the commit given, naming both", () => {
     const given = "0123456789abcdef0123456789abcdef01234567"
-    assertRefused(packageWith(["xrio.tgz", given]), `the checkout's HEAD is ${head}, not ${given}`)
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", given]), `the checkout's HEAD is ${head}, not ${given}`),
+      refusal
+    )
   })
 
   it("refuses a tracked file that differs from the commit, staged or not, naming it", () => {
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), '{"changed":true}\n')
-    assertRefused(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`)
+    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`),
+      refusal
+    )
     git("add", "apps/xrio/package.json")
-    assertRefused(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`)
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  apps/xrio/package.json`),
+      refusal
+    )
   })
 
   it("refuses a tracked file removed from the checkout", () => {
     rmSync(pathOf("tree", ".gitignore"))
-    assertRefused(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  .gitignore`)
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head]), `tracked files differ from ${head}:\n  .gitignore`),
+      refusal
+    )
   })
 
   it("refuses a file that is neither tracked nor ignored, naming it", () => {
     writeFileSync(pathOf("tree", "apps", "xrio", "extra.js"), "extra")
-    assertRefused(
-      packageWith(["xrio.tgz", head]),
-      "files are neither tracked nor ignored, so the package could hold what"
+    assert.deepStrictEqual(
+      outcome(
+        packageWith(["xrio.tgz", head]),
+        `files are neither tracked nor ignored, so the package could hold what ${head} does not:\n  apps/xrio/extra.js\n`
+      ),
+      refusal
     )
-    assert.include(packageWith(["xrio.tgz", head]).stderr, "\n  apps/xrio/extra.js\n")
   })
 
   it("refuses a file marked assume-unchanged or skip-worktree, whose changes Git would not show", () => {
     git("update-index", "--assume-unchanged", "apps/xrio/package.json")
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), '{"changed":true}\n')
-    assertRefused(packageWith(["xrio.tgz", head]), "marked assume-unchanged or skip-worktree")
+    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
+    assert.deepStrictEqual(
+      outcome(
+        packageWith(["xrio.tgz", head]),
+        `marked assume-unchanged or skip-worktree, so Git does not show whether they differ from ${head}:\n  apps/xrio/package.json`
+      ),
+      refusal
+    )
     git("update-index", "--no-assume-unchanged", "apps/xrio/package.json")
     git("checkout", "--", "apps/xrio/package.json")
     git("update-index", "--skip-worktree", ".gitignore")
-    assertRefused(
-      packageWith(["xrio.tgz", head]),
-      `marked assume-unchanged or skip-worktree, so Git does not show whether they differ from ${head}:\n  .gitignore`
+    assert.deepStrictEqual(
+      outcome(
+        packageWith(["xrio.tgz", head]),
+        `marked assume-unchanged or skip-worktree, so Git does not show whether they differ from ${head}:\n  .gitignore`
+      ),
+      refusal
     )
   })
 
   it("refuses a folder that is not a Git checkout", () => {
     rmSync(pathOf("tree", ".git"), { recursive: true, force: true })
-    assertRefused(packageWith(["xrio.tgz", head]), "is not a Git checkout")
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head]), "is not a Git checkout"),
+      refusal
+    )
   })
 
   it("refuses a checkout whose top is above the script's repository folder", () => {
     rmSync(pathOf("tree", ".git"), { recursive: true, force: true })
     const outer = spawnSync("git", ["-C", folder, "init", "--quiet"], { encoding: "utf8", env: gitEnvironment })
     assert.strictEqual(outer.status, 0, outer.stderr)
-    assertRefused(packageWith(["xrio.tgz", head]), "is not the top of its Git checkout")
+    assert.deepStrictEqual(
+      outcome(packageWith(["xrio.tgz", head]), "is not the top of its Git checkout"),
+      refusal
+    )
   })
 
   it("reads the checkout it packs from, whatever repository GIT_DIR names", () => {
-    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), '{"changed":true}\n')
+    writeFileSync(pathOf("tree", "apps", "xrio", "package.json"), "{\"changed\":true}\n")
     const other = pathOf("other")
     const made = spawnSync("git", ["init", "--quiet", other], { encoding: "utf8", env: gitEnvironment })
     assert.strictEqual(made.status, 0, made.stderr)
-    assertRefused(
-      packageWith(["xrio.tgz", head], { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other }),
-      `tracked files differ from ${head}`
+    assert.deepStrictEqual(
+      outcome(
+        packageWith(["xrio.tgz", head], { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other }),
+        `tracked files differ from ${head}`
+      ),
+      refusal
     )
   })
 })
