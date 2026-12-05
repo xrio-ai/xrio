@@ -25372,9 +25372,13 @@ export declare namespace Xrio {
      */
     export interface CreateSessionContextParams {
       /**
-       * The Persona, as JSON.
+       * The Persona, as JSON. The browser refuses a call without one for now,
+       * before any other check, with an error that names this parameter, and
+       * creates no context. Leaving it out is to let a Session present the
+       * machine itself: Chrome's own values for everything a Persona sets,
+       * with this command's other settings applied.
        */
-      readonly persona: Readonly<Record<string, unknown>>
+      readonly persona?: Readonly<Record<string, unknown>>
       /**
        * Proxy server for all of the context's traffic, as in
        * Target.createBrowserContext. Without one, traffic goes direct.

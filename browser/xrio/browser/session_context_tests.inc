@@ -483,6 +483,33 @@ TEST_F(SessionContextTest, TellsTheRendererWhetherTheProxyCarriesUdp) {
   EXPECT_TRUE(delegate->GetBrowserContexts().empty());
 }
 
+// The protocol takes a Session without a Persona, which is refused by name
+// until its settings hold without one, before any other check of the call,
+// and no context is made for it.
+TEST_F(SessionContextTest, RefusesASessionWithoutAPersonaByName) {
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+
+  // The second call would otherwise be refused for its proxyCarriesUdp.
+  base::DictValue calls[] = {base::DictValue().Set("timezone", "Europe/Berlin"),
+                             base::DictValue().Set("proxyCarriesUdp", true)};
+  for (auto& params : calls) {
+    SCOPED_TRACE(params.DebugString());
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.createSessionContext", std::move(params)));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message,
+              "persona: a Session without a Persona is not supported yet");
+  }
+  EXPECT_TRUE(
+      DevToolsManager::GetInstance()->delegate()->GetBrowserContexts().empty());
+}
+
 TEST_F(SessionContextTest, UnloadBucketNeedsTheUnloadRollout) {
   base::test::ScopedCommandLine command_line;
   AppendHeadlessLaunch(command_line);
