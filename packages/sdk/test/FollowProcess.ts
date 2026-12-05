@@ -2,12 +2,13 @@
 /**
  * A process that, once it has loaded both clients and said so with a line
  * `started`, follows a job's events at the Engine its first argument names,
- * the control, and says so with a line `control`; then follows them at the
- * Engine its second argument names, through each client, and prints, as
- * JSON, how many events each gave there and the name of the error each
- * failed with: so that a test can end a read that does not return in a time
- * measured against the control's, which no timer of the test's own process
- * could do while that read held its thread.
+ * the control, and says so with a line `control` and the time that took, in
+ * milliseconds, as it measured it; then follows them at the Engine its second
+ * argument names, through each client, and prints, as JSON, how many events
+ * each gave there and the name of the error each failed with: so that a test
+ * can end a read that does not return in a time measured against the
+ * control's, which no timer of the test's own process could do while that
+ * read held its thread.
  *
  * @module
  */
@@ -45,6 +46,8 @@ const followed = (url: string) =>
   })
 
 process.stdout.write("started\n")
+// Timed here, so that the test reads the control's time whenever its lines reach it.
+const controlBegan = performance.now()
 await Effect.runPromise(followed(process.argv[2] ?? ""))
-process.stdout.write("control\n")
+process.stdout.write(`control ${Math.ceil(performance.now() - controlBegan)}\n`)
 process.stdout.write(JSON.stringify(await Effect.runPromise(followed(process.argv[3] ?? ""))))

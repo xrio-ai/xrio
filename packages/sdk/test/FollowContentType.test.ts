@@ -345,11 +345,18 @@ const grammar = new RegExp(`^text/event-stream[ \\t]*(?:;[ \\t]*(?:${token}=(?:$
 
 const child = fileURLToPath(new URL("FollowProcess.ts", import.meta.url))
 
-/**
- * How long the child may take to load the SDK's sources and say it started,
- * and then to read its control, each of which a busy machine slows.
- */
+/** How long the child may take to load the SDK's sources and say it started, which a busy machine slows. */
 const startLimit = 20_000
+
+/**
+ * How long the child may take to read its control after it said it started,
+ * which a busy machine slows too: on a hosted Windows runner the control's
+ * read took 47 to 724 ms in 300 runs, while the start took up to 2,988 ms.
+ */
+const controlLimit = 10_000
+
+/** How long the read after the control may take, at the least. */
+const readLimit = 2_000
 
 /**
  * How many times the control's read the read after it may take: the machine's
@@ -360,18 +367,30 @@ const startLimit = 20_000
  */
 const controlMultiple = 10
 
-const started = "started\n"
-const control = `${started}control\n`
+/**
+ * The longest the helper below may take, given the limits above: the start's
+ * bound, the control's, and the most the read after it may be given, the
+ * multiple of the control's bound, with 5 s for the stand-ins and the close.
+ */
+const caseLimit = startLimit + controlLimit + Math.max(readLimit, controlMultiple * controlLimit) + 5_000
+
+const startedLine = "started\n"
+
+/** The lines before the JSON: `started`, then `control` and the time the process took to read its control, in ms. */
+const controlLines = /^started\ncontrol (\d+)\n/
 
 /**
  * What a Node process run with `args` prints, as JSON, after a line `started`
- * and a line `control`; or a failure of the test when it has not said it
- * started within `limits.start` milliseconds, has not said it read its
- * control within `limits.control` milliseconds of starting, or has not ended
- * within `limits.read` milliseconds of that, or `controlMultiple` times the
- * control's time where that is longer. The process is killed when a time
- * passes, or when the test is interrupted, and the read ends only once it has
- * exited, so that none is left running. `spawned` is given its handle.
+ * and a line `control` with the time its control's read took, as it measured
+ * it; or a failure of the test when it has not said it started within
+ * `limits.start` milliseconds, has not said it read its control within
+ * `limits.control` milliseconds of starting, or has not ended within
+ * `limits.read` milliseconds of that, or `controlMultiple` times the control's
+ * time, at most `limits.control`, where that is longer. The process measures
+ * its control itself, so that lines that reach this process together, as when
+ * it was held, still give the control's time. The process is killed when a
+ * time passes, or when the test is interrupted, and the read ends only once it
+ * has exited, so that none is left running. `spawned` is given its handle.
  */
 const inAProcess = (
   args: ReadonlyArray<string>,
@@ -390,35 +409,37 @@ const inAProcess = (
         reader.kill("SIGKILL")
       }, milliseconds)
     let timer = stopAfter(limits.start, `the process did not start within ${limits.start} ms`)
-    let startedAt: number | undefined
-    let controlled = false
+    let started = false
+    // Where the JSON begins, once the control's line has come.
+    let jsonFrom: number | undefined
     reader.stdout.setEncoding("utf8")
     reader.stdout.on("data", (chunk: string) => {
       printed += chunk
       // Both lines may come in one chunk: each is read in turn.
-      if (startedAt === undefined && printed.startsWith(started)) {
-        startedAt = performance.now()
+      if (!started && printed.startsWith(startedLine)) {
+        started = true
         clearTimeout(timer)
         timer = stopAfter(
           limits.control,
           `the process did not read its control within ${limits.control} ms of starting`
         )
       }
-      if (startedAt !== undefined && !controlled && printed.startsWith(control)) {
-        controlled = true
+      const lines = started && jsonFrom === undefined ? controlLines.exec(printed) : null
+      if (lines !== null) {
+        jsonFrom = lines[0].length
         clearTimeout(timer)
-        const took = performance.now() - startedAt
-        const bound = Math.max(limits.read, Math.ceil(controlMultiple * took))
+        const took = Number(lines[1])
+        const bound = Math.max(limits.read, controlMultiple * Math.min(took, limits.control))
         timer = stopAfter(
           bound,
-          `the process did not end within ${bound} ms of reading its control, which took ${Math.round(took)} ms`
+          `the process did not end within ${bound} ms of reading its control, which it says took ${took} ms`
         )
       }
     })
     reader.once("close", (code) => {
       clearTimeout(timer)
       if (stopped !== undefined) resume(Effect.die(new Error(stopped)))
-      else if (code === 0) resume(Effect.succeed(JSON.parse(printed.slice(control.length))))
+      else if (code === 0 && jsonFrom !== undefined) resume(Effect.succeed(JSON.parse(printed.slice(jsonFrom))))
       else resume(Effect.die(new Error(`the process ended with ${String(code)}: ${printed}`)))
     })
     // On the test's interruption: Node sends no signal through the handle once the process has exited.
@@ -430,35 +451,32 @@ const inAProcess = (
   })
 
 /**
- * What `FollowProcess.ts` prints of a follow at `url`, read within `limit`
- * milliseconds, or `controlMultiple` times its follow at `controlUrl` where
- * that is longer, of that follow's end.
+ * What `FollowProcess.ts` prints of a follow at `url`, read within
+ * `readLimit` milliseconds, or `controlMultiple` times its follow at
+ * `controlUrl` where that is longer, of that follow's end.
  */
-const readInAProcess = (controlUrl: string, url: string, limit: number) =>
-  inAProcess([child, controlUrl, url], { start: startLimit, control: startLimit, read: limit })
+const readInAProcess = (controlUrl: string, url: string) =>
+  inAProcess([child, controlUrl, url], { start: startLimit, control: controlLimit, read: readLimit })
 
 /**
- * A Node process that never says it started, one that says so and never says
- * it read its control, and one that says both and does not end in the cases'
- * time. Each exits by itself, with status 3 and no signal, 3 seconds after it
- * starts, within a case's 5 seconds, so that a helper that loses its kill
- * fails the case on the signal instead of waiting for an exit that never
- * comes. Both lines are written at once, so that the control's time is about
- * nothing and the bound after it is the read's own.
+ * A Node process that writes `lines` at once, and then exits by itself, with
+ * status 3 and no signal, 3 seconds after it starts, within a case's 5
+ * seconds, so that a helper that loses its kill fails the case on the signal
+ * instead of waiting for an exit that never comes.
  */
-const neverStarts = ["-e", "setTimeout(() => process.exit(3), 3_000)"]
-const neverControls = ["-e", "process.stdout.write('started\\n'); setTimeout(() => process.exit(3), 3_000)"]
-const neverEnds = ["-e", "process.stdout.write('started\\ncontrol\\n'); setTimeout(() => process.exit(3), 3_000)"]
+const writing = (lines: string) => [
+  "-e",
+  `process.stdout.write(${JSON.stringify(lines)}); setTimeout(() => process.exit(3), 3_000)`
+]
 
 /**
- * A Node process whose control takes a second, and whose read after it then
- * takes another and ends with `{}`: past a read bound of 300 ms, and within
- * ten times the control's.
+ * A Node process whose control, it says, took a second, and whose read after
+ * it then takes a second and ends with `{}`: past a read bound of 300 ms, and
+ * within ten times the control's.
  */
 const slowControl = [
   "-e",
-  "process.stdout.write('started\\n'); setTimeout(() => { process.stdout.write('control\\n'); "
-  + "setTimeout(() => process.stdout.write('{}'), 1_000) }, 1_000)"
+  "process.stdout.write('started\\ncontrol 1000\\n'); setTimeout(() => process.stdout.write('{}'), 1_000)"
 ]
 
 describe("A test's read in a process of its own", () => {
@@ -466,22 +484,35 @@ describe("A test's read in a process of its own", () => {
     [
       [
         "does not say it started",
-        neverStarts,
+        writing(""),
         { start: 300, control: 300, read: 300 },
         "the process did not start within 300 ms"
       ],
       // The long start bound, so that a slow start on a busy machine cannot fail the case on another bound.
       [
         "says it started and does not read its control",
-        neverControls,
+        writing(startedLine),
         { start: startLimit, control: 300, read: 300 },
         "the process did not read its control within 300 ms of starting"
       ],
       [
-        "reads its control and does not end",
-        neverEnds,
+        "reads its control at once and does not end",
+        writing("started\ncontrol 0\n"),
         { start: startLimit, control: startLimit, read: 300 },
-        "the process did not end within 300 ms of reading its control"
+        "the process did not end within 300 ms of reading its control, which it says took 0 ms"
+      ],
+      [
+        "reads its control in 100 ms and does not end",
+        writing("started\ncontrol 100\n"),
+        { start: startLimit, control: startLimit, read: 300 },
+        "the process did not end within 1000 ms of reading its control, which it says took 100 ms"
+      ],
+      // The multiple is taken of the control's own bound at most, so that a case's limit can hold every bound.
+      [
+        "says its control took longer than its bound and does not end",
+        writing("started\ncontrol 99999\n"),
+        { start: startLimit, control: 100, read: 300 },
+        "the process did not end within 1000 ms of reading its control, which it says took 99999 ms"
       ]
     ] as const
   )(
@@ -497,7 +528,7 @@ describe("A test's read in a process of its own", () => {
       })
   )
 
-  it.effect("gives the read after a slow control ten times the control's time, where that passes its own bound", () =>
+  it.effect("lets a read past its own bound end within ten times its control's time", () =>
     Effect.gen(function*() {
       const read = yield* inAProcess(slowControl, { start: startLimit, control: startLimit, read: 300 })
       assert.deepStrictEqual(read, {})
@@ -508,8 +539,8 @@ describe("A test's read in a process of its own", () => {
     Effect.gen(function*() {
       const spawned: Array<ChildProcess> = []
       const read = yield* inAProcess(
-        neverStarts,
-        { start: startLimit, control: startLimit, read: 2_000 },
+        writing(""),
+        { start: startLimit, control: controlLimit, read: readLimit },
         (each) => spawned.push(each)
       ).pipe(Effect.timeoutOption("300 millis"))
       assert.isTrue(Option.isNone(read))
@@ -531,7 +562,8 @@ describe("A follow's content type", () => {
   // before any byte of the body, and holds the thread all through, so that no timer of this process could end the
   // case: the read runs in a process of its own, killed once its time is up. That time is 2 s, or ten times the same
   // process's read of a control just before, where that is longer: a field of the same length whose comma comes right
-  // after the type, which any reading refuses at once, so that the bound follows the machine's pace at that moment.
+  // after the type, which a reading from the type onward, as the SDK's is, refuses at that comma, so that the bound
+  // follows the machine's pace at that moment.
   it.effect.each([
     ["a semicolon and a space", "; ".repeat(8_000)],
     ["a space", " ".repeat(16_000)],
@@ -543,16 +575,15 @@ describe("A follow's content type", () => {
     "of a long field that is not server-sent events, %s repeated, is refused in time of its length, through both clients",
     ([, parameters]) =>
       Effect.gen(function*() {
-        const controlled = yield* answering([bytes(`${eventStream},${parameters}`)], batchEnded)
+        const controlEngine = yield* answering([bytes(`${eventStream},${parameters}`)], batchEnded)
         const { url } = yield* answering([bytes(`${eventStream}${parameters},`)], batchEnded)
-        const read = yield* readInAProcess(controlled.url, url, 2_000)
+        const read = yield* readInAProcess(controlEngine.url, url)
         // No event given, and the refusal, through each client.
         assert.deepStrictEqual(read, {
           effect: { events: 0, failure: "UnexpectedResponse" },
           promise: { events: 0, failure: "UnexpectedResponse" }
         })
       }).pipe(Effect.scoped),
-    // The start's and the control's bounds, and the read's after them.
-    { timeout: 60_000 }
+    { timeout: caseLimit }
   )
 })
