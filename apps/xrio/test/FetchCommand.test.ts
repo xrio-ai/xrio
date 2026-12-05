@@ -68,9 +68,12 @@ describe("startProblem", () => {
     )
     assert.strictEqual(
       printableLine(database),
-      "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, unpacked, at its path, or "
-        + "anywhere and name it with --location-database, which takes any MaxMind DB file with city records, one of "
-        + "your own too. Its path is /srv/\\\\u200bdb.mmdb, where the system said: missing"
+      "No location database. Where no setting names one, xrio browser install fetches the one this release was "
+        + "tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml, "
+        + "and makes the build this release pins the default browser. After an xrio browser update that installed a "
+        + "newer build, run xrio browser update again instead, which fetches that build's and keeps it. Or name any "
+        + "MaxMind DB file with city records with --location-database. Its path is /srv/\\\\u200bdb.mmdb, where the "
+        + "system said: missing"
     )
   })
 

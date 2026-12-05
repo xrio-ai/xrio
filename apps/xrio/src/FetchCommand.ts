@@ -121,15 +121,23 @@ export const startProblem = (
       // host's restriction stops; the browser's own lines are `startOutput`.
       return error.message
     case "LocationDatabaseUnavailable":
-      // What a user of the installed command can do, who has no script of the repository's, comes first, and the
-      // path and the system's reason last, with no colon before the path. The line's first `word:` starts the cut
-      // of a URL's secrets in `xrio`'s output, and a `#` or a `?` after it then cuts the rest of the line: so a
-      // path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
-      // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: the
-      // file can be saved anywhere and named.
-      return "No location database. Save DB-IP Lite City's MaxMind DB file from db-ip.com, unpacked, at its "
-        + "path, or anywhere and name it with --location-database, which takes any MaxMind DB file with city "
-        + `records, one of your own too. Its path is ${error.path}, where the system said: ${error.reason}`
+      // What a user of the installed command can do comes first, as what each command does rather than which one
+      // fits: which settings name which browser, and what an earlier update left, is the commands' own to read
+      // (`LocationDatabaseStep`), and each says why where it fetches nothing. `install` fetches the database this
+      // release was tested with and makes the build it pins the default; `update`, run again after one that
+      // installed a newer build, fetches that build's and keeps it; or a file of the user's own. The release list
+      // is named the three ways `BrowserCommand`'s `releaseListNames` gives, since no setting names it by default.
+      // The path and the system's reason come last, with no colon before the path. The line's first `word:` starts
+      // the cut of a URL's secrets in `xrio`'s output, and a `#` or a `?` after it then cuts the rest of the line:
+      // so a path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
+      // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: either
+      // command fetches to the setting's default place, and a file of the user's own is named by the flag.
+      return "No location database. Where no setting names one, xrio browser install fetches the one this release "
+        + "was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or releaseList in "
+        + "xrio.yaml, and makes the build this release pins the default browser. After an xrio browser update that "
+        + "installed a newer build, run xrio browser update again instead, which fetches that build's and keeps it. "
+        + "Or name any MaxMind DB file with city records with --location-database. "
+        + `Its path is ${error.path}, where the system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads.allow)
     case "InvalidWebhookAllowEntry":
