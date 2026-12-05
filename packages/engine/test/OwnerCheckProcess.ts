@@ -7,13 +7,12 @@
 // JSON, until its input ends.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import { Cause, Effect, Queue, Result, Schema } from "effect"
-import { spawn } from "node:child_process"
 import { createServer, type Socket } from "node:net"
 import { fileURLToPath } from "node:url"
 import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import * as TcpTable from "../src/TcpTable.ts"
-import { commandAs } from "./LoopbackClients.ts"
+import { spawnAs, stopChild } from "./LoopbackClients.ts"
 
 /** A user, by its number on macOS, and by its account's security identifier on Windows. */
 const User = Schema.Union([Schema.Number, Schema.String])
@@ -31,7 +30,7 @@ const Started = Schema.Struct({ port: Schema.Number, user: User })
 class CheckFailed extends Schema.TaggedError<CheckFailed>()("CheckFailed", { reason: Schema.String }) {}
 
 /**
- * The check, run as `user` in a process of its own, as `commandAs` runs it,
+ * The check, run as `user` in a process of its own, as `spawnAs` starts it,
  * until the scope closes: its port, the user it runs as, and the result for
  * each connection to the port, one after another.
  */
@@ -40,8 +39,7 @@ export const checkAs = (user: string) =>
     const lines = yield* Queue.unbounded<string, CheckFailed>()
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const { file, args, env, cwd } = commandAs(user, [process.execPath, fileURLToPath(import.meta.url)])
-        const started = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "inherit"] })
+        const started = spawnAs(user, [process.execPath, fileURLToPath(import.meta.url)])
         let pending = ""
         started.stdout.setEncoding("utf8").on("data", (data: string) => {
           pending += data
@@ -54,15 +52,7 @@ export const checkAs = (user: string) =>
         })
         return started
       }),
-      // The check ends once its input does. On Windows that ends the check
-      // that PowerShell runs as the other account, which stopping PowerShell
-      // would leave running.
-      (started) =>
-        Effect.sync(() => {
-          started.stdin.end()
-          if (process.platform === "win32") setTimeout(() => started.kill(), 5_000).unref()
-          else started.kill()
-        })
+      (started) => Effect.sync(() => stopChild(started, user))
     )
     const nextLine = Queue.take(lines)
     const { port, user: runsAs } = yield* Effect.flatMap(
