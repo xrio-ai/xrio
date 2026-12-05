@@ -57,23 +57,32 @@ const opened = <E, R>(storage: Layer.Layer<Storage.Storage, E, R>) =>
   Effect.map(Layer.build(storage), (context) => Layer.succeed(Storage.Storage, Context.get(context, Storage.Storage)))
 
 /**
- * `live`, but for Storage's sleeps between its tries of what met a lock,
- * which tell `met` and only yield: so that a step that meets another
- * Engine's lock says so, and waits as long as that Engine takes, whatever a
- * system's timer makes of a sleep of 1 ms.
+ * `live`, for a step that meets another Engine's lock, but for two things.
+ * A sleep of up to `longestLockRetrySleep` tells `met` and only yields: it is
+ * taken as one of Storage's sleeps between its tries of what met a lock by
+ * its length, which holds since on a step's path no other sleep is that
+ * short (VerifiedLists sleeps nowhere). And its monotonic time stands still,
+ * so that Storage's wait for the lock, which ends `Storage.lockWait` after it
+ * began on that time, lasts as long as that Engine holds the lock. So the
+ * step says it met the lock, and its write lands once the other's steps
+ * commit, whatever a system's timer makes of a sleep of 1 ms and however
+ * slowly the machine runs.
  */
-const tellingLocks = (live: Clock.Clock, met: Deferred.Deferred<void>): Clock.Clock => ({
-  currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
-  currentTimeMillis: live.currentTimeMillis,
-  currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
-  currentTimeNanos: live.currentTimeNanos,
-  monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-  monotonicTimeNanos: live.monotonicTimeNanos,
-  sleep: (duration) =>
-    Duration.toMillis(duration) <= Duration.toMillis(Storage.longestLockRetrySleep)
-      ? Effect.andThen(Deferred.succeed(met, undefined), Effect.yieldNow)
-      : live.sleep(duration)
-})
+const tellingLocks = (live: Clock.Clock, met: Deferred.Deferred<void>): Clock.Clock => {
+  const at = live.monotonicTimeNanosUnsafe()
+  return {
+    currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+    currentTimeMillis: live.currentTimeMillis,
+    currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+    currentTimeNanos: live.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => at,
+    monotonicTimeNanos: Effect.succeed(at),
+    sleep: (duration) =>
+      Duration.toMillis(duration) <= Duration.toMillis(Storage.longestLockRetrySleep)
+        ? Effect.andThen(Deferred.succeed(met, undefined), Effect.yieldNow)
+        : live.sleep(duration)
+  }
+}
 
 /** A pause on the live clock, as while a server answers. */
 const pause = (ms: number) => Effect.promise(() => new Promise((resolve) => setTimeout(resolve, ms)))
