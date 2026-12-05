@@ -3,11 +3,12 @@
 # Builds the xrio image from the Dockerfile beside this script, in three
 # steps, which may run on different machines: package needs this checkout's
 # workspace installed (pnpm install), context only the files it is given, and
-# image Docker.
+# image Docker; and saves a built image for the image workflow, with Docker.
 #
 #   build.sh package <file>
 #   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
 #   build.sh image <dir> <tag> [<docker build option>...]
+#   build.sh save <image> <packed xrio package> <dir>
 #
 # package builds the xrio package from this checkout and packs it, as
 # infra/packages/pack.sh does, to <file>, which must not exist.
@@ -28,6 +29,13 @@
 # running it under nice does not make a build yield to other work. Docker's
 # legacy builder, the one the image has been built with, gives --cpu-shares,
 # as --cpu-shares 2, to the containers its steps run in.
+#
+# save runs check-image.sh, beside this script, on <image> and the packed
+# package it was built from, and only if that passes makes <dir>, which must
+# not exist, and saves the image there with docker save as xrio-image.tar,
+# readable by every user, as .github/workflows/image.yml takes it from the
+# build server's ~/xrio/ci/images/<name>/. It checks and saves the image by
+# its ID, and leaves no folder when either fails.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -44,7 +52,8 @@ die() {
 usage() {
   die "usage: build.sh package <file>
        build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
-       build.sh image <dir> <tag> [<docker build option>...]"
+       build.sh image <dir> <tag> [<docker build option>...]
+       build.sh save <image> <packed xrio package> <dir>"
 }
 
 # The SHA-256 of the file $1, by sha256sum or, where there is none, as on
@@ -119,10 +128,37 @@ image() {
   docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
 }
 
+save() {
+  (($# == 3)) || usage
+  local image=$1 package=$2 dir=$3 id
+  [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
+  [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
+  # The image by its ID, checked and saved, so that a tag moved between the
+  # two cannot save another image than the one the check passed.
+  id="$(docker image inspect --format '{{.Id}}' "$image")" || die "Docker has no image $image"
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Docker gave $image the ID '$id', not sha256:<64 hexadecimal digits>"
+  bash "$here/check-image.sh" "$id" "$package" || die "check-image.sh did not pass $image ($id), so nothing was saved"
+  mkdir -- "$dir" || die "$dir cannot be made, or exists"
+  local partial="$dir/xrio-image.tar.partial"
+  if ! docker save --output "$partial" "$id"; then
+    rm -f -- "$partial"
+    rmdir -- "$dir"
+    die "docker save did not save $image ($id), so nothing was saved"
+  fi
+  # The runner's own user in its container reads them, whatever the umask
+  # here.
+  chmod 0644 -- "$partial"
+  chmod 0755 -- "$dir"
+  # Under its name only once whole, so that a run never takes a part.
+  mv -- "$partial" "$dir/xrio-image.tar"
+  echo "build.sh: $image ($id) passed check-image.sh and is saved as $dir/xrio-image.tar"
+}
+
 (($# >= 1)) || usage
 case $1 in
   package) shift && package "$@" ;;
   context) shift && context "$@" ;;
   image) shift && image "$@" ;;
+  save) shift && save "$@" ;;
   *) usage ;;
 esac

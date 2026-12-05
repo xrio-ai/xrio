@@ -6,7 +6,9 @@
  * copy has another SHA-256, a sum not of 64 lowercase hexadecimal digits, a
  * commit not given by its full name, and a folder that exists; `image`
  * refuses a context whose build arguments it cannot read, before it runs
- * Docker. None of it needs Docker.
+ * Docker. And its `save` step, against stand-ins for Docker and
+ * check-image.sh: it saves an image only once the check passed it. None of
+ * it needs Docker.
  */
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -127,5 +129,135 @@ describe("build.sh", () => {
       assert.strictEqual(status, 1, line)
       assert.include(stderr, "holds a line other than NAME=<SHA-256> or XRIO_REVISION=<commit>", line)
     }
+  })
+})
+
+/**
+ * `save`, run from a copy of build.sh with a stand-in for check-image.sh
+ * beside it and a stand-in for `docker` first on `PATH`, each logging its
+ * arguments one to a line, so that the cases assert each call's exact words.
+ * No container runs and nothing is saved by Docker.
+ */
+describe("build.sh save", () => {
+  // Resolved before `PATH` changes, so that no stand-in is ever taken for it.
+  const realBash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim()
+  const id = `sha256:${"a".repeat(64)}`
+  let folder = ""
+  const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
+  const end = "--end of call--"
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "xrio-image-save-"))
+    mkdirSync(pathOf("tree", "infra", "image"), { recursive: true })
+    mkdirSync(pathOf("bin"))
+    writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
+    writeFileSync(
+      pathOf("tree", "infra", "image", "check-image.sh"),
+      `printf '%s\\n' check-image.sh "$@" '${end}' >> "$LOG"\nexit "\${CHECK_STATUS:-0}"\n`
+    )
+    writeFileSync(
+      pathOf("bin", "docker"),
+      [
+        "#!/usr/bin/env bash",
+        `printf '%s\\n' docker "$@" '${end}' >> "$LOG"`,
+        `if [[ $# == 5 && $1 == image && $2 == inspect && $3 == --format && $4 == '{{.Id}}' ]]; then`,
+        `  [[ -z \${DOCKER_NO_IMAGE:-} ]] || { echo "Error: No such image: $5" >&2; exit 1; }`,
+        `  echo '${id}'; exit 0`,
+        "fi",
+        "if [[ $# == 4 && $1 == save && $2 == --output ]]; then",
+        `  printf 'part of %s' "$4" > "$3"`,
+        `  [[ -z \${DOCKER_SAVE_FAILS:-} ]] || exit 1`,
+        `  printf 'the archive of %s' "$4" > "$3"; exit 0`,
+        "fi",
+        `echo "stand-in docker: a call it does not know" >&2; exit 2`,
+        ""
+      ].join("\n"),
+      { mode: 0o755 }
+    )
+    writeFileSync(pathOf("xrio.tgz"), "the packed package")
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  /** Runs save under umask 027: its status, standard error, and each call logged, as its words. */
+  const save = (dir: string, env: Record<string, string> = {}) => {
+    const ran = spawnSync(
+      realBash,
+      [
+        "-c",
+        "umask 027 && exec \"$0\" \"$@\"",
+        realBash,
+        pathOf("tree", "infra", "image", "build.sh"),
+        "save",
+        "xrio:test",
+        pathOf("xrio.tgz"),
+        dir
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, ...env, LOG: pathOf("log"), PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}` }
+      }
+    )
+    let logged = ""
+    try {
+      logged = readFileSync(pathOf("log"), "utf8")
+    } catch {
+      // Nothing was called.
+    }
+    const calls = logged.split(`${end}\n`).filter((call) => call !== "").map((call) => call.trimEnd().split("\n"))
+    return { status: ran.status, stderr: ran.stderr, calls }
+  }
+  const inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", "xrio:test"]
+
+  it("checks the image by its ID, and only then saves that ID, readable by every user", () => {
+    const dir = pathOf("images", "v0.1.0")
+    mkdirSync(pathOf("images"))
+    const { calls, status, stderr } = save(dir)
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(calls, [
+      inspect,
+      ["check-image.sh", id, pathOf("xrio.tgz")],
+      ["docker", "save", "--output", join(dir, "xrio-image.tar.partial"), id]
+    ])
+    assert.strictEqual(readFileSync(join(dir, "xrio-image.tar"), "utf8"), `the archive of ${id}`)
+    assert.throws(() => statSync(join(dir, "xrio-image.tar.partial")))
+    // The runner's own user in its container is not this one.
+    assert.strictEqual(statSync(dir).mode & 0o777, 0o755)
+    assert.strictEqual(statSync(join(dir, "xrio-image.tar")).mode & 0o777, 0o644)
+  })
+
+  it("saves nothing, and makes no folder, when check-image.sh does not pass the image", () => {
+    const { calls, status, stderr } = save(pathOf("v0.1.0"), { CHECK_STATUS: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "check-image.sh did not pass xrio:test")
+    assert.deepStrictEqual(calls, [inspect, ["check-image.sh", id, pathOf("xrio.tgz")]])
+    assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+
+  it("leaves no folder when docker save fails", () => {
+    const { calls, status, stderr } = save(pathOf("v0.1.0"), { DOCKER_SAVE_FAILS: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "docker save did not save xrio:test")
+    assert.strictEqual(calls.length, 3)
+    assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+
+  it("refuses a folder that exists, and one whose parent is no folder, before it asks Docker anything", () => {
+    mkdirSync(pathOf("v0.1.0"))
+    const existing = save(pathOf("v0.1.0"))
+    assert.strictEqual(existing.status, 1)
+    assert.include(existing.stderr, "exists")
+    assert.deepStrictEqual(existing.calls, [])
+    const orphan = save(pathOf("nowhere", "v0.1.0"))
+    assert.strictEqual(orphan.status, 1)
+    assert.include(orphan.stderr, "is not a folder")
+    assert.deepStrictEqual(orphan.calls, [])
+  })
+
+  it("refuses an image Docker does not have, before it runs the check", () => {
+    const { calls, status, stderr } = save(pathOf("v0.1.0"), { DOCKER_NO_IMAGE: "1" })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "Docker has no image xrio:test")
+    assert.deepStrictEqual(calls, [inspect])
+    assert.throws(() => statSync(pathOf("v0.1.0")))
   })
 })

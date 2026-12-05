@@ -6,24 +6,26 @@ name: Image
 # and Docker Hub only once the tag's release is published.
 #
 # A maintainer builds the image on the build server with
-# infra/image/build.sh, checks it there with infra/image/check-image.sh,
-# which runs it with Docker as the runners cannot, and saves it with docker
-# save as xrio-image.tar in ~/xrio/ci/images/<name>/, which the runners
-# mount read-only as /opt/xrio/images/<name>/; for a tag, <name> is the tag.
-# check-archive.py cannot tell whether check-image.sh passed the image, so
-# that step is the maintainer's to hold. The job take copies
-# the archive once, checks the copy with infra/image/check-archive.py against
-# the tagged commit, the version and the build its package pins, and keeps it
-# as the run's artifact for 3 days. Nothing of it is pushed then.
+# infra/image/build.sh, and saves it with build.sh save, which runs
+# infra/image/check-image.sh on it, with Docker as the runners cannot, and
+# only if that passes saves it as xrio-image.tar in ~/xrio/ci/images/<name>/,
+# which the runners mount read-only as /opt/xrio/images/<name>/; for a tag,
+# <name> is the tag. The job take copies the archive once, checks the copy
+# with infra/image/check-archive.py against the tagged commit, the version
+# and the build its package pins, and keeps it as the run's artifact for 3
+# days. Nothing of it is pushed then. While the repository is public, anyone
+# signed in to GitHub can download that artifact for those 3 days, before the
+# release is published, so pushing a tag is already part of releasing.
 #
 # Publishing the tag's release is what pushes it: the jobs ghcr and
-# docker-hub run on that event alone, each on a GitHub-hosted runner used
-# once, so that a registry's credential never reaches a runner that stays and
-# runs every pull request's code. Each fetches the tag's run's artifact,
-# checks it again, and copies it with skopeo, from the runner's image. A
-# release published after the artifact is gone pushes nothing until the
-# tag's run is made again. test-image-workflow.mjs holds the workflow to
-# these rules.
+# docker-hub run on that event alone, and only while the repository is
+# public, so that a release published while it is private pushes nothing.
+# Each runs on a GitHub-hosted runner used once, so that a registry's
+# credential never reaches a runner that stays and runs every pull request's
+# code. Each fetches the tag's run's artifact, checks it again, and copies
+# it with skopeo, from the runner's image. A release published after the
+# artifact is gone pushes nothing until the tag's run is made again.
+# test-image-workflow.mjs holds the workflow to these rules.
 on:
   push:
     # Matched against the whole tag, + as one or more of what goes before it.
@@ -96,8 +98,9 @@ jobs:
   # published, as ghcr.io/xrio-dev/xrio:<version> and :latest.
   ghcr:
     name: the image, pushed to GitHub's registry
-    # A browser release's tag, browser-<version>, starts no push.
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    # A browser release's tag, browser-<version>, starts no push, and no
+    # release does while the repository is private.
+    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -148,8 +151,9 @@ jobs:
   # step that logs in names it.
   docker-hub:
     name: the image, pushed to Docker Hub
-    # A browser release's tag, browser-<version>, starts no push.
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    # A browser release's tag, browser-<version>, starts no push, and no
+    # release does while the repository is private.
+    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

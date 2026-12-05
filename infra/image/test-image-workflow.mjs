@@ -6,7 +6,8 @@
 // 2. the workflow gives no permission, and each job names only those it
 //    needs, with no environment;
 // 3. take runs on our own runner, and never on a release; the push jobs run
-//    on a GitHub-hosted runner, only on a release of a v tag;
+//    on a GitHub-hosted runner, only on a release of a v tag, and only while
+//    the repository is public;
 // 4. every action is pinned by its commit, and every checkout keeps the
 //    job's token out of Git's settings;
 // 5. Docker Hub's token is named once, in the docker-hub job's login step's
@@ -59,6 +60,10 @@ const indexOf = (job, predicate) => (job?.steps ?? []).findIndex(predicate)
 const runs = (pattern) => (step) => pattern.test(step.run ?? "")
 const usesAction = (action) => (step) => (step.uses ?? "").startsWith(`${action}@`)
 
+/** Where a push job runs: a published v release, while the repository is public. */
+const pushCondition =
+  "github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')"
+
 /** Each rule's problems with the workflow `source`, as lines. */
 const rules = {
   trigger: (workflow) => {
@@ -110,7 +115,7 @@ const rules = {
       problems.push("where: take is not on our runner")
     }
     for (const [name, job] of [["ghcr", ghcr], ["docker-hub", dockerHub]]) {
-      if (job?.if !== "github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')") {
+      if (job?.if !== pushCondition) {
         problems.push(`where: ${name} runs if ${job?.if}`)
       }
       if (job?.["runs-on"] !== "ubuntu-24.04") problems.push(`where: ${name} is not on a GitHub-hosted runner`)
@@ -277,9 +282,25 @@ const edits = [
     "where",
     "a push on any release",
     replace(
-      "if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')",
+      "if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')",
       "if: github.event_name == 'release'",
       2
+    )
+  ],
+  [
+    "where",
+    "GitHub's registry while the repository is private",
+    replace(
+      "pushed to GitHub's registry\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && ",
+      "pushed to GitHub's registry\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && "
+    )
+  ],
+  [
+    "where",
+    "Docker Hub while the repository is private",
+    replace(
+      "pushed to Docker Hub\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && ",
+      "pushed to Docker Hub\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && "
     )
   ],
   [
