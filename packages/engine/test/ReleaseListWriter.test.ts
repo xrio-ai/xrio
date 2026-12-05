@@ -204,7 +204,7 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
             versions: [version],
             installable: [version],
             personaSchemas: new Map([[version, 1]]),
-            builds: new Map([[version, { chosen: build, inOrder: [build] }]])
+            builds: new Map([[version, { chosen: build, newest: { build, personaSchema: 1 }, inOrder: [build] }]])
           })
           const usable = ReleaseList.downloadOf(read, listUrl, version, platform, 1)
           assert.isTrue(Result.isSuccess(usable), platform)

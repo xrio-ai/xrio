@@ -42,6 +42,12 @@ export interface Update {
   readonly build: string | undefined
   /** The version of the browser the Engine runs, which it replaces. */
   readonly replaces: string
+  /**
+   * Where the build is a rebuild of the version the Engine runs
+   * (`ReleaseList.Next`'s `Rebuild`), the identifier of the build it runs,
+   * which the rebuild replaces; none for a build of another version.
+   */
+  readonly replacesBuild: string | undefined
   /** The list that names it, its signature verified by a key this release trusts. */
   readonly list: ReleaseList.ReleaseList
   /** The list's URL, which its download's URL is read against. */
@@ -74,17 +80,20 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * each turn of the check that does not fail, it is handed the build
    * `ReleaseList.nextBuild` chooses for the Engine's browser from the list
    * this release goes by, where that build replaces the browser, is newer
-   * than it, and its download can be installed (`Update`): once for each
+   * than it, as a later version or a rebuild of its own, and its download can
+   * be installed (`Update`): once for each
    * claim of the day's read at most, which this Engine holds, and which the
    * claim `Update` carries lets an installer hold across Engines, so that an
    * install that failed is tried again at the first day's claim after it has
    * ended, and never for a list no key this release trusts verifies, since
    * none is kept; and never while an install it was handed still runs. It
    * gives the version of the build it made the default, or found the
-   * default, where that build stands for the one handed, as new and one this
-   * release runs, whoever installed it, or none, which the check's warning
-   * says, as done, from then on. It runs beside the check's turns, so that
-   * the next claim comes when it is due however long it takes. An Engine
+   * default, where that build stands for the one handed, as new, one this
+   * release runs, and not a build of its version that the list puts after
+   * it (`ReleaseList.standsFor`), whoever installed it, or none, which the
+   * check's warning says, as done, from then on. It runs beside the check's
+   * turns, so that the next claim comes when it is due however long it
+   * takes. An Engine
    * that closes interrupts it, and so does the check's end once Storage
    * finds a newer Engine's version of the database (`run`), with no warning:
    * a newer release's Engine on the state directory checks for itself. What
@@ -239,8 +248,13 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
   if (next === undefined) return undefined
   const { version } = next
   if (next._tag === "NeedsRelease") {
-    const text = `A newer security build of Xrio Browser, ${version}, is available for ${releaseWords(next)}: this `
-      + `Engine runs ${browser.version}`
+    // A rebuild of the browser's own version, in a Persona schema this release does not read, is told by both builds.
+    const rebuild = "rebuild" in next ? next.rebuild : undefined
+    const text = rebuild === undefined
+      ? `A newer security build of Xrio Browser, ${version}, is available for ${releaseWords(next)}: this Engine runs `
+        + browser.version
+      : `A newer security build of Xrio Browser ${version}, its build ${rebuild.build}, is available for `
+        + `${releaseWords(next)}: this Engine runs its build ${rebuild.replaces}`
     return { state: "newer", version, text } as const
   }
   // The list says its library's Persona schema, which this release reads; whether its entries pass this release's
@@ -268,15 +282,15 @@ const warningOf = (found: ReleaseList.Found, browser: RunningBrowser, installed:
       + installs
     return { state: "newer", version: newer, text } as const
   }
+  // A rebuild of the browser's own version, which only the builds' identifiers tell apart.
+  if (next._tag === "Rebuild") {
+    const text = `A newer security build of Xrio Browser ${version}, its build ${next.build}, is available: this `
+      + `Engine runs its build ${next.replaces}${installs}`
+    return { state: "newer", version, text } as const
+  }
   if (ReleaseList.isNewer(version, browser.version)) {
     const text = `A newer security build of Xrio Browser, ${version}, is available: this Engine runs ${browser.version}`
       + installs
-    return { state: "newer", version, text } as const
-  }
-  // A rebuild of the browser's own version, which only the builds' identifiers tell apart.
-  if (ReleaseList.isNewerBuild(found, version, browser)) {
-    const text = `A newer security build of Xrio Browser ${version}, its build ${next.build}, is available: this `
-      + `Engine runs its build ${browser.build}${installs}`
     return { state: "newer", version, text } as const
   }
   const text = `This Engine runs Xrio Browser ${browser.version}, which this release of xrio is not made for: the `
@@ -318,8 +332,9 @@ const leftOf = (unkept: Unkept, { failed, refusal }: Kept): Option.Option<Unkept
 
 /**
  * The key of `next`, a build handed to `autoUpdate`, by which it is handed
- * once for each claim: its version and identifier, so that a rebuild of a
- * version handed already is handed too.
+ * once for each claim: its version and its identifier joined by a space, the
+ * identifier empty where the list gives none, so that a rebuild of a version
+ * handed already is handed too. It is compared whole and read nowhere else.
  */
 const handedKey = (next: { readonly version: string; readonly build: string | undefined }) =>
   `${next.version} ${next.build ?? ""}`
@@ -716,7 +731,9 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
   const listUrl = new URL(list)
   const found = ReleaseList.foundIn(kept.value.list, listUrl, platform, browser.runnable.personaSchema)
   const next = ReleaseList.nextBuild(found, browser, browser.runnable)
-  if (next?._tag !== "Replaces" || !next.installable || !ReleaseList.isNewerBuild(found, next.version, browser)) return
+  // A newer build, or a rebuild of the browser's own version, that the update can install.
+  if (next === undefined || next._tag === "NeedsRelease" || !next.installable) return
+  if (next._tag === "Replaces" && !ReleaseList.isNewer(next.version, browser.version)) return
   const claim = row.checked_at
   const handed = carried.handed?.claim === claim ? carried.handed.builds : new Set<string>()
   const key = handedKey(next)
@@ -727,6 +744,7 @@ const handUpdate = Effect.fn("ReleaseCheck.handUpdate")(function*(
     version: next.version,
     build: next.build,
     replaces: browser.version,
+    replacesBuild: next._tag === "Rebuild" ? next.replaces : undefined,
     list: kept.value.list,
     listUrl,
     platform,

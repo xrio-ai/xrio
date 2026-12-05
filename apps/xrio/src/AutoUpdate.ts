@@ -62,13 +62,13 @@ class AttemptProblem extends Schema.TaggedError<AttemptProblem>()("AttemptProble
 /**
  * Begins an install of `update` in `stateDirectory`, the state directory as
  * the Engine's Storage opened it, by making its attempt file
- * (`attemptName`), named by its claim, its version and its build, created `wx` and
- * `0600` before anything is downloaded, with no lock: gives true where this
- * Engine made it, and false where it was there, as after an install of this
- * build under this claim, in this Engine or another, so that a build is
- * tried once for each claim, whichever builds were tried between and
- * however many Engines are handed it at once. Any other failure fails, so
- * that nothing is installed. Then the attempt files of earlier claims are
+ * (`attemptName`), named by its claim, its version and its build, created
+ * `wx` and `0600` before anything is downloaded, with no lock: gives true
+ * where this Engine made it, and false where it was there, as after an
+ * install of this build under this claim, in this Engine or another, so that
+ * a build is tried once for each claim, whichever builds were tried between
+ * and however many Engines are handed it at once. Any other failure fails,
+ * so that nothing is installed. Then the attempt files of earlier claims are
  * removed, as far as the system lets it. Nothing waits on a file a stopped
  * Engine left.
  */
@@ -233,14 +233,21 @@ const install = Effect.fn("AutoUpdate.install")(
         })
       })
       if (done.madeCurrentByAnother) return done.current
-      // A rebuild of the version it replaces is told from it by its build's identifier.
-      const which = version === replaces ? `, its build ${update.build}, a rebuild of the one it replaces,` : (
-        `, which replaces ${replaces},`
-      )
+      // A rebuild of the version it replaces is told from it by its build's identifier, and names the build replaced.
+      const { replacesBuild } = update
+      const which = replacesBuild === undefined
+        ? `, which replaces ${replaces},`
+        : `, its build ${update.build}, a rebuild of the one it replaces,`
       yield* Effect.logWarning(
         `autoUpdate installed Xrio Browser ${version}${which} at `
           + `${printableLine(done.executablePath)}: xrio runs it from the next Engine that starts`
-      ).pipe(Effect.annotateLogs({ version, replacedVersion: replaces }))
+      ).pipe(
+        Effect.annotateLogs(
+          replacesBuild === undefined
+            ? { version, replacedVersion: replaces }
+            : { version, build: update.build, replacedBuild: replacesBuild }
+        )
+      )
       yield* LocationDatabaseStep.take({
         setting: locationDatabase,
         directory,

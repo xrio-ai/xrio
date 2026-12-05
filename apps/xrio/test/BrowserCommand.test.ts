@@ -415,6 +415,34 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses a rebuild of the version installed in a Persona schema this release does not read, and keeps it", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(later)
+      // A rebuild in a later schema, listed first, as the list's writer puts a new build.
+      const { asked, list } = yield* releases([
+        {
+          version: later,
+          archive: yield* rebuildOf(later),
+          build: rebuiltBuild,
+          file: "rebuilt.tar.gz",
+          personaSchema: 2
+        },
+        { version: later, archive }
+      ])
+      const { currentFile, directory, update } = yield* setUp
+      installedBefore(directory, later, { build: listedBuild, sha256: sha256(archive) })
+      const before = yield* currentFile()
+      const ran = yield* update(list)
+      assert.strictEqual(ran.code, notUpdated, ran.stderr)
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: Xrio Browser ${later}, its build ${rebuiltBuild}, needs a newer release of xrio: its Persona library is `
+          + "in Persona schema 2, and this release reads schema 1\n"
+      )
+      assert.deepStrictEqual(asked, ["/releases.json"])
+      assert.strictEqual(yield* currentFile(), before)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("compares by version alone a build whose identifier is not known or not listed, as one packed by hand", () =>
     Effect.gen(function*() {
       const archive = yield* archiveOf(later)

@@ -84,7 +84,12 @@ describe("runnableBuilds", () => {
 })
 
 /** A pool on a stand-in Xrio Browser of `version` at `executablePath`, made in the test's scope. */
-const poolOfXrioBrowser = (executablePath: string, version: string) =>
+const poolOfXrioBrowser = (
+  executablePath: string,
+  version: string,
+  launchOf: (launch: StandInBrowser["launch"]) => NonNullable<SessionPool.SessionPoolOptions["launch"]> = (launch) =>
+    launch
+) =>
   Effect.gen(function*() {
     const browser = yield* makeStandInBrowser(
       (command) =>
@@ -94,7 +99,7 @@ const poolOfXrioBrowser = (executablePath: string, version: string) =>
     const provided = yield* Layer.build(yield* services)
     return yield* SessionPool.make({
       browser: { executablePath, screen: { width: 1, height: 1 }, environment: {} },
-      launch: browser.launch
+      launch: launchOf(browser.launch)
     }).pipe(Effect.provide(provided))
   })
 
@@ -190,6 +195,41 @@ describe("buildLibrary", () => {
         assert.isUndefined(yield* SessionPool.buildIdentifierOf(build))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
+
+  it.effect("gives the identifier of the build a link names, and none where the link is changed while it starts", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const { newer } = yield* versions
+      // Two builds of `newer`, each with its library and the file that names its build.
+      const buildOf = (identifier: string) =>
+        Effect.gen(function*() {
+          const executable = yield* executableOfBuildCarrying(forVersion(newer))
+          yield* fileSystem.writeFileString(executable, "")
+          yield* fileSystem.writeFileString(
+            path.join(path.dirname(executable), "xrio-build.json"),
+            JSON.stringify({ version: newer, build: identifier })
+          )
+          return executable
+        })
+      const [first, second] = ["1".repeat(16), "2".repeat(16)]
+      const [firstBuild, secondBuild] = [yield* buildOf(first), yield* buildOf(second)]
+      // A link to the first, as one on PATH.
+      const link = path.join(yield* fileSystem.makeTempDirectoryScoped(), "xrio-browser")
+      yield* fileSystem.symlink(firstBuild, link)
+      assert.strictEqual((yield* poolOfXrioBrowser(link, newer)).browserBuild, first)
+      // Changed to the second as the browser starts: which of the two runs cannot be told.
+      const switched = yield* poolOfXrioBrowser(
+        link,
+        newer,
+        (launch) => (options) =>
+          Effect.andThen(
+            Effect.andThen(fileSystem.remove(link), fileSystem.symlink(secondBuild, link)).pipe(Effect.orDie),
+            launch(options)
+          )
+      )
+      assert.isUndefined(switched.browserBuild)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuses a library for another version than the build's, and one this release cannot read", () =>
     Effect.gen(function*() {

@@ -30,7 +30,7 @@ import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
-import { archiveOf, browserScript, platform, releases } from "./ServedBuilds.ts"
+import { archiveOf, browserScript, listedBuild, platform, releases } from "./ServedBuilds.ts"
 import { defaultDatabaseIn, xrio } from "./Xrio.ts"
 
 /**
@@ -142,6 +142,7 @@ const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
       // As the check hands it: the identifier of the record of `version` the update takes.
       build: ReleaseList.foundIn(list, new URL(url), platform, releaseRuns.personaSchema).builds.get(version)?.chosen,
       replaces,
+      replacesBuild: undefined,
       list,
       listUrl: new URL(url),
       platform,
@@ -155,7 +156,7 @@ const updateOf = (url: string, version: string, replaces = older, claim = 1) =>
  * the one `ServedBuilds` lists, under `claim` of the list at `url`, as an
  * install makes it.
  */
-const attemptOf = (url: string, claim: number, version: string, identifier = "0".repeat(16)) =>
+const attemptOf = (url: string, claim: number, version: string, identifier = listedBuild) =>
   `.auto-update-attempt-${
     createHash("sha256").update(VerifiedLists.keyOf(urlOf(url))).digest("hex")
   }-${claim}-${version}-${identifier}`
@@ -684,7 +685,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
   }, { timeout: 60_000 })
 
   it.effect("installs a rebuild of the default's version, which the default does not stand for, beside it", () => {
-    const { layer, logged } = warnings()
+    const { annotations, layer, logged } = warnings()
     return Effect.gen(function*() {
       // The default, the build of `library` the list gives second, installed before.
       const { directory, folder } = yield* withDefault(library)
@@ -699,7 +700,8 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         },
         { version: library, archive: yield* archiveOf(library) }
       ])
-      const update = yield* updateOf(list, library, library)
+      // As the check hands a rebuild of the build the Engine runs, the default.
+      const update = { ...(yield* updateOf(list, library, library)), replacesBuild: listedBuild }
       assert.strictEqual(update.build, rebuilt)
       const state = yield* stateFolder
       assert.strictEqual(
@@ -716,6 +718,8 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         `autoUpdate installed Xrio Browser ${library}, its build ${rebuilt}, a rebuild of the one it replaces, at `
         + `${executablePath}: xrio runs it from the next Engine that starts`
       ])
+      // The build it replaces named by its identifier, as its version is the rebuild's.
+      assert.deepStrictEqual(annotations[0], { version: library, build: rebuilt, replacedBuild: listedBuild })
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   }, { timeout: 60_000 })
 
@@ -760,7 +764,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
-        const [laterBuild, earlierBuild] = ["2".repeat(16), "0".repeat(16)]
+        const [laterBuild, earlierBuild] = ["2".repeat(16), listedBuild]
         // The list's writer puts the later rebuild first.
         const served = yield* releases([
           {

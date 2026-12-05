@@ -387,7 +387,8 @@ describe("ReleaseList", () => {
       version: "156.0.8078.82",
       reason: "LaterSchema",
       personaSchema: 2,
-      reads: 1
+      reads: 1,
+      rebuild: undefined
     })
     const earlier = ReleaseList.foundIn(listOfSchemas([["156.0.8078.82", 1]]), listUrl, "linux-x64", 1)
     assert.deepStrictEqual(ReleaseList.nextBuild(earlier, known("156.0.8078.80"), { ...of156, personaSchema: 2 }), {
@@ -395,7 +396,8 @@ describe("ReleaseList", () => {
       version: "156.0.8078.82",
       reason: "EarlierSchema",
       personaSchema: 1,
-      reads: 2
+      reads: 2,
+      rebuild: undefined
     })
     // A build of another major version is measured by its major version, whatever its schema.
     const beyond = ReleaseList.foundIn(listOfSchemas([["157.0.8100.9", 2]]), listUrl, "linux-x64", 1)
@@ -413,8 +415,21 @@ describe("ReleaseList", () => {
       "linux-x64",
       1
     )
-    assert.deepStrictEqual(found.builds, new Map([["156.0.8078.81", { chosen: rebuilt, inOrder: [rebuilt, built] }]]))
-    const replaces: ReleaseList.Next = { _tag: "Replaces", version: "156.0.8078.81", build: rebuilt, installable: true }
+    assert.deepStrictEqual(
+      found.builds,
+      new Map([["156.0.8078.81", {
+        chosen: rebuilt,
+        newest: { build: rebuilt, personaSchema: 1 },
+        inOrder: [rebuilt, built]
+      }]])
+    )
+    const replaces: ReleaseList.Next = {
+      _tag: "Rebuild",
+      version: "156.0.8078.81",
+      build: rebuilt,
+      replaces: built,
+      installable: true
+    }
     assert.isTrue(ReleaseList.isNewerBuild(found, "156.0.8078.81", known("156.0.8078.81", built)))
     assert.deepStrictEqual(ReleaseList.nextBuild(found, known("156.0.8078.81", built), of156), replaces)
     // The rebuild itself, a build whose identifier is not known, and one the list does not name, as one packed by
@@ -431,14 +446,37 @@ describe("ReleaseList", () => {
       1
     )
     assert.isUndefined(ReleaseList.nextBuild(reversed, known("156.0.8078.81", built), of156))
-    // A rebuild in a Persona schema this release does not read is passed over for the build it reads.
+    // A rebuild in a Persona schema this release does not read, listed before the build it runs, needs the release
+    // that reads it, told with both builds; the build listed before it, or one whose identifier is not known, needs
+    // none.
     const otherSchema = ReleaseList.foundIn(
       listOfSchemas([["156.0.8078.81", 2, rebuilt], ["156.0.8078.81", 1, built]]),
       listUrl,
       "linux-x64",
       1
     )
-    assert.isUndefined(ReleaseList.nextBuild(otherSchema, known("156.0.8078.81", built), of156))
+    assert.deepStrictEqual(ReleaseList.nextBuild(otherSchema, known("156.0.8078.81", built), of156), {
+      _tag: "NeedsRelease",
+      version: "156.0.8078.81",
+      reason: "LaterSchema",
+      personaSchema: 2,
+      reads: 1,
+      rebuild: { build: rebuilt, replaces: built }
+    })
+    assert.deepStrictEqual(
+      ReleaseList.nextBuild(otherSchema, known("156.0.8078.81", built), { ...of156, personaSchema: 3 }),
+      {
+        _tag: "NeedsRelease",
+        version: "156.0.8078.81",
+        reason: "EarlierSchema",
+        personaSchema: 2,
+        reads: 3,
+        rebuild: { build: rebuilt, replaces: built }
+      }
+    )
+    for (const running of [rebuilt, undefined, other]) {
+      assert.isUndefined(ReleaseList.nextBuild(otherSchema, known("156.0.8078.81", running), of156), running)
+    }
     // A build that fixed no security issue keeps its place in the order: a security rebuild listed before it replaces
     // it, though the update takes security builds alone.
     const ofBoth = listOfSchemas([["156.0.8078.81", 1, rebuilt], ["156.0.8078.81", 1, built]])
@@ -637,7 +675,11 @@ describe("ReleaseList", () => {
       installable: [],
       personaSchemas: new Map(),
       // Each record's build, though neither can be installed: the first is the one the update would take.
-      builds: new Map([["156.0.8078.95", { chosen: "0".repeat(16), inOrder: ["0".repeat(16), "0".repeat(16)] }]])
+      builds: new Map([["156.0.8078.95", {
+        chosen: "0".repeat(16),
+        newest: { build: "0".repeat(16), personaSchema: 1 },
+        inOrder: ["0".repeat(16), "0".repeat(16)]
+      }]])
     })
   })
 

@@ -246,8 +246,10 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly browserProduct: string
   /**
    * The identifier of that browser's build, where it is Xrio Browser and its
-   * archive's file says one (`buildIdentifierOf`): none for Chrome, a build
-   * run from its output directory, or a file that cannot be read.
+   * archive's file says one (`buildIdentifierOf`), read the same before its
+   * launch and once it answers: none for Chrome, a build run from its output
+   * directory, a file that cannot be read, or a link to the build changed
+   * while it started. A link changed and changed back meanwhile is not seen.
    */
   readonly browserBuild: string | undefined
   /** Whether Sessions present Personas: on Linux in Xrio Browser. Elsewhere they present the machine. */
@@ -695,7 +697,7 @@ const buildFileLimit = 64 * 1024
  * place holds up nothing: Node's `open` takes the flag that does this, which
  * the platform's `FileSystem` does not.
  */
-const smallFileText = (path: string, limit: number): Effect.Effect<Option.Option<string>> =>
+const smallFileText = Effect.fn("SessionPool.smallFileText")((path: string, limit: number) =>
   Effect.acquireUseRelease(
     // Undefined where the system has no such flag, as on Windows.
     Effect.tryPromise(() => open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))),
@@ -710,6 +712,7 @@ const smallFileText = (path: string, limit: number): Effect.Effect<Option.Option
       }),
     (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
   ).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+)
 
 /**
  * The identifier of the build of Xrio Browser at `executablePath`, as the
@@ -918,6 +921,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     // Set after the caller's options, which a value of a wider type than this
     // one's can carry, so that every launch of the Engine's has this WebRTC
     // policy and the display of its kind.
+    // Read before the launch and again once the browser answers (`browserBuild` below).
+    const buildBefore = yield* buildIdentifierOf(options.browser.executablePath)
     const { connection, version } = yield* (options.launch ?? Browser.launch)({
       ...options.browser,
       headless: !headed,
@@ -932,7 +937,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     const library = xrioBrowser && presentsPersonasOn(process.platform)
       ? yield* buildLibrary(options.browser.executablePath, browserVersion)
       : undefined
-    const browserBuild = xrioBrowser ? yield* buildIdentifierOf(options.browser.executablePath) : undefined
+    // The two reads agree unless a link to the build was changed while it started, as to another build: which of
+    // the two runs cannot then be told, and none is given, so that the browser is compared by its version alone.
+    const browserBuild = xrioBrowser && buildBefore !== undefined
+        && (yield* buildIdentifierOf(options.browser.executablePath)) === buildBefore
+      ? buildBefore
+      : undefined
     // One per connection, since it owns the browser's auto-attach there.
     // Not traced, nor is its event fiber, which sets up and supervises the
     // targets of every Session on the browser: its spans would be no Fetch's,

@@ -272,7 +272,7 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
     const found = ReleaseList.foundIn(left, listUrl, platform, runnable.personaSchema)
     const next = ReleaseList.nextBuild(found, runningBuild, runnable)
     // Once a build is passed over, only another that replaces the browser is tried: none left is a failure.
-    if (passedOver.size > 0 && next?._tag !== "Replaces") {
+    if (passedOver.size > 0 && next?._tag !== "Replaces" && next?._tag !== "Rebuild") {
       return yield* failedThenDatabase(
         `No other security build for ${platform} that this release of xrio runs is on the release list`
           + (running === undefined ? "" : ` in place of Xrio Browser ${running}`)
@@ -304,9 +304,11 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       }
       const release = ReleaseList.releaseNeeded(next) === "newer" ? "a newer" : "an earlier"
       if ("personaSchema" in next) {
+        // A rebuild of the browser's own version is told by its build, the browser it would replace kept.
+        const which = next.rebuild === undefined ? "" : `, its build ${next.rebuild.build},`
         return yield* failedThenDatabase(
-          `Xrio Browser ${next.version} needs ${release} release of xrio: its Persona library is in Persona schema `
-            + `${next.personaSchema}, and this release reads schema ${next.reads}`
+          `Xrio Browser ${next.version}${which} needs ${release} release of xrio: its Persona library is in Persona `
+            + `schema ${next.personaSchema}, and this release reads schema ${next.reads}`
         )
       }
       return yield* failedThenDatabase(
@@ -357,10 +359,10 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
       )
     }
     // A rebuild of the version it replaces is told from it by the builds' identifiers.
-    const replaces = runningBuild === undefined
+    const replaces = next._tag === "Rebuild"
+      ? `, its build ${next.build}, which replaces its build ${next.replaces},`
+      : runningBuild === undefined
       ? ""
-      : runningBuild.version === next.version
-      ? `, its build ${next.build}, which replaces its build ${runningBuild.build},`
       : `, which replaces ${runningBuild.version},`
     return yield* thenDatabase(
       `Installed Xrio Browser ${next.version}${replaces} at `

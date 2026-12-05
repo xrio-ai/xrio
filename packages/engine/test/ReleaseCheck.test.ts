@@ -2115,6 +2115,29 @@ describe("ReleaseCheck's autoUpdate", () => {
     }).pipe(Effect.scoped, Effect.provide(layer))
   })
 
+  it.effect("tells of a rebuild of the browser's version in a later Persona schema as needing a newer release", () =>
+    Effect.gen(function*() {
+      const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
+      const served = signedList({
+        issuedAt: 1,
+        builds: [[rebuilt, 2], [built, 1]].map(([build, personaSchema]) => ({
+          version: "156.0.8078.80",
+          security: true,
+          downloads: { "linux-x64": { ...installable("156.0.8078.80"), build, personaSchema } }
+        }))
+      })
+      const { report, reported } = reports()
+      const { server, storage } = yield* setUp(() => [200, json, served])
+      yield* checking(storage, `${server.origin}/releases.json`, { ...running, build: built }, "linux-x64", report)
+      yield* eventually(() => reported.length > 0, "a report")
+      assert.deepStrictEqual(reported.at(-1), {
+        state: "newer",
+        version: "156.0.8078.80",
+        warning: `A newer security build of Xrio Browser 156.0.8078.80, its build ${rebuilt}, is available for a newer `
+          + `release of xrio: this Engine runs its build ${built}`
+      })
+    }).pipe(Effect.scoped))
+
   it.effect("tells of no rebuild to the rebuild itself or to a browser whose build is not known", () =>
     Effect.gen(function*() {
       const [rebuilt, built] = ["a".repeat(16), "b".repeat(16)]
