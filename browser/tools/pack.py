@@ -82,14 +82,16 @@ restricts unprivileged user namespaces, as Ubuntu 23.10 and later do with
 AppArmor, the archive's browser does not start until an AppArmor profile
 allows it, which `xrio browser apparmor-profile` writes for the browser
 xrio runs, with the two commands an administrator runs to install and load
-it. A pseudo-locale's pack the build made refuses the
-build: Chromium makes them to test its translations, Google Chrome's Linux
-package ships none, and it is the build that leaves them out, with
-enable_pseudolocales set to false, not the list. To those files it adds
-Xrio's own, as XRIO_OWN names them: libffmpeg.so only if gn names it too,
-and the fonts of xrio_fonts exactly as browser/fonts/sources.txt lists
-them, with their checksums, which build.sh holds that folder to. Nothing
-else of the output directory goes in.
+it. An artifact the installer marks optional that OUT lacks is passed over,
+as the installer passes over it, and a required one OUT lacks is refused.
+A pseudo-locale's pack the build made refuses the build: Chromium makes
+them to test its translations, Google Chrome's Linux package ships none,
+and it is the build that leaves them out, with enable_pseudolocales set to
+false, not the list. To those files it adds Xrio's own, as XRIO_OWN names
+them: libffmpeg.so only if gn names it too, and the fonts of xrio_fonts
+exactly as browser/fonts/sources.txt lists them, with their checksums,
+which build.sh holds that folder to. Nothing else of the output directory
+goes in.
 
 A Windows build, whose record names target_os win, is packed by Chromium's
 Windows installer list instead, Chromium's chrome/installer/mini_installer/
@@ -101,15 +103,15 @@ names; and of those, all but what LEFT_OUT_ON_WINDOWS names, each with why.
 A file of OUT the list names that the dependencies do not refuses the
 build, by name, unless LEFT_OUT_ON_WINDOWS names it, by the one function
 that holds the Linux list to the same rule; and a file both name that OUT
-lacks is refused. A name of a section the step takes for this build's
-settings alone, as FFMPEG for a component build of FFmpeg, that matches no
-file of OUT and nothing the dependencies name is refused too: those
-settings say the build makes it. A name of GENERAL may match nothing, as
-Chromium's own step allows, since GENERAL lists files of other builds
-too. No gn runs, since on a Windows output it would evaluate the build
-files again, which needs Microsoft's toolchain set up and copies its files
-into OUT once more: toolchain.ninja,
-like args.gn and build.ninja, and the runtime dependencies must be no newer
+lacks is refused. A name of those sections that matches no file of OUT and
+nothing the dependencies name refuses the build too, unless
+NOT_MADE_ON_WINDOWS names it, with why no Windows build of Xrio Browser
+makes it: the list marks none of its names as optional, as the Linux
+installer marks its artifacts, and Chromium's own step passes over such a
+name. A wildcard may match nothing. No gn runs, since on a Windows output
+it would evaluate the build files again, which needs Microsoft's toolchain
+set up and copies its files into OUT once more: toolchain.ninja, like
+args.gn and build.ninja, and the runtime dependencies must be no newer
 than the record. The archive keeps the build's own layout, every file where
 the build wrote it, as chrome.exe finds chrome.dll beside it when it has no
 folder named for its version. Its binaries are taken as built, since the
@@ -196,6 +198,20 @@ LEFT_OUT_ON_WINDOWS = {
     "writes points to: an archive has no installer",
     "SmallLogo.png": "the Start menu tile's small image, which only the VisualElementsManifest.xml that Chromium's "
     "installer writes points to: an archive has no installer",
+}
+
+# The names of Chromium's Windows installer list that no Windows build of
+# Xrio Browser makes, which therefore match no file, with why. The list marks
+# none of its names as optional, as the Linux installer marks its artifacts,
+# and Chromium's own archive step passes over a name that matches nothing.
+NOT_MADE_ON_WINDOWS = {
+    "chrome_child.dll": "a library of earlier Chromium versions, which no target of Chromium builds any more",
+    "chrome_renderer.dll": "made only with enable_separate_renderer_binary, false by default "
+    "(content/public/common/features.gni), as Xrio Browser's settings leave it",
+    "libLiteRtWebGpuAccelerator.dll": "made only with enable_ml_internal, which needs "
+    "build_with_internal_optimization_guide (services/on_device_model/on_device_model.gni)",
+    "optimization_guide_internal.dll": "made only with build_with_internal_optimization_guide, which is "
+    "is_chrome_branded, Google Chrome's own builds (components/optimization_guide/features.gni)",
 }
 
 # The files Chromium's build copies into a Windows output from Microsoft's
@@ -409,8 +425,10 @@ def windows_files(src, out, record):
     Chromium's Windows installer list in SRC, as the build compiled it,
     names in the sections its archive step takes, as taken_of_list takes
     them with LEFT_OUT_ON_WINDOWS: the path of each in OUT, which is its
-    path in the archive, and its File. Such a file that OUT lacks, or a
-    missing chrome.exe, chrome.dll or English locale, is an error."""
+    path in the archive, and its File. Such a file that OUT lacks, a name
+    of those sections that matches nothing in OUT or the dependencies and
+    that NOT_MADE_ON_WINDOWS does not name, or a missing chrome.exe,
+    chrome.dll or English locale, is an error."""
     step = archive_step(out, record.written)
     try:
         made = made_of(generated_lines(out / step.chrome_runtime_deps, record.written))
@@ -418,6 +436,8 @@ def windows_files(src, out, record):
         raise PackError(f"{out} has no {step.chrome_runtime_deps}: build chrome with build.sh") from None
     release_list = configparser.ConfigParser(interpolation=None)
     release_list.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
+    # The list's parser gives its names in lower case.
+    not_made = {name.lower() for name in NOT_MADE_ON_WINDOWS}
     listed = set()
     unmatched = []
     for section in sections_of(step, release_list):
@@ -427,15 +447,16 @@ def windows_files(src, out, record):
                 continue
             pattern = option.replace("\\", "/")
             found = set(found_in(out, pattern)) | {name for name in made if matches(pattern, name)}
-            # GENERAL also lists files of other builds, as Chromium's own step
-            # allows; every other section is taken for this build's settings.
-            if not found and section != "GENERAL":
+            # A wildcard names a folder's or a version's files, which may be
+            # none; a name names one file.
+            if not found and not any(character in option for character in "*?[") and option not in not_made:
                 unmatched.append(f"{option} in {section}")
             listed |= found
     if unmatched:
         raise PackError(
-            f"Chromium's installer list names files that the sections this build's settings take say it makes, "
-            f"and it made none of them: {unmatched}: build chrome with build.sh"
+            f"Chromium's installer list names files that are neither in {out} nor named by chrome's runtime "
+            f"dependencies: {sorted(unmatched)}: build chrome with build.sh, or name each, with why, among what pack.py "
+            "knows no Windows build of Xrio Browser makes"
         )
     files = {}
     for name in taken_of_list(listed, made, LEFT_OUT_ON_WINDOWS):

@@ -789,6 +789,13 @@ MICROSOFT_TEN = (
     "msvcp140_atomic_wait.dll", "vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
 )
 
+# The names of Chromium's Windows installer list that no Windows build of
+# Xrio Browser makes, written out here so that no change to pack.py's own
+# table can make the test pass.
+NOT_MADE_ON_WINDOWS = (
+    "chrome_child.dll", "chrome_renderer.dll", "libLiteRtWebGpuAccelerator.dll", "optimization_guide_internal.dll",
+)
+
 # A stand-in for Chromium's Windows installer list, in its form: names in the
 # output directory, written with backslashes and in any case, each with
 # where the installer puts it, in sections the archive step takes or not.
@@ -985,17 +992,27 @@ class WindowsPackTest(unittest.TestCase):
             pack.taken_of_list(START_TILE, set(), left_out)
         self.assertIn(refusal_of(START_TILE), str(refused.exception))
 
-    def test_refuses_a_name_of_a_section_this_builds_settings_take_that_matches_nothing(self):
-        # ffmpeg.dll, which FFMPEG names for a component build of FFmpeg, in
-        # neither the folder nor the dependencies; chrome_child.dll, which
-        # GENERAL names for other builds, is in neither either, as in
-        # Chromium's own list, and refuses nothing.
+    def test_refuses_by_name_a_listed_name_that_matches_nothing_unless_named_as_made_by_no_windows_build(self):
+        self.assertEqual(set(pack.NOT_MADE_ON_WINDOWS), set(NOT_MADE_ON_WINDOWS))
+        # chrome_child.dll, which the stand-in list names in GENERAL as
+        # Chromium's does, and the wildcard Extensions\*.*, match nothing, and
+        # refuse nothing: the fixture packs.
         named = pack.made_of((self.fixture.out / "gen/chrome_component.runtime_deps").read_text().splitlines())
         self.assertFalse((self.fixture.out / "chrome_child.dll").exists())
         self.assertNotIn("chrome_child.dll", named)
-        (self.fixture.out / "ffmpeg.dll").unlink()
-        self.fixture.write_windows_deps(WINDOWS_MADE - {"ffmpeg.dll"})
-        refusal = "the sections this build's settings take say it makes, and it made none of them: ['ffmpeg.dll in FFMPEG']"
+        self.assertFalse((self.fixture.out / "Extensions").exists())
+        self.fixture.pack("as-built.tar.xz")
+        # A name of GENERAL, of a section the build's settings take, and one
+        # no build of the stand-in makes that the packer does not name, each
+        # in neither the folder nor the dependencies.
+        for name in ("icudtl.dat", "ffmpeg.dll"):
+            (self.fixture.out / name).unlink()
+        self.fixture.write_windows_deps(WINDOWS_MADE - {"icudtl.dat", "ffmpeg.dll"})
+        self.fixture.write_list(["chrome_wer.dll: %(VersionDir)s\\"])
+        refusal = (
+            "names files that are neither in {} nor named by chrome's runtime dependencies: "
+            "['chrome_wer.dll in GENERAL', 'ffmpeg.dll in FFMPEG', 'icudtl.dat in GENERAL']"
+        ).format(self.fixture.out)
         with self.assertRaises(pack.PackError) as refused:
             self.fixture.pack()
         self.assertIn(refusal, str(refused.exception))
@@ -1110,7 +1127,13 @@ class WindowsPackTest(unittest.TestCase):
                     os.utime(self.fixture.out / name, (1_000_000_000, 1_000_000_000))
 
     def test_refuses_a_build_without_chrome_dll_or_the_english_locale(self):
-        for name in ("chrome.dll", "locales/en-US.pak"):
+        # chrome.dll, a name of the list, is refused as one that matches
+        # nothing; the English locale, which a wildcard of it matches, as
+        # required.
+        for name, refusal in (
+            ("chrome.dll", "nor named by chrome's runtime dependencies: \\['chrome.dll in GENERAL'\\]"),
+            ("locales/en-US.pak", "locales/en-US.pak, which Chromium's installer list names, is not a file this build makes"),
+        ):
             with self.subTest(name=name):
                 # The record still names chrome.dll's checksum, as one written
                 # before the file went would.
@@ -1119,7 +1142,7 @@ class WindowsPackTest(unittest.TestCase):
                 data = path.read_bytes()
                 path.unlink()
                 try:
-                    with self.assertRaisesRegex(pack.PackError, f"{name}, which Chromium's installer list names, is not a file this build makes"):
+                    with self.assertRaisesRegex(pack.PackError, refusal):
                         self.fixture.pack()
                 finally:
                     Fixture.write(path, data)
