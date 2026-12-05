@@ -8,18 +8,22 @@ layer(NodeServices.layer)("libraryBesideWrapper", (it) => {
   // A build run from its output folder, as a local build is, has no library
   // beside it, so the link it is given leads nowhere. The tests of a wrapper
   // link it once when they make the wrapper's folder and again when they
-  // write the wrapper into it.
-  it.effect("links a build without a library once, however often it is asked for one folder", () =>
-    Effect.gen(function*() {
-      const fileSystem = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const build = yield* fileSystem.makeTempDirectoryScoped()
-      const folder = yield* fileSystem.makeTempDirectoryScoped()
-      const executablePath = path.join(build, "chrome")
-      yield* libraryBesideWrapper(executablePath, folder)
-      yield* libraryBesideWrapper(executablePath, folder)
-      assert.strictEqual(yield* fileSystem.readLink(path.join(folder, "personas")), path.join(build, "personas"))
-    }).pipe(Effect.scoped))
+  // write the wrapper into it. A link to a file asks for a privilege on
+  // Windows, where no test runs a browser through a wrapper.
+  it.effect.skipIf(process.platform === "win32")(
+    "links a build without a library once, however often it is asked for one folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const build = yield* fileSystem.makeTempDirectoryScoped()
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const executablePath = path.join(build, "chrome")
+        yield* libraryBesideWrapper(executablePath, folder)
+        yield* libraryBesideWrapper(executablePath, folder)
+        assert.strictEqual(yield* fileSystem.readLink(path.join(folder, "personas")), path.join(build, "personas"))
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("links nothing into a folder that holds a library of its own", () =>
     Effect.gen(function*() {
