@@ -2849,6 +2849,8 @@ const pinnedInstalledLine = (directory: string, version: string) =>
 const pinnedAlreadyLine = (directory: string, version: string) =>
   `Xrio Browser ${version}, the build this release pins, is installed already, at ${directory}/${version}/chrome\n`
 
+// Not on Windows, as the install's own cases are not: the stand-in builds are scripts that start by their `#!` line, which
+// Windows does not read, so none runs there as a browser.
 describe.skipIf(process.platform === "win32")("xrio browser install's location database", () => {
   it.effect("fetches the database this release pins where none is, and finds it as new later with no list named", () =>
     Effect.gen(function*() {
@@ -3016,6 +3018,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install's location d
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
+// Not on Windows, for the same reason: the default build these cases find is such a script.
 describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () => {
   it.effect("reads the release only where the database needs it, and gives what it did", () =>
     Effect.gen(function*() {
