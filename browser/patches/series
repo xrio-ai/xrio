@@ -80,3 +80,4 @@ Send-none-of-Safe-Browsing-s-requests.patch
 Ask-only-a-component-server-the-user-named.patch
 Download-no-ScreenAI-library.patch
 Load-the-separate-media-library-on-macOS.patch
+Write-no-core-files-on-macOS.patch

@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:06:36 +0000
+Subject: Write no core files on macOS
+
+The patch "Write no core files" sets the core size limit in the Linux
+entry point alone. On macOS the app and its helpers start in
+chrome_exe_main_mac.cc, or in chrome_exe_main_mac.c for the helpers the
+AperitifHelpers feature runs instead, and kept the limit they inherited:
+read in each process of a build without this, a soft limit of 0 and an
+unlimited hard limit, so whoever launches the browser could raise the
+soft limit for it and every process it starts.
+
+A process that crashes on macOS has its whole memory, pages' data
+included, saved as the core file kern.corefile names, /cores/core.<pid>
+by default, outside the browser's user data directory, when its limit
+allows, its signature lets it be debugged (the get-task-allow
+entitlement) and it may write there. Measured on macOS 27.2.1, as root,
+which alone may write in /cores there: a small program signed with
+get-task-allow left a 7.2 GB core under an unlimited limit and none
+under a limit of 1 byte or 0; signed without it, none under any limit.
+Xrio Browser's builds carry no such entitlement today; a build signed
+for debugging does.
+
+Both entry points now set the limit to 1 byte, soft and hard, as the
+Linux one does, at the start of main: before a helper enters its sandbox
+and before the browser starts any process, so every process inherits
+the limit and none can raise it.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; packages/driver/test/Browser.integration.test.ts on macOS, "starts every process with a core size limit of 1 byte" and "starts every Aperitif helper with a core size limit of 1 byte"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/app/chrome_exe_main_mac.c  |  5 +++++
+ chrome/app/chrome_exe_main_mac.cc | 11 +++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/chrome/app/chrome_exe_main_mac.c b/chrome/app/chrome_exe_main_mac.c
+index 6662bf5a8761e76ffcaaf41d9f100adce7c269ed..68938b5945e083e5baf807418495b1e56514974c 100644
+--- a/chrome/app/chrome_exe_main_mac.c
++++ b/chrome/app/chrome_exe_main_mac.c
+@@ -6,6 +6,7 @@
+ // bundle (browser) and helper app (renderer and friends).
+ 
+ #include <stdlib.h>
++#include <sys/resource.h>
+ 
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+@@ -18,6 +19,10 @@ __attribute__((constructor)) static void CheckAperitif() {
+ }
+ 
+ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
++  // Xrio Browser writes no core files, as chrome_exe_main_mac.cc says.
++  const struct rlimit no_core_files = {1, 1};
++  setrlimit(RLIMIT_CORE, &no_core_files);
++
+   int rv = ChromeMain(argc, argv);
+ 
+   // exit, don't return from main, to avoid the apparent removal of main from
+diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
+index 1b476471618a77816529f2282e12be4c1f66c4bf..70101e0ff1d2cba077b4a5f3180ebdcf6e33b965 100644
+--- a/chrome/app/chrome_exe_main_mac.cc
++++ b/chrome/app/chrome_exe_main_mac.cc
+@@ -16,6 +16,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ 
+ #include <memory>
+@@ -145,6 +146,16 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[216 * 1024] = {};
+ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
+   partition_alloc::EarlyMallocZoneRegistration();
+ 
++  // Xrio Browser writes no core files. A process that crashes has its whole
++  // memory, pages' data included, saved as the core file kern.corefile
++  // names, outside the browser's user data directory, when its core size
++  // limit allows and its signature lets it be debugged, as a build signed
++  // for debugging does. With a limit of 1 byte, the system writes none.
++  // Every process the browser starts inherits the limit, and none can raise
++  // it. A helper sets it too, before it enters its sandbox.
++  const struct rlimit no_core_files = {1, 1};
++  setrlimit(RLIMIT_CORE, &no_core_files);
++
+ #if defined(RENDERER_HELPER_EXECUTABLE)
+   SetLLVMProfileProcessType(ProfileProcessType::kRenderer);
+ #endif
