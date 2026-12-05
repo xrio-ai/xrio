@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ReleaseList, SessionPool, Storage, VerifiedLists } from "@xrio-dev/engine"
-import { Effect, Option, Result } from "effect"
+import { Effect, Match, Option, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { randomUUID } from "node:crypto"
-import { realpath } from "node:fs/promises"
 import { InvalidRequest } from "xrio-contract"
 import * as AppArmorProfile from "./AppArmorProfile.ts"
 import * as BrowserBuilds from "./BrowserBuilds.ts"
 import { configFlag } from "./ConfigFile.ts"
 import { storageLine } from "./EngineLines.ts"
 import { databaseNotFetched, Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
-import * as LocationDatabaseFetch from "./LocationDatabaseFetch.ts"
+import * as LocationDatabaseStep from "./LocationDatabaseStep.ts"
 import { failWith, jsonLine, printableLine, warn, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as PinnedBuild from "./PinnedBuild.ts"
 import {
@@ -103,83 +102,58 @@ const stillWins = (browser: Reads["browser"]) =>
     ? ""
     : `; ${describeSource(browser.names, browser.source)} still names the browser xrio runs, which wins over it`
 
-/** Says on standard error why `xrio browser update` fetched no location database, and goes on. */
-const skipped = (why: string) => warn(`The location database was not fetched: ${why}`)
-
 /** A database's build time, in whole seconds since 1970 UTC, as its day: such as `2025-10-04`. */
 const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10)
 
-/** `path` as the system resolves it, links followed, or none where it cannot be resolved. */
-const resolvedPath = (path: string) =>
-  Effect.tryPromise(() => realpath(path)).pipe(Effect.option, Effect.map(Option.getOrUndefined))
+/**
+ * Why the database's step fetched nothing (`LocationDatabaseStep.Skip`), in
+ * words, or none where the database is the user's own, which needs none:
+ * `browser` is the setting naming the browser `xrio` runs.
+ */
+const whySkipped = (why: LocationDatabaseStep.Skip, browser: Reads["browser"]): string | undefined =>
+  Match.valueTags(why, {
+    OwnFile: () => undefined,
+    NamedBrowser: () =>
+      `${describeSource(browser.names, browser.source)} names the browser xrio runs, which is not the build this `
+      + "release runs by default, and this update installed none, so no build's database stands for it",
+    BuildsUnreadable: ({ message }) => message,
+    NoBuild: () => "no build of Xrio Browser is installed for this release",
+    UnknownIdentifier: ({ version }) =>
+      `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
+      + "does not give it",
+    NotPinned: ({ version }) => `this release of xrio pins no location database for Xrio Browser ${version}`
+  })
 
 /**
- * The step `xrio browser update` takes once the browser's has ended,
- * installing a build or not: where no setting names the location database,
- * it fetches the one the release list `list`, at `listUrl`, gives the build
- * this release now runs by default (`BrowserBuilds.current`), found by that
- * build's version and identifier (`ReleaseList.locationDatabaseOf`), into
- * the setting's default place, unless the database there is as new
- * (`LocationDatabaseFetch.fetchInto`). A file a setting names is the user's
- * own, and left alone. Where no installed build stands for the browser
- * `xrio` runs, it says why on standard error and fetches nothing: no build
- * is installed for this release, its identifier is not known, as of a build
- * installed before identifiers were recorded or whose folder's record names
- * another, or a setting names a browser other than that build, its file as
- * the system resolves it, and this update installed none (`namedBrowser`,
- * the file the setting names, given only then). Where the list gives that
- * build no database it can read, or the fetch fails, it says why and ends
- * with `databaseNotFetched`, the database there before kept.
+ * Says what the database's step did (`LocationDatabaseStep.take`), as
+ * `xrio browser install` and `update` say it once they have said what they
+ * did of the browser: what it put in place, or found as new, on standard
+ * output; why it fetched nothing, where the database is not the user's own,
+ * on standard error, going on; and why it failed, on standard error, ending
+ * the command with `databaseNotFetched`, the database there before kept.
  */
-const updateDatabase = Effect.fn("xrio.browser.updateDatabase")(function*(input: {
-  readonly reads: Reads
-  readonly directory: string
-  readonly runnable: ReleaseList.Runnable
-  readonly list: ReleaseList.ReleaseList
-  readonly listUrl: URL
-  readonly platform: string
-  readonly namedBrowser: string | undefined
-}) {
-  const setting = input.reads.locationDatabase
-  if (setting.source._tag !== "Default") return yield* Effect.void
-  const file = setting.value
-  const now = yield* BrowserBuilds.current(input.directory, input.runnable).pipe(Effect.result)
-  const found = Result.isSuccess(now) ? Option.getOrUndefined(now.success) : undefined
-  // A setting may name the default build's own executable, which then stands for it.
-  if (
-    input.namedBrowser !== undefined
-    && (found === undefined || (yield* resolvedPath(input.namedBrowser)) !== found.executablePath)
-  ) {
-    return yield* skipped(
-      `${describeSource(input.reads.browser.names, input.reads.browser.source)} names the browser xrio runs, which is `
-        + "not the build this release runs by default, and this update installed none, so no build's database stands "
-        + "for it"
-    )
-  }
-  if (Result.isFailure(now)) return yield* skipped(now.failure.message)
-  if (found === undefined) return yield* skipped("no build of Xrio Browser is installed for this release")
-  const { build, version } = found
-  if (build === undefined) {
-    return yield* skipped(
-      `the identifier of Xrio Browser ${version}, installed, is not known, as its default file or its folder's record `
-        + "does not give it"
-    )
-  }
-  const notFetched = (why: string) =>
-    stop(`The location database was not fetched, and ${printableLine(file)} is as it was: ${why}`, databaseNotFetched)
-  const usable = ReleaseList.locationDatabaseOf(input.list, input.listUrl, version, build, input.platform)
-  if (Result.isFailure(usable)) return yield* notFetched(usable.failure)
-  const outcome = yield* LocationDatabaseFetch.fetchInto(file, usable.success, input.listUrl).pipe(
-    Effect.catch((error) => notFetched(error.message))
-  )
-  return yield* writeOwnOutput(
-    outcome._tag === "Installed"
-      ? `Installed the location database of Xrio Browser ${version}'s release, built ${dayOf(outcome.buildEpoch)}, at `
-        + printableLine(file)
-      : `The location database at ${printableLine(file)}, built ${dayOf(outcome.buildEpoch)}, is as new as the one of `
-        + `Xrio Browser ${version}'s release`
-  )
-})
+const sayDatabaseStep = (step: LocationDatabaseStep.Step, browser: Reads["browser"]) =>
+  Match.valueTags(step, {
+    Skipped: ({ why }) => {
+      const words = whySkipped(why, browser)
+      return words === undefined ? Effect.void : warn(`The location database was not fetched: ${words}`)
+    },
+    Failed: ({ file, why }) =>
+      stop(
+        `The location database was not fetched, and ${printableLine(file)} is as it was: ${why}`,
+        databaseNotFetched
+      ),
+    Fetched: ({ buildEpoch, file, version }) =>
+      writeOwnOutput(
+        `Installed the location database of Xrio Browser ${version}'s release, built ${dayOf(buildEpoch)}, at `
+          + printableLine(file)
+      ),
+    AsNew: ({ buildEpoch, file, version }) =>
+      writeOwnOutput(
+        `The location database at ${printableLine(file)}, built ${dayOf(buildEpoch)}, is as new as the one of Xrio `
+          + `Browser ${version}'s release`
+      )
+  })
 
 /**
  * `xrio browser update`'s handler: installs the build of Xrio Browser that
@@ -218,9 +192,10 @@ const updateDatabase = Effect.fn("xrio.browser.updateDatabase")(function*(input:
  * downloaded, verified or installed. Once the list is read and the browser's
  * step has said what it did, or why it installed nothing, it fetches the
  * location database the list gives the build this release then runs by
- * default (`updateDatabase`), where no setting names one, so that a build
- * kept is not left without its database: it ends with `databaseNotFetched`
- * where that fails, and otherwise as the browser's step ended.
+ * default (`LocationDatabaseStep.take`), where no setting names one, and
+ * says what that did (`sayDatabaseStep`), so that a build kept is not left
+ * without its database: it ends with `databaseNotFetched` where that fails,
+ * and otherwise as the browser's step ended.
  */
 const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   readonly config: Option.Option<string>
@@ -253,21 +228,21 @@ const runUpdate = Effect.fn("xrio.browser.update")(function*(input: {
   const list = yield* readNewerList(address, reads.stateDirectory.value, (message) => stop(message, notUpdated))
   const platform = ReleaseList.thisPlatform()
   /**
-   * The database's step (`updateDatabase`), once the browser's has ended:
+   * The database's step (`LocationDatabaseStep.take`), once the browser's
+   * has ended, said as `sayDatabaseStep` says it:
    * `madeDefault` says whether this update made a build the default, as it
    * did where another install made one current meanwhile, so that a browser
    * a setting names no longer stands in for the default.
    */
   const databaseStep = (madeDefault: boolean) =>
-    updateDatabase({
-      reads,
+    LocationDatabaseStep.take({
+      setting: reads.locationDatabase,
       directory,
       runnable,
-      list,
-      listUrl,
       platform,
-      namedBrowser: madeDefault ? undefined : namedFile
-    })
+      namedBrowser: madeDefault ? undefined : namedFile,
+      release: Effect.succeed({ list, listUrl })
+    }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
   /** Says `line`, what the browser's step did, then takes the database's step. */
   const thenDatabase = (line: string, madeDefault: boolean) =>
     Effect.andThen(writeOwnOutput(line), databaseStep(madeDefault))
@@ -381,6 +356,21 @@ const update = Command.make("update", { config: configFlag, settings: settingsFl
  * with `notInstalled`, every build and the default as they were, and nothing
  * of the download left; the browser directory may be left made, or private
  * (`BrowserBuilds.install`).
+ *
+ * Once the pinned build is the default and it has said so, it takes the
+ * location database's step for that build (`LocationDatabaseStep.take`),
+ * where no setting names the database: the database in the setting's
+ * default place is judged against the build time the pin gives, and
+ * replaced, where it is not as new, by the one the list gives the pinned
+ * build, taken only where its SHA-256, length and build time are the pin's.
+ * The list is the one the browser's step read, or, where that read none, is
+ * read then, as that step reads it, only where the database needs it. A pin
+ * that names no database skips the step, and says so. It says what the step
+ * did (`sayDatabaseStep`), and ends with `databaseNotFetched` where it
+ * failed, the database there before kept, no list named among it. Where the
+ * browser's step fails, the default is not the pinned build, and it takes no
+ * database's step: the database is the one of the build the install makes
+ * the default.
  */
 const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   readonly config: Option.Option<string>
@@ -413,11 +403,44 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
   // A default that cannot be run is replaced, and its folder kept.
+  /**
+   * Says `line`, what the browser's step did, then takes the database's step
+   * for the build this release pins, now the default, from the list
+   * `release` gives where it needs one, and says what that did.
+   */
+  const thenDatabase = <R>(
+    line: string,
+    release: Effect.Effect<LocationDatabaseStep.Release, LocationDatabaseStep.ReleaseUnavailable, R>
+  ) =>
+    Effect.andThen(
+      writeOwnOutput(line),
+      LocationDatabaseStep.take({
+        setting: reads.locationDatabase,
+        directory,
+        runnable,
+        platform,
+        // The pinned build is the default now, whatever browser a setting names, which wins only as the Engine runs.
+        namedBrowser: undefined,
+        pinned: { version, build: pinned.build, database: pin.value.locationDatabase },
+        release
+      }).pipe(Effect.flatMap((step) => sayDatabaseStep(step, reads.browser)))
+    )
+  // Read only where the database needs the list, as the browser's step did not: a build already installed needs none.
+  const listForDatabase = Effect.gen(function*() {
+    const address = yield* Option.match(reads.releaseList.value, {
+      onNone: () =>
+        unavailable("no release list is named: --release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml"),
+      onSome: Effect.succeed
+    })
+    const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
+    return { list, listUrl: new URL(address) }
+  })
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
   if (Option.isSome(installed) && isPinnedDefault(installed.value)) {
-    return yield* writeOwnOutput(
+    return yield* thenDatabase(
       `Xrio Browser ${version}, the build this release pins, is installed already, at `
-        + `${printableLine(installed.value.executablePath)}${wins}`
+        + `${printableLine(installed.value.executablePath)}${wins}`,
+      listForDatabase
     )
   }
   const replacing = Option.match(installed, {
@@ -438,11 +461,12 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinnedDefault }).pipe(
       Effect.catch((error) => notDone(error.message))
     )
-    return yield* writeOwnOutput(
+    return yield* thenDatabase(
       made.madeCurrentByAnother
         ? meanwhile(version, made.executablePath, wins)
         : `Made Xrio Browser ${version}, the build this release pins, installed already at `
-          + `${printableLine(made.executablePath)}, the default${replacing}${ending}`
+          + `${printableLine(made.executablePath)}, the default${replacing}${ending}`,
+      listForDatabase
     )
   }
   // Asked for only here, so that a build already on disk is made the default with no list named.
@@ -456,13 +480,17 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
     keeps: isPinnedDefault
   }).pipe(Effect.catch((error) => notDone(error.message)))
-  return yield* writeOwnOutput(
+  return yield* thenDatabase(
     done.madeCurrentByAnother
       ? meanwhile(version, done.executablePath, wins)
       : `Installed Xrio Browser ${version}, the build this release pins, at ${printableLine(done.executablePath)}`
-        + `${replacing}${ending}`
+        + `${replacing}${ending}`,
+    Effect.succeed({ list, listUrl })
   )
 })
+
+/** Fails the database's read of the release list (`LocationDatabaseStep.take`), saying why. */
+const unavailable = (message: string) => Effect.fail(new LocationDatabaseStep.ReleaseUnavailable({ message }))
 
 /** What `xrio browser install` says where another install made the pinned build the default meanwhile. */
 const meanwhile = (version: string, executablePath: string, wins: string) =>
@@ -473,7 +501,8 @@ const install = Command.make("install", { config: configFlag, settings: settings
   Command.withDescription(
     "Install the build of Xrio Browser this release of xrio pins, from a release list signed by a key this release "
       + "trusts, verified by its SHA-256 and length; xrio runs it from the next Engine that starts where no setting "
-      + "names a browser"
+      + "names a browser. Where no setting names the location database, fetch the one this release pins for that "
+      + "build, verified the same way, unless the one in its default place is as new"
   )
 )
 

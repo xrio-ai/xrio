@@ -28,6 +28,7 @@ import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineConnection } from "../src/EngineConnection.ts"
 import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
+import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { withVariable } from "./ProcessVariable.ts"
@@ -2037,15 +2038,30 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
 const pinnedBuild = "1".repeat(16)
 const rebuiltBuild = "2".repeat(16)
 
+/** What a pin gives of a location database: its SHA-256, length and build time. */
+interface PinnedDatabase {
+  readonly sha256: string
+  readonly size: number
+  readonly buildEpoch: number
+}
+
 /**
- * A release's pin of `version`, with `downloads` for each platform, in a
- * file of the test's own, as the package's build writes it: its path.
+ * A release's pin of `version`, with `downloads` for each platform, and the
+ * location database `locationDatabase` where given, in a file of the test's
+ * own, as the package's build writes it: its path.
  */
-const pinOf = (version: string, downloads: Record<string, { readonly build: string; readonly sha256: string }>) =>
+const pinOf = (
+  version: string,
+  downloads: Record<string, { readonly build: string; readonly sha256: string }>,
+  locationDatabase?: PinnedDatabase
+) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const file = `${yield* fileSystem.makeTempDirectoryScoped()}/pinned-build.json`
-    yield* fileSystem.writeFileString(file, JSON.stringify({ version, downloads }))
+    yield* fileSystem.writeFileString(
+      file,
+      JSON.stringify({ version, downloads, ...(locationDatabase === undefined ? {} : { locationDatabase }) })
+    )
     return file
   })
 
@@ -2789,4 +2805,305 @@ describe.skipIf(process.platform === "win32")("the files xrio reads in the brows
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 30_000 }
   )
+})
+
+/** What a pin gives of the database `packed` is, compressed, built at `epoch`. */
+const pinnedDatabaseOf = (packed: Buffer, epoch = buildEpoch): PinnedDatabase => ({
+  sha256: sha256(packed),
+  size: packed.length,
+  buildEpoch: epoch
+})
+
+/**
+ * `xrio browser install` run in `home` against `list`, or none, in
+ * `directory`, with the release's pin read from `pinFile` and no location
+ * database named, so that the database's default place is in `home`
+ * (`defaultDatabaseIn`).
+ */
+const installAt = (
+  home: string,
+  directory: string,
+  list: string | undefined,
+  pinFile: string,
+  ...extra: ReadonlyArray<string>
+) =>
+  xrio([
+    "browser",
+    "install",
+    ...(list === undefined ? [] : ["--release-list", list]),
+    "--browser-directory",
+    directory,
+    ...extra
+  ], {
+    env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined, XDG_CACHE_HOME: undefined },
+    place: { workingDirectory: home, platform: process.platform, home },
+    pinFile
+  })
+
+/** The line `xrio browser install` says once it has installed the pinned build `version` in `directory`. */
+const pinnedInstalledLine = (directory: string, version: string) =>
+  `Installed Xrio Browser ${version}, the build this release pins, at ${directory}/${version}/chrome; xrio runs it `
+  + "from the next Engine that starts\n"
+
+/** The line `xrio browser install` says where the pinned build `version` is the default in `directory` already. */
+const pinnedAlreadyLine = (directory: string, version: string) =>
+  `Xrio Browser ${version}, the build this release pins, is installed already, at ${directory}/${version}/chrome\n`
+
+describe.skipIf(process.platform === "win32")("xrio browser install's location database", () => {
+  it.effect("fetches the database this release pins where none is, and finds it as new later with no list named", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild, database: { packed } }])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed)
+      )
+      const { directory, file, files, home } = yield* databaseSetUp
+      const ran = yield* installAt(home, directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        pinnedInstalledLine(directory, library)
+          + `Installed the location database of Xrio Browser ${library}'s release, built 2025-10-04, at ${file}\n`
+      )
+      assert.strictEqual(ran.stderr, "")
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(yield* files(), [".dbip-city-lite.mmdb.json", "dbip-city-lite.mmdb"])
+      assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`, "/dbip-city-lite.mmdb.gz"])
+      // Installed already, and the database as new as the pin says: no list is named, and nothing is asked for.
+      const again = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(again.code, 0, again.stderr)
+      assert.strictEqual(
+        again.stdout,
+        pinnedAlreadyLine(directory, library)
+          + `The location database at ${file}, built 2025-10-04, is as new as the one of Xrio Browser ${library}'s `
+          + "release\n"
+      )
+      assert.strictEqual(asked.length, 3)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads the list for an older database beside a build installed already, and fails with none named", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild, database: { packed } }])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed)
+      )
+      const { directory, file, home } = yield* databaseSetUp
+      assert.strictEqual((yield* installAt(home, directory, list, pin)).code, 0)
+      const old = databaseOf(buildEpoch - day).bytes
+      yield* fileSystem.writeFile(file, old)
+      const noList = yield* installAt(home, directory, undefined, pin)
+      assert.strictEqual(noList.code, databaseNotFetched, noList.stderr)
+      // The browser's outcome stands, said before the database's.
+      assert.strictEqual(noList.stdout, pinnedAlreadyLine(directory, library))
+      assert.strictEqual(
+        noList.stderr,
+        `xrio: The location database was not fetched, and ${file} is as it was: no release list is named: `
+          + "--release-list, XRIO_RELEASE_LIST or releaseList in xrio.yaml\n"
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+      const ran = yield* installAt(home, directory, list, pin)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        pinnedAlreadyLine(directory, library)
+          + `Installed the location database of Xrio Browser ${library}'s release, built 2025-10-04, at ${file}\n`
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.deepStrictEqual(asked, [
+        "/releases.json",
+        `/${library}.tar.gz`,
+        "/dbip-city-lite.mmdb.gz",
+        "/releases.json",
+        "/dbip-city-lite.mmdb.gz"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fetches nothing where the list gives the pinned build no database, or another than the pin's", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { packed } = databaseOf()
+      const other = databaseOf(buildEpoch + day).packed
+      const archive = yield* archiveOf(library)
+      for (
+        const [database, why] of [
+          [undefined, "the release list gives its build no location database"],
+          [
+            { packed: other, buildEpoch: buildEpoch + day },
+            "the release list gives its build another location database than the one this release pins"
+          ],
+          [
+            { packed, buildEpoch: buildEpoch + 1 },
+            "the release list gives its build another location database than the one this release pins"
+          ]
+        ] as const
+      ) {
+        const { asked, close, list } = yield* releases([{
+          version: library,
+          archive,
+          build: pinnedBuild,
+          ...(database === undefined ? {} : { database })
+        }])
+        const pin = yield* pinOf(
+          library,
+          { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+          pinnedDatabaseOf(packed)
+        )
+        const { directory, file, files, home, writeOnDisk } = yield* databaseSetUp
+        const old = databaseOf(buildEpoch - day).bytes
+        yield* writeOnDisk(old)
+        const ran = yield* installAt(home, directory, list, pin)
+        assert.strictEqual(ran.code, databaseNotFetched, why)
+        assert.strictEqual(ran.stdout, pinnedInstalledLine(directory, library))
+        assert.strictEqual(
+          ran.stderr,
+          `xrio: The location database was not fetched, and ${file} is as it was: ${why}\n`
+        )
+        assert.deepStrictEqual(databaseAsks(asked), [])
+        assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+        assert.deepStrictEqual(yield* files(), ["dbip-city-lite.mmdb"])
+        close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("says a pin names no database, leaves one a setting names alone, and fetches none where it fails", () =>
+    Effect.gen(function*() {
+      const { packed } = databaseOf()
+      const archive = yield* archiveOf(library)
+      const { asked, list } = yield* releases([{ version: library, archive, build: pinnedBuild, database: { packed } }])
+      const unpinned = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+      const first = yield* databaseSetUp
+      const ran = yield* installAt(first.home, first.directory, list, unpinned)
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, pinnedInstalledLine(first.directory, library))
+      assert.strictEqual(
+        ran.stderr,
+        `xrio: The location database was not fetched: this release of xrio pins no location database for Xrio Browser `
+          + `${library}\n`
+      )
+      assert.deepStrictEqual(yield* first.files(), [])
+      const pin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: sha256(archive) } },
+        pinnedDatabaseOf(packed)
+      )
+      const own = yield* databaseSetUp
+      const named = yield* installAt(own.home, own.directory, list, pin, "--location-database", `${own.home}/own.mmdb`)
+      assert.strictEqual(named.code, 0, named.stderr)
+      assert.strictEqual(named.stdout, pinnedInstalledLine(own.directory, library))
+      assert.strictEqual(named.stderr, "")
+      assert.deepStrictEqual(yield* own.files(), [])
+      // A pin whose archive's SHA-256 the list does not give: the install fails, and the database is not its to fetch.
+      const refused = yield* databaseSetUp
+      const otherPin = yield* pinOf(
+        library,
+        { [platform]: { build: pinnedBuild, sha256: "0".repeat(64) } },
+        pinnedDatabaseOf(packed)
+      )
+      const failed = yield* installAt(refused.home, refused.directory, list, otherPin)
+      assert.strictEqual(failed.code, notInstalled, failed.stderr)
+      assert.notInclude(failed.stderr, "location database")
+      assert.deepStrictEqual(yield* refused.files(), [])
+      assert.deepStrictEqual(databaseAsks(asked), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.skipIf(process.platform === "win32")("LocationDatabaseStep.take", () => {
+  it.effect("reads the release only where the database needs it, and gives what it did", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const { bytes, packed } = databaseOf()
+      const { asked, list } = yield* releases([{
+        version: library,
+        archive: yield* archiveOf(library),
+        build: pinnedBuild,
+        database: { packed }
+      }])
+      const { directory, file, home } = yield* databaseSetUp
+      mkdirSync(directory, { mode: 0o700 })
+      installedBefore(directory, library, { build: pinnedBuild, sha256: "a".repeat(64) })
+      const runnable = yield* SessionPool.runnableBuilds(process.platform)
+      let reads = 0
+      const release = Effect.gen(function*() {
+        reads += 1
+        const { list: read } = yield* ReleaseList.read(Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)(list)).pipe(
+          trusting(),
+          Effect.orDie
+        )
+        return { list: read, listUrl: new URL(list) }
+      })
+      const take = (
+        input: {
+          readonly pinned?: LocationDatabaseStep.Pinned
+          readonly own?: string
+          readonly release?: typeof release | Effect.Effect<never, LocationDatabaseStep.ReleaseUnavailable>
+        } = {}
+      ) =>
+        LocationDatabaseStep.take({
+          setting: input.own === undefined
+            ? { value: file, source: { _tag: "Default" } }
+            : { value: input.own, source: { _tag: "Flag" } },
+          directory,
+          runnable,
+          platform,
+          namedBrowser: undefined,
+          pinned: input.pinned,
+          release: input.release ?? release
+        })
+      // The user's own file: nothing is read.
+      assert.deepStrictEqual(yield* take({ own: `${home}/own.mmdb` }), { _tag: "Skipped", why: { _tag: "OwnFile" } })
+      assert.strictEqual(reads, 0)
+      assert.deepStrictEqual(yield* take(), { _tag: "Fetched", file, version: library, buildEpoch })
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), new Uint8Array(bytes))
+      assert.strictEqual(reads, 1)
+      const pinned = { version: library, build: pinnedBuild, database: pinnedDatabaseOf(packed) }
+      // As new as the pin says: the list is not read.
+      assert.deepStrictEqual(yield* take({ pinned }), { _tag: "AsNew", file, version: library, buildEpoch })
+      assert.strictEqual(reads, 1)
+      // A pin of another build speaks for none: the list is read, as with no pin.
+      assert.deepStrictEqual(
+        yield* take({ pinned: { ...pinned, build: rebuiltBuild, database: undefined } }),
+        { _tag: "AsNew", file, version: library, buildEpoch }
+      )
+      assert.strictEqual(reads, 2)
+      assert.deepStrictEqual(
+        yield* take({ pinned: { ...pinned, database: undefined } }),
+        { _tag: "Skipped", why: { _tag: "NotPinned", version: library } }
+      )
+      // A release that cannot be read is the step's failure, the database there kept.
+      const old = databaseOf(buildEpoch - day).bytes
+      yield* fileSystem.writeFile(file, old)
+      assert.deepStrictEqual(
+        yield* take({ release: Effect.fail(new LocationDatabaseStep.ReleaseUnavailable({ message: "it is gone" })) }),
+        { _tag: "Failed", file, why: "it is gone" }
+      )
+      assert.deepStrictEqual(yield* fileSystem.readFile(file), old)
+      assert.strictEqual(databaseAsks(asked).length, 1)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fetches nothing where no build is installed, or its identifier is not known, reading no release", () =>
+    Effect.gen(function*() {
+      const { directory, file } = yield* databaseSetUp
+      const runnable = yield* SessionPool.runnableBuilds(process.platform)
+      const take = LocationDatabaseStep.take({
+        setting: { value: file, source: { _tag: "Default" } },
+        directory,
+        runnable,
+        platform,
+        namedBrowser: undefined,
+        release: Effect.die("no release is read")
+      })
+      assert.deepStrictEqual(yield* take, { _tag: "Skipped", why: { _tag: "NoBuild" } })
+      mkdirSync(directory, { mode: 0o700 })
+      installedBefore(directory, library, {})
+      assert.deepStrictEqual(yield* take, { _tag: "Skipped", why: { _tag: "UnknownIdentifier", version: library } })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

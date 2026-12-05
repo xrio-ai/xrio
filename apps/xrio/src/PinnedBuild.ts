@@ -28,6 +28,7 @@ export type PinnedDownload = typeof PinnedDownload.Type
 const PinnedDatabase = Schema.Struct(
   Struct.pick(ReleaseList.LocationDatabaseDownload.fields, ["sha256", "size", "buildEpoch"])
 )
+export type PinnedDatabase = typeof PinnedDatabase.Type
 
 /**
  * The pinned build: its version, its archive for each platform, by Node's
