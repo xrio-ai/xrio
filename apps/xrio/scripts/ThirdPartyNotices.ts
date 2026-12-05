@@ -9,9 +9,9 @@
  */
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { fileURLToPath } from "node:url"
-import { parseSync } from "rolldown/utils"
 import semver from "semver"
 import { parse as parseYaml } from "yaml"
+import { parsedCode } from "./ParsedCode.ts"
 
 /** The file this module writes, at the root of the package it is given. */
 export const noticesFileName = "THIRD_PARTY_NOTICES.txt"
@@ -304,35 +304,48 @@ type SourceComment = ReadonlyArray<{ readonly line: number; readonly text: strin
  */
 const isDirective = (value: string): boolean => /^[#@]\s*source(?:Mapping)?URL=/.test(value)
 
+/** JavaScript's line terminators, a CR and LF together as one, as the parser ends a line comment at each. */
+const lineTerminator = /\r\n|[\n\r\u2028\u2029]/g
+
+/** Text between two comments that holds one line terminator and, around it, whitespace that ends no line. */
+const oneLineBreak = /^[^\S\n\r\u2028\u2029]*(?:\r\n|[\n\r\u2028\u2029])[^\S\n\r\u2028\u2029]*$/
+
 /**
  * The comments of `text`, read by the bundler's parser as the language the
- * name of `file` gives, so that a string, a template or a regular expression
+ * path `file` gives, so that a string, a template or a regular expression
  * that holds what starts a comment is none: each block comment, and each run
  * of line comments on consecutive lines with only whitespace between them, as
  * a comment that wraps its sentence over several `//` lines is one; but no
- * source map's directive. A JSON file, by its name, has none, since JSON has
- * no comments. Fails with the parser's errors when it cannot read `text`.
+ * source map's directive. Lines end at each of JavaScript's line terminators,
+ * as the parser's do. A text that does not parse as a module is read as
+ * CommonJS, which a `return` at its top level needs. A JSON file, by its
+ * path, has none, since JSON has no comments. Fails with the parser's errors
+ * when it reads `text` neither way.
  */
 export const commentsOf = (file: string, text: string): Result.Result<ReadonlyArray<SourceComment>, string> => {
   if (/\.json$/i.test(file)) return Result.succeed([])
-  const parsed = parseSync(file, text)
-  const errors = parsed.errors.filter((error) => error.severity === "Error")
-  if (errors.length > 0) return Result.fail(errors.map((error) => error.message).join("; "))
+  const asModule = parsedCode(file, text)
+  const parsed = Result.isSuccess(asModule) ? asModule : parsedCode(file, text, { sourceType: "commonjs" })
+  if (Result.isFailure(parsed)) {
+    return Result.fail(
+      `as a module: ${Result.isFailure(asModule) ? asModule.failure : ""}; as CommonJS: ${parsed.failure}`
+    )
+  }
   // Where each line of `text` starts, so that a comment's offset gives its line.
-  const lineStarts = [0, ...[...text.matchAll(/\n/g)].map((match) => match.index + 1)]
+  const lineStarts = [0, ...[...text.matchAll(lineTerminator)].map((match) => match.index + match[0].length)]
   const lineAt = (offset: number): number => lineStarts.findLastIndex((lineStart) => lineStart <= offset) + 1
   const comments = new Array<Array<{ readonly line: number; readonly text: string }>>()
   let previous: { readonly type: string; readonly end: number } | undefined
-  for (const comment of parsed.comments) {
+  for (const comment of parsed.success.comments) {
     if (comment.type === "Line" && isDirective(comment.value)) {
       previous = undefined
       continue
     }
     const first = lineAt(comment.start)
-    const lines = comment.value.split("\n").map((line, index) => ({ line: first + index, text: line }))
+    const lines = comment.value.split(lineTerminator).map((line, index) => ({ line: first + index, text: line }))
     const last = comments.at(-1)
     const continues = comment.type === "Line" && previous?.type === "Line" &&
-      /^[ \t]*\r?\n[ \t]*$/.test(text.slice(previous.end, comment.start))
+      oneLineBreak.test(text.slice(previous.end, comment.start))
     if (continues && last !== undefined) last.push(...lines)
     else comments.push(lines)
     previous = comment
@@ -368,6 +381,14 @@ export interface AdaptedMarker {
  * comment that wraps its sentence does. A marker never reads past its
  * comment. A form that gives no address there is none, since the check
  * cannot tell where its code came from.
+ *
+ * A limit: a line whose words hold a form and no address, followed in its
+ * comment by a line with an address, is read as an attribution even where its
+ * sentence has ended, as "Score based on link density." before "See
+ * https://example.org/docs" is. Such a line stops the build until its words
+ * are listed, with no notice and the reason. No rule tells it from a real
+ * credit: Effect's `queryString.js` writes "This has been taken from Node.js
+ * project." with a full stop, and its address on the next line.
  */
 export const adaptedMarkersOf = (comments: ReadonlyArray<SourceComment>): ReadonlyArray<AdaptedMarker> =>
   comments.flatMap((lines) =>
@@ -1336,7 +1357,8 @@ export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
  * name them under its `sourceRoot`: the packages other than `host` itself,
  * by name, and the files of other projects' code in `host`'s own tree, each
  * with what `record` says of it; and the texts its markers are read in
- * (`markedTextsOf`), each source's with the package it is in.
+ * (`markedTextsOf`), each source's with the package it is in and read as the
+ * path it resolves to.
  *
  * Each source is resolved to the URL it names (`sourceLocationOf`), and read
  * for the package it is in by a `node_modules` folder in that URL's path. A
@@ -1364,9 +1386,9 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     packages: new Array<string>(),
     works: new Array<readonly [file: string, work: EmbeddedWork]>()
   }
-  // For each source, by its place in the map, the package other than the host that it is in.
-  const owners = new Map<number, string>()
-  if (map === undefined) return { ...embedded, ...yield* markedTextsOf(bundled, owners, host) }
+  // For each source, by its place in the map, the path of the URL it resolves to, and the package other than the host that it is in.
+  const placed = new Map<number, PlacedSource>()
+  if (map === undefined) return { ...embedded, ...yield* markedTextsOf(bundled, placed, host) }
   const { sourceRoot, sources } = map
   const root = sourceRoot ?? ""
   const mapFolder = yield* path.toFileUrl(map.folder).pipe(
@@ -1385,6 +1407,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     const location = sourceLocationOf(mapFolder, root, source)
     if (location._tag === "Unreadable") return yield* problem("which cannot be read as a URL")
     const { resolved } = location
+    placed.set(index, { path: resolved.pathname, owner: undefined })
     const onDisk = resolved.protocol === "file:"
     const folder = packageFolderOf(
       onDisk
@@ -1396,7 +1419,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     if (folder !== undefined) {
       if (packageNameOf(folder) !== host.name) {
         embedded.packages.push(packageNameOf(folder))
-        owners.set(index, packageNameOf(folder))
+        placed.set(index, { path: resolved.pathname, owner: packageNameOf(folder) })
       }
       continue
     }
@@ -1428,7 +1451,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     }
     if (place._tag === "Work") embedded.works.push([place.file, place.work])
   }
-  return { ...embedded, ...yield* markedTextsOf(bundled, owners, host) }
+  return { ...embedded, ...yield* markedTextsOf(bundled, placed, host) }
 })
 
 /**
@@ -1524,6 +1547,16 @@ const readWorks = Effect.fn("ThirdPartyNotices.readWorks")(function*(
 })
 
 /**
+ * A source of a module's map, as the module's reading places it: the path of
+ * the URL it resolves to, and the package other than the module's own that
+ * it is in, if any.
+ */
+interface PlacedSource {
+  readonly path: string
+  readonly owner: string | undefined
+}
+
+/**
  * A text of a bundled module that markers are read in, its own or a source's
  * its map holds, as its comments (`commentsOf`), with the package whose text
  * it is and how a failure names it.
@@ -1553,15 +1586,16 @@ const readComments = Effect.fn("ThirdPartyNotices.readComments")(function*(file:
 /**
  * The texts of `module`, a module of the package `host`, that markers are
  * read in: its own, which is `host`'s, and each source's content its map
- * holds, which is the package's that `owners` names for it by its place in
+ * holds, which is the package's that `placed` names for it by its place in
  * the map, as one `host` embeds, or else `host`'s. Each is read by the
- * parser, as its file's or its source's name gives its language, and fails,
- * naming it, when the parser cannot read it, since what its comments say
- * could not be told.
+ * parser, as the path of its file, or of the URL its source resolves to,
+ * gives its language, not a query or a fragment of the source's name, and
+ * fails, naming it, when the parser cannot read it, since what its comments
+ * say could not be told.
  */
 const markedTextsOf = Effect.fn("ThirdPartyNotices.markedTextsOf")(function*(
   module: BundledModule,
-  owners: ReadonlyMap<number, string>,
+  placed: ReadonlyMap<number, PlacedSource>,
   host: Host
 ) {
   const own: MarkedText = {
@@ -1575,8 +1609,8 @@ const markedTextsOf = Effect.fn("ThirdPartyNotices.markedTextsOf")(function*(
     const source = module.map?.sources[index] ?? `source ${index}`
     const named = `the source map of ${module.path} holds ${source}, which`
     sources.push({
-      comments: yield* readComments(source, content, named),
-      owner: owners.get(index) ?? host.name,
+      comments: yield* readComments(placed.get(index)?.path ?? source, content, named),
+      owner: placed.get(index)?.owner ?? host.name,
       where: (line) => `the source map of ${module.path} holds ${source}, whose line ${line}`
     })
   }

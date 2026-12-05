@@ -968,6 +968,26 @@ describe("writeThirdPartyNotices", () => {
       )
     }))
 
+  it.effect("reads a source its map holds in the language of the path it resolves to, whatever its query or fragment", () =>
+    Effect.gen(function*() {
+      const typed = `const said: string = "x"\n// ${projectWords}\nexport {}\n`
+      for (const suffix of ["?input=/node_modules/tldts/index.js", "#source", "?raw"]) {
+        const files: Files = {
+          ...borrower("lender", "1.0.0", "export {}\n//# sourceMappingURL=borrowed.js.map\n"),
+          ...stored("lender", "1.0.0", "MIT", {
+            LICENSE: "MIT\n",
+            "lib/borrowed.js.map": JSON.stringify({ sources: [`../src/borrowed.ts${suffix}`], sourcesContent: [typed] })
+          }),
+          "kept/adapted/project/LICENSE": "Project's MIT\n"
+        }
+        const { result, text } = yield* notices(files, borrowedModules("lender"), {
+          record: adaptedRecord([fromProject("lender", projectNotice())])
+        })
+        assert.strictEqual(result._tag, "Success", suffix)
+        assert.deepStrictEqual(listedIn(text), ["lender 1.0.0", "project, adapted in lender 1.0.0"], suffix)
+      }
+    }))
+
   it.effect("lists an origin found by the file of a marker with no address only when that file is bundled, and still says its line whole", () =>
     Effect.gen(function*() {
       const record = adaptedRecord([{
@@ -1480,7 +1500,7 @@ const addressesOf = (text: string, file?: string): ReadonlyArray<string> =>
 
 describe("adaptedMarkersOf", () => {
   it.prop(
-    "reads a form in any letter case, in any comment, for the address after it on its line, ended as a sentence or a string ends it",
+    "reads a form in any letter case, in any comment, for the address after it on its line, ended as a sentence ends it, or by a quote, an angle bracket or a backslash",
     [Before, FormAt, LetterCase, Address, Ending, Written],
     ([before, at, letters, address, ending, as]) => {
       const form = written(adaptedMarkerForms[at] ?? "", letters)
@@ -1704,10 +1724,46 @@ describe("adaptedMarkersOf", () => {
     )
   })
 
-  it("gives the parser's errors for a file it cannot read", () => {
+  it("reads a file that is no module as CommonJS, as one with a return at its top", () => {
+    assert.deepStrictEqual(
+      addressesOf(`module.exports = {}\nif (process.env.X) return\n// Adapted from ${projectAddress}\n`, "index.js"),
+      [projectAddress]
+    )
+  })
+
+  it("gives the parser's errors for a file it reads neither as a module nor as CommonJS", () => {
     const comments = commentsOf("module.js", `// Adapted from ${projectAddress}\nconst = ;\n`)
     assert.isTrue(Result.isFailure(comments))
-    assert.include(Result.isFailure(comments) ? comments.failure : "", "Unexpected token")
+    assert.match(
+      Result.isFailure(comments) ? comments.failure : "",
+      /^as a module: .*Unexpected token.*; as CommonJS: .*Unexpected token/
+    )
+  })
+
+  it("ends lines at each of JavaScript's line terminators, in a run of // comments, a block comment and the line count", () => {
+    for (const terminator of ["\r", "\u2028", "\u2029", "\r\n"]) {
+      const named = JSON.stringify(terminator)
+      assert.deepStrictEqual(
+        markersIn(`x()${terminator}// This function is adapted from${terminator}// ${projectAddress}/a.js\n`),
+        [{
+          line: 2,
+          form: "adapted from",
+          address: `${projectAddress}/a.js`,
+          words: `This function is adapted from ${projectAddress}/a.js`
+        }],
+        named
+      )
+      assert.deepStrictEqual(
+        markersIn(`x()${terminator}/*${terminator} * Adapted from${terminator} * ${projectAddress}/a.js */\n`),
+        [{
+          line: 3,
+          form: "Adapted from",
+          address: `${projectAddress}/a.js`,
+          words: `Adapted from ${projectAddress}/a.js`
+        }],
+        named
+      )
+    }
   })
 })
 
@@ -2114,13 +2170,13 @@ describe("the xrio command's dependencies", () => {
           for (const codeFile of codeFilesIn(folder)) {
             const code = readFileSync(codeFile, "utf8")
             read(owner, codeFile, code)
-            for (const { source, resolved, content } of mapSourcesOf(codeFile, code)) {
+            for (const { resolved, content } of mapSourcesOf(codeFile, code)) {
               if (content === undefined) continue
               // A source in a package's folder, as the writer places it, is that package's.
               const inPackage = resolved === undefined
                 ? undefined
                 : packageFolderOf(resolved.protocol === "file:" ? fileURLToPath(resolved) : resolved.pathname)
-              read(inPackage === undefined ? owner : packageNameOf(inPackage), source ?? codeFile, content)
+              read(inPackage === undefined ? owner : packageNameOf(inPackage), resolved?.pathname ?? codeFile, content)
             }
           }
         }
