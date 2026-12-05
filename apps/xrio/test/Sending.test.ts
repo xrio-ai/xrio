@@ -88,8 +88,10 @@ const batchOf = (sizes: ReadonlyArray<number>) =>
  * until it ends, and tells how many bytes of the body it had, and how many
  * its `Content-Length` gave, none for a stream of events. `started` waits,
  * with no bound of its own, until the answer's first bytes have come: the
- * server writes an answer only once its read holds a place to send in and
- * has read the part, so from then on the read is counted and holds its place.
+ * server writes a part's answer only once its read holds a place to send in
+ * and has read the part, so from then on that read is counted and holds its
+ * place. A follower's stream says no such thing, as it can begin before any
+ * of its reads has a place.
  */
 const stalled = (port: number, batch: string, read: "pages" | "events" = "pages") =>
   Effect.acquireRelease(
