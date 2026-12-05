@@ -14,6 +14,10 @@ import { key } from "./RestClient.ts"
 
 const loopback = "127.0.0.1"
 
+/** PROBE: a line with the milliseconds since `from`. */
+const probe = (name: string, from: number) =>
+  Effect.sync(() => process.stdout.write(`PROBE sending ${name}: ${(performance.now() - from).toFixed(0)} ms\n`))
+
 /** A page's result of `markdown`, as a Fetch that loaded it returns it. */
 const loadedAs = (url: string, markdown: string): FetchResponse => ({
   data: { url, markdown },
@@ -95,16 +99,30 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
       const drain = Effect.promise(() =>
         new Promise<{ readonly bodyBytes: number; readonly length: number; readonly text: string }>((resolve) => {
           const chunks: Array<Buffer> = []
+          const drainFrom = performance.now()
+          let scans = 0
+          let scanning = 0
+          const told = (sofar: ReturnType<typeof bodyOf>, how: string) => {
+            process.stdout.write(
+              `PROBE sending drain ${how}: ${(performance.now() - drainFrom).toFixed(0)} ms, ${chunks.length} chunks, ${
+                scanning.toFixed(0)
+              } ms in ${scans} scans of what was read, ${sofar.bodyBytes} of ${sofar.length} bytes\n`
+            )
+            return sofar
+          }
           // Until the connection closes, or the whole body its `Content-Length` gives has come.
           socket.on("data", (chunk: Buffer) => {
             chunks.push(chunk)
+            const scanFrom = performance.now()
             const sofar = bodyOf(Buffer.concat(chunks))
+            scans += 1
+            scanning += performance.now() - scanFrom
             if (sofar.bodyBytes >= sofar.length) {
               socket.destroy()
-              resolve(sofar)
+              resolve(told(sofar, "whole"))
             }
           })
-          socket.once("close", () => resolve(bodyOf(Buffer.concat(chunks))))
+          socket.once("close", () => resolve(told(bodyOf(Buffer.concat(chunks)), "closed")))
           socket.resume()
         })
       )
@@ -472,19 +490,25 @@ layer(serving({ atOnce: 2, stallMs: 5_000 }), { excludeTestServices: true, timeo
     it.effect("sends another answer beside a stalled one while a place is left", () =>
       Effect.gen(function*() {
         const port = yield* listenerPort
+        const from = performance.now()
         const big = yield* batchOf(large)
+        yield* probe("beside: the large batch", from)
         const small = yield* batchOf([10])
+        yield* probe("beside: the small batch", from)
         const started = performance.now()
         const stall = yield* stalled(port, big)
         yield* Effect.sleep("200 millis")
+        yield* probe("beside: after the 200 ms sleep", from)
         const next = yield* reader(port, small)
+        yield* probe(`beside: the next read, ${(next.at - started).toFixed(0)} ms after the stall's start`, from)
         assert.strictEqual(next.status, 200)
         // Well before the stalled send's five seconds without progress end it.
         assert.isBelow(next.at - started, 4_000)
         // Read on in time, the stalled send then goes on to the end of its answer.
         const read = yield* stall.drain
+        yield* probe("beside: the drain", from)
         assert.deepStrictEqual([read.bodyBytes > 60_000_000, read.bodyBytes], [true, read.length])
-      }).pipe(Effect.scoped), { timeout: 60_000 })
+      }).pipe(Effect.scoped), { timeout: 60_000, repeats: 2 })
   }
 )
 
@@ -753,23 +777,30 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestService
     it.effect("reads nothing for a client that goes while its read waits for a place", () =>
       Effect.gen(function*() {
         const port = yield* listenerPort
+        const from = performance.now()
         const big = yield* batchOf(large)
+        yield* probe("gone: the large batch", from)
         const small = yield* batchOf([10])
+        yield* probe("gone: the small batch", from)
         const stall = yield* stalled(port, big)
         yield* Effect.sleep("500 millis")
+        yield* probe("gone: after the first 500 ms sleep", from)
         const readsBefore = partsRead
         // A client that asks for a part and goes while it waits behind the stalled one.
         const gone = createConnection({ host: loopback, port })
         gone.on("error", () => {})
         gone.write(requestOf(small))
         yield* Effect.sleep("500 millis")
+        yield* probe("gone: after the second 500 ms sleep", from)
         gone.destroy()
         // Once the stalled send is ended, three seconds or so in, the place is free, and the gone client's read
         // never runs.
         yield* stall.drain
+        yield* probe("gone: the drain", from)
         yield* Effect.sleep("1 second")
+        yield* probe("gone: after the 1 s sleep", from)
         assert.strictEqual(partsRead, readsBefore)
-      }).pipe(Effect.scoped), { timeout: 60_000 })
+      }).pipe(Effect.scoped), { timeout: 60_000, repeats: 2 })
   }
 )
 

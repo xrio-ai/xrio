@@ -481,3 +481,116 @@ describe("A follow's content type", () => {
     { timeout: 30_000 }
   )
 })
+
+// PROBE, not to merge: where the case above spends its time, at several lengths of each of two fields, read in a
+// process as the case reads it, through both clients in this process, and by the scan alone.
+
+/** PROBE: the epoch's milliseconds. */
+const now = () => performance.timeOrigin + performance.now()
+
+/** PROBE: the spans between a timed read's stamps. */
+const spans = (s: Record<string, number>) => {
+  const span = (from: string, to: string) =>
+    s[from] === undefined || s[to] === undefined ? Number.NaN : Math.round((s[to] - s[from]) * 10) / 10
+  return {
+    toOrigin: span("spawn", "origin"),
+    imports: span("origin", "loaded"),
+    seen: span("loaded", "started"),
+    clients: span("loaded", "clients"),
+    effect: span("clients", "effect"),
+    promise: span("effect", "promise"),
+    print: span("promise", "printed"),
+    exit: span("printed", "close"),
+    caseSpan: span("started", "close")
+  }
+}
+
+describe("PROBE: a follow's content type, its time", () => {
+  const timedChild = fileURLToPath(new URL("FollowProcessTimed.ts", import.meta.url))
+  const shapes: ReadonlyArray<readonly [string, (length: number) => string]> = [
+    ["a space", (length) => " ".repeat(length)],
+    ["a quoted pair", (length) => length === 0 ? "" : `; a="${"\\\"".repeat(length / 2)}`]
+  ]
+  const lengths = [0, 1_000, 4_000, 16_000]
+  const rounds = 5
+
+  /** A timed child's read of `url`: the parent's stamps and the child's, each the epoch's milliseconds. */
+  const timedRead = (url: string) =>
+    Effect.callback<Record<string, number>>((resume) => {
+      const parent: Record<string, number> = { spawn: now() }
+      const reader = spawn(process.execPath, [timedChild, url], { stdio: ["ignore", "pipe", "inherit"] })
+      const kill = setTimeout(() => reader.kill("SIGKILL"), 30_000)
+      let printed = ""
+      reader.stdout.setEncoding("utf8")
+      reader.stdout.on("data", (chunk: string) => {
+        printed += chunk
+        if (parent["started"] === undefined && printed.startsWith("started\n")) parent["started"] = now()
+      })
+      reader.once("close", (code) => {
+        clearTimeout(kill)
+        parent["close"] = now()
+        try {
+          const parsed: unknown = JSON.parse(printed.slice("started\n".length))
+          if (typeof parsed !== "object" || parsed === null || !("read" in parsed) || !("stamps" in parsed)) {
+            throw new Error("not a timed read")
+          }
+          const { read } = parsed
+          const stamps: Record<string, number> = Object.fromEntries(
+            Object.entries(typeof parsed.stamps === "object" && parsed.stamps !== null ? parsed.stamps : {}).flatMap((
+              [name, value]
+            ) => typeof value === "number" ? [[name, value]] : [])
+          )
+          if (
+            JSON.stringify(read) !== JSON.stringify({ effect: "UnexpectedResponse", promise: "UnexpectedResponse" })
+          ) {
+            parent["unexpected"] = 1
+          }
+          resume(Effect.succeed({ ...stamps, ...parent, code: code ?? -1 }))
+        } catch {
+          resume(Effect.succeed({ ...parent, code: code ?? -1, unparsed: printed.length }))
+        }
+      })
+    })
+
+  it.live("PROBE: prints where the time goes", () =>
+    Effect.gen(function*() {
+      const timer = yield* Effect.promise(() => {
+        const started = performance.now()
+        return new Promise<number>((resolve) => setTimeout(() => resolve(performance.now() - started), 1))
+      })
+      process.stdout.write(`PROBE follow: a 1 ms timer took ${timer.toFixed(2)} ms\n`)
+      for (const [shape, make] of shapes) {
+        for (const length of lengths) {
+          const field = `${eventStream}${make(length)},`
+          // The scan alone, warmed, then 200 times.
+          for (let each = 0; each < 20; each++) isEventStream(field)
+          const scanFrom = performance.now()
+          for (let each = 0; each < 200; each++) isEventStream(field)
+          const scan = (performance.now() - scanFrom) / 200
+          // Both clients in this process.
+          const inProcess: Array<number> = []
+          for (let round = 0; round < rounds; round++) {
+            const from = performance.now()
+            yield* Effect.scoped(followed([bytes(field)], batchEnded))
+            inProcess.push(Math.round((performance.now() - from) * 10) / 10)
+          }
+          process.stdout.write(
+            `PROBE follow ${shape} ${length}: field ${field.length} characters; scan ${
+              scan.toFixed(4)
+            } ms; both clients in this process ${JSON.stringify(inProcess)} ms\n`
+          )
+          for (let round = 0; round < rounds; round++) {
+            const read = yield* Effect.scoped(Effect.flatMap(
+              answering([bytes(field)], batchEnded),
+              ({ url }) => timedRead(url)
+            ))
+            process.stdout.write(
+              `PROBE follow ${shape} ${length} round ${round}: ${JSON.stringify(spans(read))} code ${read["code"]}${
+                read["unexpected"] === undefined ? "" : " UNEXPECTED READ"
+              }${read["unparsed"] === undefined ? "" : ` UNPARSED ${read["unparsed"]}`}\n`
+            )
+          }
+        }
+      }
+    }), { timeout: 600_000 })
+})
