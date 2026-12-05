@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 21:01:30 +0000
+Subject: Download no ScreenAI library
+
+Chrome's PDF viewer asks for the ScreenAI library, a closed component
+of Google's, to find the text in a page that holds only images, and
+Reading Mode can ask for it as its panel opens. Either registers the
+component with the component updater, despite
+--disable-component-update, and the updater's next scheduled check asks
+for it, from an update server the user named as from Google's.
+
+RegisterScreenAIComponent, the one place every caller registers it
+through, at startup and on demand, now registers nothing. Its install
+state stays "downloading", as in Chrome whose update server cannot be
+reached, whose updater never reports a failed check to ScreenAI, so
+every caller waits as it waits there, and a page that reads an
+image-only PDF's text through the viewer's scripting messages reads it
+as there: empty.
+
+The deleted lines were the only users of RegisterScreenAIComponent's
+ComponentUpdateService parameter and of the file's <memory> include.
+Both stay, so that the callers and the rest of the file are Chromium's;
+at a version update that conflicts there, either can go.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ComponentUpdate.test.ts, "an image-only PDF asks no update server for ScreenAI, not even the user's own"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../component_updater/screen_ai_component_installer.cc    | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/component_updater/screen_ai_component_installer.cc b/chrome/browser/component_updater/screen_ai_component_installer.cc
+index 11a0fa3343c344323f612624af6ea6459af5c860..7d2cabdd2bdca9bd95efa39d7eeff10470f5cce4 100644
+--- a/chrome/browser/component_updater/screen_ai_component_installer.cc
++++ b/chrome/browser/component_updater/screen_ai_component_installer.cc
+@@ -146,9 +146,11 @@ void RegisterScreenAIComponent(ComponentUpdateService* cus) {
+   screen_ai::ScreenAIInstallState::GetInstance()->SetState(
+       screen_ai::ScreenAIInstallState::State::kDownloading);
+ 
+-  auto installer = base::MakeRefCounted<ComponentInstaller>(
+-      std::make_unique<ScreenAIComponentInstallerPolicy>());
+-  installer->Register(cus, base::OnceClosure());
++  // Xrio Browser never downloads the ScreenAI library, a closed component
++  // of Google's, whatever update server the user named. Nothing registers
++  // it, so no update check asks for it, and its install state stays
++  // "downloading", as in Chrome whose update server cannot be reached:
++  // every caller waits as it waits there.
+ }
+ 
+ }  // namespace component_updater
