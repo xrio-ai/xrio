@@ -175,20 +175,21 @@ python3 -I "$here/sign-mac-app.py" check ad-hoc "$work/input" "$work/out" >"$wor
   fail "check ad-hoc refuses the app sign-mac.sh signed ad hoc"
 }
 
-# check-mac-archive.sh, on the fixture packed as the release packs it: the
-# unsigned archive with its packaging folder, and the signed app's archive
-# with the line SHA256SUMS gives it. In ad-hoc it passes and prints the
-# executable, which loads its framework; in developer-id it refuses the
+# check-mac-archive.sh, on the fixture laid out as the release's archives
+# are, the app at the top of each, though packed with tar and not pack.py:
+# the unsigned archive with its packaging folder, and the signed app's
+# archive with the line SHA256SUMS gives it. In ad-hoc it passes and prints
+# the executable, which loads its framework; in developer-id it refuses the
 # rehearsal's signature; and it refuses an app changed after signing.
 name=xrio-browser-$version-darwin-arm64.tar.xz
 tar -cJf "$work/unsigned.tar.xz" -C "$work/input" .
 mkdir "$work/draft"
 tar -cJf "$work/draft/$name" -C "$work/out" Chromium.app
 (cd "$work/draft" && shasum --algorithm 256 --binary "$name" >"$work/SHA256SUMS")
-pair=("$work/unsigned.tar.xz" "$work/draft/$name" "$work/SHA256SUMS")
+arguments=("$work/unsigned.tar.xz" "$work/draft/$name" "$work/SHA256SUMS")
 # <out> given relative to the folder it runs in, so that the executable's
 # path, printed absolute, holds from any folder.
-executable=$(cd "$work" && bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}" archive 2>"$work/archive.log") || {
+executable=$(cd "$work" && bash "$here/check-mac-archive.sh" ad-hoc "${arguments[@]}" archive 2>"$work/archive.log") || {
   cat "$work/archive.log" >&2
   fail "check-mac-archive.sh ad-hoc refuses the archive of the app sign-mac.sh signed ad hoc"
 }
@@ -198,7 +199,7 @@ executable=$(cd "$work" && bash "$here/check-mac-archive.sh" ad-hoc "${pair[@]}"
 archive_refuses() { # <mode, and its Team ID> <what the refusal says> <the case>
   rm -rf "$work/archive"
   # shellcheck disable=SC2086 # <mode> is the mode, and with developer-id its Team ID.
-  if bash "$here/check-mac-archive.sh" $1 "${pair[@]}" "$work/archive" >"$work/archive.out" 2>"$work/archive.log"; then
+  if bash "$here/check-mac-archive.sh" $1 "${arguments[@]}" "$work/archive" >"$work/archive.out" 2>"$work/archive.log"; then
     fail "check-mac-archive.sh $1 passes $3"
   fi
   grep -qF -- "$2" "$work/archive.log" || {

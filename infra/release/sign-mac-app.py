@@ -59,7 +59,9 @@ and entitlements the record does not cover. Then:
   validation or `restrict`, which a signature with the Developer ID first
   meets. And Gatekeeper's assessment is left to sign-mac.sh, after the
   ticket is stapled: before then it refuses every signature;
-- it checks each part's signature, as check does.
+- it checks each part's signature, as check does, and with a certificate
+  each Mach-O file's, but for the Team ID, which check-mac-archive.sh
+  developer-id gives check once the release is drafted.
 
 check reads each part's signature in SIGNED back, as sign signed it in the
 mode given, and refuses one whose options are not the ones Chromium's list
@@ -73,9 +75,11 @@ Developer ID it says by name a part that carries disable-library-validation
 or get-task-allow, which lets another process attach to it, and a part that
 lacks an option Chromium's list gives it. With the Developer ID it also
 takes TEAM, the Team ID of the certificate the release signs with, and
-refuses a part that names another team, or none; and since a list of parts
-can miss a file, it reads every Mach-O file in the app, by the first four
-bytes of each, and refuses one that is not signed or names another team.
+refuses a part that names another team, or none. And since a list of
+parts can miss a file, with the Developer ID it reads every Mach-O file in
+the app, by the first four bytes of each, and refuses one that is not
+signed, carries disable-library-validation or get-task-allow, or names
+another team. A part that is not signed at all is refused by name.
 
 staple staples the notarization ticket to the app in SIGNED, as signed
 above, and to each app inside it, innermost first, as Chromium's pipeline
@@ -106,9 +110,10 @@ NEVER = [DISABLE_LIBRARY_VALIDATION, "com.apple.security.get-task-allow"]
 # --display` lists a signature's flags.
 FLAG_NAMES = {"kill": "kill", "library": "library-validation", "restrict": "restrict", "runtime": "runtime"}
 # The first four bytes of a Mach-O file, thin of either word size in either
-# byte order, or universal.
+# byte order, or universal with 32-bit or 64-bit offsets.
 MACH_O = {
-    bytes.fromhex(magic) for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca")
+    bytes.fromhex(magic)
+    for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")
 }
 
 
@@ -353,30 +358,42 @@ def mach_o_files(app):
                     yield path
 
 
-def check_team(root, app_dir, team):
-    """Problems of every Mach-O file in ROOT's app: unsigned, or naming a
-    team other than TEAM."""
+def check_every_mach_o(root, app_dir, team):
+    """Problems of every Mach-O file in ROOT's app, signed with a
+    certificate: unsigned, carrying an entitlement a signature with the
+    Developer ID never carries, or, with TEAM, naming another team. A list
+    of parts can miss a file; this reads them all."""
     problems = []
     for path in mach_o_files(root / app_dir):
         name = path.relative_to(root)
-        shown = subprocess.run(["codesign", "--display", "--verbose=2", str(path)], capture_output=True, text=True)
-        if shown.returncode != 0:
+        try:
+            details, entitlements = signature_of(path)
+        except subprocess.CalledProcessError:
             problems.append(f"{name} is not signed")
-        elif (named := team_of(shown.stderr)) != team:
+            continue
+        for never in NEVER:
+            if never in entitlements:
+                problems.append(f"{name} carries {never}, which a signature with the Developer ID never does")
+        if team is not None and (named := team_of(details)) != team:
             problems.append(f"{name} names the team {named}, not {team}")
     return problems
 
 
 def check_signatures(chromium, config, root, ad_hoc, team=None):
     """Each part's signature in ROOT, the folder that holds the signed app,
-    refused where it is not what sign signs it with; with TEAM, also each
-    part, and each Mach-O file in the app, that does not name that team."""
+    refused where it is not what sign signs it with; with a certificate,
+    also each Mach-O file in the app, as check_every_mach_o() says; with
+    TEAM, also each part that does not name that team."""
     record = read_record()
     added = rehearsal_entitlements() if ad_hoc else set()
     products = {**chromium.parts.get_parts(config), "libffmpeg.dylib": media_library(chromium, config)}
     problems = []
     for name, part in products.items():
-        details, entitlements = signature_of(root / part.path)
+        try:
+            details, entitlements = signature_of(root / part.path)
+        except subprocess.CalledProcessError:
+            problems.append(f"{name} is not signed")
+            continue
         flags = re.search(r"^CodeDirectory .*\bflags=0x[0-9a-f]+\(([^)]*)\)", details, re.MULTILINE)
         shown = set(flags.group(1).split(",")) - {"none"} if flags else None
         options = rehearsal_options(chromium, part.options) if ad_hoc else part.options
@@ -410,8 +427,8 @@ def check_signatures(chromium, config, root, ad_hoc, team=None):
             problems.append(f"{name}'s signature has {'a' if ad_hoc else 'no'} secure timestamp")
         if team is not None and (named := team_of(details)) != team:
             problems.append(f"{name} names the team {named}, not {team}")
-    if team is not None:
-        problems += check_team(root, config.app_dir, team)
+    if not ad_hoc:
+        problems += check_every_mach_o(root, config.app_dir, team)
     if problems:
         raise Refused("; ".join(problems))
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")

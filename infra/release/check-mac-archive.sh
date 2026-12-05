@@ -7,7 +7,8 @@
 #   check-mac-archive.sh developer-id <team> <unsigned> <signed> <sums> <out>
 #
 # <team> is the Team ID of the Developer ID certificate the release signs
-# with, ten capitals and digits, which every signed part must name. <unsigned> is the archive browser/tools/pack.py packed from the build, the
+# with, ten capitals and digits, which every signed part must name.
+# <unsigned> is the archive browser/tools/pack.py packed from the build, the
 # one the release's folder held; <signed> is the archive downloaded from the
 # draft release, its app as the release workflow signed it; <sums> is the
 # draft's SHA256SUMS, downloaded beside it. <out> is a folder that must not
