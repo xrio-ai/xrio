@@ -190,12 +190,14 @@ const heapKept = (file: Uint8Array, count: number) => {
 
 /**
  * How many readings `heapKept` keeps for an estimate of `estimated` bytes: at
- * least five, and enough that together they are estimated at 128 KiB. The
- * heap moves between two reads whatever the readings keep: by up to 10 KiB
- * with five readings kept, and once 147 KiB with one. The count divides that
- * among the readings. A reading estimated at 416 bytes keeps about 352 on
- * Linux: with five, it measured up to 738 there and 2,619 on Windows; warmed,
- * with 158 or 316, it measured 352 or 353 in each of 40 measurements.
+ * least five, and enough that together they are estimated at 128 KiB. A
+ * reading estimated at 416 bytes keeps about 352 on Linux: with five, it
+ * measured up to 738 there and 2,619 on Windows; warmed, with 158 or 316, it
+ * measured 352 or 353 in each of 40 measurements. The heap moves between two
+ * reads whatever the readings keep, which the count divides among them: by
+ * about 1.9 KB with five readings on Linux and 10 KB with 50, 11.3 KB with
+ * five on Windows, and once 144 KiB with one. At 316, the 64 bytes between
+ * that estimate and what a reading keeps hold about 20 KB of it.
  */
 const readingsFor = (estimated: number) => Math.max(5, Math.ceil((128 * 1024) / estimated))
 
