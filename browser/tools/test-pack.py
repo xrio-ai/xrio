@@ -25,7 +25,6 @@ import threading
 import time
 import unittest
 from pathlib import Path, PurePosixPath
-from unittest import mock
 
 TOOL = Path(__file__).resolve().parent / "pack.py"
 _spec = importlib.util.spec_from_file_location("pack", TOOL)
@@ -563,10 +562,11 @@ class PackTest(unittest.TestCase):
         self.left_by_an_earlier_build(*PSEUDO_LOCALE_PACKS, "PrivacySandboxAttestationsPreloaded/manifest.json")
         second = self.fixture.pack("second.tar.xz")
         self.assertEqual(first.read_bytes(), second.read_bytes())
-        # By their names alone: without them, the build is refused.
-        with mock.patch.dict(pack.LEFT_OUT_ON_LINUX, clear=True):
-            with self.assertRaises(pack.PackError) as refused:
-                self.fixture.pack("third.tar.xz")
+        # By their names alone: the function both lists pass refuses them
+        # without those names.
+        self.assertEqual(pack.taken_of_list(PSEUDO_LOCALE_PACKS, set(), pack.LEFT_OUT_ON_LINUX), [])
+        with self.assertRaises(pack.PackError) as refused:
+            pack.taken_of_list(PSEUDO_LOCALE_PACKS, set(), {})
         self.assertIn(refusal_of(PSEUDO_LOCALE_PACKS), str(refused.exception))
 
     def test_refuses_a_pseudo_locales_pack_this_build_makes(self):
@@ -977,12 +977,31 @@ class WindowsPackTest(unittest.TestCase):
                 self.assertTrue((self.fixture.out / name).is_file())
                 self.assertNotIn(name, named)
                 self.assertNotIn(name, packed)
-        # By their names alone: without them, the build is refused.
+        # By their names alone: the function both lists pass refuses them
+        # without those names.
+        self.assertEqual(pack.taken_of_list(START_TILE, set(), pack.LEFT_OUT_ON_WINDOWS), [])
         left_out = {name: why for name, why in pack.LEFT_OUT_ON_WINDOWS.items() if name not in START_TILE}
-        with mock.patch.dict(pack.LEFT_OUT_ON_WINDOWS, left_out, clear=True):
-            with self.assertRaises(pack.PackError) as refused:
-                self.fixture.pack("without-the-names.tar.xz")
+        with self.assertRaises(pack.PackError) as refused:
+            pack.taken_of_list(START_TILE, set(), left_out)
         self.assertIn(refusal_of(START_TILE), str(refused.exception))
+
+    def test_refuses_a_name_of_a_section_this_builds_settings_take_that_matches_nothing(self):
+        # ffmpeg.dll, which FFMPEG names for a component build of FFmpeg, in
+        # neither the folder nor the dependencies; chrome_child.dll, which
+        # GENERAL names for other builds, is in neither either, as in
+        # Chromium's own list, and refuses nothing.
+        named = pack.made_of((self.fixture.out / "gen/chrome_component.runtime_deps").read_text().splitlines())
+        self.assertFalse((self.fixture.out / "chrome_child.dll").exists())
+        self.assertNotIn("chrome_child.dll", named)
+        (self.fixture.out / "ffmpeg.dll").unlink()
+        self.fixture.write_windows_deps(WINDOWS_MADE - {"ffmpeg.dll"})
+        refusal = "the sections this build's settings take say it makes, and it made none of them: ['ffmpeg.dll in FFMPEG']"
+        with self.assertRaises(pack.PackError) as refused:
+            self.fixture.pack()
+        self.assertIn(refusal, str(refused.exception))
+        printed, status, error = self.list_paths()
+        self.assertEqual((printed, status), ([], 1))
+        self.assertIn(refusal, error)
 
     def test_a_packed_windows_archive_holds_none_of_microsofts_ten_files(self):
         self.assertEqual(set(pack.MICROSOFT_FILES), set(MICROSOFT_TEN))

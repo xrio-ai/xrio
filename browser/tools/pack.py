@@ -67,22 +67,22 @@ it among what chrome needs to run. gn answers that by evaluating SRC's
 build files again with OUT's args.gn, so it names what this build made only
 while SRC is the checkout as it was built and args.gn the build's own: it
 and build.ninja, which gn gen writes from it, must be no newer than the
-record. A file the installer lists that gn does not name is no file this
-build made, as one an earlier build left in OUT, which the installer would
-find there: it refuses the build, by name, before anything is copied,
-unless LEFT_OUT_ON_LINUX names it with why, as it names the pseudo-locales'
-packs, which an output directory may still hold from a build made before
-they were turned off. So no file the list names is left out without a
-word, and none an earlier build left goes in. Settings written again since
-the build, as `build.sh --gen-only` writes them, which may name such a
-file, are refused. Of those files, it leaves out what LEFT_OUT names and
-the setuid sandbox, which an archive a user unpacks cannot install with
-its owner and mode. So
-on a host that restricts unprivileged user namespaces, as Ubuntu 23.10 and
-later do with AppArmor, the archive's browser does not start until an
-AppArmor profile allows it, which `xrio browser apparmor-profile` writes for
-the browser xrio runs, with the two commands an administrator runs to
-install and load it. A pseudo-locale's pack the build made refuses the
+record: settings written again since the build, as `build.sh --gen-only`
+writes them, may name files that build did not make. A file the installer
+lists that gn does not name is no file this build made, as one an earlier
+build left in OUT, which the installer would find there: it refuses the
+build, by name, before anything is copied, unless LEFT_OUT_ON_LINUX names
+it with why, as it names the pseudo-locales' packs, which an output
+directory may still hold from a build made before they were turned off.
+So no file the list names is left out without a word, and none an earlier
+build left goes in. Of the files the installer lists, the archive also
+leaves out what LEFT_OUT names and the setuid sandbox, which an archive a
+user unpacks cannot install with its owner and mode. So on a host that
+restricts unprivileged user namespaces, as Ubuntu 23.10 and later do with
+AppArmor, the archive's browser does not start until an AppArmor profile
+allows it, which `xrio browser apparmor-profile` writes for the browser
+xrio runs, with the two commands an administrator runs to install and load
+it. A pseudo-locale's pack the build made refuses the
 build: Chromium makes them to test its translations, Google Chrome's Linux
 package ships none, and it is the build that leaves them out, with
 enable_pseudolocales set to false, not the list. To those files it adds
@@ -101,9 +101,14 @@ names; and of those, all but what LEFT_OUT_ON_WINDOWS names, each with why.
 A file of OUT the list names that the dependencies do not refuses the
 build, by name, unless LEFT_OUT_ON_WINDOWS names it, by the one function
 that holds the Linux list to the same rule; and a file both name that OUT
-lacks is refused. No gn runs, since on a Windows output it would evaluate
-the build files again, which needs Microsoft's
-toolchain set up and copies its files into OUT once more: toolchain.ninja,
+lacks is refused. A name of a section the step takes for this build's
+settings alone, as FFMPEG for a component build of FFmpeg, that matches no
+file of OUT and nothing the dependencies name is refused too: those
+settings say the build makes it. A name of GENERAL may match nothing, as
+Chromium's own step allows, since GENERAL lists files of other builds
+too. No gn runs, since on a Windows output it would evaluate the build
+files again, which needs Microsoft's toolchain set up and copies its files
+into OUT once more: toolchain.ninja,
 like args.gn and build.ninja, and the runtime dependencies must be no newer
 than the record. The archive keeps the build's own layout, every file where
 the build wrote it, as chrome.exe finds chrome.dll beside it when it has no
@@ -414,14 +419,24 @@ def windows_files(src, out, record):
     release_list = configparser.ConfigParser(interpolation=None)
     release_list.read_string(at_source(src, record, RELEASE_LIST), source=RELEASE_LIST)
     listed = set()
+    unmatched = []
     for section in sections_of(step, release_list):
         for option in release_list.options(section):
             # A build with ANGLE linked in makes its libraries for tests alone.
             if step.use_static_angle == "True" and option in ("libegl.dll", "libglesv2.dll"):
                 continue
             pattern = option.replace("\\", "/")
-            listed.update(found_in(out, pattern))
-            listed.update(name for name in made if matches(pattern, name))
+            found = set(found_in(out, pattern)) | {name for name in made if matches(pattern, name)}
+            # GENERAL also lists files of other builds, as Chromium's own step
+            # allows; every other section is taken for this build's settings.
+            if not found and section != "GENERAL":
+                unmatched.append(f"{option} in {section}")
+            listed |= found
+    if unmatched:
+        raise PackError(
+            f"Chromium's installer list names files that the sections this build's settings take say it makes, "
+            f"and it made none of them: {unmatched}: build chrome with build.sh"
+        )
     files = {}
     for name in taken_of_list(listed, made, LEFT_OUT_ON_WINDOWS):
         path = out / name
@@ -436,17 +451,17 @@ def windows_files(src, out, record):
 
 def taken_of_list(listed, made, left_out):
     """What an archive takes of LISTED, the paths in an output directory of
-    the files an installer's list names there, on either system: those MADE,
-    the files chrome's runtime dependencies name there, names, less those
-    LEFT_OUT names, sorted. A listed file MADE does not name is no file this
-    build made, as one an earlier build left, or one a later Chromium's
-    dependencies stop naming: it stays out only where LEFT_OUT names it,
-    with why, and any other refuses the list, by name, before anything is
-    copied, so that no file the list names is left out without a word. A
-    pseudo-locale's pack MADE names refuses the build: Chromium makes them
-    to test its translations, Chrome ships none, and it is the build that
-    leaves them out, with enable_pseudolocales set to false, not the
-    list."""
+    the files an installer's list names there, on either system: the listed
+    files MADE names, less those LEFT_OUT names, sorted, where MADE is what
+    chrome's runtime dependencies name there. A listed file MADE does not
+    name is no file this build made, as one an earlier build left, or one a
+    later Chromium's dependencies stop naming: it stays out only where
+    LEFT_OUT names it, with why, and any other refuses the list, by name,
+    before anything is copied, so that no file the list names is left out
+    without a word. A pseudo-locale's pack MADE names refuses the build:
+    Chromium makes them to test its translations, Chrome ships none, and it
+    is the build that leaves them out, with enable_pseudolocales set to
+    false, not the list."""
     for name in sorted(listed):
         if name in made and name.startswith("locales/") and pseudo_locale(name):
             raise PackError(
@@ -531,7 +546,9 @@ def installer_files(installer, out, made):
     if REQUIRED_LOCALE not in files:
         if not (out / REQUIRED_LOCALE).exists():
             raise PackError(f"{out} has no {REQUIRED_LOCALE}, which Chromium's installer requires")
-        raise PackError(f"{REQUIRED_LOCALE}, which Chromium's installer requires, is not a file this build makes")
+        # The installer lists locale packs by what OUT holds, so one there is
+        # taken or already refused: this holds only if it stops doing so.
+        raise PackError(f"Chromium's installer does not list {REQUIRED_LOCALE}, which it requires")
     return files
 
 
