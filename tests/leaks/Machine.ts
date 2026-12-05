@@ -25,7 +25,7 @@ import { describedListening, isLoopback, listeningSockets, type Membership, mult
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
 
 /** What a machine's witnesses read while they watch, and give when they stop. */
-export interface Watch {
+interface Watch {
   /** Whether a browser has looked up `name` since the watch started. */
   readonly lookedUp: (name: string) => Effect.Effect<boolean, unknown, Requirements>
   /** The packets that have left the machine since the watch started, described, the browsers' alone where the machine can tell. */
@@ -37,7 +37,7 @@ export interface Watch {
 }
 
 /** Each witness's findings, by its name. */
-export type Findings = Readonly<Record<string, unknown>>
+type Findings = Readonly<Record<string, unknown>>
 
 /** What the witnesses need from the test's layer. */
 type Requirements = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner

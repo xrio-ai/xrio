@@ -7,15 +7,8 @@ export class CommandError extends Schema.TaggedError<CommandError>()("CommandErr
   message: Schema.String
 }) {}
 
-/** What a command printed and how it exited. */
-export interface Output {
-  readonly stdout: string
-  readonly stderr: string
-  readonly exitCode: number
-}
-
 /** Runs `command` with `args`, its input closed, and gives what it printed and its exit code, whatever that is. */
-export const run = Effect.fn("Command.run")(function*(command: string, args: ReadonlyArray<string>) {
+const run = Effect.fn("Command.run")(function*(command: string, args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const handle = yield* spawner.spawn(ChildProcess.make(command, args, { stdin: "ignore" }))
   const [stdout, stderr, exitCode] = yield* Effect.all([

@@ -6,13 +6,13 @@ import { CommandError, output } from "./Command.ts"
 import { isNamed } from "./MacBrowser.ts"
 
 /** A process as a capture marks a packet with it: its name, as the kernel keeps it, and its ID. */
-export interface Marked {
+interface Marked {
   readonly name: string
   readonly pid: number
 }
 
 /** An address, and its port for TCP and UDP. */
-export interface Endpoint {
+interface Endpoint {
   readonly address: string
   readonly port?: number
 }
