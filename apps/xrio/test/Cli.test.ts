@@ -45,10 +45,10 @@ const noBrowser = ["--browser", "/nonexistent/xrio-browser"]
 
 // What `xrio` tells a user with no location database to do, which no cut of the line may take away.
 const locationDatabaseAdvice = "No location database. Where no setting names one, xrio browser install fetches the "
-  + "one this release was tested with, from the release list --release-list names; where no setting names the browser "
-  + "either, and an xrio browser update installed a newer build, run xrio browser update again with that list "
-  + "instead, since install would put back the build this release pins. Or name a MaxMind DB file with city records "
-  + "of your own with --location-database."
+  + "one this release was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or "
+  + "releaseList in xrio.yaml, and makes the build this release pins the default browser. After an xrio browser "
+  + "update that installed a newer build, run xrio browser update again instead, which fetches that build's and "
+  + "keeps it. Or name any MaxMind DB file with city records with --location-database."
 
 // Whether a headed browser can start here, as the command reads it: anywhere but on Linux without Xvfb.
 const headedStarts = process.platform !== "linux" || await Effect.runPromise(

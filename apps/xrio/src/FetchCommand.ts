@@ -121,23 +121,23 @@ export const startProblem = (
       // host's restriction stops; the browser's own lines are `startOutput`.
       return error.message
     case "LocationDatabaseUnavailable":
-      // What a user of the installed command can do comes first: the command that fetches the database this
-      // release was tested with, where no setting names one (`LocationDatabaseStep`), from the release list, which no
-      // setting names by default; then `update`, for a user whose update installed a newer build and whose
-      // database step failed, since `install` would put the pinned build back in place of that newer one; then a
-      // file of their own. `update` is named only where no setting names the browser: with one, an update that
-      // installs nothing takes no database for it (`LocationDatabaseStep`'s `NamedBrowser`), and `install`, whose
-      // step fetches the pinned build's whatever browser a setting names, costs nothing, since that browser runs.
+      // What a user of the installed command can do comes first, as what each command does rather than which one
+      // fits: which settings name which browser, and what an earlier update left, is the commands' own to read
+      // (`LocationDatabaseStep`), and each says why where it fetches nothing. `install` fetches the database this
+      // release was tested with and makes the build it pins the default; `update`, run again after one that
+      // installed a newer build, fetches that build's and keeps it; or a file of the user's own. The release list
+      // is named the three ways `BrowserCommand`'s `releaseListNames` gives, since no setting names it by default.
       // The path and the system's reason come last, with no colon before the path. The line's first `word:` starts
       // the cut of a URL's secrets in `xrio`'s output, and a `#` or a `?` after it then cuts the rest of the line:
       // so a path with a `#` loses only the reason, which repeats it, and one with a `word:` before its `#`, as
       // `C:` or `Geo:2026`, loses its own end and the reason, and never what to do, which needs no path: either
       // command fetches to the setting's default place, and a file of the user's own is named by the flag.
       return "No location database. Where no setting names one, xrio browser install fetches the one this release "
-        + "was tested with, from the release list --release-list names; where no setting names the browser either, "
-        + "and an xrio browser update installed a newer build, run xrio browser update again with that list instead, "
-        + "since install would put back the build this release pins. Or name a MaxMind DB file with city records of "
-        + `your own with --location-database. Its path is ${error.path}, where the system said: ${error.reason}`
+        + "was tested with, from the release list named by --release-list, XRIO_RELEASE_LIST or releaseList in "
+        + "xrio.yaml, and makes the build this release pins the default browser. After an xrio browser update that "
+        + "installed a newer build, run xrio browser update again instead, which fetches that build's and keeps it. "
+        + "Or name any MaxMind DB file with city records with --location-database. "
+        + `Its path is ${error.path}, where the system said: ${error.reason}`
     case "InvalidAllowEntry":
       return allowProblem(error.entry, reads.allow)
     case "InvalidWebhookAllowEntry":
