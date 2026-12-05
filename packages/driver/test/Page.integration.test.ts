@@ -597,7 +597,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           const drawsSoFar = Effect.gen(function*() {
             yield* twoFrames(page)
             const draws = drawsOf(viewportOf(yield* Page.content(page)).changes, viewport)
-            return typeof draws === "string" ? assert.fail(`${path}: ${draws}`) : draws.draws
+            return draws._tag === "Neither" ? assert.fail(`${path}: ${draws.changes}`) : draws.draws
           })
           // A capture draws the page once, and a second time only where its
           // first image missed the cut, which at a whole device pixel ratio it
@@ -650,6 +650,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
           yield* atOnePixelThenBack(page)
         }
         assert.deepStrictEqual(drawsOf(viewportOf(yield* Page.content(page)).changes, viewport), {
+          _tag: "Drawn",
           draws: steps,
           secondOrder: steps
         })
@@ -672,12 +673,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         assert.deepStrictEqual(
           drawsOf(changesOf("4 resize 1920 993 1920 1", "5 1920 993 1920 1", `9 ${own}`), viewport),
           {
+            _tag: "Drawn",
             draws: 2,
             secondOrder: 0
           }
         )
         // The second, a scroll bar hidden or not, and both together.
         assert.deepStrictEqual(drawsOf(changesOf("6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`), viewport), {
+          _tag: "Drawn",
           draws: 1,
           secondOrder: 1
         })
@@ -686,16 +689,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             changesOf("6 resize 1 1 1 1", "7 1 1 1 1", "7 resize 1920 993 1920 1", "8 1920 993 1920 1"),
             viewport
           ),
-          { draws: 1, secondOrder: 1 }
+          { _tag: "Drawn", draws: 1, secondOrder: 1 }
         )
         assert.deepStrictEqual(
           drawsOf(changesOf(`3 ${own}`, "6 resize 1 1 0 1", "7 1 1 0 1", `7 ${own}`, "8 1920 993 1920 1"), viewport),
-          { draws: 2, secondOrder: 1 }
+          { _tag: "Drawn", draws: 2, secondOrder: 1 }
         )
         // The second with more than one frame at one pixel, each with its read.
         assert.deepStrictEqual(
           drawsOf(changesOf("6 resize 1 1 0 1", "7 1 1 0 1", "8 1 1 0 1", "9 1 1 0 1", `9 ${own}`), viewport),
-          { draws: 1, secondOrder: 1 }
+          { _tag: "Drawn", draws: 1, secondOrder: 1 }
         )
         // A run of reads at one pixel broken by a frame without one or by
         // another size, the read in the frame of the event or two on, the own
@@ -711,11 +714,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             ["6 resize 1 1 0 1", "7 1 1 0 1"]
           ]
         ) {
-          assert.isString(drawsOf(changesOf(...refused), viewport), refused.join(";"))
+          assert.strictEqual(drawsOf(changesOf(...refused), viewport)._tag, "Neither", refused.join(";"))
         }
         // A page of `listens`, 1,920 by 993 at a ratio of 1, its visual viewport 1,905 wide, matching no query.
         const settled = {
-          sizes: [1_920, 993, 1, 1_905, 993],
+          sizes: { width: 1_920, height: 993, ratio: 1, visualWidth: 1_905, visualHeight: 993 },
           matches: [
             "(max-width: 10px) false",
             "(orientation: portrait) false",
@@ -760,7 +763,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
             ["6 1 1 0 1", `6 ${own}`]
           ]
         ) {
-          assert.isString(drawsOf(changesOf(...refused), viewport), refused.join(";"))
+          assert.strictEqual(drawsOf(changesOf(...refused), viewport)._tag, "Neither", refused.join(";"))
         }
       })
   )
@@ -1015,9 +1018,30 @@ const twoFrames = Effect.fn("twoFrames")(function*(page: Page.Page) {
   yield* world.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 })
 
-/** What a page of `listens` read once settled: its sizes, as its `resize` events write them, and each query with what it matched. */
+/** What a page of `listens` reads of its viewport, in CSS pixels: its window's size and ratio, and its visual viewport's size. */
+interface ListensSizes {
+  readonly width: number
+  readonly height: number
+  readonly ratio: number
+  readonly visualWidth: number
+  readonly visualHeight: number
+}
+
+/** `ListensSizes` from the five numbers a page of `listens` writes, each that is missing not a number. */
+const listensSizesOf = (text: string): ListensSizes => {
+  const [
+    width = Number.NaN,
+    height = Number.NaN,
+    ratio = Number.NaN,
+    visualWidth = Number.NaN,
+    visualHeight = Number.NaN
+  ] = text.split(" ").map(Number)
+  return { width, height, ratio, visualWidth, visualHeight }
+}
+
+/** What a page of `listens` read once settled: its sizes, and each query with what it matched. */
 interface Settled {
-  readonly sizes: ReadonlyArray<number>
+  readonly sizes: ListensSizes
   readonly matches: ReadonlyArray<string>
 }
 
@@ -1050,7 +1074,7 @@ const listening = Effect.fn("listening")(function*(page: Page.Page, origin: stri
     "(prefers-reduced-motion: reduce)"
   ])
   const loaded = (yield* read("heard")).length
-  const settledAs: Settled = { sizes: sizes.split(" ").map(Number), matches }
+  const settledAs: Settled = { sizes: listensSizesOf(sizes), matches }
   return { settled: settledAs, since: Effect.map(read("heard"), (events) => events.slice(loaded)) }
 })
 
@@ -1062,14 +1086,14 @@ const listening = Effect.fn("listening")(function*(page: Page.Page, origin: stri
  */
 const isListensDraw = (
   heard: ReadonlyArray<string>,
-  sizesFit: (sizes: ReadonlyArray<number>) => boolean,
+  sizesFit: (sizes: ListensSizes) => boolean,
   changes: ReadonlyArray<string>
 ) => {
   const resizes = heard.filter((event) => event.includes("resize "))
   const read = resizes.map((event) => event.replace(/^[^\d]+/, ""))
   return heard.length === resizes.length + changes.length &&
     resizes.map((event) => event.replace(/ [\d. ]+$/, "")).toSorted().join(";") === "resize;visualViewport resize" &&
-    read.every((sizes) => sizesFit(sizes.split(" ").map(Number))) &&
+    read.every((sizes) => sizesFit(listensSizesOf(sizes))) &&
     heard.filter((event) => event.startsWith("change ")).map((event) => event.replace(/^change /, "")).toSorted()
         .join(";") === changes.toSorted().join(";")
 }
@@ -1097,7 +1121,7 @@ const listensDrawOf = (
   settled: Settled
 ): { readonly order: "first" | "second" | "neither"; readonly heard: string } => {
   const line = events.join(";")
-  const [width, height, ratio, visualWidth, visualHeight] = settled.sizes
+  const { width, height, ratio, visualWidth, visualHeight } = settled.sizes
   // The queries a viewport of one pixel by one changes; the one of reduced motion changes with no size.
   const changing = settled.matches.filter((query) => !query.startsWith("(prefers-reduced-motion"))
   const frames: Array<{ readonly frame: number; readonly heard: Array<string> }> = []
@@ -1110,17 +1134,17 @@ const listensDrawOf = (
   const own = (heard: ReadonlyArray<string>) =>
     isListensDraw(
       heard,
-      ([readWidth, readHeight, readRatio, readVisualWidth, readVisualHeight]) =>
-        readWidth === width && readHeight === height && readRatio === ratio && readVisualHeight === visualHeight &&
-        (readVisualWidth === visualWidth || readVisualWidth === width),
+      (read) =>
+        read.width === width && read.height === height && read.ratio === ratio && read.visualHeight === visualHeight &&
+        (read.visualWidth === visualWidth || read.visualWidth === width),
       changing
     )
   const onePixel = (heard: ReadonlyArray<string>) =>
     isListensDraw(
       heard,
-      ([readWidth, readHeight, readRatio, readVisualWidth = -1, readVisualHeight = -1]) =>
-        readWidth === 1 && readHeight === 1 && readRatio === ratio && readVisualWidth >= 0 && readVisualWidth <= 1 &&
-        readVisualHeight >= 0 && readVisualHeight <= 1,
+      (read) =>
+        read.width === 1 && read.height === 1 && read.ratio === ratio && read.visualWidth >= 0 &&
+        read.visualWidth <= 1 && read.visualHeight >= 0 && read.visualHeight <= 1,
       changing.map((query) => query.replace(/ (true|false)$/, " true"))
     )
   const [first, second, ...more] = frames
@@ -1159,8 +1183,9 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
 /**
  * How many whole-page draws `changes`, what a page of `tall` or `measured`
  * with `viewport` wrote after it loaded, hold, and how many of them came in
- * the second of the two orders `Page.screenshot` gives; or, as a string, the
- * first change that fits neither. The browser draws a whole page in two
+ * the second of the two orders `Page.screenshot` gives, as `Drawn`; or, as
+ * `Neither`, the changes as one line for a failure's message, naming the
+ * first that fits neither order. The browser draws a whole page in two
  * steps, a view of one pixel by one and then the page's own. In the first
  * order, both reach the page before its next frame: one `resize`, in which
  * the page reads its viewport and ratio as before. In the second, a frame or
@@ -1176,7 +1201,10 @@ const changesOf = (...lines: ReadonlyArray<string>) => viewportOf(`<p id="resize
 const drawsOf = (
   changes: ReadonlyArray<Change>,
   viewport: Read
-): { readonly draws: number; readonly secondOrder: number } | string => {
+):
+  | { readonly _tag: "Drawn"; readonly draws: number; readonly secondOrder: number }
+  | { readonly _tag: "Neither"; readonly changes: string } =>
+{
   const own = ({ read }: Change) =>
     read.width === viewport.width && read.height === viewport.height && read.ratio === viewport.ratio &&
     (read.clientWidth === viewport.clientWidth || read.clientWidth === viewport.width)
@@ -1213,8 +1241,13 @@ const drawsOf = (
       secondOrder += 1
       index = end + 1
     } else {
-      return `change ${index + 1} of ${changes.length} fits neither order: ${changes.map(({ line }) => line).join(";")}`
+      return {
+        _tag: "Neither",
+        changes: `change ${index + 1} of ${changes.length} fits neither order: ${
+          changes.map(({ line }) => line).join(";")
+        }`
+      }
     }
   }
-  return { draws, secondOrder }
+  return { _tag: "Drawn", draws, secondOrder }
 }
