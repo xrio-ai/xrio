@@ -31,6 +31,7 @@
 #include "content/public/common/content_switches.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_switches.h"
+#include "net/proxy_resolution/proxy_config.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
@@ -54,6 +55,7 @@
 #include "xrio/common/session_hardware_validation.h"
 #include "xrio/common/session_locale_validation.h"
 #include "xrio/common/session_timezone_validation.h"
+#include "xrio/network/udp_proxy.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "xrio/browser/linux_font_service.h"
@@ -460,6 +462,22 @@ std::optional<std::string_view> ValidateFieldTrials() {
   return std::nullopt;
 }
 
+// Whether the context's proxy, read as CreateBrowserContext reads it, is one
+// its pages' UDP sockets can send through. Without one, or with an empty one,
+// the context connects directly.
+bool ProxyCarriesUdp(const std::optional<std::string>& proxy_server,
+                     const std::optional<std::string>& proxy_bypass_list) {
+  if (!proxy_server) {
+    return false;
+  }
+  net::ProxyConfig::ProxyRules rules;
+  rules.ParseFromString(*proxy_server);
+  if (proxy_bypass_list) {
+    rules.bypass_rules.ParseFromString(*proxy_bypass_list);
+  }
+  return ProxyRulesCarryUdp(rules);
+}
+
 // A decoded Persona the browser can present, with the window laid out from
 // it.
 struct AdmittedPersona {
@@ -657,12 +675,13 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
-  // Only a proxy can carry the context's UDP: the machine never does. An
-  // empty proxyServer is a direct connection, as CreateBrowserContext reads it.
+  // Only a proxy can carry the context's UDP, the machine never does, and
+  // only one its pages' UDP sockets can use.
   if (proxy_carries_udp.value_or(false) &&
-      (!proxy_server || proxy_server->empty())) {
-    callback->sendFailure(
-        Response::InvalidParams("proxyCarriesUdp: requires proxyServer"));
+      !ProxyCarriesUdp(proxy_server, proxy_bypass_list)) {
+    callback->sendFailure(Response::InvalidParams(
+        "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one "
+        "HTTP proxy given by its IP address"));
     return;
   }
   // Without a Persona, the Session presents the machine itself, and only its

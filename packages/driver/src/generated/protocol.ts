@@ -25375,7 +25375,8 @@ export declare namespace Xrio {
       /**
        * The Persona, as JSON. Without one, the Session presents the machine
        * itself: Chrome's own values for everything a Persona sets, with this
-       * command's other settings applied.
+       * command's other settings applied, except that its pages list no
+       * speech voices for now.
        */
       readonly persona?: Readonly<Record<string, unknown>>
       /**
@@ -25421,7 +25422,9 @@ export declare namespace Xrio {
        * and server-reflexive candidates from STUN through the proxy. Without
        * it, or false, their WebRTC sends no UDP, as the policy has it. Under
        * that policy the browser sends no UDP from the machine for any context.
-       * Requires a proxyServer that is not empty.
+       * Requires a proxyServer whose proxy for the context's UDP, with
+       * proxyBypassList applied, is one HTTP proxy given by its IP address,
+       * the only proxy its pages' UDP sockets use.
        */
       readonly proxyCarriesUdp?: boolean
     }

@@ -26,5 +26,20 @@ source_set("proxied_datagram_socket") {
     "//base",
     "//net",
   ]
+  deps = [
+    ":udp_proxy",
+    "//url",
+  ]
+}
+
+# Which proxy can carry a frame's UDP association, read by the socket above
+# and by the browser, which refuses a Session's claim that its proxy carries
+# UDP when the socket could not use that proxy.
+source_set("udp_proxy") {
+  sources = [
+    "udp_proxy.cc",
+    "udp_proxy.h",
+  ]
+  public_deps = [ "//net" ]
   deps = [ "//url" ]
 }

@@ -12,17 +12,32 @@ through the frame's network context's proxy, as bound UDP proxying
 (RFC 9298's connect-udp over HTTP/1.1, with Connect-UDP-Bind), which
 carries each datagram with its peer's address. A context without a
 proxy, or a proxy that does not grant the association, fails the socket,
-so nothing is sent from the machine.
+so nothing is sent from the machine. The browser reads the same rule for
+which proxy the socket can use, xrio::UdpProxyOf, and refuses a Session
+whose proxy it could not use but that says its proxy carries UDP.
 
 License: AGPL-3.0-only
 Verified-By: tests/leaks/WebRtcUdp.test.ts; content_unittests --gtest_filter=ProxiedDatagramSocketTest.*
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ content/browser/BUILD.gn               |  1 +
  content/test/BUILD.gn                  |  4 ++++
  services/network/BUILD.gn              |  1 +
  services/network/p2p/socket_manager.cc | 32 ++++++++++++++++++++++----
- 3 files changed, 32 insertions(+), 5 deletions(-)
+ 4 files changed, 33 insertions(+), 5 deletions(-)
 
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index eb2cf639b2e571a659f89fa8995de938e0a6dd32..2ff5eba30e20549e4a13974ce2959c946c9248e0 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -415,6 +415,7 @@ source_set("browser") {
+     "//xrio/common:session_platform",
+     "//xrio/common:session_timezone",
+     "//xrio/common:session_timezone_validation",
++    "//xrio/network:udp_proxy",
+   ]
+ 
+   sources = [
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
 index 65919cf99c6c583284a7eb7f38beaf130bafe561..5e3fb4756d92dd8ece68e6f4298dab31f4b7b443 100644
 --- a/content/test/BUILD.gn

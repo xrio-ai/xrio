@@ -111,8 +111,9 @@ TEST_F(TtsControllerTest, XrioSessionListsItsVoicesInsteadOfTheHosts) {
                                       {kJon, "nb-NO", false}}));
   ExpectNetworkVoicesAfter(voices, 3);
 
-  // A context without Session settings keeps the host's voices, and so does
-  // a Session without a Persona, which presents the machine.
+  // A context without Session settings, and a Session without a Persona, list
+  // what the controller they are given lists: here the host's. A Session's
+  // own controller has no speech service, so it lists none.
   TestBrowserContext machine;
   xrio::SessionSettings::Attach(
       machine, std::make_unique<xrio::SessionSettings>(
