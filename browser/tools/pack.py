@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Pack a Linux or Windows build of Xrio Browser into the archive that
-`xrio browser update` downloads and unpacks.
+"""Pack a Linux or Windows build of Xrio Browser into an archive of the form
+`xrio browser update` downloads and unpacks. The release list carries
+Linux archives alone so far: its writer refuses a Windows one.
 
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
@@ -19,12 +20,12 @@ With --list, it prints the files of OUT the archive takes from the build
 itself, the installer's and libffmpeg.so, or a Windows build's as below,
 one path in OUT per line, for a build of any variant, and writes nothing.
 It chooses them as below, and of the checks below runs those of the choice
-alone: build.sh's record names
-inputs and a chrome, its settings are no newer than it, the files the
-installer requires are among what the build made, and the build made no
-pseudo-locale pack. The rest, the inputs, chrome's checksum and each file's
-time, are the packing's. Staging lists the files to hold them to its own
-checks while it runs the build's native tests, before it packs the build.
+alone: build.sh's record names inputs and a chrome, its settings are no
+newer than it, the files the installer requires are among what the build
+made, and the build made no pseudo-locale pack. The rest, the inputs,
+chrome's checksum and each file's time, are the packing's. Staging lists
+the files to hold them to its own checks while it runs the build's native
+tests, before it packs the build.
 
 With --library, it writes into FOLDER, which must not exist, what an
 archive of REPO's browser version carries of its Persona library: its
@@ -269,18 +270,31 @@ def made_of(lines):
     return made
 
 
-def archive_step(out):
+def generated_lines(path, written):
+    """The lines of PATH, a file gn gen wrote for the build whose record was
+    written at WRITTEN: refused if the file, as it was read, is newer than
+    the record. Its time is read from the file opened, once it is read, so
+    that a file written again after any earlier look at its path, or while
+    it is read, is refused rather than read as the build's."""
+    with open(path) as file:
+        lines = file.read().splitlines()
+        if os.fstat(file.fileno()).st_mtime_ns > written:
+            raise PackError(f"{path} is newer than the build's record: build again, and pack once it has ended")
+    return lines
+
+
+def archive_step(out, written):
     """The options gn gen gave Chromium's Windows installer archive step for
-    the build in OUT, from the one command in its toolchain.ninja that runs
-    ARCHIVE_STEP, read as that script reads them."""
+    the build in OUT, whose record was written at WRITTEN, from the one
+    command in its toolchain.ninja that runs ARCHIVE_STEP, read as that
+    script reads them."""
     commands = []
-    with open(out / "toolchain.ninja") as ninja:
-        for line in ninja:
-            command = line.strip()
-            if command.startswith("command = ") and ARCHIVE_STEP in command:
-                words = shlex.split(command[len("command = ") :])
-                if ARCHIVE_STEP in words:
-                    commands.append(words[words.index(ARCHIVE_STEP) + 1 :])
+    for line in generated_lines(out / "toolchain.ninja", written):
+        command = line.strip()
+        if command.startswith("command = ") and ARCHIVE_STEP in command:
+            words = shlex.split(command[len("command = ") :])
+            if ARCHIVE_STEP in words:
+                commands.append(words[words.index(ARCHIVE_STEP) + 1 :])
     if len(commands) != 1:
         raise PackError(f"{out / 'toolchain.ninja'} runs Chromium's installer archive step {len(commands)} times, not once")
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
@@ -313,9 +327,12 @@ def matches(pattern, name):
     """Whether NAME, a path, matches PATTERN, a name of the installer list
     with / for \\, in any case, as the archive step globs the list's names,
     which its parser makes lower case: a wildcard matches within one folder
-    of the path."""
+    of the path, and, as glob's does, no name that starts with a dot unless
+    the pattern's part does."""
     parts, names = pattern.lower().split("/"), name.lower().split("/")
-    return len(parts) == len(names) and all(fnmatch.fnmatchcase(n, p) for p, n in zip(parts, names))
+    return len(parts) == len(names) and all(
+        fnmatch.fnmatchcase(n, p) and (p.startswith(".") or not n.startswith(".")) for p, n in zip(parts, names)
+    )
 
 
 def windows_files(src, out, written):
@@ -325,13 +342,9 @@ def windows_files(src, out, written):
     without what LEFT_OUT_ON_WINDOWS names: the path of each in OUT, which is
     its path in the archive, and its File. Such a file that OUT lacks, or a
     missing chrome.exe, chrome.dll or English locale, is an error."""
-    step = archive_step(out)
-    deps = out / step.chrome_runtime_deps
+    step = archive_step(out, written)
     try:
-        with open(deps) as file:
-            if os.fstat(file.fileno()).st_mtime_ns > written:
-                raise PackError(f"{deps} is newer than the build's record: build again, and pack once it has ended")
-            made = made_of(file)
+        made = made_of(generated_lines(out / step.chrome_runtime_deps, written))
     except FileNotFoundError:
         raise PackError(f"{out} has no {step.chrome_runtime_deps}: build chrome with build.sh") from None
     listed = configparser.ConfigParser(interpolation=None)

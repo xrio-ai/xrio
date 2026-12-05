@@ -194,6 +194,31 @@ BUILT = {
 BINARIES = {"chrome", "chrome_crashpad_handler", "lib/libc++.so", "libvulkan.so.1", "libffmpeg.so"}
 
 
+def write_once_opened(pipe, text):
+    """A started thread that writes TEXT through the named pipe PIPE once a
+    reader opens it, waiting 60 seconds at most, so that a test whose reader
+    never opens it leaves no thread."""
+
+    def write():
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as error:
+                if error.errno != errno.ENXIO or time.monotonic() > deadline:
+                    return
+                time.sleep(0.01)
+        try:
+            os.write(end, text.encode())
+        finally:
+            os.close(end)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    return writer
+
+
 def first_on_path(test, path):
     """Puts PATH first on PATH until TEST ends."""
     before = os.environ["PATH"]
@@ -947,6 +972,31 @@ class WindowsPackTest(unittest.TestCase):
                 finally:
                     os.utime(graph, ns=(generated, generated))
 
+    def test_refuses_a_toolchain_ninja_written_again_while_it_is_read(self):
+        # toolchain.ninja is a pipe, as old as the record when its path is
+        # looked at, through which this test's thread writes, once the
+        # packer opens it, a step with one section fewer, as gn gen writing
+        # the file again after that look would: the time read from the file
+        # opened, once read, is the write's.
+        ninja = self.fixture.out / "toolchain.ninja"
+        text = ninja.read_text().replace(" --include_dxc=1", "")
+        ninja.unlink()
+        os.mkfifo(ninja)
+        os.utime(ninja, (1_000_000_000, 1_000_000_000))
+        for listing in (True, False):
+            with self.subTest(listing=listing):
+                writer = write_once_opened(ninja, text)
+                self.addCleanup(writer.join, 70)
+                if listing:
+                    printed, status, error = self.list_paths()
+                    self.assertEqual((printed, status), ([], 1))
+                    self.assertIn("toolchain.ninja is newer than the build's record", error)
+                else:
+                    with self.assertRaisesRegex(pack.PackError, "toolchain.ninja is newer than the build's record"):
+                        self.fixture.pack()
+                writer.join(70)
+                os.utime(ninja, (1_000_000_000, 1_000_000_000))
+
     def test_refuses_a_toolchain_ninja_that_runs_the_archive_step_other_than_once(self):
         for times in (0, 2):
             with self.subTest(times=times):
@@ -1058,6 +1108,23 @@ def generated_elf(chance):
         struct.pack_into(order + "I", header, 0x20, table_offset if count else 0)
         struct.pack_into(order + "HH", header, 0x2E, entry_size, 0 if extended else count)
     return bytes(header) + gap + bytes(table), symbol_table
+
+
+class MatchesTest(unittest.TestCase):
+    """The installer list's names matched as its archive step globs them."""
+
+    def test_matches_in_any_case_within_one_folder_and_no_dotted_name_but_by_a_dotted_pattern(self):
+        for pattern, name, matched in (
+            ("locales/*.pak", "locales/fr.pak", True),
+            ("meipreload/manifest.json", "MEIPreload/manifest.json", True),
+            ("*.*.*.*.manifest", "156.0.8078.80.manifest", True),
+            ("*.*.*.*.manifest", "gen/1.2.3.4.manifest", False),
+            ("extensions/*.*", "Extensions/a/b.crx", False),
+            ("locales/*.pak", "locales/.hidden.pak", False),
+            ("locales/.*.pak", "locales/.hidden.pak", True),
+        ):
+            with self.subTest(pattern=pattern, name=name):
+                self.assertIs(pack.matches(pattern, name), matched)
 
 
 class SymbolTableTest(unittest.TestCase):
