@@ -11,19 +11,26 @@ It refuses an archive that is not one image for linux/amd64; whose labels
 (the Dockerfile's last step, from build.sh's build-args) name another commit
 than <commit>, or no SHA-256 of an input; whose xrio package is not
 xrio-dev at <version>; whose package pins no build of Xrio Browser, as a
-release's does, or pins a browser archive or location database other than
-the ones the labels name, each of which a step of the Dockerfile checked its
-input against; or whose location database is not the one the labels name,
-by its SHA-256, and the pin by its length. --unpinned lets an image whose
-package pins no build pass, as a maintainer's build from a browser that no
-release lists yet, which no release publishes; a pin it holds is still
-checked. On success it prints the archive's SHA-256, which
-the files that travel with it are checked by, and what it checked.
+release's does, or a pin without the build's version and its Linux
+download's build and SHA-256, or one that names a browser archive other
+than the one the labels name, which a step of the Dockerfile checked its
+input against, or a location database download other than the gzip file
+build.sh checked and unpacked; or whose location database is not the
+unpacked file the labels name, by its SHA-256. The pin's length of the
+database is the download's, so the unpacked file's length is not held to
+it. --unpinned lets an image whose package pins no build pass, as a
+maintainer's build from a browser that no release lists yet, which no
+release publishes; a pin it holds is still checked. On success it prints
+the archive's SHA-256, which the files that travel with it are checked by,
+the SHA-256 of the image's configuration, which a registry keeps as the
+image's config digest, and what it checked.
 
 Files are read as a container sees them: each layer in order, a later one's
-copy replacing an earlier one's, and a whiteout, `.wh.<name>` or a folder's
-`.wh..wh..opq`, removing what earlier layers hold there. A file read must be
-a regular file: a link could name another file than the one checked."""
+copy replacing an earlier one's, a whiteout, `.wh.<name>` or a folder's
+`.wh..wh..opq`, removing what earlier layers hold there, and anything else
+than a folder at a path removing what earlier layers hold under it. A file
+read must be a regular file, under folders alone: a link could name another
+file than the one checked."""
 
 import hashlib
 import json
@@ -43,6 +50,7 @@ SUM_LABELS = {
     "package": "com.xrio.package.sha256",
     "browser archive": "com.xrio.browser-archive.sha256",
     "location database": "com.xrio.location-database.sha256",
+    "location database download": "com.xrio.location-database-download.sha256",
 }
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -79,16 +87,18 @@ def read_member(archive, name):
 
 
 def image_of(archive):
-    """The one image's configuration and its layers' names, in order."""
+    """The one image's configuration, the SHA-256 of its bytes, and its
+    layers' names, in order."""
     manifest = json.load(read_member(archive, "manifest.json"))
     if not isinstance(manifest, list) or len(manifest) != 1:
         raise Refused("the archive does not hold exactly one image")
     (entry,) = manifest
-    config = json.load(read_member(archive, entry["Config"]))
+    config_bytes = read_member(archive, entry["Config"]).read()
+    config = json.loads(config_bytes)
     platform = (config.get("os"), config.get("architecture"))
     if platform != ("linux", "amd64"):
         raise Refused(f"the image is for {platform[0]}/{platform[1]}, not linux/amd64")
-    return config, entry["Layers"]
+    return config, hashlib.sha256(config_bytes).hexdigest(), entry["Layers"]
 
 
 def removes(whiteout, wanted):
@@ -103,10 +113,17 @@ def removes(whiteout, wanted):
 
 def find_files(archive, layers, paths):
     """For each of `paths`, the layer name and member that hold it as a
-    container sees it, or None where no layer leaves it. A layer's whiteouts
-    remove only what the layers below it hold, wherever they come in its
-    own order, so they are applied before its files."""
+    container sees it, or None where no layer leaves it; or Refused when what
+    the layers leave at a folder above one is not a folder. A layer's
+    whiteouts remove only what the layers below it hold, wherever they come
+    in its own order, so they are applied before its files; and anything
+    other than a folder that it puts at a path above a wanted one, such as a
+    link, removes what the layers below hold under it."""
     found = dict.fromkeys(paths)
+    above = {parent for path in paths for parent in path.parents if parent != PurePosixPath(".")}
+    # For each path above a wanted one that a layer names, whether the
+    # highest such layer leaves a folder there.
+    folder = {}
     for layer in layers:
         with tarfile.open(fileobj=read_member(archive, layer), mode="r:*") as files:
             members = [(member_path(member.name), member) for member in files.getmembers()]
@@ -115,9 +132,23 @@ def find_files(archive, layers, paths):
                 for wanted in found:
                     if removes(path, wanted):
                         found[wanted] = None
+                for parent in list(folder):
+                    if removes(path, parent):
+                        del folder[parent]
+        for path, member in members:
+            if path in above:
+                folder[path] = member.isdir()
+                if not member.isdir():
+                    for wanted in found:
+                        if path in wanted.parents:
+                            found[wanted] = None
         for path, member in members:
             if path in found:
                 found[path] = (layer, member)
+    for wanted, where in found.items():
+        for parent in wanted.parents:
+            if where is not None and folder.get(parent) is False:
+                raise Refused(f"the image's /{parent}, above /{wanted}, is not a folder")
     return found
 
 
@@ -141,21 +172,30 @@ def read_json(archive, where, path):
 
 
 def check_pin(pin, sums):
-    """The pinned build's version, or Refused when the pin names another
-    browser archive or location database than the image was built from."""
-    pinned_archive = ((pin.get("downloads") or {}).get(PLATFORM) or {}).get("sha256")
-    if pinned_archive != sums["browser archive"]:
+    """The pinned build's version, or Refused when the pin does not name the
+    build, by its version and its Linux download's build and SHA-256, or
+    names another browser archive or location database download than the
+    image was built from."""
+    if not isinstance(pin, dict):
+        raise Refused("the package's pin is not an object")
+    version = pin.get("version")
+    if not isinstance(version, str) or version == "":
+        raise Refused("the package's pin names no version of Xrio Browser")
+    download = (pin.get("downloads") or {}).get(PLATFORM) or {}
+    if not isinstance(download.get("build"), str) or download.get("build") == "":
+        raise Refused(f"the package's pin names no build of its download for {PLATFORM}")
+    if download.get("sha256") != sums["browser archive"]:
         raise Refused(
-            f"the package pins the browser archive {pinned_archive or 'none'} for {PLATFORM}, "
+            f"the package pins the browser archive {download.get('sha256') or 'none'} for {PLATFORM}, "
             f"and the image was built from {sums['browser archive']}"
         )
     pinned_database = pin.get("locationDatabase") or {}
-    if pinned_database.get("sha256") != sums["location database"]:
+    if pinned_database.get("sha256") != sums["location database download"]:
         raise Refused(
-            f"the package pins the location database {pinned_database.get('sha256') or 'none'}, "
-            f"and the image was built from {sums['location database']}"
+            f"the package pins the location database download {pinned_database.get('sha256') or 'none'}, "
+            f"and the image was built from {sums['location database download']}"
         )
-    return pin.get("version"), pinned_database.get("size")
+    return version
 
 
 def check(path, commit, version, unpinned=False):
@@ -167,7 +207,7 @@ def check(path, commit, version, unpinned=False):
     with open(path, "rb") as file:
         archive_sum, _ = sha256_of(file)
     with tarfile.open(path, mode="r:") as archive:
-        config, layers = image_of(archive)
+        config, config_sum, layers = image_of(archive)
         labels = (config.get("config") or {}).get("Labels") or {}
         if labels.get(REVISION_LABEL) != commit:
             raise Refused(f"the image was built from {labels.get(REVISION_LABEL) or 'no commit it names'}, not {commit}")
@@ -182,24 +222,26 @@ def check(path, commit, version, unpinned=False):
         package = read_json(archive, where[PACKAGE_JSON], PACKAGE_JSON)
         if package.get("name") != "xrio-dev" or package.get("version") != version:
             raise Refused(f"the image's package is {package.get('name')} {package.get('version')}, not xrio-dev {version}")
-        if where[PIN] is None and not unpinned:
+        pinned = where[PIN] is not None
+        if not pinned and not unpinned:
             raise Refused("the image's package pins no build of Xrio Browser, as a release's does")
-        browser, pinned_size = (None, None) if where[PIN] is None else check_pin(read_json(archive, where[PIN], PIN), sums)
+        browser = check_pin(read_json(archive, where[PIN], PIN), sums) if pinned else None
         files, stream = open_file(archive, where[DATABASE], DATABASE)
         with files:
             database_sum, database_size = sha256_of(stream)
-        if database_sum != sums["location database"] or (browser is not None and database_size != pinned_size):
+        if database_sum != sums["location database"]:
             raise Refused(
-                f"the image's location database has the SHA-256 {database_sum} and {database_size} bytes, "
+                f"the image's location database has the SHA-256 {database_sum}, "
                 f"and the image was built from {sums['location database']}"
-                + ("" if browser is None else f", which the pin names with {pinned_size} bytes")
             )
-    whose = "as the package pins it" if browser is not None else "as the labels name it; the package pins no build"
+    whose = "as the package pins it" if pinned else "as the labels name it; the package pins no build"
     return [
         f"{archive_sum}  the archive",
-        f"commit {commit}, xrio-dev {version}, Xrio Browser {browser or 'not pinned'}",
+        f"config sha256:{config_sum}",
+        f"commit {commit}, xrio-dev {version}, Xrio Browser {browser if pinned else 'not pinned'}",
         f"browser archive {sums['browser archive']}, {whose}",
-        f"location database {database_sum}, {database_size} bytes, {whose}",
+        f"location database download {sums['location database download']}, {whose}",
+        f"location database {database_sum}, {database_size} bytes, unpacked from it",
         f"package {sums['package']}",
     ]
 

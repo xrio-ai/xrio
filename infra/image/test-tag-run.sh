@@ -4,7 +4,9 @@
 # a file of this test's and records the endpoints asked for: the newest run
 # of the tag's push is found, another tag's run and a run of another event
 # are not taken, and a tag that is not v<version>, a tag with no run and a
-# run whose artifact is gone are refused, each saying why.
+# run whose artifact is gone are refused, each saying why; and latest is
+# true only when no published release, draft and prerelease aside, has a
+# higher version.
 set -euo pipefail
 unset CDPATH
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -49,6 +51,17 @@ artifacts() {
   printf '{"artifacts": [%s]}' "$2" >"$work/answers/repos_o_r_actions_runs_$1_artifacts"
 }
 
+# The repository's releases, each given as <tag>:<draft>:<prerelease>.
+releases() {
+  local release tag draft prerelease listed=()
+  for release in "$@"; do
+    IFS=: read -r tag draft prerelease <<<"$release"
+    listed+=("{\"tag_name\": \"$tag\", \"draft\": $draft, \"prerelease\": $prerelease}")
+  done
+  (IFS=,; printf '[%s]' "${listed[*]}") >"$work/answers/repos_o_r_releases"
+}
+releases v0.1.0:false:false
+
 # The newest run of the tag's push, with its artifact kept, is the one taken;
 # another tag's newer run is not.
 cat >"$runs" <<'EOF'
@@ -60,9 +73,30 @@ cat >"$runs" <<'EOF'
 EOF
 artifacts 20 '{"name": "xrio-image-v0.1.0", "expired": true}, {"name": "xrio-image-v0.1.0", "expired": false}'
 run v0.1.0 "$commit"
-[[ $status == 0 && $out == $'run=20\nversion=0.1.0' ]] || fail "the tag's newest run: status $status, out '$out', err '$err'"
+[[ $status == 0 && $out == $'run=20\nversion=0.1.0\nlatest=true' ]] || fail "the tag's newest run: status $status, out '$out', err '$err'"
 grep -qxF "repos/o/r/actions/workflows/image.yml/runs?event=push&status=success&head_sha=$commit&per_page=100" "$work/answers/asked" ||
   fail "the runs asked for are not the tag's push's successes at its commit: $(cat "$work/answers/asked")"
+grep -qxF "repos/o/r/releases?per_page=100" "$work/answers/asked" || fail "the releases were not asked for: $(cat "$work/answers/asked")"
+
+# latest is false only beside a published release of a higher version, by
+# number, not by text; a draft, a prerelease, a browser release and a tag
+# that is not v<version> do not count.
+for case in \
+  "false v0.1.0:false:false v0.1.1:false:false" \
+  "false v0.1.0:false:false v0.10.0:false:false" \
+  "false v0.1.0:false:false v1.0.0:false:false" \
+  "true v0.1.0:false:false v0.0.9:false:false v0.0.10:false:false" \
+  "true v0.1.0:false:false v0.2.0:true:false" \
+  "true v0.1.0:false:false v0.2.0:false:true" \
+  "true v0.1.0:false:false browser-146.0.7680.153:false:false v0.2.0-rc.1:false:false" \
+  "true"; do
+  read -r expected given <<<"$case"
+  # shellcheck disable=SC2086 # each release is one word
+  releases $given
+  run v0.1.0 "$commit"
+  [[ $status == 0 && $out == *$'\nlatest='"$expected" ]] || fail "latest with releases '$given': status $status, out '$out', err '$err'"
+done
+releases v0.1.0:false:false
 
 # A run whose artifact is gone, or never was, is refused, saying to make it again.
 for kept in '{"name": "xrio-image-v0.1.0", "expired": true}' '' '{"name": "xrio-image-v0.1.1", "expired": false}'; do

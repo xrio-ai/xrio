@@ -5,23 +5,29 @@
 # workspace installed (pnpm install), context only the files it is given, and
 # image Docker; and saves a built image for the image workflow, with Docker.
 #
-#   build.sh package <file>
-#   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
+#   build.sh package <file> [--release-list <list>]
+#   build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
 #   build.sh image <dir> <tag> [<docker build option>...]
 #   build.sh save <image> <packed xrio package> <dir>
 #
 # package builds the xrio package from this checkout and packs it, as
-# infra/packages/pack.sh does, to <file>, which must not exist.
+# infra/packages/pack.sh does, to <file>, which must not exist. With
+# --release-list, the build is given the release's list, from which it pins
+# the release's build of Xrio Browser, as a release's package does and the
+# image workflow asks of a tag's image.
 #
 # context makes <dir>, which must not exist, and writes the image's build
 # context there: the Dockerfile and start.sh, the image's entry point; the
-# packed xrio package; the browser's
-# archive, as xrio browser update installs it, and the location database,
-# each refused unless its copy has the SHA-256 given; and build-args, which
-# names each file's SHA-256 as the Dockerfile's argument for it, so that the
-# Dockerfile checks each file again before it uses it, and <commit>, the
-# commit the package was built from, which the image's labels record with
-# the sums.
+# packed xrio package; the browser's archive, as xrio browser update
+# installs it; and the location database, unpacked from its download, the
+# gzip file a release list names, as xrio browser update unpacks it. The
+# archive and the download are each refused unless the copy has the SHA-256
+# given, the one the package's pin names where it has one. build-args names
+# the SHA-256 of the package, the archive and the unpacked database as the
+# Dockerfile's arguments for them, so that the Dockerfile checks each file
+# again before it uses it; and, for the image's labels alone, the download's
+# SHA-256, which the pin is checked against, and <commit>, the commit the
+# package was built from.
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
@@ -50,8 +56,8 @@ die() {
 }
 
 usage() {
-  die "usage: build.sh package <file>
-       build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database> <its SHA-256>
+  die "usage: build.sh package <file> [--release-list <list>]
+       build.sh context <dir> <commit> <packed xrio package> <browser archive> <its SHA-256> <location database download> <its SHA-256>
        build.sh image <dir> <tag> [<docker build option>...]
        build.sh save <image> <packed xrio package> <dir>"
 }
@@ -80,16 +86,24 @@ copy_checked() {
 }
 
 package() {
-  (($# == 1)) || usage
-  [[ ! -e $1 && ! -L $1 ]] || die "$1 exists"
+  (($# == 1 || $# == 3)) || usage
+  local file=$1 build_arguments=()
+  [[ ! -e $file && ! -L $file ]] || die "$file exists"
+  if (($# == 3)); then
+    [[ $2 == --release-list ]] || usage
+    [[ -f $3 ]] || die "$3 is not a file"
+    # Whole, since the package's build runs in its own folder, where a
+    # relative path would name another file.
+    build_arguments=(--release-list "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")")
+  fi
   # shellcheck source=../packages/pack.sh
   source "$root/infra/packages/pack.sh"
   local work packed
   work="$(mktemp -d)"
   # shellcheck disable=SC2064 # the path is fixed now
   trap "rm -rf -- '$work'" EXIT
-  packed="$(pack_package "$root/apps/xrio" "$work")" || die "the xrio package did not build or pack"
-  cp -- "$packed" "$1"
+  packed="$(pack_package "$root/apps/xrio" "$work" "${build_arguments[@]}")" || die "the xrio package did not build or pack"
+  cp -- "$packed" "$file"
 }
 
 context() {
@@ -102,7 +116,10 @@ context() {
   mkdir -- "$dir" || die "$dir cannot be made, or exists"
   cp -- "$1" "$dir/xrio.tgz"
   copy_checked "$2" "$dir/browser.tar.xz" "$3"
-  copy_checked "$4" "$dir/location-database.mmdb" "$5"
+  copy_checked "$4" "$dir/location-database.mmdb.gz" "$5"
+  gzip -dc -- "$dir/location-database.mmdb.gz" > "$dir/location-database.mmdb" ||
+    die "$4 does not unpack as gzip"
+  rm -- "$dir/location-database.mmdb.gz"
   cp -- "$here/Dockerfile" "$dir/"
   # Its mode set here, whatever the umask: COPY keeps it, and the image's
   # user must be able to run it.
@@ -111,7 +128,8 @@ context() {
     "XRIO_REVISION=$commit" \
     "XRIO_PACKAGE_SHA256=$(sha256_of "$dir/xrio.tgz")" \
     "BROWSER_ARCHIVE_SHA256=$3" \
-    "LOCATION_DATABASE_SHA256=$5" > "$dir/build-args"
+    "LOCATION_DATABASE_SHA256=$(sha256_of "$dir/location-database.mmdb")" \
+    "LOCATION_DATABASE_DOWNLOAD_SHA256=$5" > "$dir/build-args"
 }
 
 image() {

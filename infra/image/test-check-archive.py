@@ -27,6 +27,9 @@ BROWSER_SUM = hashlib.sha256(b"the browser archive").hexdigest()
 PACKAGE_SUM = hashlib.sha256(b"the packed package").hexdigest()
 DATABASE = b"the location database " * 1000
 DATABASE_SUM = hashlib.sha256(DATABASE).hexdigest()
+# The database's download, as a release list names it: the gzip file.
+DOWNLOAD = gzip.compress(DATABASE, mtime=0)
+DOWNLOAD_SUM = hashlib.sha256(DOWNLOAD).hexdigest()
 
 PACKAGE_JSON = "opt/xrio/lib/node_modules/xrio-dev/package.json"
 PIN = "opt/xrio/lib/node_modules/xrio-dev/pinned-build.json"
@@ -39,6 +42,7 @@ def labels(**changes):
         "com.xrio.package.sha256": PACKAGE_SUM,
         "com.xrio.browser-archive.sha256": BROWSER_SUM,
         "com.xrio.location-database.sha256": DATABASE_SUM,
+        "com.xrio.location-database-download.sha256": DOWNLOAD_SUM,
     }
     values.update(changes)
     return {key: value for key, value in values.items() if value is not None}
@@ -48,7 +52,7 @@ def pin(**changes):
     values = {
         "version": "146.0.7680.153",
         "downloads": {"linux-x64": {"build": "38b61130221b22b7", "sha256": BROWSER_SUM}},
-        "locationDatabase": {"sha256": DATABASE_SUM, "size": len(DATABASE), "buildEpoch": 1764720000},
+        "locationDatabase": {"sha256": DOWNLOAD_SUM, "size": len(DOWNLOAD), "buildEpoch": 1764720000},
     }
     values.update(changes)
     return {key: value for key, value in values.items() if value is not None}
@@ -59,13 +63,16 @@ def package(version=VERSION, name="xrio-dev"):
 
 
 def layer(files, compress=False):
-    """A layer's tar: `files` maps each path to its bytes, or to ("link",
-    target) for a symbolic link, in order."""
+    """A layer's tar: `files` maps each path to its bytes, to ("link",
+    target) for a symbolic link, or to ("folder",) for a folder, in order."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         for path, content in files.items():
             info = tarfile.TarInfo(path)
-            if isinstance(content, tuple):
+            if content == ("folder",):
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif isinstance(content, tuple):
                 info.type, info.linkname = tarfile.SYMTYPE, content[1]
                 tar.addfile(info)
             else:
@@ -83,11 +90,16 @@ def release_layers():
     ]
 
 
+def config_of(config_labels=None, os="linux", architecture="amd64"):
+    """The image's configuration, as its bytes."""
+    labels_given = labels() if config_labels is None else config_labels
+    return json.dumps({"os": os, "architecture": architecture, "config": {"Labels": labels_given}}).encode()
+
+
 def archive(folder, layers=None, config_labels=None, os="linux", architecture="amd64", images=1):
     """Writes a docker save archive to `folder` and returns its path."""
     layers = release_layers() if layers is None else layers
-    config = {"os": os, "architecture": architecture, "config": {"Labels": labels() if config_labels is None else config_labels}}
-    members = {"config.json": json.dumps(config).encode()}
+    members = {"config.json": config_of(config_labels, os, architecture)}
     for index, data in enumerate(layers):
         members[f"blobs/sha256/layer{index}"] = data
     entry = {"Config": "config.json", "Layers": [f"blobs/sha256/layer{index}" for index in range(len(layers))]}
@@ -113,7 +125,11 @@ class CheckArchive(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         lines = ran.stdout.splitlines()
         self.assertEqual(lines[0], f"{hashlib.sha256(path.read_bytes()).hexdigest()}  the archive")
-        self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, as the package pins it", lines)
+        self.assertEqual(lines[1], f"config sha256:{hashlib.sha256(config_of()).hexdigest()}")
+        self.assertIn(f"location database download {DOWNLOAD_SUM}, as the package pins it", lines)
+        # The pin's length is the download's, not the unpacked file's, and is not held to it.
+        self.assertNotEqual(len(DOWNLOAD), len(DATABASE))
+        self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, unpacked from it", lines)
 
     def test_refuses_another_commit_or_none(self):
         self.refused(archive(self.folder.name), f"not {'f' * 40}", commit="f" * 40)
@@ -126,7 +142,12 @@ class CheckArchive(unittest.TestCase):
         self.refused(archive(self.folder.name), "is not a commit's full name", commit=COMMIT[:12])
 
     def test_refuses_a_label_without_a_sum(self):
-        for label in ("com.xrio.package.sha256", "com.xrio.browser-archive.sha256", "com.xrio.location-database.sha256"):
+        for label in (
+            "com.xrio.package.sha256",
+            "com.xrio.browser-archive.sha256",
+            "com.xrio.location-database.sha256",
+            "com.xrio.location-database-download.sha256",
+        ):
             for value in (None, "", BROWSER_SUM.upper()):
                 with self.subTest(label=label, value=value):
                     self.refused(archive(self.folder.name, config_labels=labels(**{label: value})), f"label {label} names no SHA-256")
@@ -148,32 +169,48 @@ class CheckArchive(unittest.TestCase):
 
     def test_refuses_a_pin_of_another_browser_archive(self):
         other = hashlib.sha256(b"another archive").hexdigest()
-        for downloads, named in (
-            ({"linux-x64": {"build": "38b61130221b22b7", "sha256": other}}, other),
-            ({"darwin-arm64": {"build": "38b61130221b22b7", "sha256": BROWSER_SUM}}, "none"),
+        for downloads, reason in (
+            ({"linux-x64": {"build": "38b61130221b22b7", "sha256": other}}, f"pins the browser archive {other} for linux-x64"),
+            ({"linux-x64": {"build": "38b61130221b22b7"}}, "pins the browser archive none for linux-x64"),
+            ({"darwin-arm64": {"build": "38b61130221b22b7", "sha256": BROWSER_SUM}}, "names no build of its download for linux-x64"),
+        ):
+            with self.subTest(reason=reason):
+                layers = release_layers()
+                layers[1] = layer({PACKAGE_JSON: package(), PIN: json.dumps(pin(downloads=downloads)).encode()})
+                self.refused(archive(self.folder.name, layers), reason)
+
+    def test_refuses_a_pin_of_another_database_download_or_none(self):
+        other = hashlib.sha256(b"another database").hexdigest()
+        # The unpacked file's sum is not the download's, which the pin names.
+        for database, named in (
+            ({"sha256": other, "size": 1, "buildEpoch": 1}, other),
+            ({"sha256": DATABASE_SUM, "size": len(DATABASE), "buildEpoch": 1}, DATABASE_SUM),
+            (None, "none"),
         ):
             with self.subTest(named=named):
                 layers = release_layers()
-                layers[1] = layer({PACKAGE_JSON: package(), PIN: json.dumps(pin(downloads=downloads)).encode()})
-                self.refused(archive(self.folder.name, layers), f"pins the browser archive {named} for linux-x64")
-
-    def test_refuses_a_pin_of_another_database_or_none(self):
-        other = hashlib.sha256(b"another database").hexdigest()
-        for database, named in (({"sha256": other, "size": 1, "buildEpoch": 1}, other), (None, "none")):
-            with self.subTest(named=named):
-                layers = release_layers()
                 layers[1] = layer({PACKAGE_JSON: package(), PIN: json.dumps(pin(locationDatabase=database)).encode()})
-                self.refused(archive(self.folder.name, layers), f"pins the location database {named}")
+                self.refused(archive(self.folder.name, layers), f"pins the location database download {named}")
 
-    def test_refuses_a_database_whose_bytes_or_length_are_not_the_pins(self):
+    def test_refuses_a_pin_that_does_not_name_the_build(self):
+        build = {"build": "38b61130221b22b7", "sha256": BROWSER_SUM}
+        for given, reason in (
+            (pin(version=None), "names no version"),
+            (pin(version=""), "names no version"),
+            (pin(version=146), "names no version"),
+            (pin(downloads={"linux-x64": {"sha256": BROWSER_SUM}}), "names no build of its download for linux-x64"),
+            (pin(downloads={"linux-x64": {**build, "build": ""}}), "names no build of its download for linux-x64"),
+            ([pin()], "is not an object"),
+        ):
+            with self.subTest(given=given):
+                layers = release_layers()
+                layers[1] = layer({PACKAGE_JSON: package(), PIN: json.dumps(given).encode()})
+                self.refused(archive(self.folder.name, layers), reason)
+
+    def test_refuses_a_database_whose_bytes_are_not_the_ones_the_labels_name(self):
         layers = release_layers()
         layers[2] = layer({DATABASE_PATH: DATABASE[:-1] + b"!"})
         self.refused(archive(self.folder.name, layers), "the image's location database has the SHA-256")
-        layers = release_layers()
-        layers[1] = layer(
-            {PACKAGE_JSON: package(), PIN: json.dumps(pin(locationDatabase={"sha256": DATABASE_SUM, "size": 1, "buildEpoch": 1})).encode()}
-        )
-        self.refused(archive(self.folder.name, layers), f"built from {DATABASE_SUM}, which the pin names with 1 bytes")
 
     def test_unpinned_passes_an_image_whose_package_pins_nothing(self):
         layers = release_layers()
@@ -217,6 +254,33 @@ class CheckArchive(unittest.TestCase):
         layers = release_layers()
         layers[2] = layer({DATABASE_PATH: DATABASE, "opt/xrio/.wh..wh..opq": b""})
         layers.append(layer({PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}))
+        check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION)
+
+    def test_a_later_layer_that_puts_no_folder_above_a_file_removes_it(self):
+        package_folder = "opt/xrio/lib/node_modules/xrio-dev"
+        # A link in place of the package's folder hides what lower layers hold in it.
+        layers = release_layers() + [layer({package_folder: ("link", "/tmp/elsewhere")})]
+        self.refused(archive(self.folder.name, layers), "holds no /" + PACKAGE_JSON)
+        # And so does a file in place of a folder higher up.
+        layers = release_layers() + [layer({"opt/xrio/lib": b"a file"})]
+        self.refused(archive(self.folder.name, layers), "holds no /" + PACKAGE_JSON)
+        # A file a later layer puts under that link is refused, not read.
+        layers = release_layers() + [
+            layer({package_folder: ("link", "/tmp/elsewhere")}),
+            layer({PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}),
+        ]
+        self.refused(archive(self.folder.name, layers), f"/{package_folder}, above /{PACKAGE_JSON}, is not a folder")
+        # A folder put back with its files passes.
+        layers = release_layers() + [
+            layer({package_folder: ("link", "/tmp/elsewhere")}),
+            layer({package_folder: ("folder",), PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}),
+        ]
+        check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION)
+        # A whiteout of the link leaves a later layer's files readable.
+        layers = release_layers() + [
+            layer({package_folder: ("link", "/tmp/elsewhere")}),
+            layer({"opt/xrio/lib/node_modules/.wh.xrio-dev": b"", PACKAGE_JSON: package(), PIN: json.dumps(pin()).encode()}),
+        ]
         check_archive.check(str(archive(self.folder.name, layers)), COMMIT, VERSION)
 
     def test_refuses_a_link_where_a_file_is_read(self):

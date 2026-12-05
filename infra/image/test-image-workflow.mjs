@@ -5,9 +5,11 @@
 //    pattern, on a maintainer's request, and on a release being published;
 // 2. the workflow gives no permission, and each job names only those it
 //    needs, with no environment;
-// 3. take runs on our own runner, and never on a release; the push jobs run
-//    on a GitHub-hosted runner, only on a release of a v tag, and only while
-//    the repository is public;
+// 3. take runs on our own runner, and never on a release; tag runs on a
+//    GitHub-hosted runner, only on a release of a v tag while the repository
+//    is public, and the push jobs after it, on GitHub-hosted runners, only
+//    for a tag it read as v<version>, and only while the repository is
+//    public;
 // 4. every action is pinned by its commit, and every checkout keeps the
 //    job's token out of Git's settings;
 // 5. Docker Hub's token is named once, in the docker-hub job's login step's
@@ -18,7 +20,12 @@
 //    finds the tag's run, downloads its artifact, checks it again as a
 //    release's, logs in and pushes, in that order, and logs out whatever
 //    happened;
-// 7. one run at a time for an image, none in progress cancelled.
+// 7. one run at a time for an image, none in progress cancelled;
+// 8. every step runs under bash with pipefail, and none chooses another
+//    shell, so that a check that fails inside a pipeline fails its step;
+// 9. each push job pushes latest only when tag-run.sh found its version the
+//    newest published release's, and docker-hub runs after ghcr and pushes
+//    only the archive ghcr pushed.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
@@ -27,18 +34,24 @@ const path = fileURLToPath(new URL("../../.github/workflows/image.yml", import.m
 const text = readFileSync(path, "utf8")
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-/** A tag pattern as GitHub reads it, as a regular expression of the whole tag. */
+/**
+ * A tag pattern as GitHub reads it, as a regular expression of the whole
+ * tag: a class, `+`, `*` and `**`, the forms this workflow's pattern and the
+ * edits below use. It throws on `?` and `!`, whose meanings in GitHub's
+ * patterns it does not read, as the release workflow's test does.
+ */
 const patternOf = (glob) => {
   let source = ""
   for (let index = 0; index < glob.length; index++) {
     const character = glob[index]
     if (character === "[") {
       const end = glob.indexOf("]", index)
+      if (end === -1) throw new Error(`an unclosed class in ${glob}`)
       source += glob.slice(index, end + 1)
       index = end
     } else if (character === "+") source += "+"
     else if (character === "*") source += glob[index + 1] === "*" ? (index++, ".*") : "[^/]*"
-    else if (character === "?") source += "."
+    else if ("?!".includes(character)) throw new Error(`${glob} holds ${character}, which this test does not read`)
     else source += character.replace(/[.\\^$|(){}]/u, "\\$&")
   }
   return new RegExp(`^${source}$`, "u")
@@ -60,9 +73,11 @@ const indexOf = (job, predicate) => (job?.steps ?? []).findIndex(predicate)
 const runs = (pattern) => (step) => pattern.test(step.run ?? "")
 const usesAction = (action) => (step) => (step.uses ?? "").startsWith(`${action}@`)
 
-/** Where a push job runs: a published v release, while the repository is public. */
-const pushCondition =
+/** Where tag runs: a published release of a v tag, while the repository is public. */
+const tagCondition =
   "github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')"
+/** Where a push job runs: a tag that tag read as v<version>, while the repository is public. */
+const pushCondition = "github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''"
 
 /** Each rule's problems with the workflow `source`, as lines. */
 const rules = {
@@ -90,6 +105,7 @@ const rules = {
     if (!same(workflow.permissions, {})) problems.push("permissions: the workflow gives some")
     const expected = {
       take: { contents: "read" },
+      tag: {},
       ghcr: { actions: "read", contents: "read", packages: "write" },
       "docker-hub": { actions: "read", contents: "read" }
     }
@@ -107,7 +123,17 @@ const rules = {
   },
   where: (workflow) => {
     const problems = []
-    const { take, ghcr, "docker-hub": dockerHub } = workflow.jobs ?? {}
+    const { take, tag, ghcr, "docker-hub": dockerHub } = workflow.jobs ?? {}
+    if (tag?.if !== tagCondition) problems.push(`where: tag runs if ${tag?.if}`)
+    if (tag?.["runs-on"] !== "ubuntu-24.04") problems.push("where: tag is not on a GitHub-hosted runner")
+    const read = stepNamed(tag, "Read the tag")
+    if (
+      tag?.outputs?.version !== "${{ steps.read.outputs.version }}" || read?.id !== "read" ||
+      !(read?.run ?? "").includes("if [[ $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then\n")
+    ) {
+      problems.push("where: tag does not give a version for v<version> alone")
+    }
+    if (!same(ghcr?.needs, "tag")) problems.push(`where: ghcr needs ${JSON.stringify(ghcr?.needs)}`)
     if (take?.if !== "github.event_name == 'push' || github.event_name == 'workflow_dispatch'") {
       problems.push(`where: take runs if ${take?.if}`)
     }
@@ -171,7 +197,7 @@ const rules = {
     const check = indexOf(
       take,
       runs(
-        /^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" "\$image\/xrio-image\.tar" "\$GITHUB_SHA"/mu
+        /^python3 -B infra\/image\/check-archive\.py "\$\{unpinned\[@\]\}" "\$image\/xrio-image\.tar" "\$GITHUB_SHA" "\$version" >"\$image\/checked\.txt"$/mu
       )
     )
     const keep = indexOf(take, usesAction("actions/upload-artifact"))
@@ -180,6 +206,7 @@ const rules = {
     if (kept["retention-days"] !== 3 || kept.name !== "xrio-image-${{ env.IMAGE_NAME }}") {
       problems.push("order: take keeps its artifact otherwise than for 3 days under its name")
     }
+    if (kept.overwrite !== true) problems.push("order: take cannot keep its artifact in a run made again")
     if (!/cp -- "\/opt\/xrio\/images\/\$name\/xrio-image\.tar"/u.test(take?.steps?.[check]?.run ?? "")) {
       problems.push("order: take does not check a copy of its own")
     }
@@ -219,6 +246,52 @@ const rules = {
     }
     return problems
   },
+  shell: (workflow) => {
+    const problems = []
+    if (!same(workflow.defaults, { run: { shell: "bash" } })) {
+      problems.push("shell: steps do not run under bash by default")
+    }
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      if (job.defaults !== undefined) problems.push(`shell: ${name} sets its own defaults`)
+      for (const step of job.steps ?? []) {
+        if (step.shell !== undefined) problems.push(`shell: ${name}'s step "${step.name}" runs under ${step.shell}`)
+      }
+    }
+    return problems
+  },
+  registries: (workflow) => {
+    const problems = []
+    const { ghcr, "docker-hub": dockerHub } = workflow.jobs ?? {}
+    for (const [name, job] of [["ghcr", ghcr], ["docker-hub", dockerHub]]) {
+      const push = stepNamed(job, "Push the image")
+      const run = push?.run ?? ""
+      if (
+        push?.env?.LATEST !== "${{ steps.run.outputs.latest }}" ||
+        !run.includes("if [[ $LATEST == true ]]; then tags+=(latest); else") || /\blatest; do\b/u.test(run) ||
+        !run.includes("for tag in \"${tags[@]}\"; do") || !/^tags=\("\$VERSION"\)$/mu.test(run)
+      ) {
+        problems.push(`registries: ${name} pushes latest whatever the newest release is`)
+      }
+    }
+    const pushed = stepNamed(ghcr, "Check the archive again")
+    if (
+      ghcr?.outputs?.archive !== "${{ steps.check.outputs.archive }}" || pushed?.id !== "check" ||
+      !/^echo "archive=\$\(cut -d' ' -f1 SHA256SUMS\)" >>"\$GITHUB_OUTPUT"$/mu.test(pushed?.run ?? "")
+    ) {
+      problems.push("registries: ghcr does not say which archive it pushed")
+    }
+    if (!same(dockerHub?.needs, ["tag", "ghcr"])) {
+      problems.push(`registries: docker-hub needs ${JSON.stringify(dockerHub?.needs)}`)
+    }
+    const compared = stepNamed(dockerHub, "Check the archive again")
+    if (
+      compared?.env?.PUSHED !== "${{ needs.ghcr.outputs.archive }}" ||
+      !/^\[\[ \$archive == "\$PUSHED" \]\] \|\| \{ echo "::error::.*"; exit 1; \}$/mu.test(compared?.run ?? "")
+    ) {
+      problems.push("registries: docker-hub may push another archive than ghcr pushed")
+    }
+    return problems
+  },
   concurrency: (workflow) =>
     workflow.concurrency?.["cancel-in-progress"] === false &&
       workflow.concurrency?.group === "image-${{ github.event.release.tag_name || inputs.name || github.ref_name }}"
@@ -248,7 +321,16 @@ const edits = [
   ["trigger", "a branch's push", replace("  push:\n    #", "  push:\n    branches: [main]\n    #")],
   ["trigger", "a pull request", replace("  release:\n    types:", "  pull_request:\n  release:\n    types:")],
   ["trigger", "a release created", replace("types: [published]", "types: [published, created]")],
-  ["permissions", "the workflow writes contents", replace("permissions: {}", "permissions:\n  contents: write")],
+  [
+    "permissions",
+    "the workflow writes contents",
+    replace("permissions: {}\n\n# Every step", "permissions:\n  contents: write\n\n# Every step")
+  ],
+  [
+    "permissions",
+    "tag reads contents",
+    replace("    permissions: {}\n    outputs:", "    permissions:\n      contents: read\n    outputs:")
+  ],
   [
     "permissions",
     "take writes packages",
@@ -280,10 +362,31 @@ const edits = [
   ],
   [
     "where",
-    "a push on any release",
+    "tag on any release",
     replace(
-      "if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')",
-      "if: github.event_name == 'release'",
+      "    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'v')",
+      "    if: github.event_name == 'release'"
+    )
+  ],
+  [
+    "where",
+    "tag while the repository is private",
+    replace(
+      "github.event_name == 'release' && github.event.repository.visibility == 'public' && ",
+      "github.event_name == 'release' && "
+    )
+  ],
+  [
+    "where",
+    "tag gives any v tag's version",
+    replace("if [[ $TAG =~ ^v([0-9]+\\.[0-9]+\\.[0-9]+)$ ]]; then", "if [[ $TAG =~ ^v(.+)$ ]]; then")
+  ],
+  [
+    "where",
+    "a push whatever tag read",
+    replace(
+      "    if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''",
+      "    if: github.event.repository.visibility == 'public'",
       2
     )
   ],
@@ -291,22 +394,35 @@ const edits = [
     "where",
     "GitHub's registry while the repository is private",
     replace(
-      "pushed to GitHub's registry\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && ",
-      "pushed to GitHub's registry\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && "
+      "    needs: tag\n    # No release pushes while the repository is private.\n    if: github.event.repository.visibility == 'public' && ",
+      "    needs: tag\n    # No release pushes while the repository is private.\n    if: "
     )
   ],
   [
     "where",
     "Docker Hub while the repository is private",
     replace(
-      "pushed to Docker Hub\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && github.event.repository.visibility == 'public' && ",
-      "pushed to Docker Hub\n    # A browser release's tag, browser-<version>, starts no push, and no\n    # release does while the repository is private.\n    if: github.event_name == 'release' && "
+      "    needs: [tag, ghcr]\n    # No release pushes while the repository is private.\n    if: github.event.repository.visibility == 'public' && ",
+      "    needs: [tag, ghcr]\n    # No release pushes while the repository is private.\n    if: "
+    )
+  ],
+  ["where", "ghcr before tag", replace("    needs: tag\n", "")],
+  [
+    "where",
+    "a push on our runner",
+    replace(
+      "    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n",
+      "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 30\n",
+      2
     )
   ],
   [
     "where",
-    "a push on our runner",
-    replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, xrio-bench]\n", 2)
+    "tag on our runner",
+    replace(
+      "    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n",
+      "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 5\n"
+    )
   ],
   [
     "pinned",
@@ -322,8 +438,8 @@ const edits = [
     "tokens",
     "Docker Hub's token in the push step",
     replace(
-      "          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
-      "          VERSION: ${{ steps.run.outputs.version }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
+      "          LATEST: ${{ steps.run.outputs.latest }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io",
+      "          LATEST: ${{ steps.run.outputs.latest }}\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n        run: |\n          tags=(\"$VERSION\")\n          if [[ $LATEST == true ]]; then tags+=(latest); else echo \"::notice::$VERSION is not the newest release, so latest stays.\"; fi\n          for tag in \"${tags[@]}\"; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://docker.io"
     )
   ],
   [
@@ -335,8 +451,8 @@ const edits = [
     "tokens",
     "a token in a command",
     replace(
-      "<<<\"$TOKEN\"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://ghcr",
-      "<<<\"${{ github.token }}\"\n      - name: Push the image\n        env:\n          VERSION: ${{ steps.run.outputs.version }}\n        run: |\n          for tag in \"$VERSION\" latest; do\n            skopeo copy \"docker-archive:$RUNNER_TEMP/image/xrio-image.tar\" \"docker://ghcr"
+      "--password-stdin ghcr.io <<<\"$TOKEN\"",
+      "--password-stdin ghcr.io <<<\"${{ github.token }}\""
     )
   ],
   [
@@ -361,6 +477,17 @@ const edits = [
     )
   ],
   ["order", "an artifact kept 90 days", replace("retention-days: 3", "retention-days: 90")],
+  [
+    "order",
+    "take's check that cannot fail",
+    replace("\"$version\" >\"$image/checked.txt\"\n", "\"$version\" >\"$image/checked.txt\" || true\n")
+  ],
+  [
+    "order",
+    "take's check through tee",
+    replace("\"$version\" >\"$image/checked.txt\"\n", "\"$version\" | tee \"$image/checked.txt\"\n")
+  ],
+  ["order", "no artifact kept in a run made again", replace("          overwrite: true\n", "")],
   [
     "order",
     "the archive checked where it lies",
@@ -391,7 +518,37 @@ const edits = [
     "no logout after a failure",
     replace("        if: ${{ always() }}\n        run: skopeo logout ghcr.io", "        run: skopeo logout ghcr.io")
   ],
-  ["concurrency", "a run cancelled", replace("cancel-in-progress: false", "cancel-in-progress: true")]
+  ["concurrency", "a run cancelled", replace("cancel-in-progress: false", "cancel-in-progress: true")],
+  ["shell", "no shell by default", replace("defaults:\n  run:\n    shell: bash\n", "")],
+  [
+    "shell",
+    "a step under sh",
+    replace(
+      "      - name: Read the tag\n        id: read\n",
+      "      - name: Read the tag\n        id: read\n        shell: sh\n"
+    )
+  ],
+  [
+    "registries",
+    "latest pushed whatever the newest release",
+    replace("if [[ $LATEST == true ]]; then tags+=(latest); else", "if true; then tags+=(latest); else", 2)
+  ],
+  [
+    "registries",
+    "latest in the list of tags",
+    replace("          tags=(\"$VERSION\")\n", "          tags=(\"$VERSION\" latest)\n", 2)
+  ],
+  ["registries", "docker-hub beside ghcr", replace("    needs: [tag, ghcr]\n", "    needs: tag\n")],
+  [
+    "registries",
+    "ghcr says nothing of its archive",
+    replace("      archive: ${{ steps.check.outputs.archive }}\n", "")
+  ],
+  [
+    "registries",
+    "docker-hub pushes an archive it has not compared",
+    replace("          [[ $archive == \"$PUSHED\" ]] ||", "          [[ -n $archive ]] ||")
+  ]
 ]
 for (const [rule, what, edit] of edits) {
   let edited

@@ -120,13 +120,17 @@ CMD ["serve"]
 
 # What the image was built from, in its configuration, where
 # check-archive.py reads it without running the image: the commit build.sh
-# was given, and the SHA-256 of each input, each one a step above checked
-# the file against. Last, so that a new commit rebuilds no layer.
+# was given, the SHA-256 of each input, each one a step above checked the
+# file against, and the SHA-256 of the location database's download, the
+# gzip file build.sh checked and unpacked, which a release's pin names.
+# Last, so that a new commit rebuilds no layer.
 ARG XRIO_REVISION
 ARG XRIO_PACKAGE_SHA256
 ARG BROWSER_ARCHIVE_SHA256
 ARG LOCATION_DATABASE_SHA256
+ARG LOCATION_DATABASE_DOWNLOAD_SHA256
 LABEL org.opencontainers.image.revision="${XRIO_REVISION}" \
   com.xrio.package.sha256="${XRIO_PACKAGE_SHA256}" \
   com.xrio.browser-archive.sha256="${BROWSER_ARCHIVE_SHA256}" \
-  com.xrio.location-database.sha256="${LOCATION_DATABASE_SHA256}"
+  com.xrio.location-database.sha256="${LOCATION_DATABASE_SHA256}" \
+  com.xrio.location-database-download.sha256="${LOCATION_DATABASE_DOWNLOAD_SHA256}"

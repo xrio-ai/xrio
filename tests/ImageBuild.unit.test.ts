@@ -2,9 +2,11 @@
 /**
  * `infra/image/build.sh`'s `context` and `image` steps, on files made here:
  * `context` writes the image's build context with the commit and each
- * input's SHA-256 as the Dockerfile's arguments, and refuses an input whose
- * copy has another SHA-256, a sum not of 64 lowercase hexadecimal digits, a
- * commit not given by its full name, and a folder that exists; `image`
+ * input's SHA-256 as the Dockerfile's arguments, the location database
+ * unpacked from its gzip download, and refuses an input whose copy has
+ * another SHA-256, a download that is not gzip, a sum not of 64 lowercase
+ * hexadecimal digits, a commit not given by its full name, and a folder that
+ * exists; `package` gives the package's build the release list whole; `image`
  * refuses a context whose build arguments it cannot read, before it runs
  * Docker. And its `save` step, against stand-ins for Docker and
  * check-image.sh: it saves an image only once the check passed it. None of
@@ -16,6 +18,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { gzipSync } from "node:zlib"
 import { afterEach, assert, beforeEach, describe, it } from "vitest"
 
 const script = fileURLToPath(new URL("../infra/image/build.sh", import.meta.url))
@@ -35,6 +38,9 @@ const build = (...args: ReadonlyArray<string>) => {
 describe("build.sh", () => {
   let folder = ""
   const inputs = { package: "the packed package", archive: "the browser's archive", database: "the database" }
+  // The database's download, the gzip file a release list names, as its bytes.
+  const download = gzipSync(inputs.database)
+  const downloadSum = createHash("sha256").update(download).digest("hex")
   const pathOf = (name: string) => join(folder, name)
   const commit = "0123456789abcdef0123456789abcdef01234567"
   const contextWith = (overrides: { commit?: string; archiveSum?: string; databaseSum?: string } = {}) =>
@@ -45,24 +51,30 @@ describe("build.sh", () => {
       pathOf("xrio.tgz"),
       pathOf("browser.tar.xz"),
       overrides.archiveSum ?? sha256(inputs.archive),
-      pathOf("database.mmdb"),
-      overrides.databaseSum ?? sha256(inputs.database)
+      pathOf("database.mmdb.gz"),
+      overrides.databaseSum ?? downloadSum
     )
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "xrio-image-build-"))
     writeFileSync(pathOf("xrio.tgz"), inputs.package)
     writeFileSync(pathOf("browser.tar.xz"), inputs.archive)
-    writeFileSync(pathOf("database.mmdb"), inputs.database)
+    writeFileSync(pathOf("database.mmdb.gz"), download)
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
-  it("writes the context, with the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
+  it("writes the context, with the database unpacked, and the commit and each input's SHA-256 as the Dockerfile's arguments", () => {
     const { status, stderr } = contextWith()
     assert.strictEqual(status, 0, stderr)
     const context = pathOf("context")
     assert.strictEqual(readFileSync(join(context, "browser.tar.xz"), "utf8"), inputs.archive)
     assert.strictEqual(readFileSync(join(context, "location-database.mmdb"), "utf8"), inputs.database)
+    assert.throws(
+      () => statSync(join(context, "location-database.mmdb.gz")),
+      undefined,
+      undefined,
+      "no download is left"
+    )
     assert.strictEqual(readFileSync(join(context, "xrio.tgz"), "utf8"), inputs.package)
     assert.strictEqual(
       readFileSync(join(context, "Dockerfile"), "utf8"),
@@ -74,14 +86,23 @@ describe("build.sh", () => {
       `XRIO_REVISION=${commit}`,
       `XRIO_PACKAGE_SHA256=${sha256(inputs.package)}`,
       `BROWSER_ARCHIVE_SHA256=${sha256(inputs.archive)}`,
-      `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`
+      `LOCATION_DATABASE_SHA256=${sha256(inputs.database)}`,
+      `LOCATION_DATABASE_DOWNLOAD_SHA256=${downloadSum}`
     ])
+  })
+
+  it("refuses a database download that is not gzip", () => {
+    writeFileSync(pathOf("database.mmdb.gz"), inputs.database)
+    const { status, stderr } = contextWith({ databaseSum: sha256(inputs.database) })
+    assert.strictEqual(status, 1)
+    assert.include(stderr, "does not unpack as gzip")
   })
 
   it("refuses an input whose SHA-256 is not the one given, and keeps no copy of it", () => {
     const { status, stderr } = contextWith({ databaseSum: sha256("another database") })
     assert.strictEqual(status, 1)
-    assert.include(stderr, `has the SHA-256 ${sha256(inputs.database)}, not ${sha256("another database")}`)
+    assert.include(stderr, `has the SHA-256 ${downloadSum}, not ${sha256("another database")}`)
+    assert.throws(() => statSync(join(pathOf("context"), "location-database.mmdb.gz")))
     assert.throws(() => statSync(join(pathOf("context"), "location-database.mmdb")))
   })
 
@@ -259,5 +280,70 @@ describe("build.sh save", () => {
     assert.include(stderr, "Docker has no image xrio:test")
     assert.deepStrictEqual(calls, [inspect])
     assert.throws(() => statSync(pathOf("v0.1.0")))
+  })
+})
+
+/**
+ * `package`, run from a copy of build.sh with a stand-in for
+ * infra/packages/pack.sh beside it, whose pack_package logs the arguments it
+ * is given one to a line and packs nothing, so that the cases assert what
+ * the package's build would be given.
+ */
+describe("build.sh package", () => {
+  let folder = ""
+  const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "xrio-image-package-"))
+    mkdirSync(pathOf("tree", "infra", "image"), { recursive: true })
+    mkdirSync(pathOf("tree", "infra", "packages"))
+    writeFileSync(pathOf("tree", "infra", "image", "build.sh"), readFileSync(script))
+    writeFileSync(
+      pathOf("tree", "infra", "packages", "pack.sh"),
+      "pack_package() {\n  printf '%s\\n' \"$@\" > \"$LOG\"\n  printf 'packed' > \"$2/xrio.tgz\"\n  echo \"$2/xrio.tgz\"\n}\n"
+    )
+    writeFileSync(pathOf("release-list.json"), "{}")
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  /** Runs package in `folder` with `args`: its status, standard error, and the arguments pack_package was given. */
+  const packageWith = (...args: ReadonlyArray<string>) => {
+    const ran = spawnSync("bash", [pathOf("tree", "infra", "image", "build.sh"), "package", ...args], {
+      cwd: folder,
+      encoding: "utf8",
+      env: { ...process.env, LOG: pathOf("log") }
+    })
+    let given: ReadonlyArray<string> | undefined
+    try {
+      given = readFileSync(pathOf("log"), "utf8").trimEnd().split("\n")
+    } catch {
+      given = undefined
+    }
+    return { status: ran.status, stderr: ran.stderr, given }
+  }
+
+  it("gives the package's build the release list by its whole path, so that the package pins its build", () => {
+    const { given, status, stderr } = packageWith("xrio.tgz", "--release-list", "release-list.json")
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(given?.slice(2), ["--release-list", pathOf("release-list.json")])
+    assert.strictEqual(given?.[0], pathOf("tree", "apps", "xrio"))
+    assert.strictEqual(readFileSync(pathOf("xrio.tgz"), "utf8"), "packed")
+  })
+
+  it("gives the build nothing more without a release list", () => {
+    const { given, status, stderr } = packageWith("xrio.tgz")
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(given?.length, 2)
+  })
+
+  it("refuses a release list that is not a file, and another option, before it builds anything", () => {
+    const missing = packageWith("xrio.tgz", "--release-list", "missing.json")
+    assert.strictEqual(missing.status, 1)
+    assert.include(missing.stderr, "missing.json is not a file")
+    const other = packageWith("xrio.tgz", "--list", "release-list.json")
+    assert.strictEqual(other.status, 1)
+    assert.include(other.stderr, "usage:")
+    assert.strictEqual(other.given, undefined)
+    assert.strictEqual(missing.given, undefined)
   })
 })
