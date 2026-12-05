@@ -92,16 +92,20 @@ const searcherAnswering = (
 ) => {
   const requests: Array<FetchRequest> = []
   const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
-  const searcher = searcherOver((request, fetchOptions) => {
-    const asked = requests.filter((earlier) => earlier.url === request.url).length
-    requests.push(request)
-    options.push(fetchOptions)
-    const page = answer(pageOf(request), asked)
-    if ("_tag" in page) return Effect.fail(page)
-    return Effect.succeed(
-      answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
-    )
-  }, settings, browser)
+  const searcher = searcherOver(
+    (request, fetchOptions) => {
+      const asked = requests.filter((earlier) => earlier.url === request.url).length
+      requests.push(request)
+      options.push(fetchOptions)
+      const page = answer(pageOf(request), asked)
+      if ("_tag" in page) return Effect.fail(page)
+      return Effect.succeed(
+        answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
+      )
+    },
+    settings,
+    browser
+  )
   return { options, requests, searcher }
 }
 
@@ -357,17 +361,21 @@ describe("Searcher", () => {
       )
       yield* searcher.search(search({ limit: 20 }))
       // The first page from the engine's start page, asked once more after it did not answer; the second from the first.
-      assert.deepStrictEqual(requests.map((request) => request.referer), [
+      assert.deepStrictEqual(requests.map((request): string | null | undefined => request.referer), [
         "https://www.bing.com/",
         "https://www.bing.com/",
         requests[0]?.url
       ])
       // A backend that names no such page is asked from none, in Xrio Browser too.
       const duckDuckGo: Array<FetchRequest> = []
-      yield* searcherOver((request) => {
-        duckDuckGo.push(request)
-        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
-      }, {}, xrioBrowser).search(search({ backend: "duckduckgo" }))
+      yield* searcherOver(
+        (request) => {
+          duckDuckGo.push(request)
+          return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+        },
+        {},
+        xrioBrowser
+      ).search(search({ backend: "duckduckgo" }))
       assert.deepStrictEqual(duckDuckGo.map((request) => request.referer), [null])
     }))
 

@@ -337,9 +337,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * The page of `query` on `backend`, fetched once, arriving from `referer`,
    * with `actions`, within the time `run` has left and read, with its
    * Fetch's response, or the error its Fetch or its reading ended with. The
-   * Fetch's cost goes into
-   * the run's `spent`, whether it answers or fails, when its error gives one. A
-   * page the backend reads as one that did not answer the query asked is
+   * Fetch's cost goes into the run's `spent`, whether it answers or fails,
+   * when its error gives one. A page the backend reads as one that did not
+   * answer the query asked is
    * given as such whatever its Verdict, so that it is asked for once more;
    * any other page whose Verdict is not `ok` is no results page.
    */
@@ -465,7 +465,9 @@ export const make = Effect.fn("Searcher.make")(function*(
     // would send as no link does.
     const referer = browser.xrioBrowser && backend.referer !== undefined
       ? yield* Schema.decodeEffect(HttpUrl)(backend.referer(query).href).pipe(
-        Effect.mapError(() => new Internal({ message: "The backend named a page to arrive from that is not http or https" }))
+        Effect.mapError(() =>
+          new Internal({ message: "The backend named a page to arrive from that is not http or https" })
+        )
       )
       : null
     const actions = backend.pageActions?.(wanted) ?? []
