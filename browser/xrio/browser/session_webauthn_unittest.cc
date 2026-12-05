@@ -4,6 +4,7 @@
 // the browser holds getClientCapabilities(), and read when each arrives.
 #include "xrio/browser/session_webauthn.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -159,6 +160,19 @@ TEST_F(SessionWebAuthnTest, ALinuxSessionAnswersOnceItIsOldEnough) {
   EXPECT_FALSE(newer_call.answered);
   Advance(xrio::kLinuxCapabilitiesAge);
   EXPECT_TRUE(newer_call.answered);
+}
+
+// A Linux Session's wait counts from before the browser derives its
+// Persona's values, so the time they take is part of the wait. No clock is
+// read while they are derived, so the order shows only in the settings
+// themselves: members are built in the order they are declared, and members
+// of the same access lie at rising addresses in that order.
+TEST_F(SessionWebAuthnTest, ALinuxSessionsWaitStartsBeforeItsPersonaIsDerived) {
+  const xrio::SessionSettings settings(
+      xrio::AdmittedPersona{xrio::Persona(), xrio::SessionWindowGeometry()},
+      std::nullopt, std::nullopt);
+  EXPECT_LT(reinterpret_cast<uintptr_t>(&settings.created),
+            reinterpret_cast<uintptr_t>(&settings.presented));
 }
 
 TEST_F(SessionWebAuthnTest, AContextWithoutAPersonaAnswersAtOnce) {

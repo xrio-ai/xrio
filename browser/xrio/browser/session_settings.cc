@@ -199,15 +199,15 @@ SessionSettings::PresentedPersona::PresentedPersona(
 SessionSettings::PresentedPersona::~PresentedPersona() = default;
 
 SessionSettings::SessionSettings(
-    std::optional<AdmittedPersona> persona,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     base::File locale_pack,
     bool proxy_carries_udp)
     : timezone(std::move(timezone)),
       languages(std::move(languages)),
-      presented(Present(std::move(persona), this->languages)),
       proxy_carries_udp(proxy_carries_udp),
+      presented(Present(std::move(admitted), this->languages)),
       locale_pack_(locale_pack.TakePlatformFile()) {}
 
 SessionSettings::~SessionSettings() = default;
@@ -431,7 +431,7 @@ void SessionSettings::ApplyWebPreferences(
       presented->persona.preferences.reduced_motion;
   preferences.prefers_reduced_transparency =
       presented->persona.preferences.reduced_transparency;
-  presented->fonts_->ApplyWebPreferences(preferences);
+  presented->fonts()->ApplyWebPreferences(preferences);
 }
 
 void SessionSettings::ApplyRendererPreferences(
@@ -446,7 +446,7 @@ void SessionSettings::ApplyRendererPreferences(
   if (!presented) {
     return;
   }
-  presented->fonts_->ApplyRendererPreferences(preferences);
+  presented->fonts()->ApplyRendererPreferences(preferences);
   if (presented->persona.linux_desktop) {
     ApplyLinuxSelectionColors(presented->persona.linux_desktop->selection,
                               preferences);
@@ -463,7 +463,7 @@ SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   // A Linux Session lists its font set's faces, which only the sequence
   // that serves Session fonts reads.
-  if (const std::string& font_set = presented->fonts_->linux_font_set();
+  if (const std::string& font_set = presented->fonts()->linux_font_set();
       !font_set.empty()) {
     return base::BindOnce(
         [](std::string font_set, LocalFontsReply reply,
@@ -488,7 +488,7 @@ SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
                                  ? std::move(session_fonts)
                                  : base::ReadOnlySharedMemoryRegion());
       },
-      presented->fonts_->FaceTable(), std::move(reply));
+      presented->fonts()->FaceTable(), std::move(reply));
 }
 
 void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
@@ -496,11 +496,11 @@ void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
   const auto* presented = GetPresentedPersona(context);
   // A Linux Session's renderers draw text as Chrome's on Linux do, with none
   // of the switch's Windows behavior.
-  if (!presented || !presented->fonts_->linux_font_set().empty()) {
+  if (!presented || !presented->fonts()->linux_font_set().empty()) {
     return;
   }
   command_line.AppendSwitchASCII(kSessionFontsSwitch,
-                                 presented->fonts_->ScaleSwitchValue());
+                                 presented->fonts()->ScaleSwitchValue());
 }
 
 std::optional<base::flat_map<std::string, std::string>>

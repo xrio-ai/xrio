@@ -550,7 +550,7 @@ base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 std::unique_ptr<SessionSettings> LoadLanguageSettings(
-    std::optional<AdmittedPersona> persona,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
@@ -568,7 +568,7 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
     return nullptr;
   }
   return std::make_unique<SessionSettings>(
-      std::move(persona), std::move(timezone), std::move(languages),
+      std::move(admitted), std::move(timezone), std::move(languages),
       std::move(locale_pack), proxy_carries_udp);
 }
 #endif
@@ -578,14 +578,14 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
 // so without them they would find none. A Session without a Persona presents
 // the machine's fonts.
 base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
-    std::optional<AdmittedPersona> persona,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
   std::unique_ptr<SessionSettings> settings;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   if (languages) {
-    settings = LoadLanguageSettings(std::move(persona), std::move(timezone),
+    settings = LoadLanguageSettings(std::move(admitted), std::move(timezone),
                                     std::move(languages), proxy_carries_udp);
     if (!settings) {
       return base::unexpected(
@@ -595,7 +595,7 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
 #endif
   if (!settings) {
     settings = std::make_unique<SessionSettings>(
-        std::move(persona), std::move(timezone), std::nullopt, base::File(),
+        std::move(admitted), std::move(timezone), std::nullopt, base::File(),
         proxy_carries_udp);
   }
   if (!settings->presented) {

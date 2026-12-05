@@ -96,7 +96,7 @@ class CONTENT_EXPORT SessionSettings final
   // Takes the admitted Persona, or none for a Session that presents the
   // machine, the Session's optional locale settings, and whether its proxy
   // carries UDP.
-  SessionSettings(std::optional<AdmittedPersona> persona,
+  SessionSettings(std::optional<AdmittedPersona> admitted,
                   std::optional<std::string> timezone,
                   std::optional<std::vector<std::string>> languages,
                   base::File locale_pack = base::File(),
@@ -241,16 +241,17 @@ class CONTENT_EXPORT SessionSettings final
 
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
-  // The Persona the Session presents; nullopt for a Session that presents
-  // the machine, whose pages find its fonts and its window.
-  const std::optional<PresentedPersona> presented;
   // Whether the context's proxy carries UDP, answering bound UDP proxying on
   // its own address: under a WebRTC IP handling policy without non-proxied
   // UDP, the Session's pages then send WebRTC's UDP through it.
   const bool proxy_carries_udp;
   // When the Session began, which a Linux Session's WebAuthn capabilities
-  // wait on.
+  // wait on. Declared before `presented`, so that it is taken before the
+  // browser derives the Persona's values, whose time the wait counts.
   const base::TimeTicks created = base::TimeTicks::Now();
+  // The Persona the Session presents; nullopt for a Session that presents
+  // the machine, whose pages find its fonts and its window.
+  const std::optional<PresentedPersona> presented;
 
  private:
   const base::ScopedPlatformFile locale_pack_;
