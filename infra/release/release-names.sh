@@ -3,7 +3,8 @@
 # The names of a browser release's files, sourced by release-files.sh, which
 # gives them, check-draft.sh, which allows a draft no others, and
 # place-signed-mac.sh, which places the signed macOS archive only under such
-# a name, so that a name the first gives is never one the others refuse.
+# a name, so that a name the first gives is never one the others refuse
+# where they take such a file.
 
 # A build's version: four numbers, as Chromium's.
 version_number='[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
