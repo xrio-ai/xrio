@@ -24,9 +24,10 @@
 #    entitlements, signer and timestamp against the records, by Chromium's
 #    list of parts in the unsigned archive's packaging folder. In
 #    developer-id it names a part that carries disable-library-validation
-#    or get-task-allow, or lacks an option Chromium's list gives it, and a
-#    part, or any Mach-O file in the app, that is not signed or names a team
-#    other than <team>;
+#    or get-task-allow, or lacks an option Chromium's list gives it, a part
+#    that is not signed or names a team other than <team>, and any other
+#    Mach-O file in the app that is not signed, carries either of those
+#    entitlements or names another team;
 # 5. in developer-id alone, an app whose stapled ticket `xcrun stapler
 #    validate` refuses, or that Gatekeeper (`spctl --assess --type execute`)
 #    refuses. An ad-hoc app, a rehearsal's, has no ticket and Gatekeeper

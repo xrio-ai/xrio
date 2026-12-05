@@ -425,6 +425,32 @@ named_once "is not signed" "a part of the list that is not signed"
 cp "$work/identity.json" "$work/signatures.json"
 rm "$work/identity/$extra"
 
+# sign with a certificate reads every Mach-O file of the app it signed, as
+# check does, with no team: a Mach-O file outside Chromium's list, which its
+# pipeline copies as it is, is refused unsigned, and signed beforehand by
+# the team with either entitlement a signature with the Developer ID never
+# carries.
+cp -R "$input" "$work/input-extra"
+printf '\xcf\xfa\xed\xfe' >"$work/input-extra/$extra"
+refused "$extra is not signed" "sign with a certificate, a Mach-O file outside the list unsigned" \
+  sign "$identity" "$work/input-extra" "$work/signed-extra-unsigned"
+named_once "is not signed" "sign with a certificate, a Mach-O file outside the list unsigned"
+for never in "$dlv" com.apple.security.get-task-allow; do
+  python3 -I -c '
+import plistlib, sys
+plistlib.dump({sys.argv[2]: True}, open(sys.argv[1], "wb"))
+' "$work/never.plist" "$never"
+  PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" --entitlements "$work/never.plist" \
+    "$work/input-extra/$extra"
+  refused "$extra carries $never, which a signature with the Developer ID never does" \
+    "sign with a certificate, a Mach-O file outside the list carrying $never" sign "$identity" "$work/input-extra" \
+    "$work/signed-extra-${never##*.}"
+done
+PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json codesign --sign "$identity" "$work/input-extra/$extra"
+passes "sign with a certificate, a Mach-O file outside the list signed" sign "$identity" "$work/input-extra" \
+  "$work/signed-extra"
+cp "$work/identity.json" "$work/signatures.json"
+
 # check-mac-archive.sh past codesign, on Linux, with stand-ins for macOS's
 # own tools alone: uname says Darwin; xcrun's stapler and spctl answer
 # FAKE_STAPLER and FAKE_SPCTL, each 0 or 1; codesign is the stand-in above.
