@@ -35,7 +35,9 @@
 #   being blobs, trees, commits, refs or graphql, and named in
 #   $FAKE_LOG/written in turn: FAKE_GIT_FAILS, the one of them that fails;
 #   FAKE_HEAD_NOW, the commit the branch is at when GitHub makes a commit on
-#   it, by default the one the request expects, a GraphQL error otherwise.
+#   it, by default the one the request expects, a GraphQL error otherwise;
+#   FAKE_GRAPHQL_ANSWER, GitHub's answer to a GraphQL request, in place of
+#   the stand-in's own.
 set -euo pipefail
 {
   echo "--"
@@ -168,6 +170,10 @@ case "$method $url" in
     if [[ $what == "${FAKE_GIT_FAILS:-}" ]]; then
       echo '{"message": "Reference already exists"}' | answer
       exit 22
+    fi
+    if [[ $what == graphql && -n ${FAKE_GRAPHQL_ANSWER:-} ]]; then
+      printf '%s\n' "$FAKE_GRAPHQL_ANSWER" | answer
+      exit 0
     fi
     if [[ $what == graphql ]]; then
       expected=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).variables.input.expectedHeadOid)' \

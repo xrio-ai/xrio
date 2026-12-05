@@ -155,6 +155,10 @@ FAKE_TAG_ANNOTATED=1 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes "
 FAKE_HEAD_NOW=$reset FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
   "the release-list branch cannot be moved from $at: it may have moved meanwhile" "a branch reset after the read" "$at"
 nothing_written "a branch reset after the read"
+# An answer with errors beside a commit, which GraphQL may give for part of a request, is no commit made.
+FAKE_GRAPHQL_ANSWER='{"data": {"createCommitOnBranch": {"commit": {"oid": "'$written'"}}}, "errors": [{"message": "a"}]}' \
+  FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused "the release-list branch cannot be moved from $at" \
+  "an answer with errors" "$at"
 FAKE_GIT_FAILS=graphql FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused \
   "the branch's commit cannot be made" "a failed request" "$at"
 
