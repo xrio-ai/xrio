@@ -156,6 +156,12 @@ const outerEmbedding = (sources: ReadonlyArray<string>, kept: string): Files => 
   "kept/outer@1.0.0/work/LICENSE": kept
 })
 
+/** `outerRecord`'s record under MIT, with `adapted` as its adapted code. */
+const outerAdapted = (adapted: ReadonlyArray<AdaptedCode>) => (root: string): EmbeddedRecord => ({
+  ...outerRecord("MIT")(root),
+  adapted
+})
+
 /** The module of `outer` that `outerEmbedding` writes. */
 const outerModules = (root: string) => [storedModule(root, "outer", "1.0.0", "main.js")]
 
@@ -786,6 +792,37 @@ describe("writeThirdPartyNotices", () => {
       assert.include(
         failed?.message,
         `the source map of ${module} holds ../src/borrowed.ts, whose line 2 says its code is Adapted from ${projectCodeAddress}, which adaptedCode lists for no origin of lender's`
+      )
+    }))
+
+  it.effect("matches a marker in an embedded package's source, which the host's map holds, against that package's entries", () =>
+    Effect.gen(function*() {
+      const files: Files = {
+        ...host("outer", {
+          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+          "main.js.map": JSON.stringify({
+            sources: ["webpack://outer/./node_modules/inner/index.js"],
+            sourcesContent: [adaptedModule]
+          })
+        }),
+        "kept/inner@2.0.0/LICENSE": "MIT, as kept\n",
+        "kept/adapted/project/LICENSE": "Project's MIT\n"
+      }
+      const embedded = yield* notices(files, outerModules, {
+        record: outerAdapted([fromProject("inner", projectNotice())])
+      })
+      assert.deepStrictEqual(listedIn(embedded.text), [
+        "inner 2.0.0, embedded in outer 1.0.0",
+        "outer 1.0.0",
+        "project, adapted in inner 2.0.0"
+      ])
+      const underHost = yield* failure(files, outerModules, {
+        record: outerAdapted([fromProject("outer", projectNotice())])
+      })
+      assert.instanceOf(underHost, NoticesProblem)
+      assert.include(
+        underHost?.message,
+        `holds webpack://outer/./node_modules/inner/index.js, whose line 2 says its code is Adapted from ${projectCodeAddress}, which adaptedCode lists for no origin of inner's`
       )
     }))
 
@@ -1685,7 +1722,10 @@ describe("the xrio command's dependencies", () => {
       const adapted = listed.filter((line) => kept.some(({ origin }) => line.startsWith(`${origin}, adapted in `)))
       assert.lengthOf(adapted, new Set(kept.map(({ origin }) => origin)).size)
       for (const entry of kept) {
-        assert.isTrue(installedNames.has(entry.package), `${entry.package}, which adaptedCode names, is not installed`)
+        assert.isTrue(
+          installedNames.has(entry.package) || embedded.some((line) => line.startsWith(`${entry.package} `)),
+          `${entry.package}, which adaptedCode names, is neither installed nor embedded in an installed package`
+        )
         const heading = adapted.find((line) => line.startsWith(`${entry.origin}, adapted in `)) ?? ""
         assert.match(
           heading.slice(`${entry.origin}, adapted in `.length),

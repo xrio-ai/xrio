@@ -346,7 +346,11 @@ export const adaptedMarkersOf = (text: string): ReadonlyArray<AdaptedMarker> => 
 
 /** Code a bundled package's own files, or the sources their maps hold, say they hold from another project, and its notice. */
 export interface AdaptedCode {
-  /** The package whose files hold it, by name, at whatever version. */
+  /**
+   * The package whose code holds it, by name, at whatever version: the one
+   * whose file carries the marker, or whose source a map carries it in, as a
+   * package another embeds, whose source the host's map holds.
+   */
   readonly package: string
   /** The project it came from, as its notice is headed. */
   readonly origin: string
@@ -448,6 +452,16 @@ const xregexp = keptNotice(
 const xregexpCode = byMarker(
   "taken from",
   "https://github.com/slevithan/xregexp/blob/95eeebeb8fac8754d54eafe2b4743661ac1cf028/src/xregexp.js#L794"
+)
+// pdf.js's built files and core-js's sources, which pdf.js's maps hold, both carry it.
+const proposal = keptNotice(
+  "MIT",
+  "proposal-math-sum/LICENSE",
+  "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/LICENSE"
+)
+const proposalCode = byMarker(
+  "adapted from",
+  "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/polyfill.mjs"
 )
 
 /**
@@ -588,18 +602,12 @@ export const adaptedCode: ReadonlyArray<AdaptedCode> = [
       "the header of trunk/js/readability.js, version 1.7.1, in Google Code's archive of http://code.google.com/p/arc90labs-readability"
     )
   },
+  { package: "pdfjs-dist", origin: "proposal-math-sum", found: proposalCode, notice: proposal },
   {
-    package: "pdfjs-dist",
+    package: "core-js",
     origin: "proposal-math-sum",
-    found: byMarker(
-      "adapted from",
-      "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/polyfill.mjs"
-    ),
-    notice: keptNotice(
-      "MIT",
-      "proposal-math-sum/LICENSE",
-      "https://github.com/tc39/proposal-math-sum/blob/3513d58323a1ae25560e8700aa5294500c6c9287/polyfill/LICENSE"
-    )
+    found: proposalCode,
+    notice: proposal
   },
   {
     package: "pdfjs-dist",
@@ -1268,7 +1276,8 @@ export const placeInTree = (tree: SourceTree, resolved: URL): TreePlace => {
  * What a module of the package `host` embeds, as its source map's `sources`
  * name them under its `sourceRoot`: the packages other than `host` itself,
  * by name, and the files of other projects' code in `host`'s own tree, each
- * with what `record` says of it.
+ * with what `record` says of it; and, by its place in the map, each source
+ * that is in such a package, with that package's name.
  *
  * Each source is resolved to the URL it names (`sourceLocationOf`), and read
  * for the package it is in by a `node_modules` folder in that URL's path. A
@@ -1291,7 +1300,12 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
   record: EmbeddedRecord
 ) {
   const path = yield* Path.Path
-  const embedded = { packages: new Array<string>(), works: new Array<readonly [file: string, work: EmbeddedWork]>() }
+  const embedded = {
+    packages: new Array<string>(),
+    works: new Array<readonly [file: string, work: EmbeddedWork]>(),
+    // For each source, by its place in the map, the package other than the host that it is in.
+    owners: new Map<number, string>()
+  }
   if (map === undefined) return embedded
   const { sourceRoot, sources } = map
   const root = sourceRoot ?? ""
@@ -1301,7 +1315,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     )
   )
   const tree = record.trees.find((candidate) => candidate.host === host.name && candidate.hostVersion === host.version)
-  for (const source of sources) {
+  for (const [index, source] of sources.entries()) {
     if (source === null) continue
     // A failure names the source as the map writes it, since the URL it
     // resolves to may be nowhere a reader can look.
@@ -1320,7 +1334,10 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
         : resolved.pathname
     )
     if (folder !== undefined) {
-      if (packageNameOf(folder) !== host.name) embedded.packages.push(packageNameOf(folder))
+      if (packageNameOf(folder) !== host.name) {
+        embedded.packages.push(packageNameOf(folder))
+        embedded.owners.set(index, packageNameOf(folder))
+      }
       continue
     }
     if (onDisk) return yield* problem("which is in no package, so what the module holds of it cannot be listed")
@@ -1434,34 +1451,49 @@ const readWorks = Effect.fn("ThirdPartyNotices.readWorks")(function*(
     }))
 })
 
-/** A text of a bundled module that markers are read in: its own, or a source's its map holds, with how a failure names it. */
+/**
+ * A text of a bundled module that markers are read in: its own, or a source's
+ * its map holds, with the package whose text it is and how a failure names it.
+ */
 interface MarkedText {
   readonly text: string
+  readonly owner: string
   readonly where: (line: number) => string
 }
 
 /**
  * The entries of `record.adapted` that `module`, a module of the package
- * `host`, needs: the one of `host`'s that lists the form and the address of
- * each marker (`adaptedMarkersOf`) in the module's text or in a source's its
- * map holds; and each of `host`'s found by the module's file, when the module
- * still says that entry's words whole. Fails on a marker that no entry of
- * `host`'s lists,
- * naming its file, or its map's source, and its line; and on a module found
- * by a file whose words it no longer holds.
+ * `host`, needs, each with the package, by name and version, whose code
+ * needs it. A marker (`adaptedMarkersOf`) belongs to the package whose text
+ * holds it: the module's own text is `host`'s, and a source its map holds is
+ * the package's that `owners` names for it by its place in the map, as one
+ * `host` embeds, at the version the record keeps for it, or else `host`'s. Each
+ * marker needs the entry of its package's that lists its form and address;
+ * and the module needs each of `host`'s found by the module's file, when the
+ * module still says that entry's words whole. Fails on a marker that no
+ * entry of its package's lists, naming its file, or its map's source, and its
+ * line; and on a module found by a file whose words it no longer holds.
  */
 const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
   module: BundledModule,
+  owners: ReadonlyMap<number, string>,
   host: Host,
   record: EmbeddedRecord
 ) {
   const path = yield* Path.Path
-  const entries = record.adapted.filter((entry) => entry.package === host.name)
+  // The version of a package `host` embeds, as the record keeps it for that version of `host`.
+  const embeddedVersionOf = (name: string) =>
+    name === host.name
+      ? host.version
+      : record.packages.find((kept) =>
+        kept.name === name && kept.host === host.name && kept.hostVersion === host.version
+      )?.version
   const texts: ReadonlyArray<MarkedText> = [
-    { text: module.text, where: (line) => `${module.path}, line ${line},` },
+    { text: module.text, owner: host.name, where: (line) => `${module.path}, line ${line},` },
     ...(module.map?.sourcesContent ?? []).flatMap((content, index): ReadonlyArray<MarkedText> =>
       content === null ? [] : [{
         text: content,
+        owner: owners.get(index) ?? host.name,
         where: (line) =>
           `the source map of ${module.path} holds ${
             module.map?.sources[index] ?? `source ${index}`
@@ -1469,33 +1501,41 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
       }]
     )
   ]
-  const needed = new Set<AdaptedCode>()
-  for (const { text, where } of texts) {
+  const needed = new Array<readonly [entry: AdaptedCode, adaptedIn: string]>()
+  for (const { text, owner, where } of texts) {
     for (const marker of adaptedMarkersOf(text)) {
-      const entry = entries.find(({ found }) =>
-        found._tag === "Address" && found.form === marker.form.toLowerCase() &&
+      const entry = record.adapted.find(({ package: name, found }) =>
+        name === owner && found._tag === "Address" && found.form === marker.form.toLowerCase() &&
         found.addresses.includes(marker.address)
       )
       if (entry === undefined) {
         return yield* new NoticesProblem({
           message: `${
             where(marker.line)
-          } says its code is ${marker.form} ${marker.address}, which adaptedCode lists for no origin of ${host.name}'s: read the origin's license and notice, and list it in adaptedCode, with its notice or the reason it needs none`
+          } says its code is ${marker.form} ${marker.address}, which adaptedCode lists for no origin of ${owner}'s: read the origin's license and notice, and list it in adaptedCode, with its notice or the reason it needs none`
         })
       }
-      needed.add(entry)
+      const version = embeddedVersionOf(owner)
+      if (version === undefined) {
+        return yield* new NoticesProblem({
+          message: `${where(marker.line)} is ${owner}'s, whose version ${
+            nameAndVersion(host)
+          } embeds this repository does not keep`
+        })
+      }
+      needed.push([entry, nameAndVersion({ name: owner, version })])
     }
   }
   const file = path.relative(host.folder, module.path).split(path.sep).join("/")
-  for (const entry of entries) {
-    if (entry.found._tag !== "File" || entry.found.file !== file) continue
+  for (const entry of record.adapted) {
+    if (entry.package !== host.name || entry.found._tag !== "File" || entry.found.file !== file) continue
     if (!says(module.text, entry.found.says)) {
       return yield* new NoticesProblem({
         message:
           `${module.path}, which adaptedCode names for ${entry.origin}'s code, no longer says "${entry.found.says}": read it again, and list what it holds now in adaptedCode`
       })
     }
-    needed.add(entry)
+    needed.push([entry, nameAndVersion(host)])
   }
   return needed
 })
@@ -1766,8 +1806,8 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
       for (const name of found.packages) embedded.packages.add(name)
       for (const [file, work] of found.works) embedded.works.set(file, work)
       embeds.set(folder, embedded)
-      for (const entry of yield* adaptedCodeIn(module, embedded.host, record)) {
-        adapted.set(entry, (adapted.get(entry) ?? new Set<string>()).add(nameAndVersion(embedded.host)))
+      for (const [entry, adaptedIn] of yield* adaptedCodeIn(module, found.owners, embedded.host, record)) {
+        adapted.set(entry, (adapted.get(entry) ?? new Set<string>()).add(adaptedIn))
       }
     }
   }
