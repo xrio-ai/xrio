@@ -9,7 +9,8 @@ import {
   listenerKey,
   reachesListener,
   sentFor,
-  shownAddress
+  shownAddress,
+  unreadIn
 } from "./Capture.ts"
 import { isNamed } from "./MacBrowser.ts"
 
@@ -240,6 +241,37 @@ describe("droppedIn", () => {
       ])
       assert.strictEqual(droppedIn([...others, ...lines]), drops.reduce((sum, [dropped]) => sum + dropped, 0))
       assert.strictEqual(droppedIn(others), 0)
+    }
+  )
+})
+
+describe("unreadIn", () => {
+  it("reads the packets the filter took past those tcpdump captured, as when it ended before reading them", () => {
+    // As tcpdump printed them as it ended, 0.4 s after it started, before
+    // the kernel's buffer had given it any packet.
+    const ended = [
+      "tcpdump: data link type PKTAP",
+      "tcpdump: listening on pktap,all, link-type PKTAP (Apple DLT_PKTAP), snapshot length 230 bytes",
+      "0 packets captured",
+      "54 packets received by filter",
+      "0 packets dropped by kernel"
+    ]
+    assert.strictEqual(unreadIn(ended), 54)
+    assert.strictEqual(unreadIn(["1 packet captured", "1 packet received by filter"]), 0)
+    assert.strictEqual(unreadIn(["tcpdump: data link type PKTAP"]), 0)
+  })
+
+  it.prop(
+    "gives the received count past the captured one, and none where every packet was captured",
+    [Count, Count, Padding],
+    ([captured, more, padding]) => {
+      const lines = (received: number) => [
+        `${" ".repeat(padding)}${counted(captured, "captured")}`,
+        counted(received, "received by filter"),
+        counted(0, "dropped by kernel")
+      ]
+      assert.strictEqual(unreadIn(lines(captured + more)), more)
+      assert.strictEqual(unreadIn(lines(captured)), 0)
     }
   )
 })

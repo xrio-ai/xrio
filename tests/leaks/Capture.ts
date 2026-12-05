@@ -168,12 +168,25 @@ const pktapInterfaces = Effect.fn("Capture.pktapInterfaces")(function*() {
   return (yield* output("ifconfig", ["-l"])).trim().split(/\s+/).filter((name) => name.startsWith("pktap"))
 })
 
-/** How many packets tcpdump says the kernel dropped, in what it printed as it ended, or none if it said nothing of it. */
-export const droppedIn = (messages: ReadonlyArray<string>) =>
-  messages.reduce((dropped, message) => {
-    const count = /^(\d+) packets? dropped by kernel$/.exec(message.trim())?.[1]
-    return count === undefined ? dropped : dropped + Number(count)
+/** The sum of tcpdump's counts of packets `what`, as it prints them as it ends, or none if it said nothing of them. */
+const countedIn = (messages: ReadonlyArray<string>, what: string) =>
+  messages.reduce((sum, message) => {
+    const trimmed = message.trim()
+    const count = /^(\d+) packets? (.*)$/.exec(trimmed)
+    return count === null || count[2] !== what ? sum : sum + Number(count[1])
   }, 0)
+
+/** How many packets tcpdump says the kernel dropped, in what it printed as it ended, or none if it said nothing of it. */
+export const droppedIn = (messages: ReadonlyArray<string>) => countedIn(messages, "dropped by kernel")
+
+/**
+ * How many packets tcpdump's filter took that it had not read when it
+ * ended, in what it printed then: those it received by its filter past
+ * those it captured. The kernel holds a packet for tcpdump until it reads
+ * it, and one still held as tcpdump ends is never written.
+ */
+export const unreadIn = (messages: ReadonlyArray<string>) =>
+  Math.max(0, countedIn(messages, "received by filter") - countedIn(messages, "captured"))
 
 /**
  * Captures, until the scope closes or `stop`, every packet on every
@@ -181,7 +194,8 @@ export const droppedIn = (messages: ReadonlyArray<string>) =>
  * the process each is marked with, into `capture.pcapng` in `directory`, a
  * file the test makes and only its user may read. `packets` reads what it
  * has captured so far, and `stop` ends the capture and reads it whole,
- * failing if the kernel dropped any packet, which the capture then lacks.
+ * failing if the kernel dropped any packet, or held any that tcpdump had
+ * not read as it ended, which the capture then lacks.
  * The file is deleted as the scope closes.
  *
  * tcpdump adds a `pktap` interface as it starts and removes it as it ends,
@@ -221,6 +235,11 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
       "-k",
       "-n",
       "-U",
+      // Each packet read as it comes, not once the kernel's buffer fills or
+      // its wait runs out: a packet still held there as tcpdump ends is
+      // never written, and a capture that ends before its first read writes
+      // no file header either.
+      "--immediate-mode",
       "-s",
       String(snapLength),
       "-w",
@@ -265,6 +284,12 @@ export const startCapture = Effect.fn("Capture.startCapture")(function*(director
       const dropped = droppedIn(messages)
       if (dropped > 0) {
         return yield* new CommandError({ message: `The capture lacks ${dropped} packets the kernel dropped` })
+      }
+      const unread = unreadIn(messages)
+      if (unread > 0) {
+        return yield* new CommandError({
+          message: `The capture lacks ${unread} packets its filter took that tcpdump had not read as it ended`
+        })
       }
       return yield* read([0])
     })
