@@ -14,9 +14,14 @@ name: Release
 # publishes the draft once they have read it and the run has passed whole.
 # Each release's list holds the builds of the list before it, so one draft
 # waits at a time: a run refuses while another browser tag's draft is not
-# yet published or removed. The list it uploads is the list's text, not yet
-# signed, which no Engine reads. test-release-workflow.mjs holds the
-# workflow to these rules.
+# yet published or removed. The draft holds the list's text as its writer
+# wrote it, release-list.unsigned.json, and the list as it is served,
+# release-list.json, that text signed by a job of its own on a runner
+# GitHub hosts. That job alone holds the release's signing key, and only
+# while the repository is public: before then every run is a rehearsal,
+# which signs with a key made in the job and lost with it, so that no list
+# signed with the release's key exists before the first public release.
+# test-release-workflow.mjs holds the workflow to these rules.
 on:
   push:
     # Each pattern is matched against the whole tag, + as one or more of
@@ -54,6 +59,7 @@ jobs:
       contents: write
     outputs:
       sums: ${{ steps.gather.outputs.sums }}
+      list: ${{ steps.list.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +98,20 @@ jobs:
           node packages/engine/scripts/write-release-list.ts \
             --downloads-at "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
             --out "$RUNNER_TEMP/release/release-list.unsigned.json" "${previous[@]}" "${build[@]}"
+      # The signing job takes the text from the run's artifact, and checks it
+      # against this SHA-256, which reaches it through the job's outputs.
+      - name: Give the list's SHA-256 to the signing job
+        id: list
+        run: |
+          sum=$(sha256sum "$RUNNER_TEMP/release/release-list.unsigned.json")
+          echo "sha256=${sum%% *}" >>"$GITHUB_OUTPUT"
+      - name: Give the list's text to the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-list-text
+          path: ${{ runner.temp }}/release/release-list.unsigned.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload the files to a draft release
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -134,3 +154,87 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/SHA256SUMS
+
+  # The list's text signed, on a runner GitHub hosts and discards after the
+  # job, never on our own runners, which keep what a job leaves for the next
+  # one and run every pull request's code. It takes the text from the run's
+  # artifact and checks it against the SHA-256 files gave, and runs nothing
+  # of the repository's but sign-list.mjs, which takes Node's own modules
+  # alone: the runner's Node, with no install. The release's key is named in
+  # one step, which runs only while the repository is public; before then,
+  # a rehearsal signs with a key made in sign-list.mjs's process and lost
+  # when it ends. The job's token reads the repository, to check out that
+  # script, and writes nothing.
+  sign:
+    name: the release list, signed
+    needs: files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To check out sign-list.mjs while the repository is private.
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/sign-list.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-list-text
+          path: ${{ runner.temp }}/text
+      - name: Check the list's text against the SHA-256 files gave
+        env:
+          SHA256: ${{ needs.files.outputs.list }}
+        run: |
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::The files job gave no SHA-256 of the list's text."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/text/release-list.unsigned.json" | sha256sum --check --strict
+      - name: Sign the list with the release's key
+        if: github.event.repository.visibility == 'public'
+        env:
+          RELEASE_LIST_SIGNING_KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}
+        run: node infra/release/sign-list.mjs "$RUNNER_TEMP/text/release-list.unsigned.json" "$RUNNER_TEMP/release-list.json"
+      - name: Sign the list with a throwaway key, in a rehearsal
+        if: github.event.repository.visibility != 'public'
+        run: node infra/release/sign-list.mjs --throwaway "$RUNNER_TEMP/text/release-list.unsigned.json" "$RUNNER_TEMP/release-list.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-list-signed
+          path: ${{ runner.temp }}/release-list.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # The signed list, uploaded to the draft beside the text it signs, by a
+  # job of its own on a runner GitHub hosts, which can write the repository
+  # and holds no key. upload-signed-list.sh refuses a list that does not sign
+  # the text files wrote, and a draft whose release-list.unsigned.json is
+  # another text. The job's token goes to that script alone, in its env, and
+  # to actions/checkout through its input.
+  upload-list:
+    name: the signed list, uploaded to the draft release
+    needs: [files, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To upload the signed list to the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-list-signed
+          path: ${{ runner.temp }}/signed
+      - name: Upload the signed list to the draft release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.files.outputs.list }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$SHA256" \
+            "$RUNNER_TEMP/signed/release-list.json"
