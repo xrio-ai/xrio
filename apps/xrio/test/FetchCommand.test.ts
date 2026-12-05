@@ -69,8 +69,10 @@ describe("startProblem", () => {
     assert.strictEqual(
       printableLine(database),
       "No location database. Where no setting names one, xrio browser install fetches the one this release was "
-        + "tested with, from the release list --release-list names; or name a MaxMind DB file with city records of "
-        + "your own with --location-database. Its path is /srv/\\\\u200bdb.mmdb, where the system said: missing"
+        + "tested with, from the release list --release-list names; after an xrio browser update that installed a "
+        + "newer build, run xrio browser update again instead, since install would put back the build this release "
+        + "pins. Or name a MaxMind DB file with city records of your own with --location-database. Its path is "
+        + "/srv/\\\\u200bdb.mmdb, where the system said: missing"
     )
   })
 
