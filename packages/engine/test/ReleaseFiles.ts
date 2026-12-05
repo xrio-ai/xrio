@@ -32,9 +32,9 @@ export const elfFor = (machine: number) => {
 export const [machOArm64, machOX64] = [0x0100000c, 0x01000007]
 
 /**
- * The start of a 64-bit little-endian Mach-O file for `cpu`, of the file
- * type `fileType`, an executable (`MH_EXECUTE`) by default: its header,
- * whole, as far as the writer reads one.
+ * The header of a 64-bit little-endian Mach-O file for `cpu`, of the file
+ * type `fileType`, an executable (`MH_EXECUTE`) by default, whole, as far
+ * as the writer reads one.
  */
 export const machOFor = (cpu: number, fileType = 2) => {
   const header = Buffer.alloc(32)
