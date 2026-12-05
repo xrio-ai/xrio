@@ -6,16 +6,20 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { parseSync } from "rolldown/utils"
 import {
   embeddedPackages,
+  type EmbeddedRecord,
   LicenseNotAllowed,
   noticesFileName,
   NoticesProblem,
   packageFolderOf,
   packageNameOf,
   patchSelectorOf,
+  placeInTree,
+  sourceLocationOf,
   sourceMapReferenceOf,
   sourceTrees,
   writeThirdPartyNotices
@@ -42,24 +46,32 @@ const stored = (name: string, version: string, license: string | undefined, file
 const storedModule = (root: string, name: string, version: string, module = "index.js") =>
   join(root, "node_modules/.pnpm", `${name.replace("/", "+")}@${version}`, "node_modules", name, module)
 
+/** What a test's workspace holds beside its files, and the record its notices are written from. */
+interface Workspace {
+  /** The text of its `pnpm-workspace.yaml`, with no package and no patch when not given. */
+  readonly settings?: string
+  /** The record for the workspace's root, or the repository's when not given. */
+  readonly record?: (root: string) => EmbeddedRecord
+}
+
 /**
- * A workspace of the test's own, with `pnpm-workspace.yaml` (holding
- * `workspaceSettings`), the bundled package `apps/bundled`, under
- * AGPL-3.0-only, and `files`, and the notices written for the paths
- * `modules` gives from the workspace's root. Gives the notices file's text,
- * or nothing when none was written, and what writing it gave.
+ * A workspace of the test's own, with `pnpm-workspace.yaml`, the bundled
+ * package `apps/bundled`, under AGPL-3.0-only, and `files`, and the notices
+ * written for the paths `modules` gives from the workspace's root, from the
+ * record `workspace` gives. Gives the notices file's text, or nothing when
+ * none was written, and what writing it gave.
  */
 const notices = (
   files: Files,
   modules: (root: string) => ReadonlyArray<string>,
-  workspaceSettings = "packages: []\n"
+  { settings = "packages: []\n", record }: Workspace = {}
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const root = yield* fileSystem.makeTempDirectoryScoped()
     const all: Files = {
-      "pnpm-workspace.yaml": workspaceSettings,
+      "pnpm-workspace.yaml": settings,
       "apps/bundled/package.json": manifest("bundled", "0.0.0", "AGPL-3.0-only"),
       ...files
     }
@@ -69,14 +81,18 @@ const notices = (
     }
     const packageFolder = path.join(root, "apps/bundled")
     const written = path.join(packageFolder, noticesFileName)
-    const result = yield* writeThirdPartyNotices({ packageFolder, modules: modules(root) }).pipe(Effect.result)
+    const result = yield* writeThirdPartyNotices({
+      packageFolder,
+      modules: modules(root),
+      ...(record === undefined ? {} : { record: record(root) })
+    }).pipe(Effect.result)
     const text = (yield* fileSystem.exists(written)) ? yield* fileSystem.readFileString(written) : undefined
     return { result, text }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 
 /** What writing the notices failed with, checking that it failed and wrote nothing. */
-const failure = (files: Files, modules: (root: string) => ReadonlyArray<string>, workspaceSettings?: string) =>
-  Effect.map(notices(files, modules, workspaceSettings), ({ result, text }) => {
+const failure = (files: Files, modules: (root: string) => ReadonlyArray<string>, workspace?: Workspace) =>
+  Effect.map(notices(files, modules, workspace), ({ result, text }) => {
     assert.isTrue(result._tag === "Failure", "writing the notices succeeded")
     assert.isUndefined(text, "a notices file was written")
     return result._tag === "Failure" ? result.failure : undefined
@@ -96,6 +112,56 @@ const headerCopyrightLines = (source: string): ReadonlyArray<string> =>
   (/^(?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*))*/.exec(source)?.[0] ?? "").split("\n").flatMap((line) =>
     /Copyright .*/.exec(line) ?? []
   )
+
+/**
+ * The copyright lines of every comment of `code`, a file a compiler built,
+ * which keeps its source's comments: read as the bundler's parser reads
+ * JavaScript, so that a string or a regular expression holding `//` is none.
+ */
+const commentCopyrightLines = (code: string): ReadonlyArray<string> =>
+  parseSync("built.js", code).comments.flatMap(({ value }) =>
+    value.split("\n").flatMap((line) => /Copyright .*/.exec(line) ?? [])
+  )
+
+/**
+ * A record of what the package `outer` 1.0.0 embeds, each under `license`:
+ * the package `inner` 2.0.0, and the file `vendor/work.js` of its own tree,
+ * whose texts it keeps in the workspace's `kept` folder.
+ */
+const outerRecord = (license: string) => (root: string): EmbeddedRecord => ({
+  packages: [{ name: "inner", version: "2.0.0", license, host: "outer", hostVersion: "1.0.0" }],
+  trees: [{
+    host: "outer",
+    hostVersion: "1.0.0",
+    root: "webpack://outer/",
+    own: ["./src/"],
+    ownCopyright: [],
+    embedded: { "./vendor/work.js": { name: "work", license, copyright: [], licenseText: "kept" } }
+  }],
+  keptFolder: join(root, "kept")
+})
+
+/** `outer`, whose module's map names `sources`, with `kept` as each text `outerRecord` keeps. */
+const outerEmbedding = (sources: ReadonlyArray<string>, kept: string): Files => ({
+  ...host("outer", {
+    "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+    "main.js.map": JSON.stringify({ sources })
+  }),
+  "kept/inner@2.0.0/LICENSE": kept,
+  "kept/outer@1.0.0/work/LICENSE": kept
+})
+
+/** The module of `outer` that `outerEmbedding` writes. */
+const outerModules = (root: string) => [storedModule(root, "outer", "1.0.0", "main.js")]
+
+/** `outer`, whose module's map names `sources` under `sourceRoot`, with the text `outerRecord` keeps for its work. */
+const outerMapped = (sourceRoot: string | undefined, sources: ReadonlyArray<string>): Files => ({
+  ...host("outer", {
+    "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+    "main.js.map": JSON.stringify({ ...(sourceRoot === undefined ? {} : { sourceRoot }), sources })
+  }),
+  "kept/outer@1.0.0/work/LICENSE": "MIT, as kept\n"
+})
 
 describe("writeThirdPartyNotices", () => {
   it.effect("writes each package once, by name, with its license and its license and notice files as it ships them", () =>
@@ -264,8 +330,12 @@ describe("writeThirdPartyNotices", () => {
         (root) => [storedModule(root, "unmapped", "1.0.0", "main.js")]
       )
       assert.deepStrictEqual(listedIn(unmapped.text), ["unmapped 1.0.0"])
-      // Another version of the host may embed another version, whose copyright lines differ.
-      const otherVersion = embedding("0.0.1", "//# sourceMappingURL=main.js.map", { "build/main.js.map": map })
+      // Another version of the host may embed another version, whose copyright
+      // lines differ. Its map names core-js alone, since a file of the host's
+      // own code fails at a version its tree is not named for.
+      const otherVersion = embedding("0.0.1", "//# sourceMappingURL=main.js.map", {
+        "build/main.js.map": JSON.stringify({ sources: ["webpack://pdf.js/./node_modules/core-js/internals/a.js"] })
+      })
       const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
       assert.include(
         otherFailed?.message,
@@ -328,7 +398,15 @@ describe("writeThirdPartyNotices", () => {
         // As tldts's build of several packages names its sibling's sources and its own.
         { sources: [`../../../${kept.name}/src/domain.ts`, "../../src/suffix-trie.ts", "../../index.ts"] },
         // The same, under a sourceRoot.
-        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] }
+        { sourceRoot: "../../..", sources: [`${kept.name}/src/domain.ts`, `${kept.host}/index.ts`] },
+        // A query or a fragment that names the host's own package names no
+        // file, and hides no package.
+        {
+          sources: [
+            `../../../${kept.name}/src/domain.ts?input=/node_modules/${kept.host}/index.js`,
+            `../../../${kept.name}/src/domain.ts#/node_modules/${kept.host}/index.js`
+          ]
+        }
       ]
       for (const map of maps) {
         const { files, modules } = sibling(map)
@@ -343,32 +421,47 @@ describe("writeThirdPartyNotices", () => {
       assert.include(failed?.message, "names ../../../../../../../src/stray.ts, which is in no package")
     }))
 
-  it.effect("lists another project's code that a dependency embeds from its own tree, with its license, and fails on a file it does not name", () =>
+  it.effect("lists another project's code that a dependency embeds from its own tree, with its license, and fails on a file no tree names", () =>
     Effect.gen(function*() {
       const tree = sourceTrees.find((candidate) => candidate.host === "pdfjs-dist")
       assert.isDefined(tree, "pdf.js's source tree is not named")
       const external = `${tree.root}./external/`
-      /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources`, with `files`. */
-      const embedding = (version: string, sources: ReadonlyArray<string>, files: Files = {}) => ({
+      /** The host at `version`, whose module `build/worker.mjs` has a map naming `sources` under `sourceRoot`, with `files`. */
+      const embedding = (
+        version: string,
+        sources: ReadonlyArray<string>,
+        { files = {}, sourceRoot }: { readonly files?: Files; readonly sourceRoot?: string } = {}
+      ) => ({
         files: stored(tree.host, version, "Apache-2.0", {
           LICENSE: "Apache\n",
           "wasm/LICENSE_PDFJS_QCMS": "MIT License, as pdf.js.qcms gives it\n",
           "build/worker.mjs": "export {}\n//# sourceMappingURL=worker.mjs.map\n",
-          "build/worker.mjs.map": JSON.stringify({ sources }),
+          "build/worker.mjs.map": JSON.stringify({ sourceRoot, sources }),
           ...files
         }),
         modules: (root: string) => [storedModule(root, tree.host, version, "build/worker.mjs")]
       })
-      const named = embedding(tree.hostVersion, [
+      const workerSources = [
         `${external}qcms/qcms.js`,
         `${external}brotli/decode.js`,
         `${external}qcms/qcms_utils.js`,
         // pdf.js's own code, and webpack's runtime, which need no notice of their own.
         `${tree.root}./src/core/worker.js`,
         `${tree.root}webpack/bootstrap`
-      ])
+      ]
+      const named = embedding(tree.hostVersion, workerSources)
       const { result, text } = yield* notices(named.files, named.modules)
       assert.strictEqual(result._tag, "Success")
+      // The same map with its namespace moved into a sourceRoot that ends in
+      // no slash, each source keeping the slash after it, as the source map
+      // format reads to the same files.
+      const namespace = tree.root.slice(0, -1)
+      const rooted = embedding(tree.hostVersion, workerSources.map((source) => source.slice(namespace.length)), {
+        sourceRoot: namespace
+      })
+      const rootedNotices = yield* notices(rooted.files, rooted.modules)
+      assert.strictEqual(rootedNotices.result._tag, "Success")
+      assert.strictEqual(rootedNotices.text, text)
       const listedHost = `${tree.host} ${tree.hostVersion}`
       const brotli = `brotli, embedded in ${listedHost} as external/brotli/decode.js`
       const qcms = `pdf.js.qcms, embedded in ${listedHost} as external/qcms/qcms.js`
@@ -442,36 +535,136 @@ describe("writeThirdPartyNotices", () => {
         const unnamedFailed = yield* failure(unnamed.files, unnamed.modules)
         assert.include(
           unnamedFailed?.message,
-          `${listedHost} embeds ${stray}, which is outside its own code and not named as another project's`
+          `names ${stray}, which is outside ${listedHost}'s own code and not named as another project's`
         )
       }
-      // Another version of the host, whose files may be others, under other licenses.
-      const otherVersion = embedding("0.0.1", [`${external}brotli/decode.js`])
-      const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
-      assert.include(
-        otherFailed?.message,
-        `${tree.host} 0.0.1 embeds ${external}brotli/decode.js, which is outside its own code and named only as ${listedHost} embeds it`
-      )
+      // Another version of the host, whose files may be others, under other
+      // licenses, and whose headers may name other holders: a file of its own
+      // code, as one of another project's, is not read as the tree says.
+      for (const source of [`${external}brotli/decode.js`, `${tree.root}./src/core/worker.js`]) {
+        const otherVersion = embedding("0.0.1", [source])
+        const otherFailed = yield* failure(otherVersion.files, otherVersion.modules)
+        assert.include(
+          otherFailed?.message,
+          `names ${source}, which is in no package, and sourceTrees names ${tree.host}'s tree only as ${listedHost} has it: read the files of ${tree.host} 0.0.1 again`
+        )
+      }
       // A license text the host ships with no text in it.
-      const blank = embedding(tree.hostVersion, [`${external}qcms/qcms.js`], { "wasm/LICENSE_PDFJS_QCMS": " \n\t\n" })
+      const blank = embedding(tree.hostVersion, [`${external}qcms/qcms.js`], {
+        files: { "wasm/LICENSE_PDFJS_QCMS": " \n\t\n" }
+      })
       const blankFailed = yield* failure(blank.files, blank.modules)
-      assert.include(
-        blankFailed?.message,
-        `the license text of pdf.js.qcms, embedded in ${listedHost}, wasm/LICENSE_PDFJS_QCMS, holds no text`
-      )
+      assert.include(blankFailed?.message, `the license text of ${qcms}, `)
+      assert.include(blankFailed?.message, "/wasm/LICENSE_PDFJS_QCMS, holds no text")
       // A license text the host is said to ship, and does not.
       const unshipped = embedding(tree.hostVersion, [`${external}jbig2/jbig2.js`])
       const unshippedFailed = yield* failure(unshipped.files, unshipped.modules)
       assert.include(unshippedFailed?.message, "LICENSE_PDFJS_JBIG2 cannot be read")
-      // Another package's file of the same name, which is that package's own.
-      const elsewhere = yield* notices(
-        host("other", {
-          "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
-          "main.js.map": JSON.stringify({ sources: [`${external}brotli/decode.js`] })
-        }),
-        (root) => [storedModule(root, "other", "1.0.0", "main.js")]
+      // Another package whose map names a file by a URL in no package, as
+      // pdf.js's maps do, or under a root of its own, as a build that names its
+      // sources by where they are published does: no tree of its own says
+      // whose code the file is, so the build fails rather than take it as the
+      // package's own.
+      const unnamedHosts = [
+        { sources: [`${external}brotli/decode.js`] },
+        { sourceRoot: "https://example.com/other/0123abc/src/", sources: ["index.ts"] }
+      ]
+      for (const map of unnamedHosts) {
+        const elsewhere = yield* failure(
+          host("other", {
+            "main.js": "export {}\n//# sourceMappingURL=main.js.map\n",
+            "main.js.map": JSON.stringify(map)
+          }),
+          (root) => [storedModule(root, "other", "1.0.0", "main.js")]
+        )
+        assert.instanceOf(elsewhere, NoticesProblem)
+        assert.include(
+          elsewhere?.message,
+          `names ${map.sources[0]}${
+            map.sourceRoot === undefined ? "" : ` under its sourceRoot ${map.sourceRoot}`
+          }, which is in no package, and sourceTrees names no tree of other's, so whose it is cannot be told`
+        )
+      }
+    }))
+
+  it.effect("holds what a package embeds to the list of licenses, and its kept text to holding text, as the record keeps them", () =>
+    Effect.gen(function*() {
+      const inner = "webpack://outer/./node_modules/inner/index.js"
+      const work = "webpack://outer/./vendor/work.js"
+      const innerNotice = "inner 2.0.0, embedded in outer 1.0.0"
+      const workNotice = "work, embedded in outer 1.0.0 as vendor/work.js"
+      const { result, text } = yield* notices(
+        outerEmbedding([inner, work, "webpack://outer/./src/main.js"], "MIT, as kept\n"),
+        outerModules,
+        { record: outerRecord("MIT") }
       )
-      assert.deepStrictEqual(listedIn(elsewhere.text), ["other 1.0.0"])
+      assert.strictEqual(result._tag, "Success")
+      assert.deepStrictEqual(listedIn(text), [innerNotice, "outer 1.0.0", workNotice])
+      assert.include(text, `${innerNotice}\nLicense: MIT\n\n---- LICENSE ----\n\nMIT, as kept\n`)
+      assert.include(text, `${workNotice}\nLicense: MIT\n\n---- work/LICENSE ----\n\nMIT, as kept\n`)
+      const cases: ReadonlyArray<readonly [source: string, named: string, kept: string]> = [
+        [inner, innerNotice, "kept/inner@2.0.0/LICENSE"],
+        [work, workNotice, "kept/outer@1.0.0/work/LICENSE"]
+      ]
+      for (const [source, named, kept] of cases) {
+        const notAllowed = yield* failure(
+          outerEmbedding([source], "GPL\n"),
+          outerModules,
+          { record: outerRecord("GPL-3.0-only") }
+        )
+        assert.instanceOf(notAllowed, LicenseNotAllowed)
+        assert.deepInclude(notAllowed, { named, license: "GPL-3.0-only" })
+        const blank = yield* failure(outerEmbedding([source], " \n\t\n"), outerModules, { record: outerRecord("MIT") })
+        assert.instanceOf(blank, NoticesProblem)
+        assert.include(blank?.message, `the license text of ${named}, `)
+        assert.include(blank?.message, `/${kept}, holds no text`)
+      }
+    }))
+
+  it.effect("reads a source named by a URL as the URL it resolves to, under its sourceRoot with or without a slash", () =>
+    Effect.gen(function*() {
+      const work = "work, embedded in outer 1.0.0 as vendor/work.js"
+      // Its own code and the named file, under a root that ends in no slash,
+      // as the source map format joins them, and through `..`; and under the
+      // same root with a query or a fragment after it, which names no file.
+      for (const sourceRoot of ["webpack://outer/src", "webpack://outer/src?build=1", "webpack://outer/src#top"]) {
+        const resolved = yield* notices(
+          outerMapped(sourceRoot, ["main.js", "../vendor/work.js"]),
+          outerModules,
+          { record: outerRecord("MIT") }
+        )
+        assert.strictEqual(resolved.result._tag, "Success", sourceRoot)
+        assert.deepStrictEqual(listedIn(resolved.text), ["outer 1.0.0", work], sourceRoot)
+      }
+      // A source whose `..` leaves the folder of its own code, or a package's
+      // folder, for a file the tree does not name; and one whose query names
+      // the host's own package, which names no file.
+      const strays = [
+        ["webpack://outer/src/", "../vendor/decoder.ts"],
+        [undefined, "webpack://outer/./src/../vendor/decoder.ts"],
+        [undefined, "webpack://outer/./node_modules/inner/../../vendor/decoder.ts"],
+        [undefined, "webpack://outer/vendor/decoder.js?input=/node_modules/outer/index.js"]
+      ] as const
+      for (const [sourceRoot, source] of strays) {
+        const failed = yield* failure(outerMapped(sourceRoot, [source]), outerModules, { record: outerRecord("MIT") })
+        assert.include(failed?.message, "which is outside outer 1.0.0's own code and not named as another project's")
+      }
+      // A URL the parser refuses, as one whose host opens a bracket it does not close.
+      const unreadable = yield* failure(outerMapped(undefined, ["webpack://[x/a.js"]), outerModules, {
+        record: outerRecord("MIT")
+      })
+      assert.include(unreadable?.message, "names webpack://[x/a.js, which cannot be read as a URL")
+      // A file URL with a host, which names no file on a system without
+      // network paths, and on Windows a network path in no package.
+      const remote = yield* failure(outerMapped(undefined, ["file://elsewhere/src/a.js"]), outerModules, {
+        record: outerRecord("MIT")
+      })
+      assert.include(
+        remote?.message,
+        process.platform === "win32"
+          ? "names file://elsewhere/src/a.js, which is in no package"
+          : "names file://elsewhere/src/a.js, which resolves to file://elsewhere/src/a.js, which names no file on this machine"
+      )
     }))
 
   it.effect("lists each version of a package apart, in the order of their numbers", () =>
@@ -562,7 +755,7 @@ describe("writeThirdPartyNotices", () => {
           (root) => [storedModule(root, "ok", "1.0.0"), storedModule(root, "bad", "1.0.0")]
         )
         assert.instanceOf(failed, LicenseNotAllowed)
-        assert.deepInclude(failed, { packageName: "bad", version: "1.0.0", license })
+        assert.deepInclude(failed, { named: "bad 1.0.0", license })
       }
     }))
 
@@ -613,7 +806,7 @@ describe("writeThirdPartyNotices", () => {
             storedModule(root, "lib", "2.0.0"),
             storedModule(root, "@scope/always", "0.1.0")
           ],
-          ["packages: []", "patchedDependencies:", ...order, ""].join("\n")
+          { settings: ["packages: []", "patchedDependencies:", ...order, ""].join("\n") }
         )
         const patchOf = (listed: string) =>
           new RegExp(`${listed}\\nLicense: MIT\\nModified by the patch (\\S+) `).exec(text ?? "")?.[1]
@@ -626,7 +819,7 @@ describe("writeThirdPartyNotices", () => {
       const failed = yield* failure(
         files,
         (root) => [storedModule(root, "lib", "1.5.0")],
-        "patchedDependencies:\n  lib@^1.0.0: patches/a.patch\n  lib@>=1.4.0: patches/b.patch\n"
+        { settings: "patchedDependencies:\n  lib@^1.0.0: patches/a.patch\n  lib@>=1.4.0: patches/b.patch\n" }
       )
       assert.include(failed?.message, "lib 1.5.0 is in more than one range the workspace patches")
     }))
@@ -647,7 +840,7 @@ describe("writeThirdPartyNotices", () => {
 
   it.effect("fails, writing nothing, outside a pnpm workspace or when the workspace's patches are no mapping", () =>
     Effect.gen(function*() {
-      const failed = yield* failure({}, () => [], "patchedDependencies:\n  - patches/a.patch\n")
+      const failed = yield* failure({}, () => [], { settings: "patchedDependencies:\n  - patches/a.patch\n" })
       assert.include(failed?.message, "its patchedDependencies is no mapping of packages to patch files")
       const outside = yield* Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
@@ -670,6 +863,152 @@ const Inside = Schema.NonEmptyArray(Folder).check(Schema.isMaxLength(5))
 const Version = Schema.String.check(
   Schema.isPattern(/^(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})$/)
 )
+
+describe("the copyright lines this test reads", () => {
+  it("are those of a header that a compiler's prologue comes before, as in a CommonJS build", () => {
+    const header = "/*\n * Copyright 2020 A Holder\n */\n"
+    const commonJs =
+      `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\n${header}exports.a = 1;\n`
+    assert.deepStrictEqual(headerCopyrightLines(commonJs), [])
+    assert.deepStrictEqual(commentCopyrightLines(commonJs), ["Copyright 2020 A Holder"])
+    assert.deepStrictEqual(commentCopyrightLines(`${header}// Copyright 2021 Another\nexport const a = 1\n`), [
+      "Copyright 2020 A Holder",
+      "Copyright 2021 Another"
+    ])
+  })
+
+  it("are none of a string or a regular expression that holds what starts a comment", () => {
+    const code = [
+      "\"use strict\";",
+      "const terms = \"See https://example.org for Copyright and Terms\";",
+      "const quoted = '/* Copyright 2020 Not A Comment */';",
+      "const pattern = /\\/\\/ Copyright 2020 Not A Comment either/;",
+      "// Copyright 2022 The Only Holder",
+      ""
+    ].join("\n")
+    assert.deepStrictEqual(commentCopyrightLines(code), ["Copyright 2022 The Only Holder"])
+  })
+})
+
+/** A part of a path, or of a URL's path, `..` among them, that neither escapes. */
+const Segment = Schema.String.check(Schema.isPattern(/^(?:\.\.|[a-z0-9_-]{1,8})$/))
+const Segments = Schema.Array(Segment).check(Schema.isMaxLength(4))
+const SomeSegments = Schema.NonEmptyArray(Segment).check(Schema.isMaxLength(4))
+/** A file's name, which ends a source. */
+const FileName = Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,8}\.js$/))
+/** A query or a fragment, of any text but whitespace. */
+const Suffix = Schema.String.check(Schema.isPattern(/^[?#]\S{0,12}$/))
+/** How a map gives its sourceRoot: as a URL, as a path from the map's folder, or as an absolute path. */
+const RootForm = Schema.Literals(["url", "relative", "absolute"])
+type RootForm = typeof RootForm.Type
+
+/** A sourceRoot of the form `form`, of `segments`, with no `/` at its end. */
+const rootOf = (form: RootForm, segments: ReadonlyArray<string>) =>
+  form === "url" ? `webpack://bundle/${segments.join("/")}` : `${form === "absolute" ? "/" : ""}${segments.join("/")}`
+
+/** What `source` under `sourceRoot` resolves to, from a map in `folder`: its URL, or that it cannot be read. */
+const resolvedHref = (folder: URL, sourceRoot: string, source: string) => {
+  const location = sourceLocationOf(folder, sourceRoot, source)
+  return location._tag === "Url" ? location.resolved.href : location._tag
+}
+
+describe("sourceLocationOf and placeInTree", () => {
+  const tree = sourceTrees.find((candidate) => candidate.host === "domutils")
+  /** The folder of a map, which a source given by a path is read from. */
+  const mapFolder = new URL("file:///project/node_modules/lib/dist/")
+  it("place a source as the writer and the test of the dependencies both read it", () => {
+    assert.isDefined(tree, "domutils's tree is not named")
+    if (tree === undefined) return
+    const commit = tree.root.slice(0, -1)
+    /** Where `source` under `sourceRoot` lies in the tree. */
+    const placed = (sourceRoot: string, source: string) => {
+      const location = sourceLocationOf(mapFolder, sourceRoot, source)
+      return location._tag === "Url" ? placeInTree(tree, location.resolved) : location
+    }
+    // The root as TypeScript writes it, with and without its last slash, and
+    // with `./`, a query, a fragment, or a slash that starts the source.
+    for (
+      const [sourceRoot, source] of [
+        [`${commit}/src/`, "stringify.ts"],
+        [`${commit}/src`, "stringify.ts"],
+        [`${commit}/`, "./src/stringify.ts"],
+        [`${commit}/src/`, "stringify.ts?v=1#top"],
+        ["", `${commit}/src/stringify.ts`]
+      ] as const
+    ) {
+      assert.deepStrictEqual(placed(sourceRoot, source), { _tag: "Own", path: "src/stringify.ts" }, sourceRoot + source)
+    }
+    assert.deepStrictEqual(placed(`${commit}/src/`, "../vendor/decoder.ts"), { _tag: "Unplaced" })
+    assert.deepStrictEqual(placed("https://example.com/", "src/stringify.ts"), { _tag: "Outside" })
+    assert.deepStrictEqual(placed("", "../src/stringify.ts"), { _tag: "Outside" })
+    assert.deepStrictEqual(placed("", "webpack://[x/a.js"), { _tag: "Unreadable" })
+    assert.deepStrictEqual(placed("webpack://[x/", "a.js"), { _tag: "Unreadable" })
+  })
+
+  it("resolves a source by the URL rules, from its map's folder for a path", () => {
+    const cases: ReadonlyArray<readonly [sourceRoot: string, source: string, resolved: string]> = [
+      // A namespace in the root, each source keeping the slash after it, as
+      // the namespace before each source.
+      ["webpack://pdf.js", "/webpack/bootstrap", "webpack://pdf.js/webpack/bootstrap"],
+      ["", "webpack://pdf.js/webpack/bootstrap", "webpack://pdf.js/webpack/bootstrap"],
+      // A path, and a path's query, which names no file.
+      ["", "../../tldts-core/src/domain.ts", "file:///project/node_modules/tldts-core/src/domain.ts"],
+      [
+        "",
+        "../../tldts-core/src/domain.ts?input=/node_modules/lib/index.js",
+        "file:///project/node_modules/tldts-core/src/domain.ts"
+      ],
+      ["../..", "tldts-core/src/domain.ts", "file:///project/node_modules/tldts-core/src/domain.ts"],
+      ["/elsewhere", "src/a.ts", "file:///elsewhere/src/a.ts"],
+      ["", "file:///elsewhere/src/a.ts#top", "file:///elsewhere/src/a.ts"]
+    ]
+    for (const [sourceRoot, source, resolved] of cases) {
+      assert.strictEqual(resolvedHref(mapFolder, sourceRoot, source), resolved, `${source} under ${sourceRoot}`)
+    }
+  })
+
+  it.prop(
+    "resolves a source the same with a query or a fragment after it",
+    [Segments, RootForm, Segments, Schema.Boolean, Segments, FileName, Suffix],
+    ([folder, form, root, sourceIsUrl, inside, file, suffix]) => {
+      const folderUrl = pathToFileURL(resolve("/", ...folder))
+      const sourceRoot = rootOf(form, root)
+      const source = `${sourceIsUrl ? "webpack://other/" : ""}${[...inside, file].join("/")}`
+      const plain = resolvedHref(folderUrl, sourceRoot, source)
+      assert.notStrictEqual(plain, "Unreadable")
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, `${source}${suffix}`), plain)
+    }
+  )
+
+  it.prop(
+    "resolves a source the same under a root with or without its last slash, and with a query or a fragment after it",
+    [Segments, RootForm, SomeSegments, Segments, FileName, Suffix],
+    ([folder, form, root, inside, file, suffix]) => {
+      const folderUrl = pathToFileURL(resolve("/", ...folder))
+      const sourceRoot = rootOf(form, root)
+      const source = [...inside, file].join("/")
+      const plain = resolvedHref(folderUrl, sourceRoot, source)
+      assert.notStrictEqual(plain, "Unreadable")
+      for (const variant of [`${sourceRoot}/`, `${sourceRoot}${suffix}`, `${sourceRoot}/${suffix}`]) {
+        assert.strictEqual(resolvedHref(folderUrl, variant, source), plain, variant)
+      }
+    }
+  )
+
+  it.prop(
+    "resolves a source given by a path to the file the path names, as the same file given by a file URL",
+    [Segments, Schema.Literals(["none", "relative", "absolute"]), Segments, Schema.Boolean, Segments, FileName],
+    ([folder, form, root, absolute, inside, file]) => {
+      const folderPath = resolve("/", ...folder)
+      const folderUrl = pathToFileURL(folderPath)
+      const sourceRoot = form === "none" ? "" : rootOf(form, root)
+      const source = `${absolute ? "/" : ""}${[...inside, file].join("/")}`
+      const fileUrl = pathToFileURL(resolve(folderPath, sourceRoot, source)).href
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, source), fileUrl)
+      assert.strictEqual(resolvedHref(folderUrl, sourceRoot, fileUrl), fileUrl)
+    }
+  )
+})
 
 describe("packageFolderOf", () => {
   it.prop(
@@ -952,15 +1291,25 @@ describe("the xrio command's dependencies", () => {
       // the bundle drops with its comments, is in the host's notice: as the
       // header gives it, or with its file, or within the years a line of the
       // same holder spans. So a later version of the host whose files name
-      // another holder, or a later year, fails here.
+      // another holder, or a later year, fails here. A map that holds no
+      // sources' content, as TypeScript writes for each file it builds, names
+      // one source, whose comments are the built file's, since TypeScript keeps
+      // them, though not always first: each copyright line of any comment of
+      // the built file is read for it. Each tree's maps name at least as many
+      // files of its own code as it is known to have, so that a lookup that
+      // finds too few fails.
       const SourceMap = Schema.fromJsonString(Schema.Struct({
+        sourceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
         sources: Schema.Array(Schema.NullOr(Schema.String)),
         sourcesContent: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String)))
       }))
+      const fewestOwnFiles: Readonly<Record<string, number>> = { "pdfjs-dist": 100, domutils: 10, entities: 10 }
       for (const tree of sourceTrees) {
-        const hostFolder = folders.find((folder) => manifestOf(folder).name === tree.host)
-        if (hostFolder === undefined) continue
-        const hostNotice = noticeOf(`${tree.host} ${manifestOf(hostFolder).version}`).split("\n")
+        const hostFolder = folders.find((folder) =>
+          manifestOf(folder).name === tree.host && manifestOf(folder).version === tree.hostVersion
+        )
+        assert.isDefined(hostFolder, `${tree.host} ${tree.hostVersion}, which sourceTrees names, is not installed`)
+        const hostNotice = noticeOf(`${tree.host} ${tree.hostVersion}`).split("\n")
         // The lines between the notice's license and its files.
         const printed = hostNotice.slice(2, hostNotice.indexOf(""))
         const named = (line: string, file: string) =>
@@ -975,24 +1324,34 @@ describe("the xrio command's dependencies", () => {
           })
         let ownFiles = 0
         for (const codeFile of codeFiles.filter((file) => file.startsWith(`${hostFolder}/`))) {
-          const reference = sourceMapReferenceOf(readFileSync(codeFile, "utf8"))
+          const code = readFileSync(codeFile, "utf8")
+          const reference = sourceMapReferenceOf(code)
           if (reference === undefined || reference._tag === "Unreadable") continue
+          const mapFile = reference._tag === "Inline" ? codeFile : join(dirname(codeFile), reference.path)
+          const mapFolder = pathToFileURL(dirname(mapFile))
           const map = Schema.decodeUnknownSync(SourceMap)(
-            reference._tag === "Inline" ? reference.json : readFileSync(join(dirname(codeFile), reference.path), "utf8")
+            reference._tag === "Inline" ? reference.json : readFileSync(mapFile, "utf8")
           )
           map.sources.forEach((source, index) => {
-            const file = source?.startsWith(tree.root) ? source.slice(tree.root.length) : ""
-            if (!tree.own.some((folder) => file.startsWith(folder))) return
-            const content = map.sourcesContent?.[index] ?? ""
-            assert.isNotEmpty(content, `${codeFile}'s map holds no ${source}`)
+            // Placed as the writer places it.
+            const location = source === null ? undefined : sourceLocationOf(mapFolder, map.sourceRoot ?? "", source)
+            const place = location?._tag === "Url" ? placeInTree(tree, location.resolved) : undefined
+            if (place?._tag !== "Own") return
+            const content = map.sourcesContent?.[index]
+            assert.isTrue(
+              content !== undefined && content !== null || map.sources.length === 1,
+              `${codeFile}'s map holds no ${source}`
+            )
             ownFiles += 1
-            for (const line of headerCopyrightLines(content)) {
-              const path = file.replace(/^\.\//, "")
-              assert.isTrue(named(line, path), `${tree.host}'s notice does not name ${line}, of ${path}`)
+            const lines = typeof content === "string" ? headerCopyrightLines(content) : commentCopyrightLines(code)
+            for (const line of lines) {
+              assert.isTrue(named(line, place.path), `${tree.host}'s notice does not name ${line}, of ${place.path}`)
             }
           })
         }
-        assert.isAbove(ownFiles, 100, `the maps of ${tree.host} name too few files of its own code`)
+        const fewest = fewestOwnFiles[tree.host]
+        assert.isDefined(fewest, `no count of ${tree.host}'s own files is known`)
+        assert.isAbove(ownFiles, fewest, `the maps of ${tree.host} name too few files of its own code`)
       }
       // The packages the bundle is known to hold, so that a lookup that found
       // too few fails here too.
