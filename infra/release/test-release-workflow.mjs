@@ -40,9 +40,15 @@
 //    release-list-text, with its SHA-256 as files' output list, and the
 //    signed list from sign to upload-list as release-list-signed; upload-list
 //    runs after both on a runner GitHub hosts and gives the draft the signed
-//    list through upload-signed-list.sh, with that SHA-256.
+//    list through upload-signed-list.sh, with that SHA-256;
+// 10. no other workflow of the repository names the signing key, in any case
+//    or form, passes every secret to a workflow it calls (secrets: inherit),
+//    or reads every secret at once (toJSON(secrets)), so that release.yml's
+//    one step stays the only place a run reaches the key. It guards against
+//    a slip: anyone who can write a workflow can still name the secret.
 // Each rule fails here when an edit below breaks it.
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
 
@@ -191,7 +197,8 @@ const problems = (text) => {
   ) {
     found.push("5: a secret reaches another step than sign's one step that signs with the release's key")
   }
-  if (text.split("secrets.").length !== 2) found.push("5: a secret is named outside that step's env")
+  // GitHub reads a context's name in any case, and as secrets[...] or toJSON(secrets) as well as secrets.<name>.
+  if ((text.match(/\bsecrets\b/giu) ?? []).length !== 1) found.push("5: a secret is named outside that step's env")
   if (JSON.stringify(workflow.env ?? {}).includes("secrets.")) {
     found.push("5: the workflow gives a secret to every step")
   }
@@ -308,6 +315,16 @@ const problems = (text) => {
   return found
 }
 
+// 10. What a workflow other than release.yml must not hold, each in any case.
+const keyForms = [
+  [/RELEASE_LIST_SIGNING_KEY/iu, "names the signing key"],
+  [/secrets\s*:\s*inherit/iu, "passes every secret on with secrets: inherit"],
+  [/toJSON\s*\(\s*secrets\s*\)/iu, "reads every secret with toJSON(secrets)"]
+]
+const otherProblems = (name, text) => keyForms.flatMap(([form, what]) => form.test(text) ? [`10: ${name} ${what}`] : [])
+const folder = dirname(path)
+const others = readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name) && name !== "release.yml")
+
 // Each edit, as the rule it must break, the text it replaces and its
 // replacement, each replacing the first place its text is found.
 const attestPin = source.match(/actions\/attest@[0-9a-f]{40}/u)?.[0] ?? "actions/attest@"
@@ -369,6 +386,12 @@ const edits = [
     "          TAG: ${{ github.ref_name }}\n          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}\n        run: |\n          bash infra/release/upload-signed-list.sh"
   ],
   ["5", "  sign:\n", "  sign:\n    env:\n      OTHER: ${{ secrets.OTHER }}\n"],
+  ["5", "          SUMS: ${{ needs.files.outputs.sums }}", "          SUMS: ${{ toJSON(secrets) }}"],
+  [
+    "5",
+    "          SUMS: ${{ needs.files.outputs.sums }}",
+    "          SUMS: ${{ Secrets['RELEASE_LIST_SIGNING_KEY'] }}"
+  ],
   [
     "5",
     "sign-list.mjs \"$RUNNER_TEMP/text/release-list.unsigned.json\" \"$RUNNER_TEMP/release-list.json\"\n",
@@ -445,10 +468,34 @@ for (const [index, [rule, from, to]] of edits.entries()) {
     failures.push(`${named}: it passes, though it breaks the rule`)
   }
 }
+if (!others.includes("ci.yml")) {
+  failures.push("10: ci.yml, the workflow its forms are tried in, is not beside release.yml")
+}
+for (const name of others) {
+  failures.push(
+    ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
+  )
+}
+// Each form, written into ci.yml as a workflow would hold it, fails rule 10.
+const ci = others.includes("ci.yml") ? readFileSync(join(folder, "ci.yml"), "utf8") : ""
+const slips = [
+  "          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}",
+  "          KEY: ${{ secrets['release_list_signing_key'] }}",
+  "    secrets: inherit",
+  "          ALL: ${{ toJSON( secrets ) }}"
+]
+for (const slip of slips) {
+  if (otherProblems("ci.yml", `${ci}\n${slip}\n`).length === 0) failures.push(`10: ci.yml with "${slip}" passes`)
+}
+if (otherProblems("ci.yml", `${ci}\n          KEY: \${{ secrets.ANOTHER_KEY }}\n`).length > 0) {
+  failures.push("10: ci.yml naming another secret fails")
+}
+
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its nine rules, and each of ${edits.length} edits breaks the one it is written to\n`
+  `release.yml holds its nine rules, and each of ${edits.length} edits breaks the one it is written to; `
+    + `no other of ${others.length} workflows reaches the signing key, and each of ${slips.length} slips is found\n`
 )
