@@ -7,9 +7,8 @@
  * (`BrowserBuilds.install`), and the next Engine that starts runs it. The
  * Engine's own browser, and every Session on it, keep the build they run,
  * which stays on disk: no build is replaced under an open Session. The
- * build's folder records that `autoUpdate` installed it
- * (`BrowserBuilds.lastAutoUpdate`),
- * which `GET /v1/engine` and `xrio status` give.
+ * build's folder records that `autoUpdate` installed it, which
+ * `GET /v1/engine` and `xrio status` give (`BrowserBuilds.lastAutoUpdate`).
  */
 import { type Engine, type ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, type Path, Result, Schema } from "effect"
@@ -92,11 +91,11 @@ class NotInstallable extends Schema.TaggedError<NotInstallable>()("NotInstallabl
  * anything of it is unpacked, and that it starts as the Engine starts a
  * browser, and removes no build. Its folder's record says that `autoUpdate`
  * installed it, and when (`BrowserBuilds.InstallOptions.installedBy`),
- * which `BrowserBuilds.lastAutoUpdate` reads. It says what it installed in a warning, the
- * level `xrio` writes, and so why it installed nothing where the install
- * failed, an attempt that cannot be recorded among them; where a build that
- * stands for it was the default already, or another install made one so
- * meanwhile, it says nothing. Gives the version of the build it made, or
+ * which `BrowserBuilds.lastAutoUpdate` reads. It says what it installed in
+ * a warning, the level `xrio` writes, and so why it installed nothing where
+ * the install failed, an attempt that cannot be recorded among them; where
+ * a build that stands for it was the default already, or another install
+ * made one so meanwhile, it says nothing. Gives the version of the build it made, or
  * found, the default, where it stands for `update`'s, whoever installed it,
  * or none where it installed nothing.
  */

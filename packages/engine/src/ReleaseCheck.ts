@@ -74,10 +74,10 @@ export interface ReleaseCheckOptions<R = StateDirectory> {
    * default, where that build stands for the one handed, as new and one this
    * release runs, whoever installed it, or none, which the check's warning
    * says, as done, from then on. It runs beside the check's turns, so that
-   * the next claim comes when it is due however long it takes. An Engine that closes interrupts it, and so does the check's
-   * end once Storage finds a newer Engine's version of the database (`run`),
-   * with no warning: a newer release's Engine on the state directory checks
-   * for itself. What it did, or why it did nothing, is its own to say; a
+   * the next claim comes when it is due however long it takes. An Engine
+   * that closes interrupts it, and so does the check's end once Storage
+   * finds a newer Engine's version of the database (`run`), with no warning:
+   * a newer release's Engine on the state directory checks for itself. What it did, or why it did nothing, is its own to say; a
    * failure of it is warned of, and the check goes on. It may need the
    * state directory as the Engine's Storage opened it, which the check
    * gives it, to keep there which builds it began under a claim.
