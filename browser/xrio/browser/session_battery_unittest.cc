@@ -4,6 +4,7 @@
 // fake host battery in place of the host's own.
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -153,6 +154,26 @@ TEST_F(SessionBatteryTest, SessionsKeepAFullBatteryOnMainsPower) {
     auto monitor = BindBatteryMonitor(page->GetPrimaryMainFrame());
     EXPECT_EQ(*QueryNextStatus(monitor), full_on_mains);
   }
+}
+
+// A Session without a Persona presents the machine, so its pages read the
+// host's battery, as Chrome's pages there do.
+TEST_F(SessionBatteryTest, ASessionWithoutAPersonaReadsTheHostBattery) {
+  const BatteryStatus discharging(/*charging=*/false,
+                                  /*charging_time=*/kInfinity,
+                                  /*discharging_time=*/5400, /*level=*/0.42);
+  device::BatteryStatusService::GetInstance()->SetBatteryManagerForTesting(
+      std::make_unique<FakeHostBattery>(discharging));
+  TestBrowserContext context;
+  xrio::SessionSettings::Attach(
+      context, std::make_unique<xrio::SessionSettings>(
+                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  auto page =
+      TestWebContents::Create(&context, SiteInstance::Create(&context));
+  NavigationSimulator::NavigateAndCommitFromBrowser(
+      page.get(), GURL("https://session.test/"));
+  auto monitor = BindBatteryMonitor(page->GetPrimaryMainFrame());
+  EXPECT_EQ(*QueryNextStatus(monitor), discharging);
 }
 
 TEST_F(SessionBatteryTest, OverlappingQueriesCloseTheConnection) {

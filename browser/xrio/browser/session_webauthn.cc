@@ -23,13 +23,13 @@ struct FirstCapabilitiesCall final : base::SupportsUserData::Data {
 const void* const kFirstCapabilitiesCallKey = &kFirstCapabilitiesCallKey;
 
 // Whether the Session presents Windows or Linux; nullopt for a BrowserContext
-// without Session settings. Admission refuses every other system.
+// that presents no Persona. Admission refuses every other system.
 std::optional<bool> PresentsWindows(const content::BrowserContext& context) {
   const SessionSettings* settings = SessionSettings::Get(context);
-  if (!settings) {
+  if (!settings || !settings->persona) {
     return std::nullopt;
   }
-  const std::string& name = settings->persona.operating_system.name;
+  const std::string& name = settings->persona->operating_system.name;
   if (name == "windows") {
     return true;
   }

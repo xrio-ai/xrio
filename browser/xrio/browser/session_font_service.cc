@@ -349,7 +349,8 @@ const scoped_refptr<base::SequencedTaskRunner>& SessionFontTaskRunner() {
 void AddSessionFontServices(const content::BrowserContext& context,
                             service_manager::BinderRegistry& registry) {
   const SessionSettings* settings = SessionSettings::Get(context);
-  if (!settings) {
+  // A Session without a Persona finds the machine's fonts, as Chrome's do.
+  if (!settings || !settings->fonts()) {
     return;
   }
   if (const std::string& font_set = settings->fonts()->linux_font_set();
