@@ -7,8 +7,8 @@
 #   remove-stage.sh <stage-dir>...
 #
 # <stage-dir> is a folder of <ci-dir>/builds, such as ~/xrio/ci/builds/<hash>,
-# given by its own name, not through a link; every one given is of one
-# <ci-dir>. A stage's fonts are hard links to the read-only copies in
+# given by its own name, not through a link and with no slash after it; every
+# one given is of one <ci-dir>, and none twice. A stage's fonts are hard links to the read-only copies in
 # <ci-dir>/fonts, which every stage of the same font shares, so a mode set on
 # a stage's file is set on that shared copy. Removing a folder's entries
 # needs only the folder writable, so this makes the stage's folders writable
@@ -28,24 +28,45 @@ die() {
 }
 
 (($# > 0)) || { echo "usage: remove-stage.sh <stage-dir>..." >&2; exit 2; }
+# The names staging gives the folders of builds: a stage's, the 16 hexadecimal
+# digits browser-inputs.sh prints, and the folder mktemp makes for a staging
+# in progress, which one stopped before its end leaves. In the C locale, so
+# that each range holds only those ASCII characters.
+LC_ALL=C
+readonly stage_name='^([0-9a-f]{16}|\.staging\.[0-9A-Za-z]{6})$'
 # Each is checked before any is removed, so that a mistyped one removes none.
-# The folder that holds the stage is resolved, and the stage's own name is
-# judged as given, so that no spelling of a link, "link/." or "link//"
-# among them, leads to the folder it names. An empty name is refused too,
-# since dirname gives "." for it, the working directory, which may be builds.
+# The last component is taken from the argument's own text, and must be one
+# of those names, whole: a command substitution would drop a trailing
+# newline, and any other spelling, "link/.", "..", an empty name or a
+# trailing slash among them, would leave this to work out which folder it
+# means. Only the folder that holds it is resolved.
 stages=() ci=
 for given in "$@"; do
-  name=$(basename -- "$given")
-  [[ -n $name && $name != . && $name != .. ]] || die "'$given' is not a stage: give the stage's own folder"
+  name=${given##*/}
+  [[ $name =~ $stage_name ]] || die "'$given' does not end in a name staging gives: give the stage's own folder"
+  # With its slash, so that "/<name>" is in "/".
+  folder=.
+  if [[ $given == */* ]]; then folder=${given%/*}/; fi
+  # "./" first, so that cd reads a folder named "-" as that folder, not as
+  # the previous working directory.
+  [[ $folder == /* ]] || folder=./$folder
   # Physically, -P, so that "link/.." is the folder above the link's target,
-  # as the system resolves the path, not the folder that holds the link.
-  parent=$(cd -P -- "$(dirname -- "$given")" 2>/dev/null && pwd -P) || die "$given is not a folder"
+  # as the system resolves the path, not the folder that holds the link. The
+  # slash after it keeps a newline that ends the folder's name, which the
+  # command substitution would otherwise drop.
+  parent=$(cd -P -- "$folder" 2>/dev/null && printf '%s/' "$PWD") || die "$given is not in a folder"
+  parent=${parent%/}
   # A CI directory is the one staging writes its lock in, so that a folder
-  # named builds elsewhere, or the store, <ci-dir>/fonts, is never a stage's.
-  [[ $(basename "$parent") == builds && -f $(dirname "$parent")/fonts.lock ]] ||
-    die "$given is not a stage, a folder of a CI directory's builds"
-  [[ -z $ci || $ci == "$(dirname "$parent")" ]] || die "$given is of another CI directory than $ci"
-  ci=$(dirname "$parent")
+  # named builds elsewhere is never a stage's.
+  [[ ${parent##*/} == builds && -f ${parent%/*}/fonts.lock ]] ||
+    die "$given is not in a CI directory's builds folder"
+  [[ -z $ci || $ci == "${parent%/*}" ]] || die "$given is of another CI directory than $ci"
+  ci=${parent%/*}
+  # Given twice, a stage would be removed once and then fail to be found,
+  # leaving the stages after it.
+  for stage in "${stages[@]}"; do
+    [[ $stage != "$parent/$name" ]] || die "$given names $stage again"
+  done
   stages+=("$parent/$name")
 done
 

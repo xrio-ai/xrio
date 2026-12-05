@@ -578,9 +578,17 @@ fi
 echo "Incomplete native discovery refused by hashing, fingerprinting, staging and main recording"
 # Older stages, of both variants, which retention keeps apart: a hundred and
 # one of each, the oldest release stage main's.
+# old_stage VARIANT INDEX names an older stage with a stage's name, sixteen
+# hexadecimal digits, the variant's eight first, which no hash of real inputs
+# here is likely to start with.
+old_stage() {
+  local prefix=a0a0a0a0
+  [[ $1 == release ]] || prefix=d0d0d0d0
+  printf '%s/ci/builds/%s%08x' "$work" "$prefix" "$2"
+}
 for index in $(seq 1 101); do
   for staged_variant in release dcheck; do
-    old=$work/ci/builds/old-$staged_variant-$index
+    old=$(old_stage "$staged_variant" "$index")
     if [[ $index == 1 && $staged_variant == release ]]; then old=$work/ci/builds/$main_release; fi
     mkdir -p "$old"
     printf 'variant %s\n' "$staged_variant" >"$old/STAGED.txt"
@@ -607,17 +615,17 @@ rm -f "$shared_font"
 for font in orphan released retained staging; do
   printf '%s font fixture\n' "$font" >"$work/ci/fonts/$font"
 done
-mkdir -p "$work/ci/builds/old-dcheck-1/xrio_fonts" "$work/ci/builds/old-dcheck-101/xrio_fonts" \
-  "$work/ci/builds/.staging.fixture/xrio_fonts"
-ln "$work/ci/fonts/released" "$work/ci/builds/old-dcheck-1/xrio_fonts/Released.ttf"
-ln "$work/ci/fonts/retained" "$work/ci/builds/old-dcheck-101/xrio_fonts/Retained.ttf"
-ln "$work/ci/fonts/staging" "$work/ci/builds/.staging.fixture/xrio_fonts/Staging.ttf"
+oldest_dcheck=$(old_stage dcheck 1) newest_dcheck=$(old_stage dcheck 101)
+mkdir -p "$oldest_dcheck/xrio_fonts" "$newest_dcheck/xrio_fonts" "$work/ci/builds/.staging.Fx1234/xrio_fonts"
+ln "$work/ci/fonts/released" "$oldest_dcheck/xrio_fonts/Released.ttf"
+ln "$work/ci/fonts/retained" "$newest_dcheck/xrio_fonts/Retained.ttf"
+ln "$work/ci/fonts/staging" "$work/ci/builds/.staging.Fx1234/xrio_fonts/Staging.ttf"
 # A folder of a stage that retention removes may be read-only, which removing
 # its entries must get past without making a file writable.
-chmod 555 "$work/ci/builds/old-dcheck-1/xrio_fonts"
+chmod 555 "$oldest_dcheck/xrio_fonts"
 # Adding the font directories must not change which stages are oldest.
-touch -d "@$((1767225600 + 1 * 60))" "$work/ci/builds/old-dcheck-1"
-touch -d "@$((1767225600 + 101 * 60))" "$work/ci/builds/old-dcheck-101"
+touch -d "@$((1767225600 + 1 * 60))" "$oldest_dcheck"
+touch -d "@$((1767225600 + 101 * 60))" "$newest_dcheck"
 # Pause after the shared copy exists but before this stage links it. Another
 # staging must not be able to acquire the pruning lock in that interval.
 cat >"$work/stand-ins/ln" <<'SH'
@@ -699,10 +707,10 @@ grep -qx "variant dcheck" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
 [[ -z $(compgen -G "$work/ci/fonts/*.??????") ]] ||
   { echo "Staging left a copy of its own beside the shared ones" >&2; exit 1; }
 grep -qx "native tests content_unittests Fixture.\*: 2 passed, 0 skipped in [0-9]* seconds" "$work/ci/builds/$dcheck_inputs/STAGED.txt"
-[[ $(compgen -G "$work/ci/builds/old-release-*" | wc -l) -eq 100 && -e $work/ci/builds/$main_release ]] ||
+[[ $(compgen -G "$work/ci/builds/a0a0a0a0*" | wc -l) -eq 100 && -e $work/ci/builds/$main_release ]] ||
   { echo "A DCHECK staging removed release stages" >&2; exit 1; }
 # The newest hundred DCHECK stages, this one included.
-[[ $(compgen -G "$work/ci/builds/old-dcheck-*" | wc -l) -eq 99 && ! -e $work/ci/builds/old-dcheck-1 && ! -e $work/ci/builds/old-dcheck-2 ]] ||
+[[ $(compgen -G "$work/ci/builds/d0d0d0d0*" | wc -l) -eq 99 && ! -e $oldest_dcheck && ! -e $(old_stage dcheck 2) ]] ||
   { echo "Retention did not keep the newest hundred DCHECK stages" >&2; exit 1; }
 # A newly written stage must satisfy its own cached-stage checks.
 stage_dcheck >"$work/dcheck-cached.log"
@@ -727,7 +735,7 @@ printf 'native tests: runtime skips counted\n' >>"$work/ci/builds/$release_input
 stage >"$work/cached.log"
 grep -qF "staged already" "$work/cached.log"
 # A release build staged for real: the newest hundred release stages stay,
-# this one, the first cached-build fixture and old-release-4 to -101, and so
+# this one, the first cached-build fixture and older release stages 4 to 101, and so
 # does main's, the oldest of all.
 rm -rf "${work:?}/ci/builds/$release_inputs"
 # A shared copy found writable, as copies from before the copies were made
@@ -736,7 +744,7 @@ chmod 664 "$shared_font"
 PATH="$work/stand-ins:$PATH" stage >"$work/release.log"
 [[ $(stat -c %a "$shared_font") == 444 ]] || { echo "Staging linked a shared font copy it found writable, and left it so" >&2; exit 1; }
 grep -qx "variant release" "$work/ci/builds/$release_inputs/STAGED.txt"
-[[ ! -e $work/ci/builds/old-release-2 && ! -e $work/ci/builds/old-release-3 && -e $work/ci/builds/old-release-4 ]] ||
+[[ ! -e $(old_stage release 2) && ! -e $(old_stage release 3) && -e $(old_stage release 4) ]] ||
   { echo "Retention did not keep the newest hundred release stages" >&2; exit 1; }
 [[ -e $work/ci/builds/$main_release ]] || { echo "Retention removed main's release stage" >&2; exit 1; }
 [[ $work/ci/builds/$release_inputs/xrio_fonts/Fixture.ttf -ef $work/ci/builds/$dcheck_inputs/xrio_fonts/Fixture.ttf ]] ||
@@ -816,12 +824,14 @@ removed=$work/ci/builds/$dcheck_inputs
 nested_font=$work/ci/fonts/$(sha256sum <"$work/Nested.ttf" | cut -d' ' -f1)
 chmod 555 "$removed/xrio_fonts/set-1/usr/share/fonts" "$removed/xrio_fonts"
 links=$(stat -c %h "$shared_font")
-# A folder named builds outside a CI directory, and a stage of another one.
-mkdir -p "$work/elsewhere/builds/stage"
+# A folder named builds outside a CI directory, and a stage of another one,
+# each with a stage's name.
+elsewhere_stage=$work/elsewhere/builds/$dcheck_inputs
+mkdir -p "$elsewhere_stage"
 other_stage=$work/leftover-ci/builds/$release_inputs
 # remove_refused LABEL MESSAGE STAGE... runs the command from $from, or the
-# test's folder, and holds that it fails with MESSAGE, its own refusal, and
-# removes nothing.
+# working directory, and holds that it fails with MESSAGE, its own refusal,
+# and removes nothing.
 remove_refused() {
   local before
   before=$(ls -A "$work/ci/builds")
@@ -830,29 +840,47 @@ remove_refused() {
     exit 1
   fi
   grep -qF -- "$2" "$work/remove.log" || { echo "remove-stage.sh refused $1 for another reason:" >&2; cat "$work/remove.log" >&2; exit 1; }
-  [[ $(ls -A "$work/ci/builds") == "$before" && -d $removed && -d $work/ci/fonts && -d $work/elsewhere/builds/stage &&
+  [[ $(ls -A "$work/ci/builds") == "$before" && -d $removed && -d $work/ci/fonts && -d $elsewhere_stage &&
     -d $other_stage ]] || { echo "remove-stage.sh removed something for $1" >&2; exit 1; }
 }
-ln -s "$removed" "$work/ci/builds/link-to-stage"
-remove_refused "a link to a stage" "link-to-stage is a link" "$work/ci/builds/link-to-stage"
-remove_refused "a link to a stage, as link/." "link-to-stage/.' is not a stage: give" "$work/ci/builds/link-to-stage/."
-remove_refused "a link to a stage, as link//" "link-to-stage is a link" "$work/ci/builds/link-to-stage//"
-rm "$work/ci/builds/link-to-stage"
-remove_refused "the shared fonts" "fonts is not a stage, a folder of a CI directory's builds" "$work/ci/fonts"
-remove_refused "the builds folder, as builds/." "builds/.' is not a stage: give" "$work/ci/builds/."
-remove_refused "the CI directory, as builds/.." "builds/..' is not a stage: give" "$work/ci/builds/.."
-from=$work/ci/builds remove_refused "an empty name, given from the builds folder" "'' is not a stage: give" ""
+readonly not_a_name="does not end in a name staging gives"
+# A link with a stage's name, to a stage.
+link=$work/ci/builds/0123456789abcdef
+ln -s "$removed" "$link"
+remove_refused "a link to a stage" "${link##*/} is a link" "$link"
 remove_refused "a folder of a builds folder outside a CI directory" \
-  "elsewhere/builds/stage is not a stage, a folder of a CI directory's builds" "$work/elsewhere/builds/stage"
-remove_refused "a stage beside a folder that is not one" "ci/fonts is not a stage" "$removed" "$work/ci/fonts"
+  "elsewhere/builds/$dcheck_inputs is not in a CI directory's builds folder" "$elsewhere_stage"
+remove_refused "a stage beside a folder that is not one" "ci/fonts' $not_a_name" "$removed" "$work/ci/fonts"
 remove_refused "stages of two CI directories" "is of another CI directory than" "$removed" "$other_stage"
+# A stage's path with a newline after it, which names no folder, and not the
+# stage of the name without it.
+remove_refused "a stage's path with a newline after it" "$not_a_name" "$removed"$'\n'
+# One stage given twice, before another, removes none of them: once with a
+# slash after it, and once by another path to the same folder.
+remove_refused "a stage given twice, the second with a slash after it" "$dcheck_inputs/' $not_a_name" \
+  "$removed" "$removed/" "$work/ci/builds/$release_inputs"
+from=$work/ci remove_refused "a stage given twice, by two paths" "/builds/$dcheck_inputs again" \
+  "$removed" "builds/../builds/$dcheck_inputs" "$work/ci/builds/$release_inputs"
+# Every last component that is not, whole, a name staging gives is refused,
+# at the end of a path into the builds folder and given from it.
+odd_names=("" . .. / "$dcheck_inputs/" "$dcheck_inputs//" "$dcheck_inputs/." "$dcheck_inputs/.."
+  "$dcheck_inputs"$'\n' $'\n'"$dcheck_inputs" "$dcheck_inputs " "${dcheck_inputs:0:15}" "${dcheck_inputs}0"
+  0123456789ABCDEF "${link##*/}/" "${link##*/}/." .staging. .staging.Ab1Cd .staging.Ab1Cd23 .staging.Ab1Cd2/
+  "*" - fonts)
+for odd in "${odd_names[@]}"; do
+  remove_refused "the name '$odd'" "$not_a_name" "$work/ci/builds/$odd"
+  from=$work/ci/builds remove_refused "the name '$odd', given from the builds folder" "$not_a_name" "$odd"
+done
+rm "$link"
 # Removed under the font lock, which the stand-in find checks as it walks the
-# stage.
+# stage, with the folder a staging stopped before its end left.
 rm -f "$work/font-barrier/removal-locked"
+staging_left=$work/ci/builds/.staging.Ab1Cd2
+mkdir "$staging_left"
 PATH="$work/stand-ins:$PATH" XRIO_FIXTURE_FONT_CACHE="$work/ci/fonts" XRIO_FIXTURE_FONT_BARRIER="$work/font-barrier" \
-  bash "$here/remove-stage.sh" "$removed"
+  bash "$here/remove-stage.sh" "$removed" "$staging_left"
 [[ -s $work/font-barrier/removal-locked ]] || { echo "remove-stage.sh walked no stage under the font lock" >&2; exit 1; }
-[[ ! -e $removed ]] || { echo "remove-stage.sh left the stage" >&2; exit 1; }
+[[ ! -e $removed && ! -e $staging_left ]] || { echo "remove-stage.sh left the stage or the staging's folder" >&2; exit 1; }
 for font in "$shared_font" "$nested_font"; do
   [[ $(stat -c %a "$font") == 444 ]] || { echo "Removing a stage changed the mode of $font" >&2; exit 1; }
 done
@@ -868,7 +896,7 @@ bash "$here/remove-stage.sh" "$work/ci/current/../builds/$release_inputs"
 [[ ! -e $other_stage && -d $work/ci/builds/$release_inputs ]] ||
   { echo "remove-stage.sh removed another stage than the one its path leads to" >&2; exit 1; }
 rm "$work/ci/current"
-echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were; under the font lock; the stage a path through a link and .. leads to removed, not its namesake beside the link; a link to a stage, as given or as link/. or link//, the shared fonts, builds/., builds/.., an empty name from the builds folder, a builds folder outside a CI directory, a list with one non-stage and stages of two CI directories refused, each by its own refusal, removing nothing"
+echo "Removal controls passed: a stage with read-only folders removed with its shared fonts' modes, bytes and other links as they were, beside a stopped staging's folder; under the font lock; the stage a path through a link and .. leads to removed, not its namesake beside the link; a link to a stage, a builds folder outside a CI directory, a list with one non-stage, stages of two CI directories, a stage's path with a newline after it, a stage given twice, with a slash after it or by another path, and ${#odd_names[@]} names that are not a stage's, each in a path and alone, refused, each by its own refusal, removing nothing"
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a pseudo-locale's pack the build made and settings written after the build refused"
