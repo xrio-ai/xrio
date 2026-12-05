@@ -24,7 +24,17 @@
 #   set when the download fails;
 # - FAKE_RUN, a workflow run, and FAKE_JOBS, its jobs;
 # - FAKE_RELEASE, the release a read of one by its id gives, or GitHub's
-#   404 when it is unset, as for a release removed.
+#   404 when it is unset, as for a release removed;
+# - FAKE_RUNS, the release workflow's runs on a tag's push, none by default;
+# - FAKE_REFS, the refs that start as the branch release-list's, [] by
+#   default, or FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
+#   the file the branch's release-list.json gives; and FAKE_BRANCH_TREE, the
+#   tree of any commit read, zeros by default;
+# - for the branch's writes, each recorded in $FAKE_LOG/<what>.json, what
+#   being blobs, trees, commits, refs for a ref made or moved for one moved,
+#   and named in $FAKE_LOG/written in turn: FAKE_TREE, the tree made, e...e
+#   by default; FAKE_GIT_FAILS, the one of them that fails, as GitHub fails
+#   an update that is not on top of where the branch is.
 set -euo pipefail
 {
   echo "--"
@@ -128,6 +138,41 @@ case "$method $url" in
     fi
     echo "$name" >>"$FAKE_LOG/uploaded"
     echo '{}' | answer
+    ;;
+  "GET "*/actions/workflows/release.yml/runs\?*)
+    no_runs='{"total_count": 0, "workflow_runs": []}'
+    printf '%s\n' "${FAKE_RUNS:-$no_runs}" | answer
+    ;;
+  "GET "*/git/matching-refs/heads/release-list)
+    if [[ -n ${FAKE_REFS_FAIL:-} ]]; then
+      echo '{"message": "Server Error"}' | answer
+      exit 22
+    fi
+    printf '%s\n' "${FAKE_REFS:-[]}" | answer
+    ;;
+  "GET "*/contents/release-list.json\?ref=*)
+    answer <"$FAKE_BRANCH_LIST"
+    ;;
+  "GET "*/git/commits/*)
+    printf '{"tree": {"sha": "%s"}}\n' "${FAKE_BRANCH_TREE:-$(printf '0%.0s' {1..40})}" | answer
+    ;;
+  "POST "*/git/blobs | "POST "*/git/trees | "POST "*/git/commits | "POST "*/git/refs | "PATCH "*/git/refs/heads/release-list)
+    what=${url##*/git/}
+    what=${what%%/*}
+    if [[ $method == PATCH ]]; then what=moved; fi
+    cp "${body#@}" "$FAKE_LOG/$what.json"
+    if [[ $what == "${FAKE_GIT_FAILS:-}" ]]; then
+      echo '{"message": "Reference update failed"}' | answer
+      exit 22
+    fi
+    echo "$what" >>"$FAKE_LOG/written"
+    case $what in
+      blobs) sha=$(printf 'b%.0s' {1..40}) ;;
+      trees) sha=${FAKE_TREE:-$(printf 'e%.0s' {1..40})} ;;
+      commits) sha=$(printf 'f%.0s' {1..40}) ;;
+      *) sha= ;;
+    esac
+    printf '{"sha": "%s"}\n' "$sha" | answer
     ;;
   *)
     echo "the stand-in has no answer for $method $url" >&2

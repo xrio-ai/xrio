@@ -174,3 +174,31 @@ browser_releases() { # <owner/name> [<tag>]
   fi
   [[ -z $newest ]] || echo "$newest"
 }
+
+# The tag of the release on standard input, as GitHub gives one, where the
+# release is <id>, published and no draft, and its tag one of the two forms
+# the release workflow starts on: browser-<version>, or browser-<version>-<n>
+# for a later build of the same version.
+published_browser_tag() { # <id>
+  json '
+    const tag = value.tag_name
+    const published = String(value.id) === args[0] && value.draft === false && typeof value.published_at === "string"
+    return published && typeof tag === "string" && /^browser-[0-9]+(\.[0-9]+){3}(-[0-9]+)?$/u.test(tag) ? tag : undefined
+  ' "$1"
+}
+
+# The commit the branch release-list of <owner/name> is at, from which the
+# Engine's release list is served, or "none" where there is no such branch.
+list_branch() { # <owner/name>
+  local answer
+  # Every ref that starts so, as an array, empty with none: a 404 would not
+  # tell a missing branch from a failed read.
+  answer=$(github --fail-with-body "$api/repos/$1/git/matching-refs/heads/release-list") || return 1
+  json '
+    if (!Array.isArray(value)) return undefined
+    const found = value.filter((ref) => ref.ref === "refs/heads/release-list")
+    if (found.length === 0) return "none"
+    const object = found[0].object
+    return found.length === 1 && object?.type === "commit" && /^[0-9a-f]{40}$/u.test(object.sha ?? "") ? object.sha : undefined
+  ' <<<"$answer"
+}
