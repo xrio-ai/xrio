@@ -63,6 +63,16 @@ const missingName = "missing.example.com"
  */
 const absentName = "absent.example.com"
 
+/**
+ * Whether the peer connection control runs here. It leaves a browser
+ * listening on the any-address, and joined to the mDNS group, for about ten
+ * seconds: in Linux's namespace that reaches nothing, but on a Mac it is on
+ * the Mac's own network, where no socket of a test's may be reachable. So on
+ * macOS it does not run, and the sockets witness stands there without a
+ * control.
+ */
+const peerConnectionControlRunsHere = process.platform !== "darwin"
+
 /** The name the namespace's resolvers must see once, from the test itself, so their check can fail. */
 const controlName = "control.leak.test"
 
@@ -457,11 +467,13 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * makes leaves the Mac; a lookup another service makes for the browser,
  * which the system log gives as that service's, though its answer carries
  * the browser; syspolicyd's check of a new build at its first launch; every
- * other service the browser may ask, such as locationd, whose requests
- * carry no mark of the browser that the capture could read; a group another
+ * other service the browser may ask, such as locationd, which was not
+ * measured, and whose requests the capture counts only if the system marks
+ * them with the browser, as it does trustd's; a group another
  * process holds, such as mDNS's, which the browser's join adds nothing to in
  * `netstat`'s listing; and a group another process joins during the watch,
- * which fails the check.
+ * which fails the check. And the sockets witness has no control on macOS,
+ * as `peerConnectionControlRunsHere` says.
  */
 layer(
   Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })), Layer.provideMerge(NodeServices.layer)),
@@ -597,14 +609,20 @@ layer(
       const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`
 
       // A request of the browser's own: Autofill asks its server about the
-      // page's forms once its server communication is on. On macOS the
-      // request leaves the Mac, with the page's form signatures alone.
-      const asking = yield* Effect.scoped(Effect.gen(function*() {
+      // page's forms once its server communication is on. Where the machine
+      // does not cut the browser off, as on macOS, the request leaves it,
+      // with the page's form signatures alone, and shows the capture can
+      // fail.
+      const { asking, sentForAutofill } = yield* Effect.scoped(Effect.gen(function*() {
         const watch = yield* machine.watch
-        return yield* runBrowser(machine, "Autofill", echo.pin, ({ connection }) =>
+        const left = Effect.map(watch.sent, (sent) => machine.cutsOff || sent.length > 0)
+        const run = yield* runBrowser(machine, "Autofill", echo.pin, ({ connection }) =>
           Effect.andThen(
             openRegularPage(connection, regularUrl),
-            until(watch.lookedUp(autofillHost), "a lookup of Autofill's server on the machine")
+            until(
+              Effect.zipWith(watch.lookedUp(autofillHost), left, (lookedUp, sent) => lookedUp && sent),
+              "a lookup of Autofill's server on the machine, and where the browser is not cut off, its request"
+            )
           ), {
           settings: {
             ...Browser.requestSettings,
@@ -614,11 +632,13 @@ layer(
           },
           watch: 0
         })
+        return { asking: run, sentForAutofill: yield* watch.sent }
       }))
       assert.isTrue(
         Destinations.elsewhere(asking.netLog, [addresses.echo.v4]).some(({ host }) => host === autofillHost),
         "The NetLog does not show Autofill's server"
       )
+      if (!machine.cutsOff) assert.isNotEmpty(sentForAutofill, "No packet of Autofill's request left the machine")
 
       // A Session's page asking its proxy for another host.
       const other = yield* runBrowser(machine, "other host", echo.pin, (started) =>
@@ -656,32 +676,34 @@ layer(
       // hides, and listens on the any-address. On macOS, mDNSResponder
       // already holds that group, so the join adds nothing `netstat` lists:
       // there, the machine's controls show its group witness can fail.
-      const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
-        const watch = yield* machine.watch
-        const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
-          Effect.flatMap(
-            openRegularPage(connection, regularUrl),
-            (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
-          ), {
-          webRtcPolicy: "default",
-          watch: (listened) =>
-            Effect.gen(function*() {
-              return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
-                (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
-            })
-        })
-        return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
-      }))
-      assert.isNotEmpty(sent, "No packet left the machine")
-      assert.isNotEmpty(
-        peer.listened.found,
-        `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
-      )
-      if (machine.seesEveryJoin) {
+      if (peerConnectionControlRunsHere) {
+        const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
+          const watch = yield* machine.watch
+          const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
+            Effect.flatMap(
+              openRegularPage(connection, regularUrl),
+              (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
+            ), {
+            webRtcPolicy: "default",
+            watch: (listened) =>
+              Effect.gen(function*() {
+                return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
+                  (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
+              })
+          })
+          return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
+        }))
+        assert.isNotEmpty(sent, "No packet left the machine")
         assert.isNotEmpty(
-          groups.found,
-          `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
+          peer.listened.found,
+          `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
         )
+        if (machine.seesEveryJoin) {
+          assert.isNotEmpty(
+            groups.found,
+            `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
+          )
+        }
       }
     }).pipe(Effect.scoped), { timeout: 180_000 })
 })

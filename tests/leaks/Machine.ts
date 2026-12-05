@@ -59,6 +59,8 @@ export interface Machine {
   readonly listening: (root: number) => Effect.Effect<ReadonlyArray<string>, unknown, Requirements>
   /** Whether a browser's join of a group shows however many processes already hold it, as one of the controls needs. */
   readonly seesEveryJoin: boolean
+  /** Whether nothing the browsers send reaches past the machine, as in Linux's namespace, whose devices lead nowhere. */
+  readonly cutsOff: boolean
   /** The findings of a run in which nothing was seen. */
   readonly quiet: Findings
 }
@@ -123,6 +125,7 @@ const linux: Machine = {
   }),
   listening: (root) => Effect.map(listeningSockets(root), offLoopback),
   seesEveryJoin: true,
+  cutsOff: true,
   quiet: { resolved: "[]", sent: [], joined: [] }
 }
 
@@ -270,6 +273,7 @@ const mac = Effect.fn("Machine.mac")(function*(browser: MacBrowser) {
     }),
     listening: (root) => Effect.map(macListeningSockets(root), offLoopback),
     seesEveryJoin: false,
+    cutsOff: false,
     quiet: { lookups: [], sent: [], joined: [], sessions: [] }
   } satisfies Machine
 })
