@@ -7,8 +7,9 @@
  * with it. It is written for the `xrio` package's build, to be called after
  * the bundler has written its files and before the package is packed.
  */
-import { Effect, FileSystem, Path, Schema } from "effect"
+import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { fileURLToPath } from "node:url"
+import { parseSync } from "rolldown/utils"
 import semver from "semver"
 import { parse as parseYaml } from "yaml"
 
@@ -208,10 +209,10 @@ export const sourceTrees: ReadonlyArray<SourceTree> = [
 ]
 
 /**
- * The ways a bundled file says that its code came from another project, as
- * the files of the command's dependencies and the sources their maps hold
- * write them, in any case: each followed, on its own line or the comment's
- * next, by the address of where it came from.
+ * The ways a bundled file's comment says that its code came from another
+ * project, as the files of the command's dependencies and the sources their
+ * maps hold write them, in any case: each followed, on its own line or the
+ * comment's next, by the address of where it came from.
  */
 export const adaptedMarkerForms: ReadonlyArray<string> = [
   "adapted from",
@@ -233,37 +234,34 @@ const markerForm = new RegExp(`\\b(?:${adaptedMarkerForms.map(literal).join("|")
 
 /**
  * The ways a comment says where its code came from by its first word alone,
- * as "// From https://..." does: each a form only there, and only with an
- * address right after it, since the word alone says nothing of the kind
- * anywhere else.
+ * as "// From https://..." does: each a form only at the start of a comment
+ * or of a line within one, and only with an address right after it, since
+ * the word alone says nothing of the kind anywhere else.
  */
 export const adaptedLeadingForms: ReadonlyArray<string> = ["from", "source:"]
 
-/** A comment whose first word is one of `adaptedLeadingForms`, right before an address; its form is the group. */
+/**
+ * A line of a comment whose first word, after any `*` or `/` that marks the
+ * line, is one of `adaptedLeadingForms`, right before an address; its form is
+ * the group.
+ */
 const leadingForm = new RegExp(
-  `^\\s*(?:\\/\\/+|\\/?\\*+|#)\\s*(${adaptedLeadingForms.map(literal).join("|")})(?=\\s+https?:\\/\\/)`,
+  `^\\s*(?:[*/]+\\s*)?(${adaptedLeadingForms.map(literal).join("|")})(?=\\s+https?:\\/\\/)`,
   "i"
 )
 
-/**
- * An address as a marker writes it: a URL up to whitespace, a quote, an
- * angle bracket or a backslash, which ends it where the marker is inside a
- * string, as in a bundle that a build wrote as one.
- */
+/** An address as a marker writes it: a URL up to whitespace, a quote, an angle bracket or a backslash. */
 const markerAddress = /https?:\/\/[^\s"'`<>\\]+/gi
 
 /** How many times `character` is in `text`. */
 const countOf = (text: string, character: string): number => text.split(character).length - 1
 
 /**
- * `found` without what ends the sentence, the brackets or the comment around
- * it: a stop, a comma, a semicolon or a colon at its end, a closing bracket
- * it does not open, as in "(https://example.com/project).", and the end of a
- * block comment and all after it.
+ * `found` without what ends the sentence or the brackets around it: a stop,
+ * a comma, a semicolon or a colon at its end, and a closing bracket it does
+ * not open, as in "(https://example.com/project).".
  */
 const trimmedAddress = (found: string): string => {
-  const closed = found.indexOf("*/")
-  if (closed !== -1) return trimmedAddress(found.slice(0, closed))
   const last = found.at(-1) ?? ""
   const opening = last === ")" ? "(" : last === "]" ? "[" : undefined
   const unopened = opening !== undefined && countOf(found, last) > countOf(found, opening)
@@ -277,38 +275,16 @@ const addressesIn = (text: string): ReadonlyArray<{ readonly address: string; re
     return { address, end: match.index + address.length }
   })
 
-/** `text` up to the first end of a block comment in it from `from` on, `*` and `/`, and whether it has one. */
-const toCommentEnd = (text: string, from = 0): { readonly text: string; readonly closed: boolean } => {
-  const closed = text.indexOf("*/", from)
-  return closed === -1 ? { text, closed: false } : { text: text.slice(0, closed), closed: true }
-}
-
-/**
- * The words `part`, a line, says: up to the first end of a block comment from
- * `from` on, without a comment's mark at its start or the whitespace around
- * them.
- */
-const commentWords = (part: string, from = 0): string =>
-  toCommentEnd(part, from).text.replace(/^\s*(?:\/\/+|\/?\*+|#)?\s*/, "").trimEnd()
-
-/**
- * Whether `line` goes on with the comment before it: it starts with a
- * comment's mark, `//`, `*` or `#`, or holds an address and nothing else, as
- * in a block comment that writes none; but not a source map's or a source's
- * own directive, `//# sourceMappingURL=` or `//@ sourceURL=`, which says
- * nothing of where code came from.
- */
-const continuesComment = (line: string): boolean =>
-  !/^\s*\/\/[#@]\s*source(?:Mapping)?URL=/.test(line) &&
-  (/^\s*(?:\/\/|\*|#)/.test(line) || /^\s*https?:\/\/\S+\s*$/.test(line))
+/** The words `line`, a line of a comment, says: without any `*` or `/` that marks it, or the whitespace around them. */
+const commentWords = (line: string): string => line.replace(/^\s*(?:[*/]+)?\s*/, "").trimEnd()
 
 /** Whether a line's text after its last address leaves its sentence open for another, as "and", "or", "&" or a comma does. */
 const leavesOpen = (text: string): boolean => /(?:\band|\bor|&|,)\s*$/i.test(text)
 
-/** The forms on `part`, a line: each of `adaptedMarkerForms`, and a leading form, by where each starts. */
-const formsOn = (part: string): ReadonlyArray<{ readonly form: string; readonly index: number }> => {
-  const leading = leadingForm.exec(part)
-  const forms = [...part.matchAll(markerForm)].map((match) => ({ form: match[0], index: match.index }))
+/** The forms on `line`, a line of a comment: each of `adaptedMarkerForms`, and a leading form, by where each starts. */
+const formsOn = (line: string): ReadonlyArray<{ readonly form: string; readonly index: number }> => {
+  const leading = leadingForm.exec(line)
+  const forms = [...line.matchAll(markerForm)].map((match) => ({ form: match[0], index: match.index }))
   const first = leading?.[1]
   return first === undefined || leading === null
     ? forms
@@ -316,12 +292,53 @@ const formsOn = (part: string): ReadonlyArray<{ readonly form: string; readonly 
 }
 
 /**
- * The lines of `text`, each with its number, counted from 1: those it writes,
- * and within them those a bundle that a build wrote as a string writes as
- * `\n` escapes, each counted as the line that holds it.
+ * A comment of a file, as its lines, each with its line in the file, counted
+ * from 1, and its text without the marks that open and close the comment.
  */
-const linesOf = (text: string): ReadonlyArray<{ readonly line: number; readonly part: string }> =>
-  text.split("\n").flatMap((written, index) => written.split("\\n").map((part) => ({ line: index + 1, part })))
+type SourceComment = ReadonlyArray<{ readonly line: number; readonly text: string }>
+
+/**
+ * Whether `value`, a line comment's text, is a source map's or a source's own
+ * directive, as `//# sourceMappingURL=` or `//@ sourceURL=`, which says
+ * nothing of where code came from.
+ */
+const isDirective = (value: string): boolean => /^[#@]\s*source(?:Mapping)?URL=/.test(value)
+
+/**
+ * The comments of `text`, read by the bundler's parser as the language the
+ * name of `file` gives, so that a string, a template or a regular expression
+ * that holds what starts a comment is none: each block comment, and each run
+ * of line comments on consecutive lines with only whitespace between them, as
+ * a comment that wraps its sentence over several `//` lines is one; but no
+ * source map's directive. A JSON file, by its name, has none, since JSON has
+ * no comments. Fails with the parser's errors when it cannot read `text`.
+ */
+export const commentsOf = (file: string, text: string): Result.Result<ReadonlyArray<SourceComment>, string> => {
+  if (/\.json$/i.test(file)) return Result.succeed([])
+  const parsed = parseSync(file, text)
+  const errors = parsed.errors.filter((error) => error.severity === "Error")
+  if (errors.length > 0) return Result.fail(errors.map((error) => error.message).join("; "))
+  // Where each line of `text` starts, so that a comment's offset gives its line.
+  const lineStarts = [0, ...[...text.matchAll(/\n/g)].map((match) => match.index + 1)]
+  const lineAt = (offset: number): number => lineStarts.findLastIndex((lineStart) => lineStart <= offset) + 1
+  const comments = new Array<Array<{ readonly line: number; readonly text: string }>>()
+  let previous: { readonly type: string; readonly end: number } | undefined
+  for (const comment of parsed.comments) {
+    if (comment.type === "Line" && isDirective(comment.value)) {
+      previous = undefined
+      continue
+    }
+    const first = lineAt(comment.start)
+    const lines = comment.value.split("\n").map((line, index) => ({ line: first + index, text: line }))
+    const last = comments.at(-1)
+    const continues = comment.type === "Line" && previous?.type === "Line" &&
+      /^[ \t]*\r?\n[ \t]*$/.test(text.slice(previous.end, comment.start))
+    if (continues && last !== undefined) last.push(...lines)
+    else comments.push(lines)
+    previous = comment
+  }
+  return Result.succeed(comments)
+}
 
 /** An address a line of a file gives, saying that its code came from another project. */
 export interface AdaptedMarker {
@@ -334,50 +351,46 @@ export interface AdaptedMarker {
   /**
    * The words of the attribution that gives it, as the file writes them: its
    * line's, and the next line's where the marker reads that line too, joined
-   * by a space, each without its comment's mark, the whitespace around it, or
-   * the end of a block comment and all after it.
+   * by a space, each without the `*` or `/` that marks it or the whitespace
+   * around it, and never past the comment they are in.
    */
   readonly words: string
 }
 
 /**
- * Each address that a line of `text` gives after a form of
- * `adaptedMarkerForms`, or of `adaptedLeadingForms` where a comment starts
- * with it: those after the form on its line and before any other form there,
- * each a marker of its own, since one sentence may name two projects; and,
- * for the last form of a line, those on the next line too, where the line
- * gives none after the form or leaves its sentence open after its last one
- * ("... and"), and the next line goes on with the comment and holds no form
- * of its own, as a comment that wraps its sentence does. The end of a block
- * comment, `*` and `/`, ends the attribution: no address after it on its line
- * is read, nor the next line. A form that gives no address there is none,
- * since the check cannot tell where its code came from. A bundle that a build
- * wrote as a string writes its source's lines as `\n` escapes, which are read
- * as lines too, each counted as the line of the file that holds it.
+ * Each address that a line of one of `comments` (`commentsOf`) gives after a
+ * form of `adaptedMarkerForms`, or of `adaptedLeadingForms` where the line
+ * starts with it: those after the form on its line and before any other form
+ * there, each a marker of its own, since one sentence may name two projects;
+ * and, for the last form of a line, those on the comment's next line too,
+ * where the line gives none after the form or leaves its sentence open after
+ * its last one ("... and"), and the next line holds no form of its own, as a
+ * comment that wraps its sentence does. A marker never reads past its
+ * comment. A form that gives no address there is none, since the check
+ * cannot tell where its code came from.
  */
-export const adaptedMarkersOf = (text: string): ReadonlyArray<AdaptedMarker> => {
-  const lines = linesOf(text)
-  return lines.flatMap(({ line, part }, index) => {
-    const forms = formsOn(part)
-    return forms.flatMap(({ form, index: start }, at) => {
-      const after = toCommentEnd(part.slice(start + form.length, forms[at + 1]?.index))
-      const onLine = addressesIn(after.text)
-      const next = lines[index + 1]?.part ?? ""
-      // After the last address as read, so that what `trimmedAddress` drops, as a comma, is the sentence's.
-      const wraps = at === forms.length - 1 && !after.closed &&
-        (onLine.length === 0 || leavesOpen(after.text.slice(onLine.at(-1)?.end))) &&
-        continuesComment(next) && formsOn(next).length === 0
-      // The line's words run to the end of the comment its first form is in.
-      const words = [commentWords(part, forms[0]?.index), ...(wraps ? [commentWords(next)] : [])].join(" ")
-      return [...onLine, ...(wraps ? addressesIn(toCommentEnd(next).text) : [])].map(({ address }) => ({
-        line,
-        form,
-        address,
-        words
-      }))
+export const adaptedMarkersOf = (comments: ReadonlyArray<SourceComment>): ReadonlyArray<AdaptedMarker> =>
+  comments.flatMap((lines) =>
+    lines.flatMap(({ line, text }, index) => {
+      const forms = formsOn(text)
+      const next = lines[index + 1]?.text
+      const following = next ?? ""
+      return forms.flatMap(({ form, index: start }, at) => {
+        const after = text.slice(start + form.length, forms[at + 1]?.index)
+        const onLine = addressesIn(after)
+        // After the last address as read, so that what `trimmedAddress` drops, as a comma, is the sentence's.
+        const wraps = at === forms.length - 1 && next !== undefined &&
+          (onLine.length === 0 || leavesOpen(after.slice(onLine.at(-1)?.end))) && formsOn(next).length === 0
+        const words = [text, ...(wraps ? [following] : [])].map(commentWords).filter((said) => said !== "").join(" ")
+        return [...onLine, ...(wraps ? addressesIn(following) : [])].map(({ address }) => ({
+          line,
+          form,
+          address,
+          words
+        }))
+      })
     })
-  })
-}
+  )
 
 /** Code a bundled package's own files, or the sources their maps hold, say they hold from another project, and its notice. */
 export interface AdaptedCode {
@@ -411,10 +424,10 @@ interface FoundByMarker {
 /**
  * Code a marker with no address names, which the check cannot find and a
  * reading did: the file that holds it, by its path from the package's root,
- * and the words of the line it says it on, whole, as the attribution of a
- * marker's are read (`AdaptedMarker`), which that file must still hold when
- * it is bundled, so that a release whose words name another version of the
- * project fails until it is read again.
+ * and the words of the line of a comment it says it on, whole, as a marker's
+ * line's words are read (`AdaptedMarker`), which a line of the file's
+ * comments must still say when it is bundled, so that a release whose words
+ * name another version of the project fails until it is read again.
  */
 interface FoundByFile {
   readonly _tag: "File"
@@ -503,12 +516,13 @@ const proposalCode = byMarker(
  * origin keeps no other file of it, as isaac.js and Arc90's readability.js
  * do; or, for the BSD-licensed work between isaac.js and Effect's
  * `Random.js`, the notice that file carries, since nothing names where that
- * work is. The check reads each bundled file of a dependency, and each
- * source its map holds, for a marker (`adaptedMarkersOf`), and fails on one
- * whose words, whole, this list does not hold for its package. A marker with
- * no address is found
- * by reading, not by the check: Effect's `mimeTypes.js` says it was copied
- * from mime 4.1.0, and its `Random.js` names the work of William P. McMeans.
+ * work is. The check reads the comments of each bundled file of a
+ * dependency, and of each source its map holds, for a marker
+ * (`adaptedMarkersOf`), and fails on one whose words, whole, this list does
+ * not hold for the package whose text holds it. A marker with no address is
+ * found by reading, not by the check: Effect's `mimeTypes.js` says it was
+ * copied from mime 4.1.0, and its `Random.js` names the work of William P.
+ * McMeans.
  *
  * Markus Kuhn's `utf8_check.c` says its license is the page it names, which
  * lets its code be used under any of nine licenses, MIT among them, and names
@@ -1352,7 +1366,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
   }
   // For each source, by its place in the map, the package other than the host that it is in.
   const owners = new Map<number, string>()
-  if (map === undefined) return { ...embedded, texts: markedTextsOf(bundled, owners, host) }
+  if (map === undefined) return { ...embedded, ...yield* markedTextsOf(bundled, owners, host) }
   const { sourceRoot, sources } = map
   const root = sourceRoot ?? ""
   const mapFolder = yield* path.toFileUrl(map.folder).pipe(
@@ -1414,7 +1428,7 @@ const embeddedPackagesOf = Effect.fn("ThirdPartyNotices.embeddedPackagesOf")(fun
     }
     if (place._tag === "Work") embedded.works.push([place.file, place.work])
   }
-  return { ...embedded, texts: markedTextsOf(bundled, owners, host) }
+  return { ...embedded, ...yield* markedTextsOf(bundled, owners, host) }
 })
 
 /**
@@ -1510,36 +1524,64 @@ const readWorks = Effect.fn("ThirdPartyNotices.readWorks")(function*(
 })
 
 /**
- * A text of a bundled module that markers are read in: its own, or a source's
- * its map holds, with the package whose text it is and how a failure names it.
+ * A text of a bundled module that markers are read in, its own or a source's
+ * its map holds, as its comments (`commentsOf`), with the package whose text
+ * it is and how a failure names it.
  */
 interface MarkedText {
-  readonly text: string
+  readonly comments: ReadonlyArray<SourceComment>
   readonly owner: string
   readonly where: (line: number) => string
 }
 
 /**
+ * The comments of `text` (`commentsOf`), read as the file `file` names, and
+ * named in a failure as `named` says. Fails when the parser cannot read it,
+ * since what its comments say could not be told.
+ */
+const readComments = Effect.fn("ThirdPartyNotices.readComments")(function*(file: string, text: string, named: string) {
+  const comments = commentsOf(file, text)
+  if (Result.isFailure(comments)) {
+    return yield* new NoticesProblem({
+      message:
+        `${named} cannot be read by the parser, so what its comments say of code from other projects cannot be told: ${comments.failure}`
+    })
+  }
+  return comments.success
+})
+
+/**
  * The texts of `module`, a module of the package `host`, that markers are
  * read in: its own, which is `host`'s, and each source's content its map
  * holds, which is the package's that `owners` names for it by its place in
- * the map, as one `host` embeds, or else `host`'s.
+ * the map, as one `host` embeds, or else `host`'s. Each is read by the
+ * parser, as its file's or its source's name gives its language, and fails,
+ * naming it, when the parser cannot read it, since what its comments say
+ * could not be told.
  */
-const markedTextsOf = (
+const markedTextsOf = Effect.fn("ThirdPartyNotices.markedTextsOf")(function*(
   module: BundledModule,
   owners: ReadonlyMap<number, string>,
   host: Host
-): ReadonlyArray<MarkedText> => [
-  { text: module.text, owner: host.name, where: (line) => `${module.path}, line ${line},` },
-  ...(module.map?.sourcesContent ?? []).flatMap((content, index): ReadonlyArray<MarkedText> =>
-    content === null ? [] : [{
-      text: content,
+) {
+  const own: MarkedText = {
+    comments: yield* readComments(module.path, module.text, module.path),
+    owner: host.name,
+    where: (line) => `${module.path}, line ${line},`
+  }
+  const sources = new Array<MarkedText>()
+  for (const [index, content] of (module.map?.sourcesContent ?? []).entries()) {
+    if (content === null) continue
+    const source = module.map?.sources[index] ?? `source ${index}`
+    const named = `the source map of ${module.path} holds ${source}, which`
+    sources.push({
+      comments: yield* readComments(source, content, named),
       owner: owners.get(index) ?? host.name,
-      where: (line) =>
-        `the source map of ${module.path} holds ${module.map?.sources[index] ?? `source ${index}`}, whose line ${line}`
-    }]
-  )
-]
+      where: (line) => `the source map of ${module.path} holds ${source}, whose line ${line}`
+    })
+  }
+  return { own, sources }
+})
 
 /**
  * The entries of `record.adapted` that `texts`, the texts of a module of the
@@ -1562,8 +1604,8 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
   record: EmbeddedRecord
 ) {
   const needed = new Array<readonly [entry: AdaptedCode, adaptedIn: string]>()
-  for (const { text, owner, where } of texts) {
-    for (const marker of adaptedMarkersOf(text)) {
+  for (const { comments, owner, where } of texts) {
+    for (const marker of adaptedMarkersOf(comments)) {
       const entry = record.adapted.find(({ package: name, found }) =>
         name === owner && found._tag === "Marker" && found.says === marker.words
       )
@@ -1582,26 +1624,28 @@ const adaptedCodeIn = Effect.fn("ThirdPartyNotices.adaptedCodeIn")(function*(
 })
 
 /**
- * The entries of `record.adapted` of the package `host` that `module`, one of
- * its modules, needs: those found by its file (`FoundByFile`), when one of
- * its lines says the entry's words, whole, as a marker's words are read.
- * Fails on such an entry whose words the module no longer says.
+ * The entries of `record.adapted` of the package `host` that its module at
+ * `modulePath`, whose own text is `own`, needs: those found by its file
+ * (`FoundByFile`), when a line of one of its comments says the entry's words,
+ * whole, as a marker's line's words are read. Fails on such an entry whose
+ * words the module no longer says.
  */
 const adaptedFilesIn = Effect.fn("ThirdPartyNotices.adaptedFilesIn")(function*(
-  module: BundledModule,
+  modulePath: string,
+  own: MarkedText,
   host: Host,
   record: EmbeddedRecord
 ) {
   const path = yield* Path.Path
-  const file = path.relative(host.folder, module.path).split(path.sep).join("/")
-  const said = new Set(linesOf(module.text).map(({ part }) => commentWords(part)))
+  const file = path.relative(host.folder, modulePath).split(path.sep).join("/")
+  const said = new Set(own.comments.flatMap((lines) => lines.map(({ text }) => commentWords(text))))
   const needed = new Array<AdaptedCode>()
   for (const entry of record.adapted) {
     if (entry.package !== host.name || entry.found._tag !== "File" || entry.found.file !== file) continue
     if (!said.has(entry.found.says)) {
       return yield* new NoticesProblem({
         message:
-          `${module.path}, which adaptedCode names for ${entry.origin}'s code, no longer says "${entry.found.says}": read it again, and list what it holds now in adaptedCode`
+          `${modulePath}, which adaptedCode names for ${entry.origin}'s code, no longer says "${entry.found.says}": read it again, and list what it holds now in adaptedCode`
       })
     }
     needed.push(entry)
@@ -1802,12 +1846,13 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
  * projects' code in a dependency's own source tree that its module embeds, as
  * its map names it there, with the copyright lines of its header and its
  * license's text. So is each project whose code a dependency's module, or a
- * source its map holds, says it holds, by a marker whose words the record's
- * adapted code lists for the dependency, or by the module's file and words the
- * record names, once, naming every package that holds it, with the notice the
- * record keeps for it, unless the record says it needs none. The record is `options.record`, or else this module's own:
- * `embeddedPackages`, `sourceTrees`, `adaptedCode`, and the texts it keeps in
- * `embedded/` beside it.
+ * source its map holds, says in its comments it holds, by a marker whose
+ * words the record's adapted code lists for the package whose text holds it,
+ * or by the module's file and words the record names, once, naming every
+ * package that holds it, with the notice the record keeps for it, unless the
+ * record says it needs none. The record is `options.record`, or else this
+ * module's own: `embeddedPackages`, `sourceTrees`, `adaptedCode`, and the
+ * texts it keeps in `embedded/` beside it.
  *
  * A module under a `node_modules` folder is a dependency's. Any other is the
  * workspace's own, and its package, the nearest folder above it with a
@@ -1827,13 +1872,14 @@ const noticesText = (listed: ReadonlyArray<Notice>): string => {
  * that the package's tree at its version does not place, in a folder of its
  * own code or as a file of another project's, which any such URL is for a
  * package no tree names at its version, or when a dependency's module, or a
- * source its map holds, says its code came from another project by a marker
- * whose words the record's adapted code does not list for its package, or
- * a module the record names by its file no longer says what the record says
- * it does, or the record lists one package's code by the same words twice,
- * or gives one origin two different notices, a kept one
- * beside none among them (`NoticesProblem`). Code a package embeds or adapts is held to the list of
- * licenses as the package is (`LicenseNotAllowed`).
+ * source its map holds, cannot be read by the parser, or says its code came
+ * from another project by a marker whose words the record's adapted code does
+ * not list for its package, or a module the record names by its file no
+ * longer says what the record says it does, or the record lists one
+ * package's code by the same words twice, or gives one origin two different
+ * notices, a kept one beside none among them (`NoticesProblem`). Code a
+ * package embeds or adapts is held to the list of licenses as the package is
+ * (`LicenseNotAllowed`).
  */
 export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(function*(options: {
   readonly packageFolder: string
@@ -1891,8 +1937,8 @@ export const writeThirdPartyNotices = Effect.fn("ThirdPartyNotices.write")(funct
       for (const [file, work] of found.works) embedded.works.set(file, work)
       embeds.set(folder, embedded)
       const needed = [
-        ...yield* adaptedCodeIn(found.texts, embedded.host, record),
-        ...(yield* adaptedFilesIn(module, embedded.host, record)).map((entry) =>
+        ...yield* adaptedCodeIn([found.own, ...found.sources], embedded.host, record),
+        ...(yield* adaptedFilesIn(module.path, found.own, embedded.host, record)).map((entry) =>
           [entry, nameAndVersion(embedded.host)] as const
         )
       ]
