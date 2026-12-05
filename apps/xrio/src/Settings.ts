@@ -912,7 +912,8 @@ const flaggedSettings = {
       + "release trusts, where it runs the build xrio browser install or update made the default: true or false, "
       + "false by default; it needs the release check on. The Engine and its Sessions keep the build they run, and "
       + "xrio runs the new one from the next Engine that starts. An Engine xrio fetch runs in its own process installs "
-      + "nothing"
+      + "nothing; nor does any Engine where Sessions present Personas, as on Linux, since a release runs only the "
+      + "build its Persona library is for there"
   }, Effect.succeed(false)),
   releaseList: optional({
     key: ["releaseList"],
@@ -1738,23 +1739,28 @@ export const readSettings = Effect.fn("Settings.read")(
     // release, if any; none where the browser directory's default cannot be made, as from a relative HOME, since
     // nothing can be installed there, or where the Persona library cannot be read, since no build is then one this
     // release runs.
-    const browser = Option.isSome(reads.browser.value) || options.resolveDefault === false
-      ? reads.browser
-      : yield* Effect.all([
-        browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
-        SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
-      ]).pipe(
-        Effect.flatMap(([directory, runnable]) =>
-          Option.isSome(directory) && Option.isSome(runnable)
-            ? BrowserBuilds.current(directory.value, runnable.value)
-            : Effect.succeedNone
-        ),
-        Effect.map((installed): Read<Option.Option<string>> => ({
-          ...reads.browser,
-          value: Option.map(installed, ({ executablePath }) => executablePath)
-        })),
-        Effect.mapError((error) => new SettingProblem({ message: error.message }))
-      )
+    const browser: Read<Option.Option<string>> & { readonly defaultFile?: string } =
+      Option.isSome(reads.browser.value) || options.resolveDefault === false
+        ? reads.browser
+        : yield* Effect.all([
+          browserDirectoryOf(reads.browserDirectory.value).pipe(Effect.option),
+          SessionPool.runnableBuilds(process.platform).pipe(Effect.option)
+        ]).pipe(
+          Effect.flatMap(([directory, runnable]) =>
+            Option.isSome(directory) && Option.isSome(runnable)
+              ? Effect.map(
+                BrowserBuilds.current(directory.value, runnable.value),
+                (installed) => ({ installed, defaultFile: BrowserBuilds.currentName(runnable.value) })
+              )
+              : Effect.succeed({ installed: Option.none<BrowserBuilds.Default>(), defaultFile: undefined })
+          ),
+          Effect.map(({ defaultFile, installed }) => ({
+            ...reads.browser,
+            value: Option.map(installed, ({ executablePath }) => executablePath),
+            ...(Option.isSome(installed) && defaultFile !== undefined ? { defaultFile } : {})
+          })),
+          Effect.mapError((error) => new SettingProblem({ message: error.message }))
+        )
     const { autoUpdate, releaseCheck, releaseList } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
       return yield* new SettingProblem({
@@ -1849,7 +1855,13 @@ const isTextList = (value: unknown): value is ReadonlyArray<string> =>
  * `xrio.yaml`, as `GET /v1/engine` gives the running Engine's. The browser is
  * the executable an Engine run with `engine` launches (`browserFileOf`),
  * rather than the name it was given, which another `PATH` finds elsewhere,
- * and `null` with no `engine`. Each value is a number, a boolean, `null` when
+ * and `null` with no `engine`; but where no setting names it, the build this
+ * release runs by default, by the name of the file in the browser directory
+ * that names it (`BrowserBuilds.currentName`), whichever build that is: so
+ * that once `xrio browser update` or `autoUpdate` has made another build the
+ * default, which the next Engine that starts runs, a command still uses the
+ * Engine that runs the build before it, as the settings it was started with
+ * are the command's. Each value is a number, a boolean, `null` when
  * unset, or, for a value that is or holds text, as a path, a URL, a list or a
  * secret, its digest keyed with `key`, the key file's
  * (`SettingsDigest.settingValue`). A list the Engine reads without regard
@@ -1866,7 +1878,12 @@ export const comparable = (
   key: Redacted.Redacted,
   engine: Option.Option<Engine.EngineOptions>
 ): EngineSettings => {
-  const browser = Option.map(engine, (options) => options.browser.executablePath)
+  const { defaultFile } = reads.browser
+  // An object, which no path's text is, so that no browser a setting names can stand for the default.
+  const browser = Option.map(
+    engine,
+    (options) => defaultFile === undefined ? options.browser.executablePath : { defaultBuild: defaultFile }
+  )
   const values: Record<string, SettingValue> = {}
   for (const read of engineReads(reads)) {
     const name = keyText(read.names.key)

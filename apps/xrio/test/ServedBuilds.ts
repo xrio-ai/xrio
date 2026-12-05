@@ -102,6 +102,7 @@ export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
     return archive
   })
 
+/** The SHA-256 of `bytes`, in hex, as a list gives an archive's. */
 export const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
 /** The identifier the list gives each build's archive unless a test says otherwise. */

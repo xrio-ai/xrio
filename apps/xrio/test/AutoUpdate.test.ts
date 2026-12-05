@@ -3,16 +3,19 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Engine, type ReleaseCheck, ReleaseList, SessionPool } from "@xrio-dev/engine"
+import { Engine, ReleaseCheck, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { maxMindDb, temporaryFile } from "@xrio-dev/engine/test/MaxMindDb"
-import { trusting } from "@xrio-dev/engine/test/ReleaseSigning"
+import { makeTestKey, signedList, trusting } from "@xrio-dev/engine/test/ReleaseSigning"
 import { echoing, makeStandInBrowser } from "@xrio-dev/engine/test/StandInBrowser"
-import { Context, Effect, FileSystem, Layer, Logger, Option, References, Schema } from "effect"
+import { Context, Effect, Fiber, FileSystem, Layer, Logger, Option, References, Schedule, Schema } from "effect"
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { withAutoUpdate } from "../src/AutoUpdate.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { connection } from "../src/RunningEngine.ts"
 import type { Read, Reads, SettingNames, Source } from "../src/Settings.ts"
 import { archiveOf, platform, releases } from "./ServedBuilds.ts"
+import { xrio } from "./Xrio.ts"
 
 /**
  * The version of Xrio Browser the Persona library is for, the one build this
@@ -122,6 +125,40 @@ const withDefault = (version: string) =>
     return { directory, folder: `${directory}/${version}`, executablePath: done.executablePath }
   })
 
+/**
+ * `xrio`, run in this process with `args` against the browser directory
+ * `directory`, whose default is a stand-in browser, and the list at `list`:
+ * with the release check and `autoUpdate` on, a state directory, a location
+ * database and a home folder of the test's own, so that no developer's file
+ * is read, and the running Engine reached as `xrio` reaches it. Interrupted
+ * once standard error says `until`, if given.
+ */
+const serving = (directory: string, list: string) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const folder = yield* fileSystem.makeTempDirectoryScoped()
+    const env = {
+      XRIO_BROWSER_PATH: undefined,
+      XRIO_STATE_DIRECTORY: `${folder}/state`,
+      XRIO_BROWSER_DIRECTORY: directory,
+      XRIO_LOCATION_DATABASE: yield* temporaryFile(maxMindDb([])),
+      XRIO_RELEASE_CHECK: "true",
+      XRIO_RELEASE_LIST: list,
+      XRIO_AUTO_UPDATE: "true"
+    }
+    const place = { workingDirectory: folder, platform: process.platform, home: folder }
+    // The connection a command reaches the running Engine by, as `xrio` makes it, which a test gives itself.
+    return (args: ReadonlyArray<string>, until?: string) =>
+      xrio(args, { env, place, connection, ...(until === undefined ? {} : { interruptedAtStderr: until }) })
+  })
+
+/** Waits, on the live clock, until `holds` gives true, looking every 50 ms for 30 s, naming `what` it waited for. */
+const until = <E, R>(holds: Effect.Effect<boolean, E, R>, what: string) =>
+  Effect.flatMap(holds, (held) => held ? Effect.void : Effect.fail(`${what} has not happened`)).pipe(
+    Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 600 }),
+    Effect.catch((error) => Effect.sync(() => assert.fail(String(error))))
+  )
+
 describe.skipIf(process.platform === "win32")("autoUpdate", () => {
   it.effect("installs the build it is handed beside the one xrio ran, makes it the default, and logs it", () => {
     const { annotations, layer, logged } = warnings()
@@ -130,7 +167,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const before = yield* filesOf(folder)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
       const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
-      yield* autoUpdateOf(options)(yield* updateOf(list, library))
+      assert.isTrue(yield* autoUpdateOf(options)(yield* updateOf(list, library)))
       const now = yield* BrowserBuilds.current(directory, releaseRuns)
       assert.strictEqual(Option.getOrUndefined(now)?.version, library)
       const executablePath = Option.getOrUndefined(now)?.executablePath ?? ""
@@ -151,8 +188,11 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       // The default stands for the build handed: the library's own, as another install made it.
       const { directory } = yield* withDefault(library)
       const { asked, list } = yield* releases([{ version: library, archive: yield* archiveOf(library) }])
-      yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
-        yield* updateOf(list, library)
+      // The default stands for it, which the next Engine that starts runs.
+      assert.isTrue(
+        yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
+          yield* updateOf(list, library)
+        )
       )
       assert.deepStrictEqual(asked.filter((path) => path.endsWith(".tar.gz")), [])
       assert.deepStrictEqual(logged, [])
@@ -166,8 +206,10 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
       const archive = yield* archiveOf(library)
       // The list's SHA-256 is the archive's; what the server sends is another build's.
       const { list } = yield* releases([{ version: library, archive, sent: yield* archiveOf(older) }])
-      yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
-        yield* updateOf(list, library)
+      assert.isFalse(
+        yield* autoUpdateOf(yield* withAutoUpdate(optionsOf(list), readsOf(true, directory)))(
+          yield* updateOf(list, library)
+        )
       )
       assert.deepStrictEqual(logged, ["autoUpdate installed nothing, and the build xrio ran is kept"])
       assert.strictEqual(annotations[0]?.["version"], library)
@@ -222,7 +264,7 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         const built = yield* Layer.build(Engine.layer(engine))
         const pool = Context.get(built, SessionPool.SessionPool)
         const session = yield* pool.fresh()
-        yield* autoUpdateOf(options)(yield* updateOf(list, later, library))
+        assert.isTrue(yield* autoUpdateOf(options)(yield* updateOf(list, later, library)))
         assert.isTrue(
           logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${later}`)),
           String(logged)
@@ -241,6 +283,111 @@ describe.skipIf(process.platform === "win32")("autoUpdate", () => {
         assert.deepStrictEqual(yield* filesOf(folder), before)
       }).pipe(Effect.scoped, trusting(), Effect.provide(Layer.merge(layer, NodeServices.layer)))
     },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, the release check of a browser older than the build this release is made for, as an Engine
+  // runs it, whose own read hands the build to the installer `xrio serve` gives it.
+  it.live(
+    "installs the build its release check hands from a signed list, and asks nothing of a list it does not trust",
+    () => {
+      const { layer, logged } = warnings()
+      return Effect.gen(function*() {
+        for (const trusted of [true, false]) {
+          const { directory, folder } = yield* withDefault(older)
+          const before = yield* filesOf(folder)
+          const { asked, list } = yield* releases(
+            [{ version: library, archive: yield* archiveOf(library) }],
+            trusted ? signedList : (text) => signedList(text, [makeTestKey()])
+          )
+          const options = yield* withAutoUpdate(optionsOf(list), readsOf(true, directory))
+          const releaseCheck = options.releaseCheck ?? assert.fail("no release check")
+          const checked = yield* Effect.forkChild(
+            ReleaseCheck.run(releaseCheck, { xrioBrowser: true, version: older, runnable: releaseRuns }, platform).pipe(
+              Effect.provide(Storage.layerMemory),
+              trusting()
+            )
+          )
+          yield* until(Effect.sync(() => asked.includes("/releases.json")), "the list's read")
+          if (trusted) {
+            yield* until(
+              Effect.map(
+                BrowserBuilds.current(directory, releaseRuns),
+                (now) => Option.getOrUndefined(now)?.version === library
+              ),
+              "the install"
+            )
+            yield* until(
+              Effect.sync(() => logged.some((line) => line.includes("autoUpdate installed it"))),
+              "the warning"
+            )
+            assert.include(asked, `/${library}.tar.gz`)
+            assert.isTrue(logged.some((line) => line.startsWith(`autoUpdate installed Xrio Browser ${library}`)))
+          } else {
+            yield* until(
+              Effect.sync(() => logged.includes("The release check could not read the release list")),
+              "the refusal"
+            )
+            // A moment for anything it would still ask for.
+            yield* Effect.sleep("200 millis")
+            assert.deepStrictEqual(asked, ["/releases.json"])
+            assert.strictEqual(
+              Option.getOrUndefined(yield* BrowserBuilds.current(directory, releaseRuns))?.version,
+              older
+            )
+          }
+          assert.deepStrictEqual(yield* filesOf(folder), before)
+          yield* Fiber.interrupt(checked)
+          logged.length = 0
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+    },
+    { timeout: 60_000 }
+  )
+
+  // On the live clock, as `xrio` runs: `xrio serve` in this process, on a stand-in browser.
+  it.live(
+    "has xrio serve, with autoUpdate on and a setting naming its browser, say at its start that it installs nothing",
+    () =>
+      Effect.gen(function*() {
+        const { directory, executablePath } = yield* withDefault(library)
+        const run = yield* serving(directory, "https://releases.test/browsers.json")
+        const said =
+          "autoUpdate installs nothing for this Engine: --browser names the browser it runs, which wins over the "
+          + "build xrio installs"
+        // Bounded, so that an Engine that never says it is stopped.
+        const served = yield* run(["serve", "--port", "0", "--browser", executablePath], said).pipe(
+          Effect.timeoutOption("30 seconds")
+        )
+        assert.include(Option.getOrUndefined(served)?.stderr ?? "it said nothing within 30 seconds", said)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 60_000 }
+  )
+
+  it.live(
+    "keeps a command using the running Engine once another build is the default, which the next Engine runs",
+    () =>
+      Effect.gen(function*() {
+        const { directory } = yield* withDefault(library)
+        const run = yield* serving(directory, "https://releases.test/browsers.json")
+        const engine = yield* Effect.forkChild(run(["serve", "--port", "0"]))
+        yield* until(Effect.map(run(["status"]), ({ code }) => code === 0), "the Engine's start")
+        // Another build made the default, as autoUpdate or xrio browser update makes one while the Engine runs.
+        const { list } = yield* releases([{ version: later, archive: yield* archiveOf(later) }])
+        const { list: read } = yield* ReleaseList.read(urlOf(list)).pipe(trusting())
+        const usable = ReleaseList.downloadOf(read, new URL(list), later, platform)
+        if (usable._tag !== "Success") assert.fail(usable.failure)
+        const made = yield* BrowserBuilds.install(directory, later, usable.success, new URL(list), releaseRuns)
+        // A command with the same settings still uses the Engine: the browser is still the default for both.
+        const shown = yield* run(["job", "show", randomUUID()])
+        assert.notInclude(shown.stderr, "settings", shown.stderr)
+        assert.include(shown.stderr, "not_found", shown.stderr)
+        // The next Engine that starts runs the new build.
+        const path = yield* run(["browser", "path"])
+        assert.strictEqual(path.stdout.trim(), made.executablePath)
+        // Stopped as the process stops it: `xrio stop` would wait for this process, the Engine's, to end.
+        yield* Fiber.interrupt(engine)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 60_000 }
   )
 
