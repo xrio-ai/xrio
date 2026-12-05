@@ -5,7 +5,7 @@ import { AccessList, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Layer, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
-import { chmodSync, linkSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, win32 } from "node:path"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -60,12 +60,32 @@ const folder = Effect.flatMap(
 )
 
 describe("the Engine's private files", () => {
-  it.effect("makes a state directory other users may read private, and the database Storage keeps there", () =>
+  it.effect("makes a state directory this user made private, and the database Storage keeps there", () =>
+    Effect.gen(function*() {
+      const given = join(yield* folder, "state")
+      mkdirSync(given)
+      const directory = yield* Storage.openStateDirectory(given)
+      assert.isTrue(yield* isPrivate(directory))
+      if (onWindows) assert.isUndefined(yield* AccessList.folderProblem(directory))
+      yield* Layer.build(Storage.layer(directory))
+      assert.isTrue(yield* isPrivate(join(directory, Storage.databaseFile)))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("makes a state directory other users may read private on Linux, and on Windows refuses it and leaves it", () =>
     Effect.gen(function*() {
       const given = join(yield* folder, "state")
       mkdirSync(given)
       openToReading(given)
       assert.isFalse(yield* isPrivate(given))
+      if (onWindows) {
+        // Another account could reach it while its list was changed, so it is left for the user to make private.
+        const before = yield* AccessList.read(given)
+        const refused = yield* Effect.flip(Storage.openStateDirectory(given))
+        assert.include(refused.reason, `${users} (Users)`)
+        assert.include(refused.reason, `/remove *${users}`)
+        assert.deepStrictEqual(yield* AccessList.read(given), before)
+        return
+      }
       const directory = yield* Storage.openStateDirectory(given)
       assert.isTrue(yield* isPrivate(directory))
       if (onWindows) assert.isTrue(AccessList.keepsOwnerOut(yield* AccessList.read(directory)))
@@ -134,8 +154,9 @@ describe("the Engine's private files", () => {
         const refused = yield* Effect.flip(
           Effect.flatMap(Storage.openStateDirectory(given), (opened) => KeyFile.ensure(opened))
         )
-        assert.include(refused.reason, `${file} within it: other users may read it`)
+        assert.strictEqual(refused.path, directory)
         assert.include(refused.reason, `${users} (Users)`)
+        assert.include(refused.reason, "xrio changes no folder another account could reach meanwhile")
         assert.deepStrictEqual(yield* AccessList.read(file), kept)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -167,13 +188,55 @@ describe("the Engine's private files", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.effect("makes a missing folder to hold builds under a parent that lets other users change what it holds", () =>
+  it.effect("makes a missing folder to hold builds under a parent others may change on Linux, and on Windows refuses it, making nothing", () =>
     Effect.gen(function*() {
       const parent = yield* folder
       openToChanging(parent)
-      const browsers = yield* Storage.openStateDirectory(join(parent, "browsers"), { refuseShared: true })
+      const given = join(parent, "browsers")
+      if (onWindows) {
+        // Another account could make it first, or put a folder of its own in its place.
+        const refused = yield* Effect.flip(Storage.openStateDirectory(given, { refuseShared: true }))
+        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
+        assert.deepStrictEqual(readdirSync(parent), [])
+        return
+      }
+      const browsers = yield* Storage.openStateDirectory(given, { refuseShared: true })
       assert.isTrue(yield* isPrivate(browsers))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect.runIf(onWindows)(
+    "makes each missing part of a state directory's path private in the call that makes it",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* folder
+        const directory = yield* Storage.openStateDirectory(join(parent, "work", "state"))
+        for (const part of [join(parent, "work"), directory]) {
+          assert.isUndefined(yield* AccessList.folderProblem(part, { within: false }), part)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
+    "makes a state directory whose grant of every right to this user is passed on alone private, and opens Storage there",
+    () =>
+      Effect.gen(function*() {
+        const given = join(yield* folder, "state")
+        mkdirSync(given)
+        const identifier = yield* AccessList.user
+        // Under the user's temporary folder icacls keeps what the folder took from above as entries of its own, so
+        // this user's are removed, and this user given reading on the folder and every right on what it holds alone.
+        icacls(given, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-3-4:(OI)(CI)(RC)")
+        icacls(given, "/remove:g", `*${identifier}`)
+        icacls(given, "/grant", `*${identifier}:(R)`)
+        icacls(given, "/grant", `*${identifier}:(OI)(CI)(IO)(F)`)
+        assert.include(yield* AccessList.folderProblem(given, { within: false }), "not on the folder itself")
+        const directory = yield* Storage.openStateDirectory(given)
+        assert.isUndefined(yield* AccessList.folderProblem(directory))
+        yield* Layer.build(Storage.layer(directory))
+        assert.isTrue(yield* isPrivate(join(directory, Storage.databaseFile)))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.effect.runIf(onWindows)(
     "refuses to hold builds in a folder one of whose builds' files others may change",
@@ -225,20 +288,23 @@ describe("the Engine's private files", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("finds a state directory others may read only once an Engine made it private, on Windows", () =>
+  it.effect("finds a state directory others may read on Linux, and on Windows refuses it to a look and to an Engine alike", () =>
     Effect.gen(function*() {
       const given = join(yield* folder, "state")
       mkdirSync(given)
       openToReading(given)
       const resolved = yield* systemPath(given)
       if (onWindows) {
+        // Another account could reach it while its list was changed, so the look says how the user makes it private.
         const refused = yield* Effect.flip(Storage.findStateDirectory(given))
         assert.include(refused.reason, `${users} (Users)`)
-        assert.include(refused.reason, "an Engine started on it makes it private")
-      } else {
-        // On Linux a look checks the folder's owner, which is this user.
-        assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
+        assert.include(refused.reason, `/remove *${users}`)
+        yield* Effect.flip(Storage.openStateDirectory(given))
+        assert.include((yield* Effect.flip(Storage.findStateDirectory(given))).reason, `${users} (Users)`)
+        return
       }
+      // On Linux a look checks the folder's owner, which is this user.
+      assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
       yield* Storage.openStateDirectory(given)
       assert.strictEqual(yield* Storage.findStateDirectory(given), resolved)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

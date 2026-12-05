@@ -478,6 +478,72 @@ describe("AccessList.folderListProblem", () => {
   })
 })
 
+describe("AccessList.folderListProblem, of this user's grant", () => {
+  it("refuses a folder whose grant of every right to this user is passed on alone, not given on the folder itself", () => {
+    const list = parsed(`D:PAI(A;;FR;;;${user})(A;OICIIO;FA;;;${user})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`)
+    assert.isUndefined(AccessList.passOnProblem(list, user))
+    assert.include(AccessList.folderListProblem(list, user), "not on the folder itself")
+  })
+})
+
+describe("AccessList.parentListProblem", () => {
+  it("takes a folder that lets only this user, the system and the administrators add, rename or delete what it holds", () => {
+    assert.isUndefined(AccessList.parentListProblem(parsed(AccessList.privateList(user)), user))
+    // What a user's profile gives, with Users reading, and a grant to Authenticated Users passed on alone.
+    const profile = parsed(
+      `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${user})(A;;FR;;;BU)(A;OICIIO;0x1301bf;;;AU)`
+    )
+    assert.isUndefined(AccessList.parentListProblem(profile, user))
+  })
+
+  it("refuses one that lets anyone else add, rename or delete what it holds, or change its list, naming whom", () => {
+    for (
+      const [entry, named] of [
+        ["(A;;0x4;;;AU)", "S-1-5-11 (Authenticated Users)"],
+        ["(A;;0x2;;;BU)", "S-1-5-32-545 (Users)"],
+        ["(A;;0x40;;;WD)", "S-1-1-0 (Everyone)"],
+        ["(A;;WD;;;S-1-5-21-1-2-3-1002)", "S-1-5-21-1-2-3-1002"],
+        ["(A;OICI;0x1301bf;;;AU)", "S-1-5-11 (Authenticated Users)"],
+        ["(A;;0x1;;;OW)(A;;0x4;;;OW)", "S-1-3-4"]
+      ] as const
+    ) {
+      const list = parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)${entry}`)
+      assert.include(AccessList.parentListProblem(list, user), named, entry)
+    }
+    assert.include(AccessList.parentListProblem({ entries: undefined, protected: false }, user), "no access list")
+  })
+})
+
+describe("AccessList.repairRefusal", () => {
+  const folder = "C:\\Users\\a\\state"
+
+  it("lets a folder be made private whose list names this user, the system, the administrators and OWNER RIGHTS alone", () => {
+    const inherited = parsed(`D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${user})(D;OIIO;FR;;;${user})`)
+    assert.isUndefined(AccessList.repairRefusal(folder, inherited, user))
+    // The machine's administrator account, which a list writes as LA, where this user is that account.
+    const administrator = "S-1-5-21-3844424287-2097225502-1594716964-500"
+    assert.isUndefined(AccessList.repairRefusal(folder, parsed("D:(A;;FA;;;LA)(D;;FR;;;LA)"), administrator))
+  })
+
+  it("leaves a folder whose list grants or denies another account anything, giving the commands to make it private", () => {
+    const granting = parsed(`D:AI(A;ID;FA;;;${user})(A;OICIID;FR;;;BU)`)
+    const reason = AccessList.repairRefusal(folder, granting, user)
+    assert.include(reason, "S-1-5-32-545 (Users)")
+    assert.include(reason, `icacls "${folder}" /grant:r *${user}:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-3-4:(OI)(CI)(RC)`)
+    assert.include(reason, `icacls "${folder}" /inheritance:r, then icacls "${folder}" /remove *S-1-5-32-545`)
+    const denying = parsed(`D:(D;;FR;;;WD)(A;OICI;FA;;;${user})`)
+    assert.include(AccessList.repairRefusal(folder, denying, user), "S-1-1-0 (Everyone)")
+    const creator = parsed(`D:(A;OICIIO;GA;;;CO)(A;OICI;FA;;;${user})`)
+    assert.include(AccessList.repairRefusal(folder, creator, user), "S-1-3-0")
+    assert.include(AccessList.repairRefusal(folder, { entries: undefined, protected: false }, user), "no access list")
+  })
+
+  it("leaves a folder that denies an account it cannot name to icacls, as the administrator's alias for another user", () => {
+    const list = parsed(`D:(D;;FR;;;LA)(A;OICI;FA;;;${user})`)
+    assert.include(AccessList.repairRefusal(folder, list, user), "denies LA, an account xrio cannot name to icacls")
+  })
+})
+
 describe("AccessList.folderListProblem, for every list", () => {
   it.prop(
     "takes no list that denies, or that still takes from the folder above it, for private",
@@ -539,6 +605,28 @@ const withFolder = <A, E>(use: (folder: string) => Effect.Effect<A, E>): Effect.
   )
 
 describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
+  it.effect("refuses, changing nothing, a folder whose own list grants another account a right or denies it one", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        const granting = join(parent, "granting")
+        mkdirSync(granting)
+        icacls(granting, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+        const denying = join(parent, "denying")
+        mkdirSync(denying)
+        icacls(denying, "/deny", "*S-1-1-0:(DE)")
+        for (const [folder, named] of [[granting, "S-1-5-32-545 (Users)"], [denying, "S-1-1-0 (Everyone)"]] as const) {
+          const before = yield* AccessList.read(folder)
+          for (const change of [AccessList.ensurePrivate(folder), AccessList.makePrivate(folder)]) {
+            const refused = yield* Effect.flip(change)
+            assert.strictEqual(refused.path, folder)
+            assert.include(refused.reason, named)
+            assert.include(refused.reason, `icacls "${folder}" /remove *${named.split(" ")[0]}`)
+          }
+          assert.deepStrictEqual(yield* AccessList.read(folder), before)
+        }
+      })
+    ))
+
   it.effect("makes a folder's own list private, and refuses, as it leaves it, an entry within with grants of its own", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
@@ -547,9 +635,8 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         mkdirSync(inner, { recursive: true })
         writeFileSync(join(folder, "key"), "x")
         writeFileSync(join(inner, "page"), "x")
-        icacls(folder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
         icacls(join(folder, "key"), "/grant", "*S-1-5-11:(R)")
-        assert.include(yield* AccessList.folderProblem(folder), "S-1-5-32-545 (Users)")
+        assert.include(yield* AccessList.folderProblem(folder), "takes entries from the folder above it")
         yield* AccessList.makePrivate(folder)
         assert.isUndefined(yield* AccessList.folderProblem(folder, { within: false }))
         assert.isUndefined(yield* AccessList.privacyProblem(join(inner, "page")))
@@ -756,7 +843,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("refuses, changing nothing, a folder not private whose entry another account reads by a grant from above", () =>
+  it.effect("refuses, changing nothing, a folder whose list takes a grant to another account from above", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
         const folder = join(parent, "state")
@@ -771,8 +858,9 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
         const keyList = yield* AccessList.read(key)
         assert.include(yield* AccessList.privacyProblem(key), "S-1-5-32-545 (Users)")
         const refused = yield* Effect.flip(AccessList.ensurePrivate(folder))
-        assert.include(refused.reason, `${key} within it: other users may read it`)
-        assert.include(refused.reason, "another account may have read or changed it")
+        assert.strictEqual(refused.path, folder)
+        assert.include(refused.reason, "S-1-5-32-545 (Users)")
+        assert.include(refused.reason, "xrio changes no folder another account could reach meanwhile")
         assert.deepStrictEqual(yield* AccessList.read(key), keyList)
         assert.deepStrictEqual(yield* AccessList.read(folder), folderList)
       })

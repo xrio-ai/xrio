@@ -1807,7 +1807,7 @@ const realPathOf = (path: string) =>
           const text = bytes.toString("utf8")
           return Buffer.from(text, "utf8").equals(bytes) ? text : Promise.reject(notUtf8)
         },
-        (cause: unknown) => (isMissing(cause) ? undefined : Promise.reject(cause))
+        (cause: unknown) => (AccessList.isMissing(cause) ? undefined : Promise.reject(cause))
       ),
     catch: (cause) =>
       new StorageUnavailable({
@@ -1822,9 +1822,6 @@ const realPathOf = (path: string) =>
 
 /** What `realPathOf` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
 const notUtf8 = Symbol("not UTF-8")
-
-/** Whether `cause` is Node's error for an entry that does not exist. */
-const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
 
 /**
  * The longest part of `path` that exists, as written and as the system
@@ -1899,54 +1896,55 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * folder another user owns, since what it holds, a key file among it, is only
  * as private as the folder; where the system gives no user id, as on Windows,
  * the owner is not checked. A folder that is missing is created with its
- * parents, as `mkdir(2)` reads the path, itself private from the call that
- * makes it: by its mode, or on Windows by its access list
- * (`AccessList.makePrivateFolder`), so that no other account can put an
- * entry in it first; a `..` among its parts still missing
- * is refused, since it would lead back to a folder that exists, perhaps
- * another user's, after a folder had been created in it, and the path can be
- * written without it. The folder is then made readable, writable and
- * searchable by this user only (`restrictFolder`): on Windows, by an access
- * list that gives this user and the system every right, an owner other
- * than this user only the reading of the list, and no one else any. There
- * any account may open a file by its full path through a folder it cannot
+ * parents, as `mkdir(2)` reads the path, each private from the call that
+ * makes it, so that no other account can put an entry in one first; a `..`
+ * among its parts still missing is refused, since it would lead back to a
+ * folder that exists, perhaps another user's, after a folder had been
+ * created in it, and the path can be written without it. The folder is then
+ * made readable, writable and searchable by this user only
+ * (`restrictFolder`).
+ *
+ * On Windows, which keeps no mode, that is by access lists, and three rules
+ * stand where Linux's owner check does, since no program Windows ships gives
+ * an owner as an identifier fit to compare in less than about a second
+ * (`openOnWindows`):
+ *
+ * - the folder the state directory is in, or the first part of its path
+ *   that is missing, must let no account but this user, the system and the
+ *   administrators add, rename or delete what it holds, so that no other
+ *   account made the folder or can put one of its own in its place;
+ * - a part `xrio` makes is private from the call that makes it
+ *   (`AccessList.makePrivateFolder`);
+ * - a folder that was there is given the one private list, an access list
+ *   that gives this user and the system every right, an owner other than
+ *   this user only the reading of the list, and no one else any, only where
+ *   its list names no other account; one that does is refused, with the
+ *   `icacls` commands that make it private, and left as it is.
+ *
+ * Any account may open a file by its full path through a folder it cannot
  * list, so an entry within that another account may read or change, by a
  * grant of its own, is refused, naming it, and left as it is, since it may
- * already have been read, as Linux refuses a key file others may read.
- *
- * On Windows the owner is not read, since no program Windows ships gives it
- * as an identifier fit to compare in less than about a second, so a folder
- * another user made, and what they put in it before this user named it, is
- * not refused as Linux refuses it. Once the folder is opened, an owner
- * other than this user can no longer read it, or what it holds, or change
- * their lists; this user keeps its own grant.
+ * already have been read, as Linux refuses a key file others may read. What
+ * these rules leave open where Linux's owner check would close it is a
+ * folder above the state directory's own that another account may change,
+ * which could put the whole path in another place.
  */
 export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(function*(
   directory: string,
   options: StateDirectoryOptions = {}
 ) {
+  if (onWindows) return yield* openOnWindows(directory, options)
   const fileSystem = yield* FileSystem.FileSystem
   let resolved = yield* realPathOf(directory)
-  // A folder made here holds nothing of anyone's, since it is private from the call that makes it, so only one that
-  // was there before is refused as shared, and on Windows one another process made in its place meanwhile.
-  let existed = resolved !== undefined
+  // A folder made here holds nothing of anyone's, since `mkdir` makes it private, so only one that was there before
+  // is refused as shared.
+  const existed = resolved !== undefined
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
     yield* existingPart(directory)
-    if (onWindows) {
-      const paths = yield* Path.Path
-      const folder = paths.resolve(directory)
-      yield* fileSystem.makeDirectory(paths.dirname(folder), { recursive: true }).pipe(
-        Effect.mapError(unavailable(directory))
-      )
-      existed = !(yield* AccessList.makePrivateFolder(folder).pipe(
-        Effect.mapError((error) => new StorageUnavailable({ path: error.path, reason: error.reason }))
-      ))
-    } else {
-      yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
-        Effect.mapError(unavailable(directory))
-      )
-    }
+    yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
+      Effect.mapError(unavailable(directory))
+    )
     resolved = yield* realPathOf(directory)
     if (resolved === undefined) {
       return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
@@ -1955,11 +1953,67 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   const info = yield* checkOwnFolder(resolved, options)
   if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
   if (options.refuseShared === true && existed) yield* refuseShared(resolved, info.mode)
-  yield* (onWindows
-    ? AccessList.ensurePrivate(resolved).pipe(
-      Effect.mapError((error) => new StorageUnavailable({ path: error.path, reason: error.reason }))
-    )
-    : restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved))))
+  yield* restrictFolder(fileSystem, resolved).pipe(Effect.mapError(unavailable(resolved)))
+  return resolved
+})
+
+/** An access list's failure as Storage's, with its path and its reason. */
+const fromAccessList = (error: AccessList.AccessListUnavailable) =>
+  new StorageUnavailable({ path: error.path, reason: error.reason })
+
+/**
+ * Refuses `folder`, a state directory or a browser directory, or a part of
+ * its path, when `parent`, the folder it is in, lets another account add,
+ * rename or delete what it holds (`AccessList.parentProblem`): that account
+ * could make the folder before `xrio` does, or put one of its own in its
+ * place, and on Windows the owner that would tell them apart is not read.
+ */
+const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(parent: string, folder: string) {
+  const problem = yield* AccessList.parentProblem(parent).pipe(Effect.mapError(fromAccessList))
+  return problem === undefined ? undefined : yield* new StorageUnavailable({
+    path: folder,
+    reason: `the folder it is in, ${parent}: ${problem}, so another account could make it, or put a folder of its `
+      + `own in its place: choose a folder within one only this user may change, as one under this user's profile, `
+      + `or take those rights away from ${parent}`
+  })
+})
+
+/**
+ * `openStateDirectory` on Windows. The folder it is in must let no account
+ * but this user, the system and the administrators add, rename or delete
+ * what it holds (`refuseSharedParent`), or the folder is refused before
+ * anything is made or changed. Each missing part of the path is made, from
+ * the top down, private in the call that makes it
+ * (`AccessList.makePrivateFolder`), each in a folder that lets no other
+ * account change what it holds; a part that appears meanwhile is taken as
+ * one that was there before. A folder that was there is then made private
+ * (`AccessList.ensurePrivate`), or, where its list names another account,
+ * refused and left as it is.
+ */
+const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
+  directory: string,
+  options: StateDirectoryOptions
+) {
+  const paths = yield* Path.Path
+  let made = false
+  for (;;) {
+    // Refused for a `..` among the parts still missing.
+    const { missing, resolved: reached } = yield* existingPart(directory)
+    const [next] = missing
+    if (next === undefined) break
+    yield* refuseSharedParent(reached, directory)
+    const placed = yield* AccessList.makePrivateFolder(paths.join(reached, next)).pipe(Effect.mapError(fromAccessList))
+    made = placed && missing.length === 1
+  }
+  const resolved = yield* realPathOf(directory)
+  if (resolved === undefined) {
+    return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
+  }
+  yield* refuseSharedParent(paths.dirname(resolved), resolved)
+  const info = yield* checkOwnFolder(resolved, options)
+  if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
+  if (options.refuseShared === true && !made) yield* refuseShared(resolved, info.mode)
+  yield* AccessList.ensurePrivate(resolved).pipe(Effect.mapError(fromAccessList))
   return resolved
 })
 
@@ -1993,12 +2047,18 @@ const refuseShared = Effect.fn("Storage.refuseShared")(function*(resolved: strin
  */
 const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
   if (!onWindows) return undefined
-  const problem = yield* AccessList.privacyProblem(resolved, { ownerMayChange: true }).pipe(
+  const { list, user } = yield* Effect.all({ list: AccessList.read(resolved), user: AccessList.user }).pipe(
     Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
   )
-  return problem === undefined ? undefined : yield* new StorageUnavailable({
+  const problem = AccessList.problemOf(list, user, { ownerMayChange: true })
+  if (problem === undefined) return undefined
+  // An Engine started on it makes it private only where no other account could reach it meanwhile.
+  const left = AccessList.repairRefusal(resolved, list, user)
+  return yield* new StorageUnavailable({
     path: resolved,
-    reason: `${problem}, so what it holds may not be this user's alone: an Engine started on it makes it private`
+    reason: `${problem}, so what it holds may not be this user's alone: ${
+      left ?? "an Engine started on it makes it private"
+    }`
   })
 })
 
