@@ -25422,9 +25422,10 @@ export declare namespace Xrio {
        * and server-reflexive candidates from STUN through the proxy. Without
        * it, or false, their WebRTC sends no UDP, as the policy has it. Under
        * that policy the browser sends no UDP from the machine for any context.
-       * Requires a proxyServer whose proxy for the context's UDP, with
-       * proxyBypassList applied, is one HTTP proxy given by its IP address,
-       * the only proxy its pages' UDP sockets use.
+       * Requires a proxyServer whose proxies for the context's UDP, with
+       * proxyBypassList applied, are one HTTP proxy given by its IP address
+       * and nothing after it to fall back to, neither another proxy nor
+       * direct://: that is the only proxy its pages' UDP sockets use.
        */
       readonly proxyCarriesUdp?: boolean
     }

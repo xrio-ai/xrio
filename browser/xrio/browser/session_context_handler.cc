@@ -465,8 +465,9 @@ std::optional<std::string_view> ValidateFieldTrials() {
 // Whether the context's proxy, read as CreateBrowserContext reads it, is one
 // its pages' UDP sockets can send through. Without one, or with an empty one,
 // the context connects directly.
-bool ProxyCarriesUdp(const std::optional<std::string>& proxy_server,
-                     const std::optional<std::string>& proxy_bypass_list) {
+bool UdpSocketsCanUseProxy(
+    const std::optional<std::string>& proxy_server,
+    const std::optional<std::string>& proxy_bypass_list) {
   if (!proxy_server) {
     return false;
   }
@@ -678,7 +679,7 @@ void SessionContextHandler::CreateSessionContext(
   // Only a proxy can carry the context's UDP, the machine never does, and
   // only one its pages' UDP sockets can use.
   if (proxy_carries_udp.value_or(false) &&
-      !ProxyCarriesUdp(proxy_server, proxy_bypass_list)) {
+      !UdpSocketsCanUseProxy(proxy_server, proxy_bypass_list)) {
     callback->sendFailure(Response::InvalidParams(
         "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one "
         "HTTP proxy given by its IP address"));

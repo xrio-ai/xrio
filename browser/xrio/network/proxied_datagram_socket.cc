@@ -267,14 +267,12 @@ void ProxiedDatagramSocket::Connect(int result) {
     return Fail(result);
   }
   // A context without a proxy is the machine's way out, which this socket
-  // never takes. The Engine's Relay is always such a proxy, given by its
-  // address.
-  const std::optional<net::HostPortPair> proxy = UdpProxyOf(proxy_info_);
+  // never takes. The Engine's Relay is always one UdpProxyOf() accepts: a
+  // single HTTP proxy given by its address.
+  const std::optional<net::IPEndPoint> proxy = UdpProxyOf(proxy_info_);
   if (!proxy) {
     return Fail(net::ERR_NO_SUPPORTED_PROXIES);
   }
-  net::IPAddress address;
-  CHECK(address.AssignFromIPLiteral(proxy->host()));
   net::ClientSocketFactory* factory =
       context_->GetNetworkSessionContext()
           ? context_->GetNetworkSessionContext()->client_socket_factory.get()
@@ -283,9 +281,8 @@ void ProxiedDatagramSocket::Connect(int result) {
     factory = net::ClientSocketFactory::GetDefaultFactory();
   }
   connection_ = factory->CreateTransportClientSocket(
-      net::AddressList(net::IPEndPoint(address, proxy->port())),
-      net::handles::kInvalidNetworkHandle, nullptr, nullptr,
-      net_log_.net_log(), net_log_.source());
+      net::AddressList(*proxy), net::handles::kInvalidNetworkHandle, nullptr,
+      nullptr, net_log_.net_log(), net_log_.source());
   const int connected = connection_->Connect(base::BindOnce(
       &ProxiedDatagramSocket::OnConnected, base::Unretained(this)));
   if (connected != net::ERR_IO_PENDING) {

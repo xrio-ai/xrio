@@ -773,7 +773,9 @@ TEST_F(SessionContextTest, AttachSetsLoadedNetworkContextsDefaults) {
     } else {
       EXPECT_TRUE(network.user_agents.empty());
     }
-    EXPECT_EQ(network.accept_languages.size(), 1u);
+    // de-DE,en-US with their base languages, each after its region's.
+    EXPECT_THAT(network.accept_languages,
+                testing::ElementsAre("de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"));
   }
 }
 
@@ -805,6 +807,13 @@ TEST_F(SessionContextTest, ProxyCarriesUdpOnlyThroughAProxyUdpCanUse) {
       {"http=127.0.0.1:9", nullptr},
       // A proxy that the bypass list leaves UDP out of.
       {"http://127.0.0.1:9", "*.invalid"},
+      // A usable proxy with a fallback, which the association would take
+      // once the first is marked bad: another proxy, or the machine itself.
+      {"http://127.0.0.1:9,socks5://127.0.0.1:1080", nullptr},
+      {"http://127.0.0.1:9,direct://", nullptr},
+      // A proxy with no host, which the parser drops, leaving a list of no
+      // proxy at all.
+      {"http://", nullptr},
   };
   for (const auto& [server, bypass] : refused) {
     auto params = base::DictValue()
@@ -816,10 +825,11 @@ TEST_F(SessionContextTest, ProxyCarriesUdpOnlyThroughAProxyUdpCanUse) {
     SCOPED_TRACE(params.DebugString());
     EXPECT_FALSE(
         client.SendCommandSync("Xrio.createSessionContext", std::move(params)));
+    // Not an assertion, so that a configuration admitted by mistake still
+    // leaves the ones after it checked.
     const auto* message =
         client.error() ? client.error()->FindString("message") : nullptr;
-    ASSERT_TRUE(message);
-    EXPECT_EQ(*message, kNoUdpProxy);
+    EXPECT_EQ(message ? *message : std::string(), kNoUdpProxy);
   }
   EXPECT_TRUE(delegate->GetBrowserContexts().empty());
 
