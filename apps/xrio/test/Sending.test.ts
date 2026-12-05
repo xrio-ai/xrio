@@ -80,7 +80,10 @@ const batchOf = (sizes: ReadonlyArray<number>) =>
  * events, on a connection of its own, which reads nothing of the answer, a
  * stalled client, until `drain`: then it reads what the connection gives
  * until it ends, and tells how many bytes of the body it had, and how many
- * its `Content-Length` gave, none for a stream of events.
+ * its `Content-Length` gave, none for a stream of events. `started` waits,
+ * with no bound of its own, until the answer's first bytes have come: the
+ * server writes an answer only once its read holds a place to send in and
+ * has read the part, so from then on the read is counted and holds its place.
  */
 const stalled = (port: number, batch: string, read: "pages" | "events" = "pages") =>
   Effect.acquireRelease(
@@ -107,7 +110,11 @@ const stalled = (port: number, batch: string, read: "pages" | "events" = "pages"
           socket.resume()
         })
       )
-      return { socket, drain }
+      // A paused socket still takes what the system holds for it, up to its buffer, and counts it.
+      const started = Effect.gen(function*() {
+        while (socket.bytesRead === 0) yield* Effect.sleep("10 millis")
+      })
+      return { socket, drain, started }
     }),
     ({ socket }) => Effect.sync(() => socket.destroy())
   )
@@ -481,7 +488,9 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }), { excludeTestServices: true, timeo
   }
 )
 
-layer(serving({ atOnce: 2, stallMs: 5_000 }), { excludeTestServices: true, timeout: 60_000 })(
+// A stall time far past the case's own limit, so that within the case nothing ends the stalled send, and the
+// second read can be answered only by the place left beside it, however slow the machine.
+layer(serving({ atOnce: 2, stallMs: 600_000 }), { excludeTestServices: true, timeout: 60_000 })(
   "Sending the answers of parts, two at a time",
   (it) => {
     it.effect("sends another answer beside a stalled one while a place is left", () =>
@@ -489,14 +498,13 @@ layer(serving({ atOnce: 2, stallMs: 5_000 }), { excludeTestServices: true, timeo
         const port = yield* listenerPort
         const big = yield* batchOf(large)
         const small = yield* batchOf([10])
-        const started = performance.now()
         const stall = yield* stalled(port, big)
-        yield* Effect.sleep("200 millis")
+        // The stalled read holds its place before the second read asks for one.
+        yield* stall.started
         const next = yield* reader(port, small)
         assert.strictEqual(next.status, 200)
-        // Well before the stalled send's five seconds without progress end it.
-        assert.isBelow(next.at - started, 4_000)
-        // Read on in time, the stalled send then goes on to the end of its answer.
+        // The stalled send was never ended: read on only now, it goes on to the end of its answer. So it held its
+        // place while the second read was answered, in the place left beside it.
         const read = yield* stall.drain
         assert.deepStrictEqual([read.bodyBytes > 60_000_000, read.bodyBytes], [true, read.length])
       }).pipe(Effect.scoped), { timeout: 60_000 })
@@ -762,7 +770,9 @@ layer(serving({ atOnce: 2, stallMs: 3_000 }, countedPages), { excludeTestService
   }
 )
 
-layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestServices: true, timeout: 60_000 })(
+// A stall time far past the case's own limit, so that the one place is freed by the drain alone, after the gone
+// client has gone, however slow the machine.
+layer(serving({ atOnce: 1, stallMs: 600_000 }, countedPages), { excludeTestServices: true, timeout: 60_000 })(
   "Sending to a client gone while it waits",
   (it) => {
     it.effect("reads nothing for a client that goes while its read waits for a place", () =>
@@ -771,7 +781,8 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestService
         const big = yield* batchOf(large)
         const small = yield* batchOf([10])
         const stall = yield* stalled(port, big)
-        yield* Effect.sleep("500 millis")
+        // The stalled read holds the one place, and was counted.
+        yield* stall.started
         const readsBefore = partsRead
         // A client that asks for a part and goes while it waits behind the stalled one.
         const gone = createConnection({ host: loopback, port })
@@ -779,11 +790,13 @@ layer(serving({ atOnce: 1, stallMs: 3_000 }, countedPages), { excludeTestService
         gone.write(requestOf(small))
         yield* Effect.sleep("500 millis")
         gone.destroy()
-        // Once the stalled send ends, read to its end by the drain before its three seconds without progress, the
-        // place is free, and the gone client's read never runs.
+        // Once the stalled send is read to its end, the place is free. Places are given in the order asked, so a
+        // read asked for now would wait behind the gone client's, were that still waiting: once it is answered, the
+        // gone client's read would have run before it.
         yield* stall.drain
-        yield* Effect.sleep("1 second")
-        assert.strictEqual(partsRead, readsBefore)
+        const after = yield* reader(port, small)
+        assert.strictEqual(after.status, 200)
+        assert.strictEqual(partsRead, readsBefore + 1)
       }).pipe(Effect.scoped), { timeout: 60_000 })
   }
 )
