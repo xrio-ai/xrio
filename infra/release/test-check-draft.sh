@@ -459,7 +459,20 @@ two_lists() { # <releases JSON>
 FAKE_RELEASES=$(two_lists "$(R_DRAFT=none releases)") save
 FAKE_RELEASES=$(two_lists "$(releases)") \
   refused "$earlier, the newest published release, has no release-list.json" "a newest published release with two lists"
+# A release that is no draft and has no time published is no published
+# release's, so with no other published, a list of its build alone passes.
+untimed() { # <releases JSON>
+  node -e '
+    const releases = JSON.parse(process.argv[1])
+    for (const release of releases) if (release.tag_name === process.argv[2]) release.published_at = null
+    console.log(JSON.stringify(releases))
+  ' "$1" "$earlier"
+}
+FAKE_RELEASES=$(untimed "$(R_DRAFT=none releases)") save
+signed_list "$tag" none
+FAKE_RELEASES=$(untimed "$(releases)") passes "a release with no time published as the only one not a draft"
 save
+signed_list "$tag"
 
 # 7: read again at the end, from one answer.
 signed_list "$tag"

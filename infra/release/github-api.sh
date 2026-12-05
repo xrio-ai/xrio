@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
 # Sourced by the release scripts that talk to GitHub's REST API with curl,
-# which the runner's image has, after they define die. GITHUB_API_URL names
-# the API, as in GitHub Actions; by default https://api.github.com.
+# which the runner's image has, after they define die and set pipefail,
+# which the helpers that end in a pipeline need for a failed step to fail
+# them. GITHUB_API_URL names the API, as in GitHub Actions; by default
+# https://api.github.com.
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 api=${GITHUB_API_URL:-https://api.github.com}
@@ -141,8 +143,10 @@ newest_published() { # <lines>
 # Newest is by when it was published: GitHub's own latest release is a
 # setting a person may leave off when publishing, and a draft or another
 # tag's release is never one. Each list is written on the one published
-# before it, so this is the list the next is written on. Any step that
-# fails fails it, so that a failed read is never taken for no release.
+# before it, so this is the list the next is written on. Each step that
+# reads the releases or their lines fails it when it fails, so that a failed
+# read is never taken for no release; the removal of its temporary folder
+# after them is not checked.
 browser_releases() { # <owner/name> [<tag>]
   local folder same pending newest
   folder=$(mktemp -d) || return 1
