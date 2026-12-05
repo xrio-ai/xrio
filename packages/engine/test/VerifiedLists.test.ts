@@ -112,6 +112,9 @@ const twoEngines = Effect.gen(function*() {
   return [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))] as const
 })
 
+/** The triggers `refusing` adds, each with the statement it refuses. */
+const heldTriggers = [["held_insert", "INSERT"], ["held_update", "UPDATE"]] as const
+
 /**
  * Triggers that make the database refuse every row written for `key`, a
  * key's identifier or the inbox's `*`, or for any key where it is none, as
@@ -123,16 +126,22 @@ const refusing = (key: string | undefined, how: "ABORT" | "ROLLBACK" = "ABORT") 
   Effect.flatMap(Storage.Storage, ({ sql }) => {
     const when = key === undefined ? "" : `WHEN NEW.key = '${key}' `
     const body = `${when}BEGIN SELECT RAISE(${how}, 'held'); END`
-    return Effect.andThen(
-      sql.unsafe(`CREATE TRIGGER held_insert BEFORE INSERT ON release_lists ${body}`),
-      sql.unsafe(`CREATE TRIGGER held_update BEFORE UPDATE ON release_lists ${body}`)
+    return Effect.forEach(
+      heldTriggers,
+      ([name, statement]) => sql.unsafe(`CREATE TRIGGER ${name} BEFORE ${statement} ON release_lists ${body}`),
+      { discard: true }
     )
   })
 
-const refusingNoMore = Effect.flatMap(
-  Storage.Storage,
-  ({ sql }) => Effect.andThen(sql`DROP TRIGGER held_insert`, sql`DROP TRIGGER held_update`)
-)
+/** Drops `refusing`'s triggers, each by `DROP TRIGGER` with `clause`. */
+const droppingHeld = (clause: "" | "IF EXISTS ") =>
+  Effect.flatMap(
+    Storage.Storage,
+    ({ sql }) =>
+      Effect.forEach(heldTriggers, ([name]) => sql.unsafe(`DROP TRIGGER ${clause}${name}`), { discard: true })
+  )
+
+const refusingNoMore = droppingHeld("")
 
 const refusal = (read: number, kept: number) =>
   `it was issued at ${new Date(read).toISOString()}, before the list issued at ${new Date(kept).toISOString()} that `
@@ -705,18 +714,18 @@ class PropertyEngines extends Context.Service<PropertyEngines, {
  * Brings the property's database back to what it held as it was opened,
  * before each run, and reads it back through each connection: so each run
  * starts as on a new state directory, whatever the runs before it wrote. A
- * run that failed may have left its refusing triggers, and fast-check runs
- * smaller cases after it to shrink it. Reading back every table and the
- * schema keeps anything else a run writes from reaching the next unseen.
+ * run that failed may have left its refusing triggers, and the property's
+ * runner runs smaller cases after it to shrink it. Reading back every table
+ * and the schema keeps anything else a run writes from reaching the next
+ * unseen. A run's fibers end with its scope, so none of them writes after
+ * this.
  */
 const startedAfresh = Effect.gen(function*() {
   const { ours, theirs, opening } = yield* PropertyEngines
-  yield* Effect.flatMap(Storage.Storage, ({ sql }) =>
-    Effect.all([
-      sql`DROP TRIGGER IF EXISTS held_insert`,
-      sql`DROP TRIGGER IF EXISTS held_update`,
-      sql`DELETE FROM release_lists`
-    ], { discard: true })).pipe(Effect.provide(ours))
+  yield* droppingHeld("IF EXISTS ").pipe(
+    Effect.andThen(Effect.flatMap(Storage.Storage, ({ sql }) => sql`DELETE FROM release_lists`)),
+    Effect.provide(ours)
+  )
   for (const [connection, storage] of [["ours", ours], ["theirs", theirs]] as const) {
     const now = yield* contentsOf.pipe(Effect.provide(storage))
     const unlike = now.schema.filter((entry) =>
@@ -740,8 +749,8 @@ const startedAfresh = Effect.gen(function*() {
 })
 
 layer(PropertyEngines.layer, { excludeTestServices: true })("VerifiedLists properties", (it) => {
-  // On the live clock, by which Storage waits for the lock, but for a step that waits behind the other Engine's
-  // lock, which runs on `tellingLocks`.
+  // The block leaves out the test services, so this runs on the live clock, by which Storage waits for the lock, but
+  // for a step that waits behind the other Engine's lock, which runs on `tellingLocks`.
   it.effect.prop(
     "never lowers the list a release goes by, nor takes a list once refused, nor loses an inbox's list it looked at, whatever the order of reads, looks and failed writes",
     [Schema.Array(Step).check(Schema.isMaxLength(12))],
@@ -823,7 +832,10 @@ layer(PropertyEngines.layer, { excludeTestServices: true })("VerifiedLists prope
             const held = yield* Deferred.make<void>()
             const go = yield* Deferred.make<void>()
             const at = index
-            const holder = yield* Effect.forkChild(
+            // Both fibers are forked into the run's scope, which ends them, as when an assertion of the other's
+            // steps fails while this step waits for the lock: forked as children of the fiber that runs every case,
+            // they would live on into the next case, and this step's write could land after its reset.
+            const holder = yield* Effect.forkScoped(
               Effect.flatMap(Storage.Storage, ({ sql }) =>
                 sql.withTransaction(
                   Effect.andThen(
@@ -838,7 +850,7 @@ layer(PropertyEngines.layer, { excludeTestServices: true })("VerifiedLists prope
             // The other's steps go once this step has met its lock, which Storage's first sleep between tries
             // tells, or has ended without, as a step that writes nothing does.
             const met = yield* Deferred.make<void>()
-            const waiting = yield* Effect.forkChild(
+            const waiting = yield* Effect.forkScoped(
               run(step, index, ours, false).pipe(
                 Effect.ensuring(Deferred.succeed(met, undefined)),
                 Effect.provideService(Clock.Clock, tellingLocks(live, met))
