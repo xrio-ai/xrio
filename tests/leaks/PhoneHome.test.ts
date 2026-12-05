@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Guard, Relay } from "@xrio-dev/engine"
-import { Duration, Effect, FileSystem, Layer, type PlatformError, Schema } from "effect"
+import { Duration, Effect, FileSystem, Layer, Schema } from "effect"
+import type { ChildProcessSpawner } from "effect/process"
 import { createServer } from "node:net"
 import { NetLog } from "../parity/NetLog.ts"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -14,14 +15,11 @@ import { openBlankRegularPage, openRegularPage } from "../RegularPage.ts"
 import * as Destinations from "./Destinations.ts"
 import {
   addresses,
-  counts,
   type EchoRequest,
   evaluate,
   listenOn,
   nameservers,
   readUntil,
-  resolverQueries,
-  resolversListen,
   searchDomains,
   serveEcho,
   startAsTheEngine,
@@ -30,9 +28,8 @@ import {
   until,
   withoutSearchDomains
 } from "./Fixtures.ts"
-import { sentBetween, sentOffLoopback } from "./Packets.ts"
+import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
 import { asFindings, poll, type Readings } from "./Poll.ts"
-import { describedListening, isLoopback, listeningSockets, multicastGroups } from "./Sockets.ts"
 
 /**
  * The page's name in a Session, which only the exit resolves, from its table.
@@ -344,7 +341,7 @@ interface Control {
     | Duration.Input
     | ((
       listened: Effect.Effect<Readings>
-    ) => Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem>)
+    ) => Effect.Effect<boolean, unknown, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>)
 }
 
 /**
@@ -352,15 +349,16 @@ interface Control {
  * NetLog, trusting the echo server's certificate by `pin`. Runs `use`,
  * watches the browser, then closes it and reads its NetLog, which Chromium
  * completes as it exits. Returns what `use` returned, what the NetLog names,
- * the readings of the sockets its processes listen on off the loopback (what
- * they found and why any failed), taken every 250 milliseconds from when it
- * first answers until it is asked to close, its HTTPS navigations as
- * `httpsNavigations` counts them, and its exit code. With `XRIO_NETLOG_DIR`,
- * the NetLog is written there, as `<name>.json`, so that it is kept whatever
- * happens.
+ * the readings of the sockets its processes listen on off the loopback, as
+ * `machine` reads them (what they found and why any failed), taken every
+ * 250 milliseconds from when it first answers until it is asked to close,
+ * its HTTPS navigations as `httpsNavigations` counts them, and its exit
+ * code. With `XRIO_NETLOG_DIR`, the NetLog is written there, as
+ * `<name>.json`, so that it is kept whatever happens.
  */
 const runBrowser = Effect.fn("PhoneHome.runBrowser")(
   function*<A, E, R>(
+    machine: Machine,
     name: string,
     pin: string,
     use: (started: Started) => Effect.Effect<A, E, R>,
@@ -377,11 +375,7 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
       ...(control.settings === undefined ? {} : { settings: control.settings }),
       switches: [`--log-net-log=${netLog}`]
     })
-    const listening = yield* poll(
-      listeningSockets(browser.pid).pipe(
-        Effect.map((sockets) => sockets.filter((socket) => !isLoopback(socket.local.address)).map(describedListening))
-      )
-    )
+    const listening = yield* poll(machine.listening(browser.pid))
     const used = yield* use(browser)
     if (typeof control.watch === "function") yield* readUntil(control.watch(listening.seen))
     else yield* Effect.sleep(control.watch ?? watchedFor)
@@ -393,11 +387,6 @@ const runBrowser = Effect.fn("PhoneHome.runBrowser")(
     return { name, used, netLog: reading, listened, navigated, exitCode }
   },
   Effect.scoped
-)
-
-/** Starts reading the namespace's multicast memberships, as `poll` does. */
-const watchGroups = poll(
-  multicastGroups(process.pid).pipe(Effect.map((joined) => joined.map(({ device, group }) => `${device}: ${group}`)))
 )
 
 /** The exit, resolving the page's name and the other name to the echo server, which records each target asked for. */
@@ -430,8 +419,7 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  * and a PDF of only an image opened in it among that, and then fails to load
  * a page whose TLS fails and a page whose name does not resolve, may contact
  * no host but the page's. Each browser is launched as the Engine launches it,
- * in a network namespace from `network.sh`, and several witnesses watch it,
- * each of which a control shows can fail:
+ * and several witnesses watch it, each of which a control shows can fail:
  *
  * - its NetLog: every destination in the fields that name one, which hold
  *   every connection and datagram of its network service and what asked
@@ -441,30 +429,43 @@ const sessionContext = Effect.fn("PhoneHome.sessionContext")(
  *   for that name;
  * - the exit: a Session's proxy may be asked for the page's host and the
  *   Session's failed name alone;
- * - the machine's resolvers: no name may be resolved on the machine but the
- *   regular profile's failed name, and the test's own control;
- * - the namespace's devices: no packet may leave the machine, from before the
- *   browsers start until after they exit, which also covers the browser
- *   process, whose own NetLog `--log-net-log` does not record, and the
- *   moments before the network service's NetLog starts;
- * - the sockets of the browser's processes and the namespace's multicast
- *   groups, read every 250 milliseconds: none may listen off the loopback,
- *   and none may be joined, as discovery of devices on the local network
- *   would do.
+ * - the machine's witnesses, which `Machine.ts` describes for each system:
+ *   no name may be looked up but the regular profile's failed name, no
+ *   packet may leave the machine, from before the browsers start until
+ *   after they exit, which also covers the browser process, whose own
+ *   NetLog `--log-net-log` does not record, and the moments before the
+ *   network service's NetLog starts, no socket of the browser's processes
+ *   may listen off the loopback, read every 250 milliseconds, and no
+ *   multicast group may be joined, as discovery of devices on the local
+ *   network would do; and on macOS, no background download may be started
+ *   for the browser.
  *
- * Limits: work Chromium schedules further away than the watch, and a socket
- * opened and closed between two readings without sending anything, are not
- * seen.
+ * On Linux the browsers run in a network namespace from `network.sh`, which
+ * only the test uses. On macOS they run on the Mac's own network, alone on
+ * it, and the machine's witnesses read the whole Mac.
+ *
+ * Limits, on both: work Chromium schedules further away than the watch, and
+ * a socket opened and closed between two readings without sending anything,
+ * are not seen. On macOS also: the browser is not cut off, so a request it
+ * makes leaves the Mac; a lookup another service makes for the browser,
+ * which the system log gives as that service's, though its answer carries
+ * the browser; syspolicyd's check of a new build at its first launch; every
+ * other service the browser may ask, such as locationd, whose requests
+ * carry no mark of the browser that the capture could read; a group another
+ * process holds, such as mDNS's, which the browser's join adds nothing to in
+ * `netstat`'s listing; and a group another process joins during the watch,
+ * which fails the check.
  */
 layer(
   Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] })), Layer.provideMerge(NodeServices.layer)),
   { excludeTestServices: true }
 )("Phone home", (it) => {
-  it.effect(
+  it.effect.skipIf(!machineRunsHere)(
     "an idle browser, and one using a public page in a Session or a local one in the regular profile, then failing loads, contact no host but the page's",
     () =>
       Effect.gen(function*() {
-        yield* resolversListen(controlName)
+        const machine = yield* machineHere()
+        yield* machine.controls(controlName)
         const echo = yield* serveEcho(formsPage)
         const exit = yield* serveExit()
         const failingTlsPort = yield* serveFailingTls()
@@ -472,19 +473,18 @@ layer(
         const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=regular`
         const sessionFailing = [`https://${pageName}:${failingTlsPort}/`, `https://${absentName}/`]
         const regularFailing = [`https://${addresses.echo.v4}:${failingTlsPort}/`, `https://${missingName}/`]
-        const joined = yield* watchGroups
-        const sentBefore = yield* sentOffLoopback()
+        const watch = yield* machine.watch
 
         const [idle, session, regular] = yield* Effect.all([
-          runBrowser("idle", echo.pin, () => Effect.void),
-          runBrowser("session", echo.pin, (started) =>
+          runBrowser(machine, "idle", echo.pin, () => Effect.void),
+          runBrowser(machine, "session", echo.pin, (started) =>
             Effect.gen(function*() {
               const context = yield* sessionContext(started, exit.port)
               const opened = yield* Page.open(context)
               const used = yield* usePage(started.connection, opened, sessionUrl, echo.requests, "session")
               return { ...used, failed: yield* failLoads(Page.open(context), sessionFailing) }
             })),
-          runBrowser("regular", echo.pin, ({ connection }) =>
+          runBrowser(machine, "regular", echo.pin, ({ connection }) =>
             Effect.gen(function*() {
               const opened = yield* openRegularPage(connection, regularUrl)
               const used = yield* usePage(connection, opened, regularUrl, echo.requests, "regular")
@@ -492,7 +492,9 @@ layer(
             }))
         ], { concurrency: "unbounded" })
 
-        const sent = sentBetween(sentBefore, yield* sentOffLoopback())
+        // The test's own lookups: its control, and the regular profile's
+        // lookup of the missing name.
+        const seen = yield* watch.stop([controlName, missingName])
         yield* Effect.logInfo(
           `What the pages read: ${JSON.stringify({ session: session.used, regular: regular.used })}`
         )
@@ -536,21 +538,15 @@ layer(
           "Chromium counted no navigation of the regular profile's to a non-unique host"
         )
         // The regular profile looks the missing name up at the machine's
-        // resolvers, so the NetLog names them as well as the name. Any other
-        // lookup there still shows by its own name, in the NetLog and at the
-        // resolvers.
+        // resolvers, so the NetLog may name them as well as the name. Any
+        // other lookup still shows by its own name in the NetLog, and to the
+        // machine's witnesses.
         const browsers = [
           [idle, []],
           [session, [pageName, absentName]],
           [regular, [addresses.echo.v4, missingName, ...nameservers()]]
         ] as const
         const domains = searchDomains()
-        // The queries the test itself makes: its control, and the regular
-        // profile's lookup of the missing name, as is and with the machine's
-        // search domains.
-        const expectedQuery = (name: string | null) =>
-          name === controlName || name === missingName ||
-          withoutSearchDomains(name ?? "", domains) === `${missingName}.<search domain>`
         const findings: Record<string, unknown> = {
           exitCodes: browsers.map(([browser]) => `${browser.name}: ${browser.exitCode}`),
           ...Object.fromEntries(browsers.map(([browser, pageHosts]) => [browser.name, {
@@ -567,9 +563,7 @@ layer(
             const host = Destinations.hostOf(target)
             return host !== pageName && host !== absentName
           }),
-          resolved: counts(resolverQueries().filter((query) => !expectedQuery(query.name)), domains),
-          sent,
-          joined: asFindings(yield* joined.stop)
+          machine: seen
         }
         yield* Effect.logInfo(
           `Connected only: ${
@@ -582,46 +576,45 @@ layer(
           session: { elsewhere: [], unread: [], listened: [] },
           regular: { elsewhere: [], unread: [], listened: [] },
           exitTargets: [],
-          resolved: "[]",
-          sent: [],
-          joined: []
+          machine: machine.quiet
         })
       }).pipe(Effect.scoped),
     { timeout: 300_000 }
   )
 
-  it.effect("each check fails for a browser that does send", () =>
+  it.effect.skipIf(!machineRunsHere)("each check fails for a browser that does send", () =>
     Effect.gen(function*() {
+      const machine = yield* machineHere()
       const echo = yield* serveEcho(formsPage)
       const exit = yield* serveExit()
       const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`
 
       // A request of the browser's own: Autofill asks its server about the
-      // page's forms once its server communication is on.
-      const askedBefore = resolverQueries().length
-      const asking = yield* runBrowser("Autofill", echo.pin, ({ connection }) =>
-        Effect.andThen(
-          openRegularPage(connection, regularUrl),
-          until(
-            () => resolverQueries().slice(askedBefore).some((query) => query.name?.startsWith(autofillHost) === true),
-            "a query for Autofill's server at the resolvers"
-          )
-        ), {
-        settings: {
-          ...Browser.requestSettings,
-          disabledFeatures: Browser.requestSettings.disabledFeatures.filter((feature) =>
-            feature !== "AutofillServerCommunication"
-          )
-        },
-        watch: 0
-      })
+      // page's forms once its server communication is on. On macOS the
+      // request leaves the Mac, with the page's form signatures alone.
+      const asking = yield* Effect.scoped(Effect.gen(function*() {
+        const watch = yield* machine.watch
+        return yield* runBrowser(machine, "Autofill", echo.pin, ({ connection }) =>
+          Effect.andThen(
+            openRegularPage(connection, regularUrl),
+            until(watch.lookedUp(autofillHost), "a lookup of Autofill's server on the machine")
+          ), {
+          settings: {
+            ...Browser.requestSettings,
+            disabledFeatures: Browser.requestSettings.disabledFeatures.filter((feature) =>
+              feature !== "AutofillServerCommunication"
+            )
+          },
+          watch: 0
+        })
+      }))
       assert.isTrue(
         Destinations.elsewhere(asking.netLog, [addresses.echo.v4]).some(({ host }) => host === autofillHost),
         "The NetLog does not show Autofill's server"
       )
 
       // A Session's page asking its proxy for another host.
-      const other = yield* runBrowser("other host", echo.pin, (started) =>
+      const other = yield* runBrowser(machine, "other host", echo.pin, (started) =>
         Effect.gen(function*() {
           const opened = yield* Page.open(yield* sessionContext(started, exit.port))
           yield* Page.navigate(opened, `https://${pageName}:${echo.port}/page?session=other`, {
@@ -651,31 +644,37 @@ layer(
       )
 
       // A peer connection without the WebRTC policy, which gathers through a
-      // STUN server off the machine, joins the mDNS group to name the local
-      // addresses it hides, and listens on the any-address.
-      const joined = yield* watchGroups
-      const sentBefore = yield* sentOffLoopback()
-      const peer = yield* runBrowser("peer connection", echo.pin, ({ connection }) =>
-        Effect.flatMap(
-          openRegularPage(connection, regularUrl),
-          (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
-        ), {
-        webRtcPolicy: "default",
-        watch: (listened) =>
-          Effect.gen(function*() {
-            const sent = sentBetween(sentBefore, yield* sentOffLoopback())
-            return sent.length > 0 && (yield* listened).found.length > 0 && (yield* joined.seen).found.length > 0
-          })
-      })
-      assert.isNotEmpty(sentBetween(sentBefore, yield* sentOffLoopback()), "No packet left the machine")
+      // STUN server off the machine, at an address reserved for
+      // documentation, joins the mDNS group to name the local addresses it
+      // hides, and listens on the any-address. On macOS, mDNSResponder
+      // already holds that group, so the join adds nothing `netstat` lists:
+      // there, the machine's controls show its group witness can fail.
+      const { peer, sent, groups } = yield* Effect.scoped(Effect.gen(function*() {
+        const watch = yield* machine.watch
+        const run = yield* runBrowser(machine, "peer connection", echo.pin, ({ connection }) =>
+          Effect.flatMap(
+            openRegularPage(connection, regularUrl),
+            (opened) => evaluate(opened, `window.discover(${JSON.stringify([{ urls: "stun:203.0.113.9:3478" }])})`)
+          ), {
+          webRtcPolicy: "default",
+          watch: (listened) =>
+            Effect.gen(function*() {
+              return (yield* watch.sent).length > 0 && (yield* listened).found.length > 0 &&
+                (!machine.seesEveryJoin || (yield* watch.joined).found.length > 0)
+            })
+        })
+        return { peer: run, sent: yield* watch.sent, groups: yield* watch.joined }
+      }))
+      assert.isNotEmpty(sent, "No packet left the machine")
       assert.isNotEmpty(
         peer.listened.found,
         `No socket listened off the loopback; failed readings: ${JSON.stringify(peer.listened.failed)}`
       )
-      const groups = yield* joined.stop
-      assert.isNotEmpty(
-        groups.found,
-        `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
-      )
+      if (machine.seesEveryJoin) {
+        assert.isNotEmpty(
+          groups.found,
+          `No multicast group was joined; failed readings: ${JSON.stringify(groups.failed)}`
+        )
+      }
     }).pipe(Effect.scoped), { timeout: 180_000 })
 })
