@@ -464,15 +464,15 @@ const readInAProcess = (controlUrl: string, url: string) =>
 
 /**
  * A Node process that writes `lines` at once, and then exits by itself, with
- * status 3 and no signal, 30 seconds after it starts: long after any kill a
+ * status 3 and no signal, `longestBounds` after it starts: after any kill a
  * case below asserts, however late its lines reach the test, so that its own
- * exit never comes first; and past a case's limit, so that a helper that
- * loses its kill fails the case on that limit, and no process is left running
- * should the helper lose its kill on the case's interruption too.
+ * exit never comes first; and within a case's limit, so that a helper that
+ * loses its kill fails the case on the signal instead of waiting for an exit
+ * that never comes.
  */
 const writing = (lines: string) => [
   "-e",
-  `process.stdout.write(${JSON.stringify(lines)}); setTimeout(() => process.exit(3), 30_000)`
+  `process.stdout.write(${JSON.stringify(lines)}); setTimeout(() => process.exit(3), ${longestBounds})`
 ]
 
 /**
@@ -504,13 +504,13 @@ describe("A test's read in a process of its own", () => {
       [
         "reads its control at once and does not end",
         writing("started\ncontrol 0\n"),
-        { start: startLimit, control: startLimit, read: 300 },
+        { start: startLimit, control: controlLimit, read: 300 },
         "the process did not end within 300 ms of reading its control, which it says took 0 ms"
       ],
       [
         "reads its control in 100 ms and does not end",
         writing("started\ncontrol 100\n"),
-        { start: startLimit, control: startLimit, read: 300 },
+        { start: startLimit, control: controlLimit, read: 300 },
         "the process did not end within 1000 ms of reading its control, which it says took 100 ms"
       ],
       // The multiple is taken of the control's own bound at most, so that a case's limit can hold every bound.
@@ -531,14 +531,20 @@ describe("A test's read in a process of its own", () => {
         if (Exit.isFailure(read)) assert.include(Cause.pretty(read.cause), said)
         // Set when the process has exited, which the read waited for.
         assert.strictEqual(spawned[0]?.signalCode, "SIGKILL")
-      })
+      }),
+    // The helper's bounds, which a slow start on a busy machine may reach, and not Vitest's default.
+    { timeout: caseLimit }
   )
 
-  it.effect("lets a read past its own bound end within ten times its control's time", () =>
-    Effect.gen(function*() {
-      const read = yield* inAProcess(slowControl, { start: startLimit, control: startLimit, read: 300 })
-      assert.deepStrictEqual(read, {})
-    }))
+  it.effect(
+    "lets a read past its own bound end within ten times its control's time",
+    () =>
+      Effect.gen(function*() {
+        const read = yield* inAProcess(slowControl, { start: startLimit, control: controlLimit, read: 300 })
+        assert.deepStrictEqual(read, {})
+      }),
+    { timeout: caseLimit }
+  )
 
   // On the live clock, so that the time out interrupts the read after 300 ms of real time.
   it.live("kills the process when the test is interrupted, and ends only once it has exited", () =>
@@ -581,8 +587,8 @@ describe("A follow's content type", () => {
     "of a long field that is not server-sent events, %s repeated, is refused in time of its length, through both clients",
     ([, parameters], { task }) =>
       Effect.gen(function*() {
-        // The case's own limit holds every bound the helper may give, so that it never ends a read inside its bound.
-        assert.isAtLeast(task.timeout, longestBounds)
+        // The case's own limit holds every bound the helper may give, with 5 s for the stand-ins' setup and the close.
+        assert.isAtLeast(task.timeout, caseLimit)
         const controlEngine = yield* answering([bytes(`${eventStream},${parameters}`)], batchEnded)
         const { url } = yield* answering([bytes(`${eventStream}${parameters},`)], batchEnded)
         const read = yield* readInAProcess(controlEngine.url, url)
