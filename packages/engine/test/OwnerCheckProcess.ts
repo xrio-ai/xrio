@@ -40,8 +40,8 @@ export const checkAs = (user: string) =>
     const lines = yield* Queue.unbounded<string, CheckFailed>()
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const { file, args, env } = commandAs(user, [process.execPath, fileURLToPath(import.meta.url)])
-        const started = spawn(file, args, { cwd: "/", env, stdio: ["pipe", "pipe", "inherit"] })
+        const { file, args, env, cwd } = commandAs(user, [process.execPath, fileURLToPath(import.meta.url)])
+        const started = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "inherit"] })
         let pending = ""
         started.stdout.setEncoding("utf8").on("data", (data: string) => {
           pending += data

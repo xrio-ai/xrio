@@ -134,10 +134,10 @@ jobs:
         run: |
           status=0
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-relay-standard.json -t "Relay users" packages/engine/test/Relay.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-relay-standard.json -t "Relay users" packages/engine/test/Relay.test.ts || status=1
           node infra/ci-runner/require-cases.mjs vitest-relay-standard.json packages/engine/test/Relay.test.ts || status=1
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/run-as-account.ps1 XRIO_STANDARD_ACCOUNT -FolderFrom XRIO_STANDARD_ACCOUNT_FOLDER -Keep COMPUTERNAME -Keep XRIO_TEST_OTHER_ACCOUNT -Keep XRIO_TEST_OTHER_ACCOUNT_PASSWORD node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 --reporter=default --reporter=json --outputFile.json=vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
           node infra/ci-runner/require-cases.mjs vitest-tcptable-standard.json packages/engine/test/TcpTable.test.ts || status=1
           exit "$status"
       - name: Stop the listener watch
@@ -151,6 +151,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: infra/ci-runner/test-watch-listeners.ps1 "$env:RUNNER_TEMP\watch-test"
+      - name: Check the run-as script's refusals
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: infra/ci-runner/test-run-as-account.ps1
 
   others:
     name: Windows, the CLI's, the contract's and the SDKs' tests
