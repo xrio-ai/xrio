@@ -59,7 +59,16 @@
 # A sample that cannot read the sockets or the processes ends the sampler, and
 # writes no beat, so that the next check and the stop fail. Tests that a step
 # starts before such a failure run to their end unwatched, and the job then
-# fails; the steps after it run none.
+# fails; the steps after it run none. The error it ended with is kept beside
+# the record, and the check and the stop print it, even when their own query
+# of the processes then fails.
+#
+# The beat is a file the sampler writes each second and each check reads. On
+# Windows a write to a file another process holds open for reading fails, as
+# Get-Content and Set-Content open it, so both open it through a handle that
+# lets the other in, and the sampler tries a write again, for up to a second,
+# while some other reader holds it: a beat that cannot be written in that
+# time ends the sampler, as a failed sample does.
 param([string]$Command, [string]$Record)
 $ErrorActionPreference = "Stop"
 
@@ -186,6 +195,28 @@ function Get-NewSockets([string[]]$Baseline, [int]$Worker, [datetime]$Since, [sw
   }
 }
 
+# The error a sampler ended with, as it wrote it to $File, for a start, a
+# check or a stop that finds it ended or not sampling: nothing when it wrote
+# none, as when it was stopped from outside.
+function Get-SamplerError([string]$File) {
+  $text = "$(Get-Content $File -Raw -ErrorAction SilentlyContinue)".Trim()
+  if ($text) { "The sampler's error:"; $text }
+}
+
+# Waits for $Sampler, a process just started, to write its first beat to
+# $BeatFile: when it ends first, or 30 s pass, it prints the error the
+# sampler kept in $ErrorFile and throws, so that no step runs unwatched.
+function Wait-FirstBeat($Sampler, [string]$BeatFile, [string]$ErrorFile) {
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path $BeatFile)) {
+    if ($Sampler.HasExited -or (Get-Date) -gt $deadline) {
+      Get-SamplerError $ErrorFile
+      throw "The sampler, process $($Sampler.Id), did not sample"
+    }
+    Start-Sleep -Milliseconds 200
+  }
+}
+
 if ($MyInvocation.InvocationName -eq ".") { return }
 if ($Command -notin @("start", "check", "stop", "sample") -or -not $Record) {
   throw "usage: watch-listeners.ps1 start|check|stop <record>"
@@ -196,6 +227,54 @@ $workerFile = "$Record.worker"
 $sinceFile = "$Record.since"
 $samplerFile = "$Record.sampler"
 $beatFile = "$Record.beat"
+$samplerErrorFile = "$Record.sampler-error"
+
+# How the sampler and the checks open the beat: each lets the other read and
+# write it meanwhile, so that a check's read never keeps the sampler's write
+# out, and lets it be removed, as the start removes an earlier run's beat.
+$beatSharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+
+# The errors Windows gives for a file another process holds in a way that
+# keeps this open out, a sharing or a lock violation, as HRESULTs, which
+# PowerShell reads as the signed 32-bit numbers an exception's HResult is.
+$heldElsewhere = @(0x80070020, 0x80070021)
+
+# Writes $Text as the beat, and tries again, every 20 ms for up to a second,
+# while another process holds the file in a way that keeps a writer out, as
+# Get-Content does. Any other failure is thrown at once, and one that
+# outlasts the second is thrown then.
+function Write-Beat([string]$Text) {
+  $deadline = (Get-Date).AddSeconds(1)
+  while ($true) {
+    try {
+      $stream = [IO.File]::Open($beatFile, [IO.FileMode]::Create, [IO.FileAccess]::Write, $beatSharing)
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+      } finally {
+        $stream.Dispose()
+      }
+      return
+    } catch [IO.IOException] {
+      if ($_.Exception.HResult -notin $heldElsewhere -or (Get-Date) -gt $deadline) { throw }
+      Start-Sleep -Milliseconds 20
+    }
+  }
+}
+
+# The beat's text, or nothing where there is no beat or it cannot be read now.
+function Read-Beat {
+  try {
+    $stream = [IO.File]::Open($beatFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, $beatSharing)
+  } catch [IO.IOException] {
+    return
+  }
+  try {
+    [IO.StreamReader]::new($stream).ReadToEnd()
+  } finally {
+    $stream.Dispose()
+  }
+}
 
 # The sampler's process, if it still runs, as the process table gives it: the
 # process of the id it was started with, whose command line is still the
@@ -208,10 +287,10 @@ function Get-Sampler {
 
 # The sampler's last beat, as its count and its time, or nothing before its
 # first. The sampler writes the file again each second, which empties it for
-# a moment, so a read that finds no beat is tried again.
+# a moment, so a read that finds no beat is tried again here.
 function Get-Beat {
   foreach ($try in 1..5) {
-    $beat = "$(Get-Content $beatFile -ErrorAction SilentlyContinue)" -split " "
+    $beat = "$(Read-Beat)".Trim() -split " "
     if ($beat.Count -eq 2) {
       return @{ Count = $beat[0]; At = [datetime]::Parse($beat[1], $null, "RoundtripKind") }
     }
@@ -243,38 +322,50 @@ switch ($Command) {
     Set-Content $workerFile $worker
     Set-Content $sinceFile $since.ToString("o")
     New-Item -ItemType File -Force $Record | Out-Null
-    Remove-Item $beatFile -ErrorAction SilentlyContinue
+    Remove-Item $beatFile, $samplerErrorFile -ErrorAction SilentlyContinue
+    # Started through the shell, as Start-Process does unless asked to redirect
+    # an output, so that the sampler outlives this step: started without it,
+    # as a redirection starts it, it ends with the step. It keeps its own
+    # error instead.
     $sampler = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
       "-NoProfile", "-NonInteractive", "-File", $PSCommandPath, "sample", $Record
     )
     Set-Content $samplerFile $sampler.Id
-    # The start fails unless the sampler has sampled, so that no step runs
-    # unwatched.
-    $deadline = (Get-Date).AddSeconds(30)
-    while (-not (Test-Path $beatFile)) {
-      if ($sampler.HasExited -or (Get-Date) -gt $deadline) {
-        throw "The sampler, process $($sampler.Id), did not sample"
-      }
-      Start-Sleep -Milliseconds 200
-    }
+    Wait-FirstBeat $sampler $beatFile $samplerErrorFile
     "The sampler: process $($sampler.Id)"
   }
   "sample" {
-    $baseline = @(Get-Content $baselineFile)
-    $worker = [int](Get-Content $workerFile)
-    $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
-    $beats = 0
-    while ($true) {
-      # A sample that fails throws before its beat, and ends the sampler.
-      Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
-      $beats += 1
-      Set-Content $beatFile "$beats $((Get-Date).ToString('o'))"
-      Start-Sleep -Seconds 1
+    try {
+      $baseline = @(Get-Content $baselineFile)
+      $worker = [int](Get-Content $workerFile)
+      $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
+      $beats = 0
+      while ($true) {
+        # A sample that fails throws before its beat, and ends the sampler.
+        Get-NewSockets $baseline $worker $since -Stop | Add-Content $Record
+        $beats += 1
+        Write-Beat "$beats $((Get-Date).ToString('o'))"
+        Start-Sleep -Seconds 1
+      }
+    } catch {
+      Set-Content $samplerErrorFile "$($_.Exception.GetType().FullName): $($_.Exception.Message)`n$($_.ScriptStackTrace)"
+      exit 1
     }
   }
   "check" {
     $beat = Get-Beat
-    if (-not (Get-Sampler) -or -not (Test-Recent $beat)) {
+    # A query of the processes that fails here may have failed the sampler
+    # too, so the error the sampler kept is printed before this one ends the
+    # step. A function's output would be lost with its throw, so each step
+    # prints it itself.
+    try {
+      $sampler = Get-Sampler
+    } catch {
+      Get-SamplerError $samplerErrorFile
+      throw
+    }
+    if (-not $sampler -or -not (Test-Recent $beat)) {
+      Get-SamplerError $samplerErrorFile
       "::error::The listener watch: its sampler has ended or stopped sampling, so no tests run unwatched"
       exit 1
     }
@@ -282,13 +373,21 @@ switch ($Command) {
   }
   "stop" {
     $failed = @()
-    $sampler = Get-Sampler
+    # As in the check.
+    try {
+      $sampler = Get-Sampler
+    } catch {
+      Get-SamplerError $samplerErrorFile
+      throw
+    }
     $beat = Get-Beat
     if (-not $sampler -or -not (Stop-SameProcess $sampler.ProcessId $sampler.CreationDate)) {
       $failed += "the sampler had ended before the stop, so the run was not watched to its end"
     } elseif (-not (Test-Recent $beat)) {
       $failed += "the sampler had not sampled within 15 s before the stop, so the run was not watched to its end"
     }
+    # Printed before the last readings, which may fail as the sampler's did.
+    if ($failed.Count -gt 0) { Get-SamplerError $samplerErrorFile }
     $baseline = @(Get-Content $baselineFile)
     $worker = [int](Get-Content $workerFile)
     $since = [datetime]::Parse((Get-Content $sinceFile), $null, "RoundtripKind")
