@@ -26,7 +26,14 @@
 # Where builds, CI's staging (~/xrio/ci) and the copies that builds and tests
 # run from are kept on a machine that builds the browser: ~/xrio and each
 # folder directly in it, each on its own, since any of them may be a link to,
-# or a bind mount of, a folder elsewhere, which ~/xrio would not hold.
+# or a bind mount of, a folder elsewhere, which ~/xrio would not hold. Fails
+# when ~/xrio cannot be listed, since a partial list would leave a folder
+# unchecked.
+#
+# The check follows links and bind mounts to the checkout, the repository,
+# `~/xrio` and each folder directly in it. A link or a bind mount deeper
+# inside `~/xrio` is a stated limit, not a defect, unless something of the
+# project's makes one.
 win_toolchain_shared_dirs() {
   echo "$HOME/xrio"
   if [[ -d $HOME/xrio ]]; then
@@ -84,12 +91,15 @@ win_toolchain_dir() {
   [[ $dir == /* ]] || die "XRIO_WIN_TOOLCHAIN must be an absolute path, not $dir"
   real=$(real_dir "$dir")
   [[ -n $real ]] || die "XRIO_WIN_TOOLCHAIN names $dir, which is not a folder"
-  # The checkout's folder holds src, its out/ folders and .gclient; the
-  # repository is what is copied to be built and tested.
-  local shared=()
-  mapfile -t shared < <(win_toolchain_shared_dirs)
+  # The checkout's folder holds src, its out/ folders and .gclient, and src
+  # is checked on its own too, since it may be a bind mount of a folder
+  # elsewhere, which its parent would not hold; the repository is what is
+  # copied to be built and tested.
+  local listing shared=()
+  listing=$(win_toolchain_shared_dirs) || die "cannot list the folders in $HOME/xrio, from which the Windows toolchain must be apart"
+  mapfile -t shared <<<"$listing"
   # shellcheck disable=SC2154 # common.sh, sourced before this file, sets browser_dir.
-  require_toolchain_apart "$real" "$src/.." "$browser_dir/.." "${shared[@]}"
+  require_toolchain_apart "$real" "$src" "$src/.." "$browser_dir/.." "${shared[@]}"
   read -r mode owner < <(stat -c '%a %u' -- "$real") || die "cannot read $real's mode"
   [[ $owner == "$(id -u)" ]] || die "the Windows toolchain at $real must belong to the user who builds"
   (( (8#$mode & 8#077) == 0 )) || die "the Windows toolchain at $real must be readable by its user alone (mode 700), not $mode"

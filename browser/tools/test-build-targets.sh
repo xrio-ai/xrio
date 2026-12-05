@@ -14,7 +14,8 @@ work=$(mktemp -d)
 # The Windows toolchain's fixture, apart from the checkout and the repository,
 # as a build requires.
 toolchain_work=$(mktemp -d)
-trap 'rm -rf "$work" "$toolchain_work"' EXIT
+# A case below takes away its fixture's ~/xrio's read access, which rm needs.
+trap 'chmod -f u+rwx "$toolchain_work/home/xrio" || true; rm -rf "$work" "$toolchain_work"' EXIT
 cp -R "$browser_dir" "$work/browser"
 # The fixture checkout pins no dependency, so none of the repository's
 # patches to dependencies can apply to it.
@@ -598,6 +599,20 @@ chmod 700 "$toolchain_work/backing/toolchain"
 XRIO_TEST_BIND=$toolchain_work/backing:$win_home/xrio/ci XRIO_WIN_TOOLCHAIN=$toolchain_work/backing/toolchain \
   refused "must not be inside $win_home/xrio/ci"
 rm -rf "$win_home/xrio/ci" "$toolchain_work/backing"
+# The checkout's src as a bind mount of a folder elsewhere, which src's
+# parent does not hold.
+mkdir -p "$toolchain_work/backing/toolchain"
+chmod 700 "$toolchain_work/backing/toolchain"
+XRIO_TEST_BIND=$toolchain_work/backing:$src XRIO_WIN_TOOLCHAIN=$toolchain_work/backing/toolchain \
+  refused "must not be inside $src"
+rm -rf "$toolchain_work/backing"
+# A ~/xrio that cannot be listed leaves its folders unknown.
+chmod 300 "$win_home/xrio"
+if ls "$win_home/xrio" >/dev/null 2>&1; then
+  die "a folder at mode 300 could still be listed: run this test as a user whom a folder's mode stops"
+fi
+refused "cannot list the folders in $win_home/xrio"
+chmod 700 "$win_home/xrio"
 XRIO_WIN_TOOLCHAIN=/ refused "or hold it"
 chmod 750 "$toolchain"
 refused "must be readable by its user alone (mode 700), not 750"
