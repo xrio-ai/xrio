@@ -16,20 +16,22 @@
 #
 # The toolchain is Microsoft's, and this project keeps it only where its user
 # alone can read it, and never where a copy of the checkout, of this
-# repository or of a staged build would take it along. Its
-# download hook is never run: it would mount the toolchain inside the
-# checkout's src, at third_party/depot_tools/win_toolchain/vs_files. Instead
-# the build mounts the folder itself and writes the record Chromium's build
-# reads, build/win_toolchain.json, with depot_tools' own script, which
-# checks the toolchain's hash and downloads nothing here.
+# repository or of a staged build would take it along. Its download hook is
+# never run: it would mount the toolchain inside the checkout's src, at
+# third_party/depot_tools/win_toolchain/vs_files. Instead the build mounts
+# the folder itself and writes the record Chromium's build reads,
+# build/win_toolchain.json, with depot_tools' own script, which checks the
+# toolchain's hash and downloads nothing here.
 
-# Where builds, CI's staging and the copies that builds and tests run from
-# are kept on a machine that builds the browser. CI's staging, ~/xrio/ci, is
-# named on its own, since it may be a link to a folder elsewhere, which ~/xrio
-# would not hold.
+# Where builds, CI's staging (~/xrio/ci) and the copies that builds and tests
+# run from are kept on a machine that builds the browser: ~/xrio and each
+# folder directly in it, each on its own, since any of them may be a link to,
+# or a bind mount of, a folder elsewhere, which ~/xrio would not hold.
 win_toolchain_shared_dirs() {
   echo "$HOME/xrio"
-  echo "$HOME/xrio/ci"
+  if [[ -d $HOME/xrio ]]; then
+    find -L "$HOME/xrio" -mindepth 1 -maxdepth 1 -type d
+  fi
 }
 
 # The real path of a directory, with every link resolved, or nothing when it
@@ -38,22 +40,37 @@ real_dir() {
   (cd -P -- "$1" 2>/dev/null && pwd -P) || true
 }
 
-# Whether one real path is the other or lies inside it; everything lies
-# inside /.
-path_within() {
-  local path=$1 dir=$2
-  [[ $path == "$dir" || $path == "${dir%/}"/* ]]
+# A directory's identity, its device and inode, which a link to it and a bind
+# mount of it share with it, as two paths to one directory need not share a
+# prefix.
+dir_identity() {
+  stat -L -c '%d:%i' -- "$1" 2>/dev/null
+}
+
+# Whether the directory at one real path is the directory given, or lies
+# inside it: whether any directory from it up to / has the given one's
+# identity.
+dir_within() {
+  local path=$1 identity
+  identity=$(dir_identity "$2") || return 1
+  while true; do
+    [[ $(dir_identity "$path") != "$identity" ]] || return 0
+    [[ $path != / ]] || return 1
+    path=${path%/*}
+    path=${path:-/}
+  done
 }
 
 # Fails unless the toolchain folder, by its real path, is apart from every
-# folder given: neither inside one nor holding one.
+# folder given: neither inside one nor holding one, whatever links or bind
+# mounts lead to either.
 require_toolchain_apart() {
   local toolchain=$1 dir real
   shift
   for dir in "$@"; do
     real=$(real_dir "$dir")
     [[ -n $real ]] || continue
-    if path_within "$toolchain" "$real" || path_within "$real" "$toolchain"; then
+    if dir_within "$toolchain" "$real" || dir_within "$real" "$toolchain"; then
       die "the Windows toolchain at $toolchain must not be inside $real, or hold it: whatever copies or stages that folder would take Microsoft's files along"
     fi
   done

@@ -95,6 +95,9 @@ printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n%s\necho 
   '[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1' >"$work/bin/xcrun"
 chmod +x "$work/bin"/*
 export PATH="$work/bin:$PATH" XRIO_TEST_SRC=$src XRIO_TEST_VERSION=$version
+# So that sync.sh's own setting is what gclient sees, whatever the caller's
+# shell set for a toolchain of its own.
+unset DEPOT_TOOLS_WIN_TOOLCHAIN
 
 passed=0
 failed=0

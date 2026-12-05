@@ -69,10 +69,10 @@ for target in "$@"; do
   case $target in
     chrome)
       # For Windows, chrome.exe, which Chromium's build leaves without mode
-      # bits, and chrome.dll, which it loads. On macOS, an app bundle whose executable loads the framework
-      # beside it, through the link a framework keeps to its current version,
-      # here one of two that hold the same files; and a resource with a link
-      # to it.
+      # bits, and chrome.dll, which it loads. On macOS, an app bundle whose
+      # executable loads the framework beside it, through the link a
+      # framework keeps to its current version, here one of two that hold the
+      # same files; and a resource with a link to it.
       if [[ -n $exe ]]; then
         executable=$out/chrome.exe
         printf '%s\n' "${XRIO_TEST_CHROME_DLL:-browser}" >"$out/chrome.dll"
@@ -460,7 +460,17 @@ def ShouldUpdateToolchain():
     with open(os.path.join(os.path.dirname(__file__), "win_toolchain.json")) as f:
         return json.load(f)["version"] != os.environ.get("XRIO_TEST_VS_VERSION", "2026")
 STUB
-chmod +x "$src/build/ciopfs" "$src/build/toolchain/win/rc/linux64/rc" "$work/bin/mountpoint" "$work/bin/fusermount"
+# stat as the system's, but for one directory that answers as another, as a
+# bind mount of that other one would: XRIO_TEST_BIND is <path>:<path it shows>.
+cat >"$work/bin/stat" <<STUB
+#!/usr/bin/env bash
+arguments=("\$@")
+if [[ -n \${XRIO_TEST_BIND:-} && \${arguments[-1]} == "\${XRIO_TEST_BIND%%:*}" ]]; then
+  arguments[-1]=\${XRIO_TEST_BIND#*:}
+fi
+exec "$(command -v stat)" "\${arguments[@]}"
+STUB
+chmod +x "$src/build/ciopfs" "$src/build/toolchain/win/rc/linux64/rc" "$work/bin/mountpoint" "$work/bin/fusermount" "$work/bin/stat"
 export XRIO_TEST_MOUNTS=$mounts XRIO_TEST_TOOLCHAIN=$toolchain XRIO_TEST_TOOLCHAIN_CALL=$toolchain_work/call.txt
 # Below the hard limit, as the usual soft limit of 1024 is, so that a build
 # that left ciopfs at it would show.
@@ -574,6 +584,20 @@ rm -rf "$win_home/xrio/ci"
 ln -s "$toolchain_work/staging" "$win_home/xrio/ci"
 XRIO_WIN_TOOLCHAIN=$toolchain_work/staging/toolchain refused "must not be inside $toolchain_work/staging"
 rm -rf "$win_home/xrio/ci" "$toolchain_work/staging"
+# Any folder directly in ~/xrio, as the copies that builds and tests run
+# from, linked to a folder elsewhere.
+mkdir -p "$toolchain_work/copies/toolchain"
+chmod 700 "$toolchain_work/copies/toolchain"
+ln -s "$toolchain_work/copies" "$win_home/xrio/work"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/copies/toolchain refused "must not be inside $toolchain_work/copies"
+rm -rf "$win_home/xrio/work" "$toolchain_work/copies"
+# CI's staging as a bind mount of a folder elsewhere: two paths to one folder
+# that share no prefix.
+mkdir -p "$win_home/xrio/ci" "$toolchain_work/backing/toolchain"
+chmod 700 "$toolchain_work/backing/toolchain"
+XRIO_TEST_BIND=$toolchain_work/backing:$win_home/xrio/ci XRIO_WIN_TOOLCHAIN=$toolchain_work/backing/toolchain \
+  refused "must not be inside $win_home/xrio/ci"
+rm -rf "$win_home/xrio/ci" "$toolchain_work/backing"
 XRIO_WIN_TOOLCHAIN=/ refused "or hold it"
 chmod 750 "$toolchain"
 refused "must be readable by its user alone (mode 700), not 750"
