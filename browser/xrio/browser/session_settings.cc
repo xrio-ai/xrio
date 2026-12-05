@@ -174,9 +174,11 @@ gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
   return gfx::DisplayColorSpaces(sdr);
 }
 
-// The context's Session settings when they hold a Persona. Everything a
-// Persona sets reads its settings through this, so that a Session without a
-// Persona gets Chrome's own values, as a context without settings does.
+// The context's Session settings when they hold a Persona. Every accessor in
+// this file of a value a Persona sets reads its settings through this but
+// ApplyRendererPreferences, which also applies the Session's own UDP setting,
+// so that a Session without a Persona gets Chrome's own values, as a context
+// without settings does.
 const SessionSettings* WithPersona(const content::BrowserContext& context) {
   const auto* settings = SessionSettings::Get(context);
   return settings && settings->persona ? settings : nullptr;

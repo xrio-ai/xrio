@@ -167,6 +167,20 @@ TEST_F(SessionWebAuthnTest, AContextWithoutAPersonaAnswersAtOnce) {
   EXPECT_TRUE(call.answered);
 }
 
+// A Session without a Persona presents the machine, so it answers as Chrome
+// there does, at once.
+TEST_F(SessionWebAuthnTest, ASessionWithoutAPersonaAnswersAtOnce) {
+  TestBrowserContext machine;
+  xrio::SessionSettings::Attach(
+      machine, std::make_unique<xrio::SessionSettings>(
+                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  Call call;
+  Ask(machine, call);
+  EXPECT_TRUE(call.answered);
+  EXPECT_FALSE(xrio::SessionPlatformAuthenticatorAvailable(machine));
+  EXPECT_FALSE(xrio::SessionHybridTransportSupported(machine));
+}
+
 TEST_F(SessionWebAuthnTest, AnAnswerOutlivesTheSessionThatHeldIt) {
   // The held answer keeps nothing of its context, so a Session that goes
   // while it waits leaves an answer that still runs, which a page's closed

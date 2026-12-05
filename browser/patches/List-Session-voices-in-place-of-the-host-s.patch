@@ -3,8 +3,9 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sun, 11 Oct 2026 16:30:15 +0000
 Subject: List Session voices in place of the host's
 
-A Session lists its Persona's voices, then Google Chrome's network
-voices while Chrome allows remote voices, and never loads the host's.
+A Session with a Persona lists its Persona's voices, then Google
+Chrome's network voices while Chrome allows remote voices, and never
+loads the host's.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
@@ -30,7 +31,7 @@ index 5912665de5a0ea2de703700d07f8e748b9895794..91396403a5772a8ecb5ceb7af9473635
      "//xrio/browser/session_window.h",
      "//xrio/browser/speech_connection.h",
 diff --git a/content/browser/speech/tts_controller_impl.cc b/content/browser/speech/tts_controller_impl.cc
-index c54bc385dffb57fb77fae9cbf703f01b39629f13..641150ef2c944af8f7bde3141c40bfe634395b7e 100644
+index c54bc385dffb57fb77fae9cbf703f01b39629f13..5f5d6d2bc07e11bf6eef447fbf3eddcebf2be5a0 100644
 --- a/content/browser/speech/tts_controller_impl.cc
 +++ b/content/browser/speech/tts_controller_impl.cc
 @@ -33,6 +33,7 @@
@@ -45,7 +46,7 @@ index c54bc385dffb57fb77fae9cbf703f01b39629f13..641150ef2c944af8f7bde3141c40bfe6
  void TtsControllerImpl::GetVoices(BrowserContext* browser_context,
                                    const GURL& source_url,
                                    std::vector<VoiceData>* out_voices) {
-+  // A Session lists its Persona's voices and never loads the host's.
++  // A Session with a Persona lists its voices and never loads the host's.
 +  if (xrio::ListSessionVoices(browser_context, allow_remote_voices_,
 +                              *out_voices)) {
 +    return;

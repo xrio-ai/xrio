@@ -13,10 +13,12 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
+#include "base/memory/read_only_shared_memory_region.h"
 #include "base/path_service.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/devtools_manager_delegate.h"
@@ -26,7 +28,11 @@
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_features_internal.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/page/color_provider_color_maps.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "third_party/blink/public/mojom/font_access/font_access.mojom-shared.h"
 #include "ui/base/ui_base_paths.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/display/screen_info.h"
@@ -583,6 +589,40 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
                 *context, blink::mojom::PreferredColorScheme::kDark),
             blink::mojom::PreferredColorScheme::kDark);
   EXPECT_FALSE(xrio::SessionSettings::GetKeyboardLayoutMap(*context));
+  blink::UserAgentMetadata metadata;
+  metadata.platform = "Chrome's";
+  EXPECT_EQ(
+      xrio::SessionSettings::GetUserAgentMetadata(*context, metadata).platform,
+      "Chrome's");
+  blink::web_pref::WebPreferences web_preferences;
+  const blink::web_pref::WebPreferences chrome_web;
+  xrio::SessionSettings::ApplyWebPreferences(*context, web_preferences);
+  EXPECT_EQ(web_preferences.primary_pointer_type,
+            chrome_web.primary_pointer_type);
+  EXPECT_EQ(web_preferences.available_pointer_types,
+            chrome_web.available_pointer_types);
+  EXPECT_EQ(web_preferences.pointer_events_max_touch_points,
+            chrome_web.pointer_events_max_touch_points);
+  EXPECT_EQ(web_preferences.prefers_reduced_motion,
+            chrome_web.prefers_reduced_motion);
+  EXPECT_EQ(web_preferences.standard_font_family_map,
+            chrome_web.standard_font_family_map);
+  auto colors = blink::ColorProviderColorMaps::CreateDefault();
+  const auto chrome_colors = colors.light_colors_map;
+  xrio::SessionSettings::ApplyColorProviderColorMaps(*context, colors);
+  EXPECT_EQ(colors.light_colors_map, chrome_colors);
+  // Local Font Access passes the machine's faces through as Chrome lists them.
+  auto machine_faces = base::ReadOnlySharedMemoryRegion::Create(8);
+  ASSERT_TRUE(machine_faces.IsValid());
+  const auto faces_id = machine_faces.region.GetGUID();
+  base::test::TestFuture<blink::mojom::FontEnumerationStatus,
+                         base::ReadOnlySharedMemoryRegion>
+      listed;
+  xrio::SessionSettings::ListSessionFonts(*context, listed.GetCallback())
+      .Run(blink::mojom::FontEnumerationStatus::kOk,
+           std::move(machine_faces.region));
+  EXPECT_EQ(listed.Get<0>(), blink::mojom::FontEnumerationStatus::kOk);
+  EXPECT_EQ(listed.Get<1>().GetGUID(), faces_id);
   display::ScreenInfo screen;
   screen.rect = gfx::Rect(0, 0, 2560, 1440);
   const display::ScreenInfos screens(screen);
@@ -594,6 +634,9 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
   // The Session's own settings are checked as with a Persona.
   const std::pair<base::DictValue, std::string> refusals[] = {
       {base::DictValue().Set("proxyCarriesUdp", true),
+       "proxyCarriesUdp: requires proxyServer"},
+      // An empty proxyServer is a direct connection.
+      {base::DictValue().Set("proxyServer", "").Set("proxyCarriesUdp", true),
        "proxyCarriesUdp: requires proxyServer"},
       {base::DictValue().Set("timezone", "Nowhere/Here"),
        "timezone: must be an IANA time zone"},

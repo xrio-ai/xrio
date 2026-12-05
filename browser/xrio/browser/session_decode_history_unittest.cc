@@ -78,8 +78,8 @@ TEST_F(SessionDecodeHistoryTest, StartsEmptyWhateverTheEmbedderSeeds) {
                    std::nullopt));
   EXPECT_EQ(PerfInfo(session), std::make_pair(true, true));
 
-  // So does a Session's without a Persona: its history is the Session's, not
-  // the Persona's.
+  // So does that of a Session without a Persona: the history is the
+  // Session's, not the Persona's.
   SeededContext machine;
   xrio::SessionSettings::Attach(
       machine, std::make_unique<xrio::SessionSettings>(

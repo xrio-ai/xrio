@@ -657,8 +657,10 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
-  // Only a proxy can carry the context's UDP: the machine never does.
-  if (proxy_carries_udp.value_or(false) && !proxy_server) {
+  // Only a proxy can carry the context's UDP: the machine never does. An
+  // empty proxyServer is a direct connection, as CreateBrowserContext reads it.
+  if (proxy_carries_udp.value_or(false) &&
+      (!proxy_server || proxy_server->empty())) {
     callback->sendFailure(
         Response::InvalidParams("proxyCarriesUdp: requires proxyServer"));
     return;
@@ -749,7 +751,7 @@ void SessionContextHandler::CreateContext(
   if (const auto& fonts = (*settings)->fonts();
       fonts && !fonts->linux_font_set().empty()) {
     const std::string font_set = fonts->linux_font_set();
-    const std::string family = (*settings)->fonts()->system_ui_family();
+    const std::string family = fonts->system_ui_family();
     MatchLinuxSystemUiFamily(
         font_set, family,
         base::BindOnce(&SessionContextHandler::CreateLinuxContext,
