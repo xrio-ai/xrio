@@ -1826,12 +1826,13 @@ const notUtf8 = Symbol("not UTF-8")
 
 /**
  * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\` before
- * it, that is `.` or `..`, if one is: Windows reads such a path as written,
- * so either is a name there, which no folder can have, and not the folder
- * itself or the one above, as an ordinary path's is.
+ * it, that is `.` or `..`, if one is, between either separator, `\` or `/`,
+ * as the path module splits it: Windows and the path module do not read such
+ * a part alike there, as the path module drops it where Windows may keep it,
+ * so `xrio` refuses it, and one reading of the path holds everywhere.
  */
 const dotInExtended = (path: string) =>
-  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(win32.sep).find((part) => part === "." || part === "..") : undefined
+  /^\\\\[?.]\\/u.test(path) ? path.slice(4).split(/[\\/]/u).find((part) => part === "." || part === "..") : undefined
 
 /**
  * The longest part of `path` that exists, as written and as the system
@@ -1856,8 +1857,8 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
   if (dot !== undefined) {
     return yield* new StorageUnavailable({
       path,
-      reason: `its part ${JSON.stringify(dot)} is a name in a path given in its extended form, which Windows reads as `
-        + "written, and no folder can have it: name the folder without it"
+      reason: `its part ${JSON.stringify(dot)} is not read in a path given in its extended form, where Windows and `
+        + "the path module may read it otherwise: name the folder without it"
     })
   }
   let reached = path
@@ -1956,7 +1957,7 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * On Windows, which keeps no mode, that is by access lists and owners, by
  * three rules (`openOnWindows`). An owner may change its folder's list
  * whatever the list says, so each folder whose owner they read must be owned
- * by this user, the system or the administrators (`AccessList.ownerProblem`):
+ * by this user, the system or the administrators (`AccessList.ownerProblemOf`):
  *
  * - the folder the state directory is in, or the first part of its path
  *   that is missing, must be owned so, and let no account but this user,
@@ -2023,14 +2024,22 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
 /**
  * Refuses `folder`, a state directory or a browser directory, or a part of
  * its path, when `parent`, the folder it is in, lets another account add,
- * rename or delete what it holds (`AccessList.parentProblem`), or when
+ * rename or delete what it holds (`AccessList.parentListProblem`), or when
  * another account than this user, the system and the administrators owns
- * `parent` (`AccessList.ownerProblem`), since its owner may change its list
+ * `parent` (`AccessList.ownerProblemOf`), since its owner may change its list
  * whatever the list says: that account could make the folder before `xrio`
- * does, or put one of its own in its place.
+ * does, or put one of its own in its place. Its list and its owner are read
+ * from one handle on it (`AccessList.readEntry`), so that both are judged of
+ * one folder.
  */
 const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(parent: string, folder: string) {
-  const problem = yield* AccessList.parentProblem(parent).pipe(Effect.mapError(fromAccessList))
+  const { read, user } = yield* Effect.all({ read: AccessList.readEntry(parent), user: AccessList.user }).pipe(
+    Effect.mapError(fromAccessList)
+  )
+  if (read === undefined) {
+    return yield* new StorageUnavailable({ path: folder, reason: `the folder it is in, ${parent}, is not there` })
+  }
+  const problem = AccessList.parentListProblem(read.list, user)
   if (problem !== undefined) {
     return yield* new StorageUnavailable({
       path: folder,
@@ -2039,7 +2048,7 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
         + `profile, or take those rights away from ${parent}`
     })
   }
-  const owned = yield* AccessList.ownerProblem(parent).pipe(Effect.mapError(fromAccessList))
+  const owned = AccessList.ownerProblemOf(read.owner, user)
   return owned === undefined ? undefined : yield* new StorageUnavailable({
     path: folder,
     reason: `the folder it is in, ${parent}: ${owned}, so that account could make it, or put a folder of its own in `
@@ -2141,9 +2150,10 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   }
   yield* refuseAnotherName(resolved)
   yield* refuseSharedParent(paths.dirname(resolved), resolved)
-  const info = yield* checkOwnFolder(resolved, options)
-  if (info === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
-  yield* AccessList.requirePrivate(resolved).pipe(Effect.mapError(fromAccessList))
+  const own = yield* checkOwnFolder(resolved, options)
+  if (own === undefined) return yield* new StorageUnavailable({ path: resolved, reason: "it was gone once resolved" })
+  // The list read with its owner, from one handle.
+  yield* AccessList.requirePrivate(resolved, own.list).pipe(Effect.mapError(fromAccessList))
   return resolved
 })
 
@@ -2179,14 +2189,16 @@ const refuseSharedParentOnWindows = Effect.fn("Storage.refuseSharedParentOnWindo
  * it is, and its list is what keeps others from reading it, changing it, or
  * putting a file of theirs in place of one it holds. A look reads the
  * folder's own list alone, not what it holds, which an Engine's open walks
- * too, so a look may take a folder whose entries an open refuses. Elsewhere
+ * too, so a look may take a folder whose entries an open refuses. `list` is
+ * the one read with its owner (`checkOwnFolder`), and none elsewhere, where
  * its owner, checked already, says whose it is.
  */
-const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolved: string) {
-  if (!onWindows) return undefined
-  const { list, user } = yield* Effect.all({ list: AccessList.read(resolved), user: AccessList.user }).pipe(
-    Effect.mapError((error) => new StorageUnavailable({ path: resolved, reason: error.reason }))
-  )
+const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(
+  resolved: string,
+  list: AccessList.AccessList | undefined
+) {
+  if (list === undefined) return undefined
+  const user = yield* AccessList.user.pipe(Effect.mapError(fromAccessList))
   const refusal = AccessList.refusalOf(list, user)
   return refusal === undefined ? undefined : yield* new StorageUnavailable({ path: resolved, reason: refusal })
 })
@@ -2194,16 +2206,32 @@ const refuseNotPrivate = Effect.fn("Storage.refuseNotPrivate")(function*(resolve
 /**
  * Refuses `resolved`, a path as the system resolves it, unless it is a
  * folder this user owns (`StateDirectoryOptions.owner`), as
- * `openStateDirectory`, `findOwnFolder` and `findStateDirectory` check it.
- * On Windows, where the system gives no user id, its owner must be this
- * user, the system or the administrators (`AccessList.ownerProblem`), and a
- * folder another account owns is refused and left as it is. Gives
+ * `openStateDirectory`, `findOwnFolder` and `findStateDirectory` check it,
+ * and gives its mode, with, on Windows, its access list. There, where the
+ * system gives no user id, its kind, its owner and its list are read from
+ * one handle on it (`AccessList.readEntry`), so that the list a caller
+ * judges is the one of the folder whose owner was judged; its owner must be
+ * this user, the system or the administrators (`AccessList.ownerProblemOf`),
+ * and a folder another account owns is refused and left as it is. Gives
  * `undefined` for a folder gone since it was resolved.
  */
 const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
   resolved: string,
   options: StateDirectoryOptions
 ) {
+  if (onWindows) {
+    const { read, user } = yield* Effect.all({ read: AccessList.readEntry(resolved), user: AccessList.user }).pipe(
+      Effect.mapError(fromAccessList)
+    )
+    if (read === undefined) return undefined
+    if (read.kind !== "Folder") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
+    const problem = AccessList.ownerProblemOf(read.owner, user)
+    return problem === undefined ? { mode: 0, list: read.list } : yield* new StorageUnavailable({
+      path: resolved,
+      reason: `${problem}, so what the Engine keeps there would not be private, and xrio leaves it as it is: name a `
+        + "folder of this user's own"
+    })
+  }
   const fileSystem = yield* FileSystem.FileSystem
   const found = yield* fileSystem.stat(resolved).pipe(
     Effect.map(Option.some),
@@ -2213,14 +2241,6 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
   if (Option.isNone(found)) return undefined
   const info = found.value
   if (info.type !== "Directory") return yield* new StorageUnavailable({ path: resolved, reason: "it is not a folder" })
-  if (onWindows) {
-    const problem = yield* AccessList.ownerProblem(resolved).pipe(Effect.mapError(fromAccessList))
-    return problem === undefined ? info : yield* new StorageUnavailable({
-      path: resolved,
-      reason: `${problem}, so what the Engine keeps there would not be private, and xrio leaves it as it is: name a `
-        + "folder of this user's own"
-    })
-  }
   const owner = options.owner ?? process.geteuid?.()
   if (owner !== undefined && Option.isSome(info.uid) && info.uid.value !== owner) {
     return yield* new StorageUnavailable({
@@ -2230,7 +2250,7 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
         + "there would not be private: name a folder of this user's own"
     })
   }
-  return info
+  return { mode: info.mode, list: undefined }
 })
 
 /**
@@ -2251,11 +2271,11 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return Option.none<string>()
   yield* refuseAnotherName(resolved)
-  const info = yield* checkOwnFolder(resolved, options)
-  if (info === undefined) return Option.none<string>()
+  const own = yield* checkOwnFolder(resolved, options)
+  if (own === undefined) return Option.none<string>()
   yield* refuseSharedParentOnWindows(resolved)
-  yield* refuseShared(resolved, info.mode)
-  yield* refuseNotPrivate(resolved)
+  yield* refuseShared(resolved, own.mode)
+  yield* refuseNotPrivate(resolved, own.list)
   return Option.some(resolved)
 })
 
@@ -2278,11 +2298,11 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return undefined
   yield* refuseAnotherName(resolved)
-  const info = yield* checkOwnFolder(resolved, options)
-  if (info === undefined) return undefined
+  const own = yield* checkOwnFolder(resolved, options)
+  if (own === undefined) return undefined
   yield* refuseSharedParentOnWindows(resolved)
-  if (options.refuseShared === true) yield* refuseShared(resolved, info.mode)
-  yield* refuseNotPrivate(resolved)
+  if (options.refuseShared === true) yield* refuseShared(resolved, own.mode)
+  yield* refuseNotPrivate(resolved, own.list)
   return resolved
 })
 

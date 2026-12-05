@@ -63,3 +63,17 @@ export const offers = (module: object | undefined, ...more: ReadonlyArray<string
  */
 export const needed = (who: string, version: string, use: string) =>
   `${who} needs Node ${firstRelease} or later, and this is Node ${version}: ${use}`
+
+/**
+ * Why `xrio` cannot run on Windows on Node `version`, as
+ * `process.versions.node` gives it, which has no `node:ffi`: the one reason a
+ * refusal gives, naming the release needed, the same whether `xrio` refuses
+ * to start or an Engine refuses its state directory.
+ */
+export const windowsNeeds = (version: string) =>
+  needed(
+    "on Windows, xrio",
+    version,
+    "it reads the access lists of the state directory, the browser directory and all they hold, and who owns them "
+      + "and the folders they are in, through Node's node:ffi, which this Node does not have"
+  )

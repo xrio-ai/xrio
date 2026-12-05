@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { FolderOwner, NodeFfi } from "@xrio-dev/engine"
+import { EntrySecurity, NodeFfi } from "@xrio-dev/engine"
 import { Config, Context, Effect, Option, Schema } from "effect"
 import { createRequire } from "node:module"
 import semver from "semver"
@@ -75,7 +75,7 @@ export const refusalOf = (version: string, range: Option.Option<string>): Option
  * why on standard error as its other messages are written: on Windows when
  * the running Node has no `node:ffi`, through which the state directory's
  * owner and its folder's are read, whatever `XRIO_SKIP_NODE_CHECK` says
- * (`FolderOwner.withoutFfi`); and then when the running Node is outside the
+ * (`NodeFfi.windowsNeeds`); and then when the running Node is outside the
  * declared range and that variable is not true. The first comes first, so
  * that no refusal offers a way on, a release in the range or the variable,
  * that ends at another. Most commands open or find the state directory,
@@ -91,8 +91,8 @@ export const checkNodeRelease = Effect.fn("NodeRelease.check")(function*() {
   const version = yield* NodeVersion
   // First, so that no refusal offers a way on, a release in the range or the variable, that ends at this one.
   const host = yield* FfiHost
-  if (host.windows && !FolderOwner.hasFfi(host.load())) {
-    return yield* endWith(`${FolderOwner.withoutFfi(version)}.`, unsupportedNode)
+  if (host.windows && !EntrySecurity.hasFfi(host.load())) {
+    return yield* endWith(`${NodeFfi.windowsNeeds(version)}.`, unsupportedNode)
   }
   const refusal = refusalOf(version, declaredRange)
   const skipped = yield* Config.Boolean(skipVariable).pipe(Effect.orElseSucceed(() => false))

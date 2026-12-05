@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, FolderOwner, Storage } from "@xrio-dev/engine"
+import { AccessList, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { ConfigProvider, Effect, FileSystem, Layer, type Path, Redacted } from "effect"
 import { execFileSync } from "node:child_process"
@@ -351,7 +351,7 @@ describe("the Engine's private files", () => {
           assert.include(refused.reason, "xrio leaves it as it is")
         }
         assert.deepStrictEqual(yield* AccessList.read(directory), list)
-        assert.strictEqual(yield* FolderOwner.ownerOf(directory), localService)
+        assert.strictEqual((yield* AccessList.readEntry(directory))?.owner, localService)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -549,13 +549,14 @@ describe("the Engine's private files", () => {
       Effect.gen(function*() {
         const parent = yield* folder
         // Each ends, refused, well before the case's limit.
-        for (const part of [".", ".."]) {
-          const given = `${win32.toNamespacedPath(parent)}\\new\\${part}\\state`
+        // Written with either separator, as the path module splits on both.
+        for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
+          const given = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}state`
           const refused = yield* Effect.flip(Storage.openStateDirectory(given))
           assert.strictEqual(refused.path, given)
           assert.include(
             refused.reason,
-            `its part ${JSON.stringify(part)} is a name in a path given in its extended form`
+            `its part ${JSON.stringify(part)} is not read in a path given in its extended form`
           )
           assert.deepStrictEqual(readdirSync(parent), [], part)
         }

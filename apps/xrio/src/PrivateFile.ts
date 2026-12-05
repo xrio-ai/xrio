@@ -103,8 +103,9 @@ export const accessProblem = (
 /**
  * The access list of the file at `file`, on Windows, with this process's
  * account (`WindowsAccess`), or none on any other system. It is read by the
- * path, so a link at `file` is followed: a caller checks that the entry is
- * still the one it read, and only an account that may change the folder can
+ * path, from a handle on the entry at `file` itself, a link there read as
+ * itself and not followed (`AccessList.read`): a caller checks that the
+ * entry is still the one it read, and only an account that may change the folder can
  * put another in its place meanwhile, which in a private folder is this one:
  * one `xrio` made is private from the call that made it, and one that was
  * there before was used only if it was private already, with all it held.

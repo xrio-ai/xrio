@@ -3619,8 +3619,9 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
       const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
-      for (const part of [".", ".."]) {
-        const directory = `${win32.toNamespacedPath(parent)}\\new\\${part}\\browsers`
+      // Written with either separator, as the path module splits on both.
+      for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
+        const directory = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}browsers`
         // The setting's resolution, refused, gives the path as written, not one with the part read away, which the
         // browser directory's open then refuses by that part.
         const shown = yield* xrio(["config", "show", "--browser-directory", directory])
@@ -3629,7 +3630,7 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
         const refused = yield* Effect.flip(Storage.openStateDirectory(directory, { refuseShared: true }))
         assert.include(
           refused.reason,
-          `its part ${JSON.stringify(part)} is a name in a path given in its extended form`
+          `its part ${JSON.stringify(part)} is not read in a path given in its extended form`
         )
         assert.deepStrictEqual(readdirSync(parent), [], part)
       }
