@@ -25,7 +25,6 @@ import type {
 import * as Guard from "../src/Guard.ts"
 import * as Mapper from "../src/Mapper.ts"
 import * as RobotsTxts from "../src/RobotsTxts.ts"
-import * as Sitemap from "../src/Sitemap.ts"
 import { withMonotonicTime } from "./WallClock.ts"
 
 // A Map over a stand-in for the Fetcher, which answers from a Site written
@@ -1096,47 +1095,54 @@ describe("Mapper", () => {
       // A sitemap whose one document type declaration, of 45 MiB, is read a byte at a time, and the entry after it.
       const body = encode(`<!DOCTYPE urlset [${"x".repeat(45 * 1024 * 1024)}]>${urlsetText(entry(at("/a")))}`)
       const { fetcher } = standIn({ [at("/sitemap.xml")]: { status: 200, slowBody: () => body, delayMs: 0 } })
-      // How long reading the whole declaration takes on this machine, now: the least of two readings of it alone.
-      const wholeRead = () => {
-        const from = performance.now()
-        Sitemap.parse(body, HttpUrl.make(at("/sitemap.xml")))
-        return performance.now() - from
-      }
-      const whole = Math.min(wholeRead(), wholeRead())
       // The Map's monotonic clock stands still until the sitemap is handed over, and from then on moves 1 ms at
       // each reading until it is past the Map's time (`readingClock`): the parser asks the time once every 1,024
       // bytes of the declaration, so the time ends about 1 MiB into it on every machine, however long the machine
-      // takes to read that far. Once it is over, the parser asks no more, so whether it then read on through the
-      // 44 MiB left is told by the time that took on the machine's clock, against the reading of the whole
-      // declaration above: a bound that follows the machine's pace. What this gives up: the case does not check
+      // takes to read that far. Once it is over, the parser asks no more, so what it reads after is counted
+      // where it reads: the buffer it makes over the body with `Buffer.from` is given to it behind a proxy that
+      // counts each byte read by its index once the time is over. What this gives up: the case does not check
       // that the Map answers within its time in real time, which a busy machine's stalls between two of the
       // parser's steps move.
       const timeoutMs = 1_000
       const { clock, handOver, readPastTime, readings } = readingClock(yield* Clock.Clock, timeoutMs)
-      let handedOverAt = 0
+      let bytesReadPastTime = 0
+      const counted = (bytes: Buffer) =>
+        new Proxy(bytes, {
+          get: (target, key) => {
+            if (typeof key === "string" && /^\d+$/.test(key) && readings() === timeoutMs + 1) bytesReadPastTime++
+            const value: unknown = Reflect.get(target, key, target)
+            return typeof value === "function" ? value.bind(target) : value
+          }
+        })
       const holding: Mapper.MapFetcher = {
         fetch: fetcher.fetch,
         fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
           Effect.tap(fetcher.fetchFile(url, options), () =>
             Effect.sync(() => {
-              if (url !== at("/sitemap.xml")) return
-              handedOverAt = performance.now()
-              handOver()
+              if (url === at("/sitemap.xml")) handOver()
             }))
       }
-      const response = yield* mapWith(holding, { sources: "sitemaps", timeoutMs }).pipe(
-        Effect.provideService(Clock.Clock, clock)
+      const made = Buffer.from.bind(Buffer)
+      const response = yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          vi.spyOn(Buffer, "from").mockImplementation(((...args: Parameters<typeof made>) => {
+            const buffer = made(...args)
+            return args[0] === body.buffer ? counted(buffer) : buffer
+          }) as typeof Buffer.from)
+        ),
+        () => mapWith(holding, { sources: "sitemaps", timeoutMs }).pipe(Effect.provideService(Clock.Clock, clock)),
+        (spy) => Effect.sync(() => spy.mockRestore())
       )
-      const afterHandOver = performance.now() - handedOverAt
       assert.strictEqual(response.data.ended, "timeout")
       assert.notInclude(response.data.urls.map(({ url }): string => url), at("/a"))
-      // The time ran out within the declaration, and was read past it only by the Map's own last steps, 3 of
-      // them: a reading that kept asking through the rest of the declaration would ask about 45,000 times.
+      // The time ran out within the declaration, and was read past it only by the Map's own last steps, at most
+      // 10 times (3 in the runs): a reading that kept asking through the rest of the declaration would ask about
+      // 45,000 times.
       assert.strictEqual(readings(), timeoutMs + 1)
       assert.isAtMost(readPastTime(), 10)
-      // And the parser did not read on through the declaration without asking: from the hand-over to the Map's
-      // answer took less than half of what reading it whole takes.
-      assert.isBelow(afterHandOver, whole / 2, `whole: ${whole} ms`)
+      // And the parser read no byte of the declaration once told that the time was over, where one that read on
+      // without asking would read the 44 MiB left.
+      assert.strictEqual(bytesReadPastTime, 0)
     }), { timeout: 60_000 })
 
   it.effect("takes no sitemap's entry past its depth as the sitemaps' finding, nor its date", () =>
