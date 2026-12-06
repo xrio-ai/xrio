@@ -1649,15 +1649,12 @@ const knownWhole = (headers: Page.HeldResponse["headers"], body: Uint8Array, max
  * its answer, or any other the network received for the page's document;
  * in a browser Mode, any response the browser received for it. A redirect's
  * is none of these: after a redirect alone, the page it led to did not
- * answer. `redirected` when a redirect came, so that the Fetch's error says
- * the URL asked for redirected and the page it led to gave no answer, or
- * not its whole body, rather than that the URL asked for did not. The page
- * it led to is not named: its URL is the site's choice.
+ * answer. So the Fetch's error says so rather than that the site did not
+ * answer.
  */
 export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
   url: Schema.String,
-  headersOnly: Schema.optional(Schema.Literal(true)),
-  redirected: Schema.optional(Schema.Literal(true))
+  headersOnly: Schema.optional(Schema.Literal(true))
 }) {}
 
 /**
@@ -1845,31 +1842,19 @@ export const heldOrNoTurn =
 
 /**
  * A navigation, with whether the site has answered it yet, as its Site's
- * limits are told (`answered`), whether a response of the site's other
+ * limits are told (`answered`), and whether a response of the site's other
  * than a redirect has come for it, its headers alone included
- * (`responded`), and whether a redirect has (`redirected`).
+ * (`responded`).
  */
 interface Watched<A, E, R> {
   readonly navigation: Effect.Effect<A, E, R>
   readonly answered: () => boolean
   readonly responded: () => boolean
-  readonly redirected: () => boolean
 }
 
-/**
- * The `NoAnswer` of a page at `url`: with `headersOnly` when a response's
- * headers came (`Watched.responded`), and `redirected` when a redirect did
- * (`Watched.redirected`).
- */
-const noAnswerOf = (
-  url: string,
-  { redirected, responded }: Pick<Watched<unknown, unknown, unknown>, "responded" | "redirected">
-) =>
-  new NoAnswer({
-    url,
-    ...(responded() ? { headersOnly: true as const } : {}),
-    ...(redirected() ? { redirected: true as const } : {})
-  })
+/** The `NoAnswer` of a page at `url`: with `headersOnly` when a response's headers came (`Watched.responded`). */
+const noAnswerOf = (url: string, responded: boolean) =>
+  new NoAnswer({ url, ...(responded ? { headersOnly: true as const } : {}) })
 
 /**
  * `page`'s `navigation`, unless `answerBy` passes before the page has
@@ -1880,12 +1865,11 @@ const noAnswerOf = (
  */
 const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
   page: Page.Page,
-  watched: Watched<A, E, R>,
+  { answered, navigation, responded }: Watched<A, E, R>,
   url: string,
   answerBy: Monotonic.Moment | undefined,
   judging?: JudgingTime
 ) {
-  const { answered, navigation } = watched
   if (answerBy === undefined) return yield* navigation
   const reached = yield* Effect.raceFirst(
     navigation,
@@ -1894,7 +1878,7 @@ const answeredBy = Effect.fn("Fetcher.answeredBy")(function*<A, E, R>(
       for (;;) {
         const now = yield* Monotonic.now
         const due = Monotonic.after(answerBy, judging?.spentBy(now) ?? 0)
-        if (due <= now) return answered() ? yield* Effect.never : noAnswerOf(url, watched)
+        if (due <= now) return answered() ? yield* Effect.never : noAnswerOf(url, responded())
         yield* Effect.sleep(Duration.millis(due - now))
       }
     })
@@ -2157,22 +2141,18 @@ const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
  * as `Page.observeDocumentResponses` reports them: whether one came that is
  * no redirect Chrome follows, as the driver's hold tells one
  * (`Page.isRedirect`), for `NoAnswer`'s `headersOnly`, since after a
- * redirect alone the page it led to gave none; whether a redirect came, for
- * `NoAnswer`'s `redirected`; and every one, a redirect's included, told to
- * `onResponse`, for the Retry Rules, to which any response is the site's
- * answer (`AttemptPlan.responseCame`).
+ * redirect alone the page it led to gave none; and every one, a redirect's
+ * included, told to `onResponse`, for the Retry Rules, to which any response
+ * is the site's answer (`AttemptPlan.responseCame`).
  */
 const responsesHeard = (onResponse: Effect.Effect<void>) => {
   let came = false
-  let redirected = false
   return {
     came: () => came,
-    redirected: () => redirected,
     hear: (response: Page.DocumentResponse) =>
       Effect.andThen(
         Effect.sync(() => {
-          if (Page.isRedirect(response)) redirected = true
-          else came = true
+          if (!Page.isRedirect(response)) came = true
         }),
         onResponse
       )
@@ -2233,7 +2213,7 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
           : Effect.void
       )
     )
-    return { navigation, answered, responded: () => heard.came() || answered(), redirected: heard.redirected }
+    return { navigation, answered, responded: () => heard.came() || answered() }
   }
 )
 
@@ -4421,17 +4401,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               })
             )
           )
-          return {
-            page,
-            snapshot,
-            bodies,
-            end,
-            navigation,
-            ready,
-            actions,
-            responded: watched.responded,
-            redirected: watched.redirected
-          }
+          return { page, snapshot, bodies, end, navigation, ready, actions, responded: watched.responded }
         }),
         browserLost(session, snapshot)
       )
@@ -4472,7 +4442,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly ready: WaitCondition.Watched | undefined
       readonly actions: Action.Prepared | undefined
       readonly responded: () => boolean
-      readonly redirected: () => boolean
     },
     plan: AttemptPlan,
     deadline: Monotonic.Moment,
@@ -4492,7 +4461,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? yield* new Internal({
           message: `${UrlNaming.named(url)} went on to a document without an HTTP response, such as a blank page`
         })
-        : yield* noAnswerOf(url, opened)
+        : yield* noAnswerOf(url, opened.responded())
     }
 
     // The request's actions, at most once an attempt, on the first document
@@ -4699,11 +4668,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
 
   /**
    * Opens the Session's page and navigates it to the request's URL held at
-   * its response, in its turn among its Site's requests, by `deadline`: the
-   * response held; `NoAnswer` when none was held in time, or none came by
-   * the time `plan` gives it, with `headersOnly` when a response's headers
-   * came and its body did not, and `redirected` when a redirect came
-   * (`noAnswerOf`). It tells the Site's
+   * its response, in its turn among its Site's requests, by `deadline`:
+   * `None` when no response came in time, `NoAnswer` when none came by the
+   * time `plan` gives it, and `NoAnswer` with `headersOnly` when a response's
+   * headers came and its body did not by `deadline`. It tells the Site's
    * limits how the site answered, as `watchInTurn` does for a loaded page:
    * the response once, as the held response as its headers arrive, before
    * its body, or as an error from its headers as the network received them
@@ -4804,18 +4772,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // The setting stays on after the hold: an escalation that keeps the
           // Session clears it first (`underRetryRules`), and any other end of the
           // attempt closes the Session with it.
-          const watched = {
-            navigation,
-            answered: () => answered,
-            responded: () => answered || heard.came(),
-            redirected: heard.redirected
-          }
-          const held = yield* answeredBy(page, watched, request.url, answerBy, judging)
+          const held = yield* answeredBy(
+            page,
+            { navigation, answered: () => answered, responded: () => answered || heard.came() },
+            request.url,
+            answerBy,
+            judging
+          )
           if (held instanceof Page.NavigationError && !failedOnItsExit(held)) {
             yield* turn.answered({ _tag: "NoResponse" })
           }
-          // No response held in time: the site's body did not come, when it answered, or else no page answered.
-          if (Option.isOption(held)) return Option.isNone(held) ? noAnswerOf(request.url, watched) : held.value
+          // The site answered, and its body did not come in time.
+          if (Option.isOption(held) && Option.isNone(held) && (answered || heard.came())) {
+            return new NoAnswer({ url: request.url, headersOnly: true })
+          }
           return held
         }),
         connectionLost(session),
@@ -4843,14 +4813,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const attemptHeld = Effect.fn("Fetcher.attemptHeld")(
     function*(
-      held: Page.HeldResponse | Page.NavigationError | Page.BodyTooLarge | Page.RedirectRefused | NoAnswer,
+      request: FetchRequest,
+      held:
+        | Option.Option<Page.HeldResponse>
+        | Page.NavigationError
+        | Page.BodyTooLarge
+        | Page.RedirectRefused
+        | NoAnswer,
       keep: KeepRead,
       refused: AttemptPlan["refused"]
     ) {
-      if ("_tag" in held) return yield* held
-      const { url, status, body } = held
-      const headers = joinedHeaders(held.headers)
-      const served = Content.readServed({ body, headers: held.headers })
+      if (!Option.isOption(held)) return yield* held
+      if (Option.isNone(held)) return yield* new NoAnswer({ url: request.url })
+      const { url, status, body } = held.value
+      const headers = joinedHeaders(held.value.headers)
+      const served = Content.readServed({ body, headers: held.value.headers })
       // Named by the type its first bytes give, or, for an attachment its headers alone tell, none of whose
       // bytes were read, by the type it was sent as (`Content.bytesToTell`).
       if (served._tag === "Download") return yield* new FileToDownload({ url, mediaType: served.mediaType })
@@ -4953,7 +4930,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         return yield* whileSetUp(
           session,
           Effect.raceFirst(
-            attemptHeld(response, keep, plan.refused),
+            attemptHeld(request, Option.some(response), keep, plan.refused),
             browserLost(session, loaded.snapshot)
           )
         ).pipe(
@@ -5057,7 +5034,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.fn("Fetcher.heldPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       const held = yield* whileSetUp(session, holdIn(request, session, turn, deadline, plan, refused))
-      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(held, keep, plan.refused)).pipe(
+      const fetched: Fetched = yield* whileSetUp(session, attemptHeld(request, held, keep, plan.refused)).pipe(
         Effect.onExit((exit) => learn(request, deadline, "http", exit))
       )
       return fetched
@@ -5343,10 +5320,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         NoAnswer: (error) =>
           Effect.fail(
             new Timeout({
-              // After a redirect, the page it led to is what gave no answer, or not its body; it is not named.
-              message: `${UrlNaming.named(error.url)} ${error.redirected ? "redirected, and the page it led to " : ""}${
-                error.headersOnly ? "answered, but its body did not come in time" : "did not answer in time"
-              }`,
+              message: error.headersOnly
+                ? `${UrlNaming.named(error.url)} answered, but its body did not come in time`
+                : `${UrlNaming.named(error.url)} did not answer in time`,
               timeoutMs
             })
           ),

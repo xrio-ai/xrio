@@ -386,19 +386,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         ["in http", { mode: "http", retryRules: { blocked: ["new-session"] } }]
       ] as const
       const redirectEnds = [
-        ["never answers", () => {}, "did not answer in time"],
+        ["never answers", () => {}],
         [
           "sends headers and stalls",
-          (response: ServerResponse) => response.writeHead(200, { "content-type": "text/plain" }).write("Not yet"),
-          "answered, but its body did not come in time"
+          (response: ServerResponse) => response.writeHead(200, { "content-type": "text/plain" }).write("Not yet")
         ]
       ] as const
       for (const [mode, fields] of redirectModes) {
-        for (const [end, ending, said] of redirectEnds) {
-          it.effect(`says the page a retry ${mode} was redirected to, which ${end}, is what timed out, naming no target`, () =>
+        for (const [end, ending] of redirectEnds) {
+          it.effect(`fails with Timeout when a retry of a refused page ${mode} was redirected to a page that ${end}`, () =>
             Effect.gen(function*() {
-              // The retry's redirects are an answer for the Retry Rules, so its Timeout stands; but the page they led
-              // to is what gave no answer, or not its body, which the message says without naming that page.
+              // The retry's redirects are the site's answer for the Retry Rules, so its Timeout stands.
               const site = yield* answeringInTurn([
                 refusedWithoutBody,
                 (response) => response.writeHead(302, { location: "/moved-once" }).end(),
@@ -412,35 +410,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 )
               )
               assert.strictEqual(site.asked(), 4)
-              assert.deepStrictEqual(
-                [failed._tag, failed.message],
-                ["Timeout", `${site.origin}/refused-then-moved redirected, and the page it led to ${said}`]
-              )
+              assert.strictEqual(failed._tag, "Timeout")
             }))
         }
       }
-
-      it.effect("says a retry was redirected without naming where, when the Fetch's URL holds its caller's text", () =>
-        Effect.gen(function*() {
-          // Such a Fetch names every URL as the origin it was asked for, so a target on another origin named that way
-          // would read as that origin redirecting to itself.
-          const elsewhere = yield* answeringInTurn([])
-          const site = yield* answeringInTurn([
-            refusedWithoutBody,
-            (response) => response.writeHead(302, { location: `${elsewhere.origin}/never-answered` }).end()
-          ])
-          const fetcher = yield* Fetcher.Fetcher
-          const failed = yield* Effect.flip(fetcher.fetch(
-            yield* request({ url: `${site.origin}/refused-then-moved?q=caller`, timeoutMs: 5_000 * timeScale }),
-            { urlHoldsCallerText: true }
-          ))
-          assert.strictEqual(site.asked(), 2)
-          assert.strictEqual(elsewhere.asked(), 1)
-          assert.deepStrictEqual(
-            [failed._tag, failed.message],
-            ["Timeout", `${site.origin} redirected, and the page it led to did not answer in time`]
-          )
-        }))
 
       it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
         Effect.gen(function*() {
