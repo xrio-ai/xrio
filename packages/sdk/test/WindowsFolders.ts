@@ -11,7 +11,6 @@
 import { Effect } from "effect"
 import { execFileSync } from "node:child_process"
 import { win32 } from "node:path"
-import * as KeyFile from "../src/KeyFile.ts"
 
 /** Whether these tests run on Windows. */
 export const onWindows = process.platform === "win32"
@@ -19,21 +18,24 @@ export const onWindows = process.platform === "win32"
 /** The Users group, every account of the machine. */
 export const users = "S-1-5-32-545"
 
-/** Runs Windows' own `icacls` with `args`; its output is not kept. */
-export const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
+/** Windows' own program `name`, from its system folder, run with `args`, giving what it prints. */
+const system32 = (name: string, ...args: Array<string>) =>
+  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", name), args, {
     windowsHide: true,
-    stdio: "ignore"
+    encoding: "utf8"
   })
 
-/** The security identifier of the account this process runs as, read as a client reads it, through `node:ffi`. */
-const thisAccount = Effect.gen(function*() {
-  const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
-  const ffi = yield* Effect.promise((yield* KeyFile.FfiHost).load)
-  return yield* Effect.orDie(
-    Effect.flatMap(Windows.functionsOf("this process", ffi, "this Node has no node:ffi"), Windows.userWith)
-  )
-})
+/** Runs Windows' own `icacls` with `args`. */
+export const icacls = (...args: Array<string>) => system32("icacls.exe", ...args)
+
+/**
+ * The security identifier of the account this process runs as, as `whoami`
+ * prints it, the last field of its one line of comma-separated values.
+ */
+const thisAccount = Effect.flatMap(
+  Effect.sync(() => /"(S-1-[0-9-]+)"\s*$/u.exec(system32("whoami.exe", "/user", "/fo", "csv", "/nh"))?.[1]),
+  (account) => account === undefined ? Effect.die("whoami gave no security identifier") : Effect.succeed(account)
+)
 
 /**
  * Makes `folder` private as the Engine makes a state directory, on Windows:
