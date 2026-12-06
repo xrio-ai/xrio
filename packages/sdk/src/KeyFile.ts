@@ -293,7 +293,7 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
 
 /**
  * The bytes of the key file in `directory`, the state directory, on Windows,
- * with the path they were read from, up to one past `maxKeyFileBytes`, or why
+ * with its path as Windows reads it, up to one past `maxKeyFileBytes`, or why
  * they cannot be taken, read as the Engine reads its own. The directory is
  * first read as Windows reads it and held to the read's rule as a folder (the
  * contract's `folderNameOf`): a relative one is read from this process's
@@ -344,18 +344,29 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(directory: st
   )
   // The state directory as Windows reads it, a relative one from this process's working directory, held to the read's
   // rule as a folder, and then its key file's name joined to it: so a volume given as the folder is refused, and an
-  // ordinary path is the folder the Engine resolves, whatever ends its name.
+  // ordinary path is the folder the Engine resolves, whatever ends its name. The key file is read by the folder's name
+  // in the extended form, and named by Windows' reading, as a user would write it.
+  const windows = Windows.windowsReadingOf(functions.kernel)
   const folder = yield* Effect.try({
-    try: () => Windows.folderNameOf(directory, Windows.windowsReadingOf(functions.kernel)),
+    try: () => {
+      const reading = windows.fullPath(directory)
+      return reading === undefined ? undefined : { reading, named: Windows.folderNameOf(reading, windows) }
+    },
     catch: (cause) =>
       unavailableAt(written)(`reading the full path Windows reads the folder it is in as failed: ${String(cause)}`)
   })
-  if (folder._tag === "Refused") {
-    return yield* unavailableAt(written)(`the folder it is in, ${directory}, is not read: ${folder.reason}`)
+  if (folder === undefined) return yield* unavailableAt(written)("Windows could not read the folder it is in as a path")
+  if (folder.named._tag === "Refused") {
+    return yield* unavailableAt(written)(`the folder it is in, ${directory}, is not read: ${folder.named.reason}`)
   }
-  const path = joinedAsWrittenOn("win32", folder.name, fileName)
+  const path = joinedAsWrittenOn("win32", folder.reading, fileName)
   const unavailable = unavailableAt(path)
-  const entry = yield* Windows.entryWith(functions, path, maxKeyFileBytes).pipe(refusedAt(path))
+  const entry = yield* Windows.entryWith(
+    functions,
+    joinedAsWrittenOn("win32", folder.named.name, fileName),
+    maxKeyFileBytes
+  )
+    .pipe(refusedAt(path))
   if (entry === undefined) return yield* unavailable(noSuchFile)
   if (entry.reparsePoint) return yield* unavailable("it is a symbolic link or a junction, which is not followed")
   // A regular file that is no link always comes with its bytes; anything else is not one this reads.

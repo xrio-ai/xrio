@@ -698,13 +698,20 @@ describe("KeyFile.read", () => {
           assert.include(reason, `the folder it is in, ${volume}, is not read:`, volume)
           assert.include(reason, "names no drive and no share", volume)
         }
-        // The drive's root, which holds no key file, is read and found to hold none, the refusal naming the path read.
-        for (const root of [`\\\\?\\${drive}\\`, `${drive}\\`]) {
+        // The drive's root, which holds no key file, is read and found to hold none, the refusal naming the key file by
+        // Windows' reading of the folder: as written in the extended form, and the root itself for `C:/` too.
+        for (
+          const [root, named] of [
+            [`\\\\?\\${drive}\\`, `\\\\?\\${drive}\\engine.key`],
+            [`${drive}\\`, `${drive}\\engine.key`],
+            [`${drive}/`, `${drive}\\engine.key`]
+          ] as const
+        ) {
           const read = yield* readIn(root)
           assert.instanceOf(read, KeyUnavailable, root)
           if (!(read instanceof KeyUnavailable)) continue
           assert.strictEqual(read.reason, noSuchFile, root)
-          assert.strictEqual(read.path, `\\\\?\\${drive}\\engine.key`, root)
+          assert.strictEqual(read.path, named, root)
         }
       })
   )
