@@ -8,13 +8,15 @@ import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { vi } from "vitest"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as PrivateFile from "../src/PrivateFile.ts"
+import { fileReaderWorkerScript } from "../src/Scripts.ts"
+import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -111,8 +113,9 @@ const opens = vi.hoisted(() => {
 // `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set, for a path in `opens.slowWithin` alone
 // when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
 // those closed and the opens that failed, each count waking the cases' waits, so that a case waits for what it
-// checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The finder's, the record's and `xrio serve`'s cases below are
-// here for this same mock, which reaches every read of the Engine's private files off Windows (`throughNodeOpen`).
+// checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The
+// finder's, the record's and `xrio serve`'s cases below are here for this same mock, which reaches every read of the
+// Engine's private files off Windows, and `heldReads` on Windows.
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>()
   return {
@@ -121,8 +124,9 @@ vi.mock("node:fs/promises", async (original) => {
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
-      const slowed = opens.slowWithin === undefined || String(args[0]).startsWith(`${opens.slowWithin}/`)
-      if (opens.slow && slowed) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      if (opens.slow && slowedAt(String(args[0]))) {
+        await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      }
       const handle = await actual.open(...args).catch((cause: unknown) => {
         opens.failed++
         opens.changed()
@@ -132,6 +136,45 @@ vi.mock("node:fs/promises", async (original) => {
     }
   }
 })
+
+/** Whether an open of `path` waits while `opens.slow` is set: any, or one in `opens.slowWithin` alone when that is set. */
+const slowedAt = (path: string) => opens.slowWithin === undefined || path.startsWith(`${opens.slowWithin}${sep}`)
+
+/** The reads through a worker of this process's own, as `WindowsFileReads.Reader` makes them by default. */
+const throughWorker = WindowsFileReads.throughWorker(fileReaderWorkerScript)
+
+/**
+ * On Windows, where each of the Engine's private files is read through one
+ * handle on a worker (`WindowsFileReads.Reader`), the reads the mock's state
+ * stands for: counted as each begins, held while `opens.openHold` is set,
+ * made to wait as the mock's open waits, then read through the worker, the
+ * one handle it opens counted as given and, once `opens.closeHold` lets it,
+ * closed. A read given up on goes on to its end, as an open given up on
+ * does. Every case below is given it; off Windows nothing reads through it.
+ */
+const heldReads: WindowsFileReads.ReadFile = (path, limit) =>
+  Effect.callback((resume) => {
+    let abandoned = false
+    void (async () => {
+      opens.begun++
+      opens.changed()
+      if (opens.openHold !== undefined) await opens.openHold
+      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      const read = await Effect.runPromise(Effect.exit(throughWorker(path, limit)))
+      opens.opened++
+      opens.changed()
+      if (!abandoned) resume(read)
+      if (opens.closeHold !== undefined) await opens.closeHold
+      opens.closed++
+      opens.changed()
+    })()
+    return Effect.sync(() => {
+      abandoned = true
+    })
+  })
+
+/** Gives `heldReads` as the reads of the Engine's private files on Windows. */
+const withHeldReads = Effect.provideService(WindowsFileReads.Reader, heldReads)
 
 /** Fails the case, saying what did not happen, when `effect` takes longer than `within`, by default `hang`. */
 const orHang = (what: string, within: Duration.Input = hang) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -166,15 +209,7 @@ const settle = (delay: Duration.Input = Duration.zero) =>
  */
 const openedStateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
-/**
- * Whether the Engine's private files are read through Node's `open`, which
- * the mock reaches: everywhere but Windows, where each is read through one
- * handle that Windows' own call opens (`PrivateFile.read`), in one
- * synchronous call, so that no open is under way to give up on or to slow.
- */
-const throughNodeOpen = process.platform !== "win32"
-
-describe.runIf(throughNodeOpen)("PrivateFile.read, interrupted", () => {
+describe("PrivateFile.read, interrupted", () => {
   it.live(
     "ends at once when its caller gives up while the open is still under way, and closes the handle that comes later",
     () =>
@@ -195,7 +230,7 @@ describe.runIf(throughNodeOpen)("PrivateFile.read, interrupted", () => {
         release()
         yield* until(() => opens.closed === 1, "the handle that came after the read ended closed")
         assert.strictEqual(opens.opened, 1)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 
@@ -212,7 +247,7 @@ describe.runIf(throughNodeOpen)("PrivateFile.read, interrupted", () => {
       assert.strictEqual(found?.kind === "File" ? found.bytes?.toString() : undefined, "{}")
       yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+    }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 
   it.live("ends without waiting for its handle's close, which comes later", () =>
     Effect.gen(function*() {
@@ -232,7 +267,7 @@ describe.runIf(throughNodeOpen)("PrivateFile.read, interrupted", () => {
       release()
       yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+    }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 })
 
 describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, through one handle", () => {
@@ -259,7 +294,7 @@ describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, throu
   )
 })
 
-describe.runIf(throughNodeOpen)("Finder.findOrStart, on a file system slow to open", () => {
+describe("Finder.findOrStart, on a file system slow to open", () => {
   it.live(
     "ends its wait by its deadline when a look takes all the time left, not a look's pause later",
     () =>
@@ -277,12 +312,12 @@ describe.runIf(throughNodeOpen)("Finder.findOrStart, on a file system slow to op
         // Before the fix, the finder paused `lookEvery`, 100 ms, after the look that took the last of the time.
         assert.isBelow(took, 30 + Duration.toMillis(Finder.lookEvery) - 10)
         yield* settle(openDelay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 })
 
-describe.runIf(throughNodeOpen)("EngineRecord.holder, on a file system slow to open", () => {
+describe("EngineRecord.holder, on a file system slow to open", () => {
   it.live(
     "gives up the record of an Engine found holding the lock once its read outlasts its wait, saying so",
     () =>
@@ -298,12 +333,12 @@ describe.runIf(throughNodeOpen)("EngineRecord.holder, on a file system slow to o
         assert.isUndefined(running?.record)
         assert.include(running?.unreadable?.reason ?? "", "it could not be read within 50ms")
         yield* settle(openDelay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 })
 
-describe.runIf(throughNodeOpen)("xrio serve, refused, on a file system slow to open", () => {
+describe("xrio serve, refused, on a file system slow to open", () => {
   it.live(
     "refuses within one 3 s window from finding the lock held, its record's read and its look both, when the record's reads are slow",
     () =>
@@ -339,13 +374,13 @@ describe.runIf(throughNodeOpen)("xrio serve, refused, on a file system slow to o
         // Given 3 s of its own, the look would read the record and the key file, 2 s each, and end at 5 s.
         assert.isBelow(took, 4_000)
         yield* settle(opens.delay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     20_000
   )
 })
 
 describe("Finder.findOrStart, on a file system slow to open, when the Engine it started fails", () => {
-  it.live.runIf(throughNodeOpen)(
+  it.live(
     "says so as the Engine exits, without waiting for the look under way to end",
     () =>
       Effect.gen(function*() {
@@ -380,7 +415,7 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
         // The handle of the open the look left comes once the open is let go, and is closed then.
         release()
         yield* settle()
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     150_000
   )
 
@@ -400,7 +435,7 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
         rmSync(folder, { recursive: true, force: true })
         yield* EngineRecordProcess.exited(child).pipe(orHang("the holder's exit", Duration.minutes(1)))
         assert.strictEqual(child.exitCode, 3)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     150_000
   )
 })

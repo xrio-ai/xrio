@@ -3,6 +3,7 @@ import { AccessList, SystemErrors } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
+import * as WindowsFileReads from "./WindowsFileReads.ts"
 
 /**
  * Reads a file through `readAt`, from its start, until its end or one byte past
@@ -198,12 +199,14 @@ export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: n
  * judged is that of the file whose bytes are used, and since the name is
  * read once, no entry put there between two reads of it can be. A link or a
  * junction is `SymbolicLink`, as Node's `lstat` gives either; nothing, only
- * where the system says no such entry is there. The read is one synchronous
- * call through `node:ffi`, which a caller's timeout cannot cut while it runs.
+ * where the system says no such entry is there. The read is made on a
+ * worker thread (`WindowsFileReads.Reader`), so that a file system that
+ * stalls holds that thread, and a caller's time limit still ends the read.
  */
 const readOnWindows = Effect.fn("PrivateFile.readOnWindows")(function*(file: string, max: number) {
   const asPlatformError = Effect.mapError(AccessList.asPlatformError("PrivateFile", "read"))
-  const entry = yield* AccessList.readFile(file, max).pipe(asPlatformError)
+  const readFile = yield* WindowsFileReads.Reader
+  const entry = yield* readFile(file, max).pipe(asPlatformError)
   if (entry === undefined) return undefined
   if (entry.reparsePoint) return { kind: "SymbolicLink" } satisfies Found
   if (entry.kind === "Folder") return { kind: "Directory" } satisfies Found
