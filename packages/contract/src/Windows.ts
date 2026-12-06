@@ -5,7 +5,8 @@
  * one handle on it, and of the account this process runs as, through
  * `node:ffi` (`EntrySecurity`); and the judge of whether a file's access list
  * keeps it private to that account (`AccessList`). Apart from the package's
- * main entry, so that a program on another system loads none of it.
+ * main entry, so that a program that imports only that entry, on any
+ * system, loads none of it.
  *
  * @module
  */
