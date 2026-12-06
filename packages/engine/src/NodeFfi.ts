@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { firstFfiRelease } from "xrio-contract/windows"
 
 // How the Engine loads Node's own foreign function interface, `node:ffi`,
 // which Node 26.1 added, for the calls into the operating system that no
@@ -48,9 +49,6 @@ export const load = (): object | undefined => {
   }
 }
 
-/** The first Node release the packages take that has `node:ffi`, as its users write it. */
-export const firstRelease = "26.12.1"
-
 /**
  * Whether `module`, `node:ffi` as this Node loads it, holds `dlopen` and each
  * function `more` names: false where this Node has none. Each caller narrows
@@ -63,11 +61,12 @@ export const offers = (module: object | undefined, ...more: ReadonlyArray<string
 
 /**
  * Why `who`, as "On Windows, the Engine" names it, cannot run on Node
- * `version`, which has no `node:ffi`: the release it needs, then `use`, what
- * it does through `node:ffi`, so that each refusal names the release alike.
+ * `version`, which has no `node:ffi`: the release it needs, the contract's
+ * `firstFfiRelease`, which a client's refusal names too, then `use`, what it
+ * does through `node:ffi`, so that each refusal names the release alike.
  */
 export const needed = (who: string, version: string, use: string) =>
-  `${who} needs Node ${firstRelease} or later, and this is Node ${version}: ${use}`
+  `${who} needs Node ${firstFfiRelease} or later, and this is Node ${version}: ${use}`
 
 /**
  * Why `xrio` cannot run on Windows on Node `version`, as

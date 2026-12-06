@@ -670,8 +670,10 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           writeFileSync(win32.toNamespacedPath(entry), "x")
           icacls(win32.toNamespacedPath(entry), "/grant", "*S-1-5-32-545:(R)")
           icacls(win32.toNamespacedPath(entry), "/setowner", "*S-1-5-19")
-          // Its owner is read as named, not as the entry without its last period or space.
-          assert.strictEqual((yield* AccessList.readEntry(entry))?.owner, "S-1-5-19", JSON.stringify(name))
+          // Read by itself, it is refused by its name before it is opened, so that neither entry is taken for it.
+          const unread = yield* Effect.flip(AccessList.readEntry(entry))
+          assert.strictEqual(unread.path, entry, JSON.stringify(name))
+          assert.include(unread.reason, `its part ${JSON.stringify(name)} ends in a period or a space`)
           const folderList = yield* AccessList.read(folder)
           const refused = yield* Effect.flip(AccessList.requirePrivate(folder))
           assert.strictEqual(refused.path, folder, JSON.stringify(name))
@@ -681,6 +683,23 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           assert.deepStrictEqual(readdirSync(folder).toSorted(), ["key", name].toSorted())
           rmSync(win32.toNamespacedPath(entry))
         }
+      })
+    ))
+
+  it.effect("takes a private folder holding a name a device's only begins, and refuses one holding a device's name", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        // A no-break space before the period is no space of Windows' rule, so the name is an ordinary file's.
+        const taken = yield* privateFolder(join(parent, "taken"))
+        writeFileSync(win32.toNamespacedPath(join(taken, "AUX\u00A0.json")), "{}")
+        assert.isUndefined(yield* AccessList.problemWithin(taken))
+        // With ASCII spaces before the period, it is the auxiliary device's name, which Windows 10 reads as the device.
+        const refusedFolder = yield* privateFolder(join(parent, "refused"))
+        const entry = join(refusedFolder, "AUX .json")
+        writeFileSync(win32.toNamespacedPath(entry), "{}")
+        const refused = yield* Effect.flip(AccessList.requirePrivate(refusedFolder))
+        assert.include(refused.reason, `its last part "AUX .json" is the name of one of Windows' devices`)
+        rmSync(win32.toNamespacedPath(entry))
       })
     ))
 

@@ -1,22 +1,30 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
-import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { execFileSync, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import { readFileSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
+import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
-import { engineKeyForm } from "xrio-contract"
+import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
+import { firstFfiRelease, pathProblem } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { key } from "./StandIn.ts"
+import { icacls, makePrivate, onWindows, users } from "./WindowsFolders.ts"
 
-/** A new directory of the test's own, removed when the test's scope closes. */
+/**
+ * A new directory of the test's own, removed when the test's scope closes:
+ * on Windows made private as the Engine makes a state directory, so that a
+ * key file written in it is one the Engine takes.
+ */
 const directory = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-sdk-key-"))),
   (made) => Effect.promise(() => rm(made, { recursive: true, force: true }))
-)
+).pipe(Effect.tap(makePrivate))
 
 /** What reading the key file of `stateDirectory` gives: the key, or why there is none. */
 const readIn = (stateDirectory: string) =>
@@ -24,6 +32,80 @@ const readIn = (stateDirectory: string) =>
     Effect.map(Redacted.value),
     Effect.catchTag("KeyUnavailable", (refused) => Effect.succeed(refused))
   )
+
+/** Why the key file is refused on Windows at a name that is a link or a junction. */
+const linkOrJunction = "it is a symbolic link or a junction, which is not followed"
+
+/** Why there is no key file at its name. */
+const noSuchFile = "there is no such file; xrio serve writes it as it starts"
+
+/** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
+const refusedIn = (stateDirectory: string) =>
+  Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
+
+/** A Node program that serves a named pipe at its first argument, answering each connection with its second and ending it, and prints a line as it listens and at each connection. */
+const pipeServer = `
+const [name, line] = process.argv.slice(1)
+const server = require("node:net").createServer((socket) => {
+  process.stdout.write("connected\\n")
+  socket.on("error", () => undefined)
+  socket.end(line)
+})
+server.listen(name, () => process.stdout.write("listening\\n"))
+`
+
+/** How long the pipe's server is given to say it listens, in real time. */
+const readyWithin = 10_000
+
+/**
+ * A named pipe of the test's own at `name`, which answers whatever connects
+ * with a key, served by a Node process of its own, so that a read this
+ * process makes on its own thread, as the client's read on Windows is, cannot
+ * hold its server; with how many connections it has printed. The process is
+ * the scope's resource from its start, so it is ended as the scope closes
+ * whatever follows, and its output is read in whole lines. It is ready once
+ * it prints that it listens; its exit or its error before that, or no such
+ * line within `readyWithin`, fails it, saying which.
+ */
+const servedPipe = (name: string) =>
+  Effect.gen(function*() {
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spawn(process.execPath, ["-e", pipeServer, name, key], { stdio: ["ignore", "pipe", "ignore"] })
+      ),
+      (started) => Effect.sync(() => started.kill())
+    )
+    let connections = 0
+    yield* Effect.callback<void, string>((resume) => {
+      let partial = ""
+      let settled = false
+      const settle = (result: Effect.Effect<void, string>) => {
+        if (settled) return
+        settled = true
+        globalThis.clearTimeout(timer)
+        resume(result)
+      }
+      const timer = globalThis.setTimeout(
+        () => settle(Effect.fail(`it did not say it listens within ${readyWithin} ms`)),
+        readyWithin
+      )
+      server.stdout.setEncoding("utf8")
+      server.stdout.on("data", (text: string) => {
+        const lines = `${partial}${text}`.split("\n")
+        partial = lines.pop() ?? ""
+        for (const line of lines) {
+          if (line === "connected") connections++
+          if (line === "listening") settle(Effect.void)
+        }
+      })
+      server.on("error", (error) => settle(Effect.fail(`it could not be started: ${error.message}`)))
+      server.on("exit", (code, signal) => settle(Effect.fail(`it exited before it listened, with ${code ?? signal}`)))
+    })
+    return { connections: () => connections }
+  })
+
+/** Time for the pipe's server to print a line a read connected it with, in real time whatever clock the test runs. */
+const lineTime = Effect.promise(() => setTimeout(1_000))
 
 /** What reading a key file of `mode`, in a state directory of the test's own, gives: the key, or why there is none. */
 const readWith = (mode: number) =>
@@ -262,19 +344,23 @@ describe("KeyFile.read", () => {
     return root
   })
 
-  it.effect("reads the key file through a state directory whose .. follows a link, as the Engine opens it", () =>
-    Effect.gen(function*() {
-      const root = yield* throughLink
-      const given = yield* KeyFile.read(`${root}/link/../xrio`)
-      assert.strictEqual(Redacted.value(given), key)
-      const named = yield* KeyFile.read(undefined).pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: `${root}/link/../xrio` } })
+  // Windows reads a `..` by the path's text, so there it goes up from the link itself.
+  it.effect.skipIf(onWindows)(
+    "reads the key file through a state directory whose .. follows a link, as the Engine opens it",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* throughLink
+        const given = yield* KeyFile.read(`${root}/link/../xrio`)
+        assert.strictEqual(Redacted.value(given), key)
+        const named = yield* KeyFile.read(undefined).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: `${root}/link/../xrio` } })
+          )
         )
-      )
-      assert.strictEqual(Redacted.value(named), key)
-    }).pipe(Effect.scoped))
+        assert.strictEqual(Redacted.value(named), key)
+      }).pipe(Effect.scoped)
+  )
 
   // XDG_DATA_HOME is read where the default state directory is in it, which is not macOS's.
   it.effect.skipIf(process.platform !== "linux")(
@@ -349,7 +435,10 @@ describe("KeyFile.read", () => {
         KeyFile.read(undefined).pipe(Effect.provideService(ConfigProvider.ConfigProvider, failing))
       )
       assert.instanceOf(read, InvalidOptions)
-      assert.include(read.message, "XRIO_STATE_DIRECTORY and XDG_DATA_HOME cannot be read")
+      // macOS's default reads no variable of its own.
+      const folder = dataVariableOf(process.platform)
+      const names = folder === undefined ? "XRIO_STATE_DIRECTORY" : `XRIO_STATE_DIRECTORY and ${folder}`
+      assert.include(read.message, `${names} cannot be read from the program's configuration`)
     }))
 
   it.effect("refuses a file that holds no key, or more than a key file holds, without saying what it holds", () =>
@@ -420,7 +509,7 @@ describe("KeyFile.read", () => {
           assert.strictEqual(
             read instanceof KeyUnavailable ? read.reason : "",
             "the user this program runs as cannot be read, so whose the file is cannot be checked: "
-              + "allow the program to read it (in Deno, --allow-sys=uid), or give the client its key",
+              + "allow the program to read which user it runs as (in Deno, --allow-sys=uid), or give the client its key",
             name
           )
         }
@@ -437,21 +526,22 @@ describe("KeyFile.read", () => {
       const elsewhere = join(yield* directory, "key")
       yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
       yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
-      // A pipe no process writes to: a read that waited on it would never end.
-      const piped = yield* directory
-      execFileSync("mkfifo", [join(piped, "engine.key")])
       const underFile = yield* directory
       yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
-      for (
-        const [stateDirectory, reason] of [
-          [missing, "there is no such file; xrio serve writes it as it starts"],
-          [holdsDirectory, "it is not a file"],
-          [linked, "it is a symbolic link, which is not followed"],
-          [piped, "it is not a file"],
-          // A state directory that is a file, whose key file the system cannot open: its code, not its message.
-          [join(underFile, "state"), "it cannot be read (ENOTDIR)"]
-        ] as const
-      ) {
+      // Windows has no named pipe in a folder. On any other, one no process writes to: a read that waited on it
+      // would never end.
+      const piped = onWindows ? undefined : yield* directory
+      if (piped !== undefined) execFileSync("mkfifo", [join(piped, "engine.key")])
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        [missing, noSuchFile],
+        [holdsDirectory, "it is not a file"],
+        [linked, onWindows ? linkOrJunction : "it is a symbolic link, which is not followed"],
+        // A state directory that is a file, whose key file the system cannot open: on Linux and macOS its code, not
+        // its message; on Windows no such entry, as Windows says of a path through a file.
+        [join(underFile, "state"), onWindows ? noSuchFile : "it cannot be read (ENOTDIR)"],
+        ...(piped === undefined ? [] : [[piped, "it is not a file"] as const])
+      ]
+      for (const [stateDirectory, reason] of cases) {
         const read = yield* readIn(stateDirectory)
         assert.instanceOf(read, KeyUnavailable, reason)
         assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
@@ -460,5 +550,180 @@ describe("KeyFile.read", () => {
           `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
         )
       }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses to read the key file on Windows where the runtime has no node:ffi, naming the Node release that has it", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
+      // None, as on Node 24, and one that lacks a function the read calls.
+      for (const module of [undefined, { dlopen: () => undefined, toBuffer: () => undefined }]) {
+        const read = yield* readIn(stateDirectory).pipe(
+          Effect.provideService(KeyFile.FfiHost, { windows: true, load: () => Promise.resolve(module) })
+        )
+        assert.instanceOf(read, KeyUnavailable, JSON.stringify(module))
+        assert.strictEqual(
+          read instanceof KeyUnavailable ? read.reason : "",
+          `on Windows, who may read it is read through Node's node:ffi, which Node ${firstFfiRelease} and later have `
+            + "and this runtime has not: run the client on such a Node, or give the client its key"
+        )
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses the key file on Windows where the account this process runs as cannot be read", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+      // A node:ffi whose Windows functions refuse to open this process's token.
+      const ffi = {
+        dlopen: (library: string) => ({
+          functions: library === "kernel32.dll"
+            ? { GetCurrentProcess: () => 1n, CloseHandle: () => 1 }
+            : { OpenProcessToken: () => 0 }
+        }),
+        toBuffer: () => Buffer.alloc(0),
+        getRawPointer: () => 0n
+      }
+      const read = yield* refusedIn(stateDirectory).pipe(
+        Effect.provideService(KeyFile.FfiHost, { windows: true, load: () => Promise.resolve(ffi) })
+      )
+      assert.strictEqual(
+        read,
+        "who may read it cannot be checked, since for this process the account it runs as could not be read: "
+          + "its token could not be opened; give the client its key"
+      )
+    }).pipe(Effect.scoped))
+
+  it.effect.runIf(onWindows)(
+    "reads a key file only this user may read on Windows, and refuses one whose access list lets other users read it",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        const file = join(stateDirectory, "engine.key")
+        yield* Effect.promise(() => writeFile(file, key))
+        assert.strictEqual(yield* readIn(stateDirectory), key)
+        icacls(file, "/grant", `*${users}:(R)`)
+        const read = yield* readIn(stateDirectory)
+        assert.instanceOf(read, KeyUnavailable)
+        assert.strictEqual(
+          read instanceof KeyUnavailable ? read.reason : "",
+          `other users may read it (its access list lets ${users} (Users) read it), and the Engine refuses such a key file`
+        )
+        assert.notInclude(read instanceof KeyUnavailable ? read.message : "", key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a symbolic link at the key file's name to a private key, unfollowed",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        // The key kept aside, private as the folder passes its list on, and a link to it put at its name.
+        const kept = join(stateDirectory, "kept.key")
+        yield* Effect.promise(() => writeFile(kept, key))
+        symlinkSync(kept, join(stateDirectory, "engine.key"), "file")
+        assert.strictEqual(yield* refusedIn(stateDirectory), linkOrJunction)
+        assert.strictEqual(readFileSync(kept, "utf8"), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a junction at the key file's name to a private folder that holds a key",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        const inner = join(stateDirectory, "inner")
+        yield* Effect.promise(() => mkdir(inner))
+        yield* Effect.promise(() => writeFile(join(inner, "engine.key"), key))
+        symlinkSync(inner, join(stateDirectory, "engine.key"), "junction")
+        assert.strictEqual(yield* refusedIn(stateDirectory), linkOrJunction)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory in its extended form that Node would open as another, and reads one it would not",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+        yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
+        const extended = `\\\\?\\${stateDirectory}`
+        const file = `${extended}\\engine.key`
+        // Each would reach this state directory's key file through Node, where Windows names another entry. The key
+        // file's name is joined as written, as the client joins it.
+        for (const given of [`${extended}\\inner\\..`, `${extended}\\.`]) {
+          const reason = pathProblem(`${given}\\engine.key`) ?? ""
+          assert.include(reason, `would be opened as ${file}`, given)
+          assert.strictEqual(yield* refusedIn(given), reason, given)
+        }
+        assert.strictEqual(yield* refusedIn(extended), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory whose name ends in a period, beside one without, each holding a key",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* directory
+        // A private folder of the name an ordinary path reads, and one of the name as written, made through the
+        // extended form, which keeps a last period, private too and holding a key of its own.
+        const plain = join(parent, "State")
+        const dotted = join(parent, "State.")
+        yield* Effect.promise(() => mkdir(plain))
+        yield* Effect.promise(() => writeFile(join(plain, "engine.key"), key))
+        const other = Redacted.value(makeEngineKey())
+        yield* Effect.promise(() => mkdir(win32.toNamespacedPath(dotted)))
+        yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(dotted, "engine.key")), other))
+        assert.strictEqual(yield* refusedIn(plain), key)
+        // Neither key is taken for the folder Windows would name otherwise.
+        const reason = yield* refusedIn(dotted)
+        assert.notInclude([key, other], reason)
+        assert.include(reason, `its part "State." ends in a period or a space`)
+        assert.strictEqual(reason, pathProblem(`${dotted}\\engine.key`))
+        yield* Effect.promise(() => rm(win32.toNamespacedPath(dotted), { recursive: true }))
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory in the pipe namespace, connecting to no pipe served there",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = `\\\\.\\pipe\\xrio-sdk-${randomBytes(6).toString("hex")}`
+        const pipe = yield* servedPipe(`${stateDirectory}\\engine.key`)
+        const reason = yield* refusedIn(stateDirectory)
+        yield* lineTime
+        assert.strictEqual(pipe.connections(), 0)
+        assert.include(reason, "it names no drive and no share")
+        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a pipe reached through a share on this machine, connecting to no pipe served there",
+    () =>
+      Effect.gen(function*() {
+        // A path through a server's share of pipes reaches its pipes, this machine's among them.
+        const name = `xrio-sdk-${randomBytes(6).toString("hex")}`
+        const pipe = yield* servedPipe(`\\\\.\\pipe\\${name}\\engine.key`)
+        const stateDirectory = `\\\\localhost\\pipe\\${name}`
+        const reason = yield* refusedIn(stateDirectory)
+        yield* lineTime
+        assert.strictEqual(pipe.connections(), 0)
+        assert.include(reason, `it is in the share "pipe"`)
+        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
+      }).pipe(Effect.scoped)
+  )
+})
+
+describe("The tests' pipe server", () => {
+  it.effect("fails at once, saying so, where its process exits before it listens", () =>
+    Effect.gen(function*() {
+      // A name in a folder that does not exist, where no pipe or socket can be made, so the server exits at its start.
+      const started = Date.now()
+      const failed = yield* Effect.flip(
+        servedPipe(join(tmpdir(), `xrio-sdk-none-${randomBytes(6).toString("hex")}`, "x"))
+      )
+      assert.include(failed, "it exited before it listened")
+      assert.isBelow(Date.now() - started, readyWithin)
     }).pipe(Effect.scoped))
 })

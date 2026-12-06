@@ -243,13 +243,8 @@ jobs:
       - name: Test the TypeScript SDK
         if: ${{ !cancelled() }}
         run: |
-          left_out=(
-            # The key file is checked by mode bits, which Windows does not
-            # keep, and a symbolic link to it is followed.
-            packages/sdk/test/KeyFile.test.ts
-          )
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/sdk/ --except "${left_out[@]}"
+          node infra/ci-runner/vitest-except.mjs --project unit --testTimeout=20000 packages/sdk/
       # The Python SDK's tests that need no Engine: without a browser the
       # others are skipped, which a CI that is not empty would make failures.
       - name: Test the Python SDK on Python 3.10 and 3.15, without an Engine

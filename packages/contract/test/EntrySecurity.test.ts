@@ -70,6 +70,10 @@ interface Calls {
   securityFrom: Array<bigint>
   /** The handle of each read of a file's bytes, and how many bytes it asked for. */
   readFrom: Array<{ readonly handle: bigint; readonly length: number }>
+  /** The handle each read of the type of object a handle is on was given. */
+  typed: Array<bigint>
+  /** How many reads of a handle's attributes and names were made. */
+  informed: number
 }
 
 const handle = 0x44n
@@ -80,6 +84,8 @@ const descriptor = 0x7000n
 const ownerAt = 0x7010n
 const listAt = 0x7100n
 const backupSemantics = 0x02000000
+/** An open's flags with no link followed, and asking that what it reaches act for it only as an anonymous account. */
+const asItself = 0x00200000 | 0x00100000
 
 /** An error as `node:fs/promises` fails with, of `code`. */
 const systemError = (code: string) => Object.assign(new Error(`${code}: as the system says`), { code })
@@ -90,7 +96,8 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
  * `acl`, with each step replaceable: whether a plain open and an open with
  * backup semantics give a handle, the status of the read, the descriptor's
  * flags, whether the owner is there, whether reading its length throws, how
- * `lstat` ends, whether a list is given at all, and the file's bytes, which
+ * `lstat` ends, whether a list is given at all, the type of object the handle
+ * is on, a disk's file or folder unless given, and the file's bytes, which
  * each read gives at most 7 of, as a read of a file may give fewer than it
  * asks for, and whether a read of them fails.
  */
@@ -111,6 +118,7 @@ const standIns = (
     readonly listPointer?: false
     readonly contents?: Buffer
     readonly readFails?: boolean
+    readonly type?: number
   } = {}
 ): EntrySecurity.EntryFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
@@ -131,7 +139,12 @@ const standIns = (
         calls.freed.push(freed)
         return 0n
       },
+      GetFileType: (given) => {
+        calls.typed.push(given)
+        return steps.type ?? 1
+      },
       GetFileInformationByHandle: (_handle, information) => {
+        calls.informed += 1
         if (steps.information === false) return 0
         information.writeUInt32LE(steps.attributes ?? 0x20, 0)
         information.writeUInt32LE(steps.links ?? 1, 40)
@@ -189,7 +202,9 @@ const newCalls = (): Calls => ({
   freed: [],
   statted: [],
   securityFrom: [],
-  readFrom: []
+  readFrom: [],
+  typed: [],
+  informed: 0
 })
 
 /** The entries `privateEntries` are, as this module gives them. */
@@ -212,6 +227,40 @@ const listOf = (acl: Buffer | undefined, control: number) =>
     (found) => found?.list
   )
 
+/** Why a path in the extended form is refused where the path module would open it as `opened`. */
+const rewritten = (opened: string) =>
+  `it is in Windows' extended form, which Windows reads as written, and would be opened as ${opened}, another `
+  + "entry: name it with no . or .. part, no / and no doubled \\"
+
+/** Why a path that names no drive and no share is refused. */
+const noDisk = "it names no drive and no share, as a pipe's or another device's name does, and only a file or a "
+  + "folder on a drive or a share is read"
+
+/** Why a path with `part`, which ends in a period or a space, is refused. */
+const endsIn = (part: string) =>
+  `its part ${
+    JSON.stringify(part)
+  } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
+  + "this read opens keeps, so the two name different entries: name it without that end"
+
+/** Why a path whose last part, `last`, is the name of one of Windows' devices is refused. */
+const device = (last: string) =>
+  `its last part ${
+    JSON.stringify(last)
+  } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
+  + "this read opens reads as a file: name it otherwise"
+
+/** Why a path that ends in a separator, and is no root, is refused. */
+const endsInSeparator =
+  "it ends in a separator, which Windows reads as asking for a folder and the form this read opens "
+  + "drops, so a file there would be read in its place: name it without that end"
+
+/** Why a path through `share`, a share of pipes and mailslots, is refused. */
+const pipeShare = (share: string) =>
+  `it is in the share ${
+    JSON.stringify(share)
+  }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+
 describe("EntrySecurity.entryWith", () => {
   it.effect("reads a file's kind, names, owner and list from one handle and one read of both, and closes and frees all", () =>
     Effect.gen(function*() {
@@ -227,11 +276,12 @@ describe("EntrySecurity.entryWith", () => {
         owner: user,
         list: { entries: privateList, protected: true }
       })
-      // One open, for its security and attributes alone, by its extended path, a link not followed.
+      // One open, for its security and attributes alone, by its extended path, a link not followed, and what it
+      // reaches let act for it only as an anonymous account.
       assert.deepStrictEqual(calls.opened, [{
         path: "\\\\?\\C:\\state\\face\u{1F600}x\0",
         access: 0x00020000 | 0x80,
-        flags: 0x00200000
+        flags: asItself
       }])
       // One read of the file's owner and list together.
       assert.deepStrictEqual(calls.read, [{ objectType: 1, information: 0x1 | 0x4 }])
@@ -247,7 +297,7 @@ describe("EntrySecurity.entryWith", () => {
       const found = yield* EntrySecurity.entryWith(standIns(calls, undefined, steps), "C:\\state")
       assert.strictEqual(found?.kind, "Folder")
       assert.isTrue(found?.reparsePoint)
-      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [0x00200000, 0x00200000 | backupSemantics])
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics])
       assert.deepStrictEqual(calls.closed, [backupHandle])
       assert.deepStrictEqual(calls.securityFrom, [backupHandle])
     }))
@@ -356,7 +406,7 @@ describe("EntrySecurity.entryWith", () => {
         there.reason,
         "it is there, but it could not be opened to read its owner and access list, plainly or with backup semantics"
       )
-      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [0x00200000, 0x00200000 | backupSemantics])
+      assert.deepStrictEqual(calls.opened.map((open) => open.flags), [asItself, asItself | backupSemantics])
       assert.deepStrictEqual(calls.closed, [])
       // Where its bytes were asked for, the refusal names them with its owner and list.
       const withBytes = yield* Effect.flip(EntrySecurity.entryWith(standIns(newCalls(), undefined, shut), "C:\\x", 64))
@@ -441,6 +491,186 @@ describe("EntrySecurity.entryWith", () => {
       const fewer = yield* EntrySecurity.entryWith(standIns(newCalls(), withCount(1)), "C:\\x")
       assert.deepStrictEqual(fewer?.list.entries, privateList.slice(0, 1))
     }))
+
+  it.effect("reads nothing of a handle on a pipe or another device, which has no directory bit either, and closes it", () =>
+    Effect.gen(function*() {
+      // Unknown, a character device and a pipe, as Windows' GetFileType numbers them, and a remote character device.
+      for (const type of [0, 2, 3, 0x8002]) {
+        const calls = newCalls()
+        const failed = yield* Effect.flip(
+          EntrySecurity.entryWith(standIns(calls, undefined, { type, contents: Buffer.from("x") }), "C:\\x", 64)
+        )
+        assert.strictEqual(failed.path, "C:\\x", String(type))
+        assert.strictEqual(failed.reason, "it is no file or folder on a disk, as a pipe or another device is")
+        assert.deepStrictEqual(calls.typed, [handle], String(type))
+        assert.strictEqual(calls.informed, 0, String(type))
+        assert.deepStrictEqual(calls.readFrom, [], String(type))
+        assert.deepStrictEqual(calls.read, [], String(type))
+        assert.deepStrictEqual(calls.closed, [handle], String(type))
+      }
+      // A folder's handle, opened with backup semantics, is on a disk too, and is read.
+      const calls = newCalls()
+      const folder = yield* EntrySecurity.entryWith(
+        standIns(calls, undefined, { plain: false, attributes: 0x10 }),
+        "C:\\state"
+      )
+      assert.strictEqual(folder?.kind, "Folder")
+      assert.deepStrictEqual(calls.typed, [backupHandle])
+    }))
+
+  it.effect("refuses, opening nothing, a path Windows and the extended form would read as two entries, or of no disk", () =>
+    Effect.gen(function*() {
+      for (
+        const [given, reason] of [
+          // A separator at the end, which Windows reads as asking for a folder, in every form and either kind.
+          ["C:\\state\\engine.key\\", endsInSeparator],
+          ["C:\\state\\engine.key/", endsInSeparator],
+          ["C:\\state\\\\", endsInSeparator],
+          ["\\\\.\\C:\\state\\", endsInSeparator],
+          ["\\\\?\\C:\\state\\", endsInSeparator],
+          ["\\\\server\\share\\state\\", endsInSeparator],
+          // The path module drops a . or .. part, turns / into \ and joins doubled separators; Windows does not.
+          ["\\\\?\\C:\\new\\..\\state", rewritten("\\\\?\\C:\\state")],
+          ["\\\\?\\C:\\new\\.\\state", rewritten("\\\\?\\C:\\new\\state")],
+          ["\\\\?\\C:/new/state", rewritten("\\\\?\\C:\\new\\state")],
+          ["\\\\?\\C:\\new\\\\state", rewritten("\\\\?\\C:\\new\\state")],
+          // A pipe, in either form and either separator, a device, a drive's or a volume's device, and a server alone.
+          ["\\\\.\\pipe\\xrio\\engine.key", noDisk],
+          ["\\\\?\\pipe\\xrio\\engine.key", noDisk],
+          ["//./pipe/xrio/engine.key", noDisk],
+          ["\\\\.\\NUL", noDisk],
+          ["\\\\.\\C:", noDisk],
+          ["\\\\?\\C:", noDisk],
+          ["\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state", noDisk],
+          ["\\\\?\\GLOBALROOT\\Device\\Null", noDisk],
+          ["\\\\?\\UNC\\server", noDisk],
+          // A share of pipes and mailslots, in every form and any case.
+          ["\\\\localhost\\pipe\\xrio\\engine.key", pipeShare("pipe")],
+          ["\\\\?\\UNC\\server\\PIPE\\xrio", pipeShare("PIPE")],
+          ["\\\\.\\UNC\\server\\mailslot\\xrio", pipeShare("mailslot")],
+          ["\\\\server\\IPC$\\xrio", pipeShare("IPC$")],
+          // A part that ends in a period or a space, in any form, on a drive or a share, and at the end.
+          ["C:\\xrio\\State.\\engine.key", endsIn("State.")],
+          ["C:\\xrio\\State \\engine.key", endsIn("State ")],
+          ["\\\\?\\C:\\xrio\\State.\\engine.key", endsIn("State.")],
+          ["\\\\.\\C:\\xrio\\State.\\engine.key", endsIn("State.")],
+          ["\\\\server\\share\\state.\\engine.key", endsIn("state.")],
+          ["C:\\xrio\\engine.key.", endsIn("engine.key.")],
+          ["C:\\xrio\\...", endsIn("...")],
+          // A device's name as the last part, in any case, with what follows a period and spaces before it.
+          ["C:\\xrio\\NUL", device("NUL")],
+          ["C:\\xrio\\nul.txt", device("nul.txt")],
+          ["C:\\xrio\\COM1", device("COM1")],
+          ["C:\\xrio\\lpt\u00B9", device("lpt\u00B9")],
+          ["C:\\xrio\\AUX .json", device("AUX .json")],
+          ["\\\\?\\C:\\xrio\\CONOUT$", device("CONOUT$")],
+          ["C:\\xrio\\AUX  .json", device("AUX  .json")],
+          ["\\\\server\\share\\prn", device("prn")]
+        ] as const
+      ) {
+        assert.strictEqual(EntrySecurity.pathProblem(given), reason, given)
+        const calls = newCalls()
+        const failed = yield* Effect.flip(EntrySecurity.entryWith(standIns(calls), given, 64))
+        assert.strictEqual(failed.path, given, given)
+        assert.strictEqual(failed.reason, reason, given)
+        assert.deepStrictEqual(calls.opened, [], given)
+        assert.deepStrictEqual(calls.statted, [], given)
+      }
+    }))
+
+  it.effect("opens a path on a drive or a share that Windows and the extended form read as one entry, as that form", () =>
+    Effect.gen(function*() {
+      for (
+        const [given, opened] of [
+          ["C:\\xrio\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
+          ["C:\\xrio\\a.b\\..\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
+          ["\\\\?\\C:\\xrio\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
+          ["\\\\.\\C:\\xrio\\State\\engine.key", "\\\\.\\C:\\xrio\\State\\engine.key"],
+          ["\\\\server\\share\\xrio\\engine.key", "\\\\?\\UNC\\server\\share\\xrio\\engine.key"],
+          ["\\\\?\\UNC\\server\\share\\engine.key", "\\\\?\\UNC\\server\\share\\engine.key"],
+          ["C:\\", "\\\\?\\C:\\"],
+          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
+          // A name whose part before the period ends in a space other than the ASCII one is no device's.
+          ["C:\\xrio\\AUX\u00A0.json", "\\\\?\\C:\\xrio\\AUX\u00A0.json"],
+          ["C:\\xrio\\NUL\u3000", "\\\\?\\C:\\xrio\\NUL\u3000"],
+          // A device's name is one only as the last part, and only whole.
+          ["C:\\NUL\\engine.key", "\\\\?\\C:\\NUL\\engine.key"],
+          ["C:\\xrio\\COM10", "\\\\?\\C:\\xrio\\COM10"],
+          ["C:\\xrio\\nullish.key", "\\\\?\\C:\\xrio\\nullish.key"],
+          // A share whose name only begins as one of pipes, and a folder named so on a share.
+          ["\\\\server\\pipes\\engine.key", "\\\\?\\UNC\\server\\pipes\\engine.key"],
+          ["\\\\server\\share\\pipe\\engine.key", "\\\\?\\UNC\\server\\share\\pipe\\engine.key"]
+        ] as const
+      ) {
+        assert.isUndefined(EntrySecurity.pathProblem(given), given)
+        const calls = newCalls()
+        assert.isDefined(yield* EntrySecurity.entryWith(standIns(calls), given), given)
+        assert.deepStrictEqual(calls.opened.map((open) => open.path), [`${opened}\0`], given)
+      }
+    }))
+})
+
+/** A name of one to four characters, each a letter, a period or a space, but `.` and `..`, which name no entry of their own. */
+const Name = Schema.Array(Schema.Literals(["a", ".", " "])).check(Schema.isMinLength(1), Schema.isMaxLength(4))
+
+/** Every name Windows reads as a device's, as the last part of an ordinary path. */
+const devices = [
+  "CON",
+  "CONIN$",
+  "CONOUT$",
+  "PRN",
+  "AUX",
+  "NUL",
+  ...["COM", "LPT"].flatMap((port) =>
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00B9", "\u00B2", "\u00B3"].map((number) => `${port}${number}`)
+  )
+]
+
+/** A last part made from a device's name, or from a name a letter longer or shorter, in mixed case, with what may follow it. */
+const LastPart = Schema.Struct({
+  device: Schema.Literals(devices),
+  change: Schema.Literals(["none", "longer", "shorter"]),
+  upper: Schema.Array(Schema.Boolean).check(Schema.isMaxLength(7)),
+  spaces: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
+  extension: Schema.Literals(["", ".txt", ".json", ".a.b"])
+})
+
+describe("EntrySecurity.pathProblem, for every name", () => {
+  it.prop(
+    "refuses a path whose last part is a device's name, in any case and whatever follows a period, and no other",
+    [LastPart],
+    ([part]) => {
+      const name = part.change === "longer"
+        ? `${part.device}x`
+        : part.change === "shorter"
+        ? part.device.slice(0, -1)
+        : part.device
+      // Every character of a device's name is one unit of UTF-16, so each index is one character.
+      const cased = name.replaceAll(
+        /./gu,
+        (character, index: number) => part.upper[index] === false ? character.toLowerCase() : character
+      )
+      const last = `${cased}${" ".repeat(part.spaces)}${part.extension}`
+      // A last space with nothing after it is the rule on a part that ends in a space, not this one.
+      if (last.endsWith(" ")) return
+      const problem = EntrySecurity.pathProblem(`C:\\xrio\\${last}`)
+      const isDevice = devices.includes(name.toUpperCase())
+      assert.strictEqual(problem, isDevice ? device(last) : undefined, last)
+    }
+  )
+
+  it.prop(
+    "refuses a path on a drive exactly where one of its names ends in a period or a space",
+    [Name, Name],
+    ([first, second]) => {
+      const names = [first.join(""), second.join("")]
+      if (names.some((name) => name === "." || name === "..")) return
+      const problem = EntrySecurity.pathProblem(`C:\\${names.join("\\")}`)
+      const ending = names.find((name) => /[. ]$/u.test(name))
+      assert.strictEqual(problem?.startsWith(`its part ${JSON.stringify(ending)} ends`) ?? false, ending !== undefined)
+      assert.strictEqual(problem === undefined, ending === undefined)
+    }
+  )
 })
 
 /** A security identifier's authority, of any Windows writes in decimal, and up to fifteen parts. */
