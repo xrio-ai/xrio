@@ -375,6 +375,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(failed.message, "did not answer in time")
         }))
 
+      it.effect("says a retry did not answer when it got only a redirect to a page that never answers", () =>
+        Effect.gen(function*() {
+          // The retry's redirect is an answer for the Retry Rules, so its Timeout stands; but the page it led to
+          // gave none, which the message says rather than that headers came.
+          const site = yield* answeringInTurn([
+            refusedWithoutBody,
+            (response) => response.writeHead(302, { location: "/never-answered" }).end()
+          ])
+          const fetcher = yield* Fetcher.Fetcher
+          const failed = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${site.origin}/refused-then-moved`, timeoutMs: 5_000 * timeScale }))
+          )
+          assert.strictEqual(site.asked(), 3)
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.include(failed.message, "did not answer in time")
+          assert.notInclude(failed.message, "answered, but")
+        }))
+
       it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
