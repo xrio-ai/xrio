@@ -448,10 +448,10 @@ const passed = (text: string, kind: AccessList.EntryKind) => AccessList.passedOn
 describe("AccessList.passedOn", () => {
   it("gives a file and a folder made in a private folder its entries, the folder's passed on again", () => {
     const own = AccessList.privateList(user)
-    assert.deepStrictEqual(passed(own, "File"), parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`).entries)
+    assert.deepStrictEqual(passed(own, "File"), parsed(`D:AI(A;ID;RC;;;OW)(A;ID;FA;;;SY)(A;ID;FA;;;${user})`).entries)
     assert.deepStrictEqual(
       passed(own, "Folder"),
-      parsed(`D:AI(A;OICIID;FA;;;${user})(A;OICIID;FA;;;SY)(A;OICIID;RC;;;OW)`).entries
+      parsed(`D:AI(A;OICIID;RC;;;OW)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;${user})`).entries
     )
   })
 

@@ -9,9 +9,9 @@ import * as SystemErrors from "./SystemErrors.ts"
 // On Windows, the account this process runs as, read from its token, and a
 // folder made with an access list in the one call that makes it, through
 // `node:ffi`: Windows' own `OpenProcessToken` and `GetTokenInformation`, and
-// `ConvertStringSecurityDescriptorToSecurityDescriptorW` and
-// `CreateDirectoryW`. No program is started. Every call is synchronous: it
-// holds the event loop while it runs.
+// `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateDirectoryW`
+// and `SetNamedSecurityInfoW`. No program is started. Every call is
+// synchronous: it holds the event loop while it runs.
 
 /** A call into Windows' security functions failed: why, with the path or the account it was about. */
 export class SecurityCallFailed extends Schema.TaggedError<SecurityCallFailed>()("SecurityCallFailed", {
@@ -32,6 +32,11 @@ const securitySignatures = {
     arguments: ["buffer", "uint32", "buffer", "uint64"],
     return: "int32"
   },
+  GetSecurityDescriptorDacl: { arguments: ["pointer", "buffer", "buffer", "buffer"], return: "int32" },
+  SetNamedSecurityInfoW: {
+    arguments: ["buffer", "uint32", "uint32", "uint64", "uint64", "pointer", "uint64"],
+    return: "uint32"
+  },
   OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
   GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
 } as const
@@ -51,13 +56,27 @@ export interface SecurityFunctions {
     readonly CloseHandle: (handle: bigint) => number
     readonly LocalFree: (memory: bigint) => bigint
   }
-  /** From `advapi32.dll`: make a security descriptor from its text, and read the account of a process's token. */
+  /**
+   * From `advapi32.dll`: make a security descriptor from its text, read its
+   * access list, set an entry's access list by its name, and read the account
+   * of a process's token.
+   */
   readonly security: {
     readonly ConvertStringSecurityDescriptorToSecurityDescriptorW: (
       text: Buffer,
       revision: number,
       descriptor: Buffer,
       size: bigint
+    ) => number
+    readonly GetSecurityDescriptorDacl: (descriptor: bigint, present: Buffer, dacl: Buffer, defaulted: Buffer) => number
+    readonly SetNamedSecurityInfoW: (
+      name: Buffer,
+      objectType: number,
+      information: number,
+      owner: bigint,
+      group: bigint,
+      dacl: bigint,
+      sacl: bigint
     ) => number
     readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
     readonly GetTokenInformation: (
@@ -86,10 +105,13 @@ interface Ffi {
 /** Whether `module`, `node:ffi` as this Node loads it, holds what the calls use: none where this Node has none. */
 const hasFfi = (module: object | undefined): module is Ffi => NodeFfi.offers(module, "getRawPointer")
 
-// From the Windows SDK's `winnt.h` and `sddl.h`.
+// From the Windows SDK's `winnt.h`, `sddl.h` and `accctrl.h`.
 const TOKEN_QUERY = 0x0008
 const TOKEN_USER = 1
 const SDDL_REVISION_1 = 1
+const SE_FILE_OBJECT = 1
+const DACL_SECURITY_INFORMATION = 0x4
+const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 /** The size of `SECURITY_ATTRIBUTES` on a 64-bit Windows, and where its descriptor's pointer is in it. */
 const SECURITY_ATTRIBUTES_SIZE = 24
 const DESCRIPTOR_AT = 8
@@ -146,15 +168,23 @@ const there = (functions: SecurityFunctions, path: string) =>
 
 /**
  * Makes the folder `path`, absolute, whose parent is there, through
- * `functions`, with the access list `list`, a security descriptor's text as
- * Windows writes it (SDDL), in the one call that makes it: Windows' own
- * reader makes the descriptor from the text, and `CreateDirectoryW` makes the
- * folder with it, by its extended path, which Windows does not normalize, so
- * that the folder is made as named. Gives `true` once it is made, and
- * `false` where an entry of that name was there already, a folder or a file,
- * which `CreateDirectoryW` leaves as it is. `node:ffi` gives no way to read
- * Windows' own error, so a failed call is told by what is at the path after
- * it: nothing there is a failure, as is any read of it but "no such entry".
+ * `functions`, with the access list `list`, a protected one in a security
+ * descriptor's text as Windows writes it (SDDL), private from the call that
+ * makes it: Windows' own reader makes the descriptor from the text, and
+ * `CreateDirectoryW` makes the folder with it, by its extended path, which
+ * Windows does not normalize, so that the folder is made as named. The same
+ * list is then set again by `SetNamedSecurityInfoW`, which changes no entry
+ * and marks the list as one Windows passes on automatically, which
+ * `CreateDirectoryW` leaves off: without the mark, a later change of the
+ * folder's list, as by `icacls`, would turn the entries what it holds took
+ * from it into entries of their own, and the folder would no longer be
+ * private as `xrio` reads it. Gives `true` once it is made and marked, and
+ * `false` where an entry of that name was there already, a folder or a
+ * file, which `CreateDirectoryW` leaves as it is. `node:ffi` gives no way to
+ * read Windows' own error, so a failed making is told by what is at the path
+ * after it: nothing there is a failure, as is any read of it but "no such
+ * entry". A failed marking fails with the error Windows gives, leaving the
+ * folder private, unmarked and empty.
  */
 export const makeFolderWith = Effect.fn("SecurityCalls.makeFolderWith")(function*(
   functions: SecurityFunctions,
@@ -162,27 +192,47 @@ export const makeFolderWith = Effect.fn("SecurityCalls.makeFolderWith")(function
   list: string
 ) {
   const made = yield* Effect.try({
-    try: (): boolean | string => {
+    try: (): { readonly _tag: "Made" | "NotMade" } | { readonly _tag: "Failed"; readonly reason: string } => {
       const { kernel, security } = functions
       const pointer = Buffer.alloc(8)
       const text = Buffer.from(`${list}\0`, "utf16le")
       if (security.ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, pointer, 0n) === 0) {
-        return "Windows did not read its access list"
+        return { _tag: "Failed", reason: "Windows did not read its access list" }
       }
       const descriptor = pointer.readBigUInt64LE(0)
       try {
+        const dacl = Buffer.alloc(8)
+        if (security.GetSecurityDescriptorDacl(descriptor, Buffer.alloc(4), dacl, Buffer.alloc(4)) === 0) {
+          return { _tag: "Failed", reason: "Windows did not read the access list from its descriptor" }
+        }
+        const name = Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le")
         const attributes = Buffer.alloc(SECURITY_ATTRIBUTES_SIZE)
         attributes.writeUInt32LE(SECURITY_ATTRIBUTES_SIZE, 0)
         attributes.writeBigUInt64LE(descriptor, DESCRIPTOR_AT)
-        return kernel.CreateDirectoryW(Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le"), attributes) !== 0
+        if (kernel.CreateDirectoryW(name, attributes) === 0) return { _tag: "NotMade" }
+        const status = security.SetNamedSecurityInfoW(
+          name,
+          SE_FILE_OBJECT,
+          (DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION) >>> 0,
+          0n,
+          0n,
+          dacl.readBigUInt64LE(0),
+          0n
+        )
+        return status === 0
+          ? { _tag: "Made" }
+          : {
+            _tag: "Failed",
+            reason: `it was made, but Windows gave error ${status} marking its access list as passed on`
+          }
       } finally {
         kernel.LocalFree(descriptor)
       }
     },
     catch: (cause) => new SecurityCallFailed({ path, reason: `making it failed: ${String(cause)}` })
   })
-  if (typeof made === "string") return yield* new SecurityCallFailed({ path, reason: made })
-  if (made) return true
+  if (made._tag === "Failed") return yield* new SecurityCallFailed({ path, reason: made.reason })
+  if (made._tag === "Made") return true
   if (yield* there(functions, path)) return false
   return yield* new SecurityCallFailed({ path, reason: "Windows did not make it, and nothing is there" })
 })
@@ -226,7 +276,7 @@ export const user = Effect.fn("SecurityCalls.user")(function*() {
   return yield* userWith(yield* functions("this process"))
 })
 
-/** Makes the folder `path` with the access list `list` in the one call that makes it (`makeFolderWith`). */
+/** Makes the folder `path` with the access list `list` from the call that makes it, and marks it (`makeFolderWith`). */
 export const makeFolder = Effect.fn("SecurityCalls.makeFolder")(function*(path: string, list: string) {
   return yield* makeFolderWith(yield* functions(path), path, list)
 })

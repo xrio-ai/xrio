@@ -10,6 +10,7 @@ import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
 import * as SecurityCalls from "../src/SecurityCalls.ts"
 import * as Storage from "../src/Storage.ts"
+import { icacls } from "./Icacls.ts"
 
 const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
 
@@ -28,6 +29,8 @@ const sidBytes = (text: string) => {
 interface Calls {
   converted: Array<{ readonly text: string; readonly revision: number }>
   made: Array<{ readonly path: string; readonly attributes: Buffer }>
+  daclOf: Array<bigint>
+  set: Array<{ readonly path: string; readonly information: number; readonly dacl: bigint; readonly rest: bigint }>
   tokens: Array<{ readonly process: bigint; readonly access: number }>
   read: Array<{ readonly token: bigint; readonly informationClass: number }>
   closed: Array<bigint>
@@ -35,9 +38,21 @@ interface Calls {
   statted: Array<string>
 }
 
-const newCalls = (): Calls => ({ converted: [], made: [], tokens: [], read: [], closed: [], freed: [], statted: [] })
+const newCalls = (): Calls => ({
+  converted: [],
+  made: [],
+  daclOf: [],
+  set: [],
+  tokens: [],
+  read: [],
+  closed: [],
+  freed: [],
+  statted: []
+})
 
 const descriptor = 0x7000n
+/** Where a stand-in says the descriptor's access list is. */
+const daclAt = 0x7100n
 const currentProcess = 0xffffffffffffffffn
 const token = 0x88n
 /** Where a stand-in says a TOKEN_USER record given to it is. */
@@ -45,15 +60,18 @@ const recordAt = 0x9000n
 
 /**
  * Stand-ins for Windows' functions, each step replaceable: whether the
- * descriptor is made from its text, whether the folder is made, how `lstat`
- * ends, whether the token is opened and read, and where the record's pointer
- * to its account leads.
+ * descriptor is made from its text and its list read from it, whether the
+ * folder is made, what setting its list again gives, how `lstat` ends,
+ * whether the token is opened and read, and where the record's pointer to its
+ * account leads.
  */
 const standIns = (
   calls: Calls,
   steps: {
     readonly converted?: boolean
+    readonly daclRead?: boolean
     readonly made?: boolean
+    readonly setStatus?: number
     readonly makeThrows?: boolean
     readonly lstat?: Error
     readonly opened?: boolean
@@ -84,6 +102,18 @@ const standIns = (
       if (steps.converted === false) return 0
       out.writeBigUInt64LE(descriptor, 0)
       return 1
+    },
+    GetSecurityDescriptorDacl: (given, present, dacl) => {
+      calls.daclOf.push(given)
+      if (steps.daclRead === false) return 0
+      present.writeUInt32LE(1, 0)
+      dacl.writeBigUInt64LE(daclAt, 0)
+      return 1
+    },
+    SetNamedSecurityInfoW: (name, objectType, information, owner, group, dacl, sacl) => {
+      assert.strictEqual(objectType, 1)
+      calls.set.push({ path: name.toString("utf16le"), information, dacl, rest: owner | group | sacl })
+      return steps.setStatus ?? 0
     },
     OpenProcessToken: (process, access, out) => {
       calls.tokens.push({ process, access })
@@ -116,21 +146,41 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
 const list = AccessList.privateList(user)
 
 describe("SecurityCalls.makeFolderWith", () => {
-  it.effect("makes the folder by its extended path with the descriptor Windows made from the list, and frees it", () =>
+  it.effect("makes the folder by its extended path with the descriptor Windows made from the list, marks it, and frees it", () =>
     Effect.gen(function*() {
       const calls = newCalls()
       assert.isTrue(yield* SecurityCalls.makeFolderWith(standIns(calls), "C:\\state\\it's $HOME `x", list))
       assert.deepStrictEqual(calls.converted, [{ text: `${list}\0`, revision: 1 }])
       assert.lengthOf(calls.made, 1)
       const [made] = calls.made
-      assert.strictEqual(made?.path, "\\\\?\\C:\\state\\it's $HOME `x\0")
+      const extended = "\\\\?\\C:\\state\\it's $HOME `x\0"
+      assert.strictEqual(made?.path, extended)
       // SECURITY_ATTRIBUTES: its length, the descriptor, and no handle passed on to children.
       assert.strictEqual(made?.attributes.byteLength, 24)
       assert.strictEqual(made?.attributes.readUInt32LE(0), 24)
       assert.strictEqual(made?.attributes.readBigUInt64LE(8), descriptor)
       assert.strictEqual(made?.attributes.readUInt32LE(16), 0)
+      // The descriptor's own list set again on the folder, protected, and nothing else of it.
+      assert.deepStrictEqual(calls.daclOf, [descriptor])
+      assert.deepStrictEqual(calls.set, [{ path: extended, information: 0x80000004, dacl: daclAt, rest: 0n }])
       assert.deepStrictEqual(calls.freed, [descriptor])
       assert.deepStrictEqual(calls.statted, [])
+    }))
+
+  it.effect("fails with Windows' error where the made folder's list cannot be marked, and frees the descriptor", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const failed = yield* Effect.flip(
+        SecurityCalls.makeFolderWith(standIns(calls, { setStatus: 5 }), "C:\\state", list)
+      )
+      assert.deepStrictEqual(
+        failed,
+        new SecurityCalls.SecurityCallFailed({
+          path: "C:\\state",
+          reason: "it was made, but Windows gave error 5 marking its access list as passed on"
+        })
+      )
+      assert.deepStrictEqual(calls.freed, [descriptor])
     }))
 
   it.effect("gives false, and changes nothing, where an entry of the name is there already", () =>
@@ -138,6 +188,7 @@ describe("SecurityCalls.makeFolderWith", () => {
       const calls = newCalls()
       assert.isFalse(yield* SecurityCalls.makeFolderWith(standIns(calls, { made: false }), "C:\\state", list))
       assert.deepStrictEqual(calls.statted, ["\\\\?\\C:\\state"])
+      assert.deepStrictEqual(calls.set, [])
       assert.deepStrictEqual(calls.freed, [descriptor])
     }))
 
@@ -177,6 +228,13 @@ describe("SecurityCalls.makeFolderWith", () => {
       assert.strictEqual(refused.reason, "Windows did not read its access list")
       assert.deepStrictEqual(unread.made, [])
       assert.deepStrictEqual(unread.freed, [])
+      const noList = newCalls()
+      const listUnread = yield* Effect.flip(
+        SecurityCalls.makeFolderWith(standIns(noList, { daclRead: false }), "C:\\state", list)
+      )
+      assert.strictEqual(listUnread.reason, "Windows did not read the access list from its descriptor")
+      assert.deepStrictEqual(noList.made, [])
+      assert.deepStrictEqual(noList.freed, [descriptor])
       const thrown = newCalls()
       const failed = yield* Effect.flip(
         SecurityCalls.makeFolderWith(standIns(thrown, { makeThrows: true }), "C:\\x", list)
@@ -282,6 +340,10 @@ describe.runIf(process.platform === "win32")("SecurityCalls on Windows", () => {
           assert.include(listed, `"${identifier}"`)
           yield* AccessList.requirePrivate(directory)
           writeFileSync(join(directory, "file"), "x")
+          yield* AccessList.requirePrivate(directory)
+          // A change of the folder's list, as a user's icacls makes, keeps the file taking its entries from the
+          // folder: the list is marked as one Windows passes on.
+          icacls(directory, "/grant:r", "*S-1-3-4:(OI)(CI)(RC)")
           yield* AccessList.requirePrivate(directory)
           assert.deepStrictEqual(readdirSync(parent), ["state"])
         }),

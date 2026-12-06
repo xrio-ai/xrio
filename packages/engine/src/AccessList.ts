@@ -772,9 +772,12 @@ export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(funct
  * The list `makePrivateFolder` gives a folder for the user whose security
  * identifier is `identifier`: the user and the system may do anything with
  * it and what it holds, an owner may only read the list, whoever it is,
- * and nothing above the folder is passed on to it.
+ * and nothing above the folder is passed on to it. Its entries are in the
+ * order .NET and `icacls` write them, by account, so that what is made in
+ * such a folder takes its entries in the order a folder whose list a user
+ * set with them passes on.
  */
-export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
+export const privateList = (identifier: string) => `D:PAI(A;OICI;RC;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;${identifier})`
 
 /**
  * Makes the folder `folder`, which is missing and whose parent is there,
@@ -784,9 +787,12 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifi
  * a parent that lets other accounts add to what it holds, as a drive's root
  * does, another account could put an entry in it, such as a key file, before
  * its list is set. The call never takes an entry already of that name, a
- * folder's or a file's, and leaves it as it is. Gives `true` once the folder
- * is made, or `false` when an entry of that name appeared meanwhile, which
- * the caller takes as one that was there before. No program is started.
+ * folder's or a file's, and leaves it as it is. The list is then marked as
+ * one Windows passes on automatically, so that a later change of it, as by
+ * `icacls`, keeps what the folder holds taking its entries from the folder.
+ * Gives `true` once the folder is made, or `false` when an entry of that
+ * name appeared meanwhile, which the caller takes as one that was there
+ * before. No program is started.
  */
 export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
   const identifier = yield* user
