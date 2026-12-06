@@ -285,6 +285,32 @@ def refusal_of(names):
     )
 
 
+def act_once_opened(pipe, action):
+    """A started thread that opens the named pipe PIPE to write once a
+    reader opens it, waiting 60 seconds at most, so that a test whose reader
+    never opens it leaves no thread, then runs ACTION and closes its end,
+    which the reader reads as the file's end."""
+
+    def act():
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as error:
+                if error.errno != errno.ENXIO or time.monotonic() > deadline:
+                    return
+                time.sleep(0.01)
+        try:
+            action()
+        finally:
+            os.close(end)
+
+    actor = threading.Thread(target=act)
+    actor.start()
+    return actor
+
+
 def write_once_opened(pipe, text, pause):
     """A started thread that writes TEXT whole through the named pipe PIPE
     once a reader opens it, waiting 60 seconds at most, so that a test whose
@@ -795,29 +821,36 @@ class PackTest(unittest.TestCase):
         pipe.unlink()
         os.mkfifo(pipe)
         os.utime(pipe, (1_000_000_000, 1_000_000_000))
-
-        def rebuild():
-            # Opened once the packing opens it to read, for 60 seconds at
-            # most, so that a packing that never reads it leaves no thread.
-            deadline = time.monotonic() + 60
-            while True:
-                try:
-                    end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
-                    break
-                except OSError as error:
-                    if error.errno != errno.ENXIO or time.monotonic() > deadline:
-                        return
-                    time.sleep(0.01)
-            try:
-                record.write_text(record.read_text().replace(f"source {source}", f"source {'1' * 40}"))
-            finally:
-                os.close(end)
-
-        builder = threading.Thread(target=rebuild)
-        builder.start()
+        builder = act_once_opened(
+            pipe, lambda: record.write_text(record.read_text().replace(f"source {source}", f"source {'1' * 40}"))
+        )
         self.addCleanup(builder.join, 70)
         before = set(self.root.iterdir())
         with self.assertRaisesRegex(pack.PackError, "build record changed while it was packed"):
+            self.fixture.pack()
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_refuses_a_file_a_build_replaces_while_it_is_packed(self):
+        # resources.pak is a pipe, which this test's thread opens as the
+        # packing reads it, then replaces with a file of the same time, as a
+        # build started in the directory would write it again, before it
+        # gives the pipe's end. The record stays as it was, so that only the
+        # file's own check can refuse it.
+        pipe = self.fixture.out / "resources.pak"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        os.utime(pipe, (1_000_000_000, 1_000_000_000))
+        rebuilt = self.fixture.out / "resources.pak.new"
+
+        def rebuild():
+            rebuilt.write_bytes(b"resources built again")
+            os.utime(rebuilt, (1_000_000_000, 1_000_000_000))
+            os.replace(rebuilt, pipe)
+
+        builder = act_once_opened(pipe, rebuild)
+        self.addCleanup(builder.join, 70)
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, "resources.pak changed while it was packed: pack once no build runs"):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
 
