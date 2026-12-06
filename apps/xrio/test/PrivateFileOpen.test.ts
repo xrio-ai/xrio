@@ -237,7 +237,7 @@ describe.runIf(throughNodeOpen)("PrivateFile.read, interrupted", () => {
 
 describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, through one handle", () => {
   it.live(
-    "reads a file through no open of Node's, and fails, naming it, where this user may not read it",
+    "reads a file through no open of Node's, and fails, naming it, where this user may not read its access list",
     () =>
       Effect.gen(function*() {
         const directory = yield* openedStateDirectory

@@ -154,10 +154,10 @@ export type Found =
  * own `open`, since Effect's has no flag for not waiting. A read that is
  * interrupted, as by a caller's timeout, ends at once: it waits neither for
  * an open still under way, whose handle is closed when it comes, nor for the
- * handle's close (`openFile`). On Windows, which has no flag that keeps an
- * open from following a link, and where a file's mode says nothing of who
- * may read it, it is read through one handle on the entry itself instead
- * (`readOnWindows`).
+ * handle's close (`openFile`). On Windows, where Node's `open` has no
+ * `O_NOFOLLOW` and a file's mode says nothing of who may read it, it is read
+ * instead through one handle on the entry itself, which Windows' own call
+ * opens without following a link (`readOnWindows`).
  */
 export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: number) {
   if (process.platform === "win32") return yield* readOnWindows(file, max)
