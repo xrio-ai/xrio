@@ -17,6 +17,7 @@ import {
   named,
   ownerRights,
   problemOf,
+  readAsAnotherName,
   type SecurityCallFailed,
   system,
   writeDac,
@@ -441,13 +442,6 @@ const nameOrLinkProblem = (entry: Dirent, path: string) =>
     : entry.isSymbolicLink()
     ? `${path} within it is a link or a junction, which may lead outside it: remove it`
     : undefined
-
-/**
- * Whether `name`, one part of a path, ends in a period or a space, which
- * Windows drops from a name it reads by an ordinary path, so that the path
- * names another entry, or none.
- */
-export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
 
 /**
  * The entries a folder whose own entries are `entries` passes on to a file

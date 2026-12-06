@@ -218,6 +218,8 @@ const FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
 const OPEN_EXISTING = 3
 const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+const SECURITY_SQOS_PRESENT = 0x00100000
+const SECURITY_ANONYMOUS = 0
 const FILE_TYPE_DISK = 1
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -403,7 +405,24 @@ const unopened = (contents: boolean) =>
  * names a device by its device's name, as a pipe, a console, a volume or a
  * drive's device itself (`\\.\C:`), none of which is a file or a folder.
  */
-const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+(?:\\|$))/iu
+const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
+
+/**
+ * The shares through which a server gives its named pipes and mailslots, and
+ * the one SMB serves them through, rather than files: a path through
+ * `\\\\server\\pipe\\` opens a pipe of that server, this machine's among them, and
+ * so connects to whatever process serves it.
+ */
+const pipeShare = /^(?:pipe|mailslot|ipc\$)$/iu
+
+/**
+ * Whether `name`, one part of a path, ends in a period or a space, which
+ * Windows drops from a name it reads by an ordinary path and the extended
+ * form keeps, so that the two name different entries, or the ordinary path
+ * none. The one test of it, for the read here and for the Engine's checks of
+ * the folders it opens.
+ */
+export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
 
 /**
  * The names Windows reads, as an ordinary path's last part, as one of its
@@ -413,7 +432,7 @@ const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+(?:\\|$))/iu
  * before it. On a hosted `windows-2025` runner, `<folder>\NUL` opened the
  * null device, and `\\?\<folder>\NUL` a file of that name.
  */
-const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/iu
+const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])$/iu
 
 /**
  * Why `entryWith` will not open `path`, or `undefined` where it will. It
@@ -427,7 +446,8 @@ const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9�
  *   doubled separators, where Windows would read each as written;
  * - a path that names no drive and no share (`diskRoot`), as a pipe's, a
  *   device's or a volume's by its device's name does, since opening a pipe's
- *   name connects to whatever process serves it;
+ *   name connects to whatever process serves it; and one through a share of
+ *   pipes and mailslots (`pipeShare`), for the same reason;
  * - a path with a part that ends in a period or a space, which Windows
  *   drops from a name it reads by an ordinary path and the extended form
  *   keeps, so that `C:\state.` and `C:\state` would name different folders;
@@ -446,8 +466,14 @@ export const pathProblem = (path: string): string | undefined => {
     return "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
       + "on a drive or a share is read"
   }
+  const share = root[1]
+  if (share !== undefined && pipeShare.test(share)) {
+    return `it is in the share ${
+      JSON.stringify(share)
+    }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+  }
   const parts = opened.slice(root[0].length).split("\\")
-  const part = parts.find((name) => /[. ]$/u.test(name))
+  const part = parts.find(readAsAnotherName)
   if (part !== undefined) {
     return `its part ${
       JSON.stringify(part)
@@ -495,7 +521,15 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * would read as different entries, or that names no drive or share, is
  * refused before anything is opened (`pathProblem`); and a handle that is not
  * on a disk's file or folder, as a pipe's or a device's, which has no
- * directory bit either, is refused before anything else is read of it. Its
+ * directory bit either, is refused before anything else is read of it. The
+ * open asks that whatever serves what it reaches may act for this process
+ * only as an anonymous account (`SECURITY_ANONYMOUS`), so that a pipe's
+ * server reached by a spelling the path's rule does not know can neither act
+ * as this user nor learn who it is: with no such request, a pipe's server
+ * cannot act as a client that wrote nothing, which this read never writes;
+ * with one for identification alone, it learns the client's account at once,
+ * as a hosted runner showed. A file or a folder on a disk opens as before,
+ * through a share too. Its
  * owner and its list come from one
  * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
  * opened as any account opens one, so that a deny of reading its list holds
@@ -530,7 +564,8 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
           FILE_SHARE_ALL,
           0n,
           OPEN_EXISTING,
-          FILE_FLAG_OPEN_REPARSE_POINT | (backup ? FILE_FLAG_BACKUP_SEMANTICS : 0),
+          FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+            | (backup ? FILE_FLAG_BACKUP_SEMANTICS : 0),
           0n
         )
       const plain = open(false)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
-import { type ChildProcess, execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { readFileSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
@@ -54,28 +54,55 @@ const server = require("node:net").createServer((socket) => {
 server.listen(name, () => process.stdout.write("listening\\n"))
 `
 
+/** How long the pipe's server is given to say it listens, in real time. */
+const readyWithin = 10_000
+
 /**
  * A named pipe of the test's own at `name`, which answers whatever connects
  * with a key, served by a Node process of its own, so that a read this
  * process makes on its own thread, as the client's read on Windows is, cannot
  * hold its server; with how many connections it has printed. The process is
- * ended as the test's scope closes.
+ * the scope's resource from its start, so it is ended as the scope closes
+ * whatever follows, and its output is read in whole lines. It is ready once
+ * it prints that it listens; its exit or its error before that, or no such
+ * line within `readyWithin`, fails it, saying which.
  */
 const servedPipe = (name: string) =>
-  Effect.acquireRelease(
-    Effect.callback<{ readonly server: ChildProcess; readonly connections: () => number }>((resume) => {
-      const server = spawn(process.execPath, ["-e", pipeServer, name, key], { stdio: ["ignore", "pipe", "inherit"] })
-      let connections = 0
+  Effect.gen(function*() {
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spawn(process.execPath, ["-e", pipeServer, name, key], { stdio: ["ignore", "pipe", "ignore"] })
+      ),
+      (started) => Effect.sync(() => started.kill())
+    )
+    let connections = 0
+    yield* Effect.callback<void, string>((resume) => {
+      let partial = ""
+      let settled = false
+      const settle = (result: Effect.Effect<void, string>) => {
+        if (settled) return
+        settled = true
+        globalThis.clearTimeout(timer)
+        resume(result)
+      }
+      const timer = globalThis.setTimeout(
+        () => settle(Effect.fail(`it did not say it listens within ${readyWithin} ms`)),
+        readyWithin
+      )
       server.stdout.setEncoding("utf8")
       server.stdout.on("data", (text: string) => {
-        for (const line of text.split("\n")) {
+        const lines = `${partial}${text}`.split("\n")
+        partial = lines.pop() ?? ""
+        for (const line of lines) {
           if (line === "connected") connections++
-          if (line === "listening") resume(Effect.succeed({ server, connections: () => connections }))
+          if (line === "listening") settle(Effect.void)
         }
       })
-    }),
-    ({ server }) => Effect.sync(() => server.kill())
-  )
+      server.on("error", (error) => settle(Effect.fail(`it could not be started: ${error.message}`)))
+      server.on("exit", (code, signal) => settle(Effect.fail(`it exited before it listened, with ${code ?? signal}`)))
+    })
+    return { connections: () => connections }
+  })
 
 /** Time for the pipe's server to print a line a read connected it with, in real time whatever clock the test runs. */
 const lineTime = Effect.promise(() => setTimeout(1_000))
@@ -672,16 +699,31 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a pipe reached through a share on this machine, from its handle, before reading it",
+    "refuses on Windows a pipe reached through a share on this machine, connecting to no pipe served there",
     () =>
       Effect.gen(function*() {
-        // A share's path names a share, so it is opened; the handle is a pipe's, and is refused by its type.
+        // A path through a server's share of pipes reaches its pipes, this machine's among them.
         const name = `xrio-sdk-${randomBytes(6).toString("hex")}`
-        yield* servedPipe(`\\\\.\\pipe\\${name}\\engine.key`)
-        assert.strictEqual(
-          yield* refusedIn(`\\\\localhost\\pipe\\${name}`),
-          "it is no file or folder on a disk, as a pipe or another device is"
-        )
+        const pipe = yield* servedPipe(`\\\\.\\pipe\\${name}\\engine.key`)
+        const stateDirectory = `\\\\localhost\\pipe\\${name}`
+        const reason = yield* refusedIn(stateDirectory)
+        yield* lineTime
+        assert.strictEqual(pipe.connections(), 0)
+        assert.include(reason, `it is in the share "pipe"`)
+        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
       }).pipe(Effect.scoped)
   )
+})
+
+describe("The tests' pipe server", () => {
+  it.effect("fails at once, saying so, where its process exits before it listens", () =>
+    Effect.gen(function*() {
+      // A name in a folder that does not exist, where no pipe or socket can be made, so the server exits at its start.
+      const started = Date.now()
+      const failed = yield* Effect.flip(
+        servedPipe(join(tmpdir(), `xrio-sdk-none-${randomBytes(6).toString("hex")}`, "x"))
+      )
+      assert.include(failed, "it exited before it listened")
+      assert.isBelow(Date.now() - started, readyWithin)
+    }).pipe(Effect.scoped))
 })

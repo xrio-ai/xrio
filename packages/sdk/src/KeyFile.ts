@@ -298,8 +298,9 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
  * bytes are used, and no entry put at the name between two reads of it can
  * be. A path that Windows and the form the read opens it by would read as
  * different entries, or that names no drive or share, as a pipe's does, is
- * refused before anything is opened (`pathProblem`), and a handle on a pipe
- * or another device before any byte is read. A symbolic link or a junction
+ * refused before anything is opened (the contract's `pathProblem`, not this
+ * module's), and a handle on a pipe or another device before any byte is
+ * read. A symbolic link or a junction
  * at the name is refused and never followed; so is anything else but a
  * regular file. The list must keep the file private
  * to the account this process runs as (`userWith`), as the Engine's
