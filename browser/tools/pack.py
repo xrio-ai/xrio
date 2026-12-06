@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Pack a Linux, Windows or macOS build of Xrio Browser into an archive of
 the form `xrio browser update` downloads and unpacks. The release list
-carries Linux archives alone so far: its writer refuses the others.
+carries Linux and macOS archives so far: its writer refuses a Windows one.
 
     pack.py [--variant VARIANT] SRC REPO OUT ARCHIVE
     pack.py --list SRC OUT
@@ -695,7 +695,7 @@ def folder_files(out, folder):
             files[name] = Link(target)
         elif path.is_file():
             built = os.stat(path).st_mode
-            files[name] = File(path, EXECUTABLE if built & 0o111 else REGULAR, has_local_symbols_in(path) is not None)
+            files[name] = File(path, EXECUTABLE if built & 0o111 else REGULAR, has_local_symbols_in(path, name) is not None)
         else:
             raise PackError(f"{name} is neither a file, a folder nor a link")
     return files
@@ -888,15 +888,25 @@ class Stripping(NamedTuple):
     stripped: str
 
 
+class Identifying(NamedTuple):
+    """A line of build.sh's record that identifies the browser: LINE, its
+    name, gives the SHA-256 of PATH, by its path in the archive: of the file
+    there, or, with BUNDLE, of the folder there as build.sh's checksum of a
+    folder gives it, from its files and links."""
+
+    line: str
+    path: str
+    bundle: bool = False
+
+
 @dataclass(frozen=True)
 class System:
     """How a build for one target system is packed. EXECUTABLE is its
     browser's executable, by its path in the archive; IDENTITY the lines of
-    build.sh's record that identify the browser, each with the file or the
-    bundle it gives the SHA-256 of, by its path there; GRAPH the files gn gen
-    wrote that must be no newer than the record; and INPUTS what
-    browser-inputs.sh is given after the variant, for the build's inputs.
-    TAKEN is its list: given the checkout's src, the output directory and
+    build.sh's record that identify the browser, each an Identifying; GRAPH
+    the files gn gen wrote that must be no newer than the record; and INPUTS
+    what browser-inputs.sh is given after the variant, for the build's
+    inputs. TAKEN is its list: given the checkout's src, the output directory and
     the record, the files and links the archive takes from the build, by
     their paths in it; LEFT_OUT what its list names that the archive leaves
     out, by its path in the output directory, with why. FONTS is
@@ -978,11 +988,11 @@ def read_record(out, variant):
     else:
         system = MACOS if "chrome_app" in fields else LINUX
     checksums = {}
-    for line, name in system.identity:
-        values = fields.get(line, [])
+    for identifying in system.identity:
+        values = fields.get(identifying.line, [])
         if not (len(values) == 1 and SHA256.fullmatch(values[0])):
-            raise PackError(f"{path} names no {name}: build chrome with build.sh")
-        checksums[line] = values[0]
+            raise PackError(f"{path} names no {identifying.path}: build chrome with build.sh")
+        checksums[identifying.line] = values[0]
     return Record(inputs[0], sources[0], system, checksums, text, file_identity(stat))
 
 
@@ -1029,8 +1039,8 @@ SHT_SYMTAB = 2
 MOST_SECTIONS = 1 << 16
 
 
-def has_symbol_table(read):
-    """Whether the ELF file whose bytes READ(offset, length) gives has a
+def has_symbol_table(read, name):
+    """Whether the ELF file NAME, whose bytes READ(offset, length) gives, has a
     symbol table, which `strip` removes, read as its header says, of either
     class and byte order: none when it has no section header table. None
     for a file that is not ELF; refused for one whose section header table
@@ -1042,7 +1052,7 @@ def has_symbol_table(read):
     wide = header[4] == 2
     if wide:
         if len(header) < 64:
-            raise PackError("an ELF file's header is cut short")
+            raise PackError(f"{name} is an ELF file whose header is cut short")
         shoff, = struct.unpack_from(order + "Q", header, 0x28)
         shentsize, shnum = struct.unpack_from(order + "HH", header, 0x3A)
     else:
@@ -1055,15 +1065,15 @@ def has_symbol_table(read):
         # size gives their number.
         first = read(shoff, shentsize)
         if len(first) < shentsize:
-            raise PackError("an ELF file's section header table is cut short")
+            raise PackError(f"{name} is an ELF file whose section header table is cut short")
         shnum, = struct.unpack_from(order + ("Q" if wide else "I"), first, 0x20 if wide else 0x14)
         if shnum > MOST_SECTIONS:
-            raise PackError(f"an ELF file counts {shnum} sections, more than {MOST_SECTIONS}")
+            raise PackError(f"{name} is an ELF file that counts {shnum} sections, more than {MOST_SECTIONS}")
         table = first + read(shoff + shentsize, shentsize * (shnum - 1)) if shnum else b""
     else:
         table = read(shoff, shentsize * shnum)
     if len(table) < shentsize * shnum:
-        raise PackError("an ELF file's section header table is cut short")
+        raise PackError(f"{name} is an ELF file whose section header table is cut short")
     return any(struct.unpack_from(order + "I", table, index * shentsize + 4)[0] == SHT_SYMTAB for index in range(shnum))
 
 
@@ -1078,54 +1088,49 @@ LC_DYSYMTAB = 0xB
 # universal ones, which hold one such file for each architecture.
 OTHER_MACH_O = (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf")
 UNIVERSAL = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
-# Fewer architectures than a universal file's count, which a Java class file,
-# of the same magic, gives its version in place of: 20, as file(1) reads it.
-MOST_ARCHITECTURES = 20
 # More bytes of load commands than any binary of Chromium's has by far.
 MOST_COMMAND_BYTES = 1 << 24
 
 
-def load_commands(read):
-    """The load commands of the Mach-O file whose bytes READ(offset, length)
-    gives, as its header and the bytes of its commands, and each command's
-    kind and offset among those bytes. None for a file that is not Mach-O;
-    refused for one of a form no arm64 build makes, or whose load commands
-    are cut short or run past their size."""
+def load_commands(read, name):
+    """The load commands of the Mach-O file NAME, whose bytes READ(offset,
+    length) gives, as its header and the bytes of its commands, and each
+    command's kind and offset among those bytes. None for a file that is not
+    Mach-O; refused for one of a form no arm64 build makes, or whose load
+    commands are cut short or run past their size."""
     header = read(0, 32)
     magic = header[:4]
-    if magic in OTHER_MACH_O or (
-        magic in UNIVERSAL and len(header) >= 8 and struct.unpack_from(">I", header, 4)[0] < MOST_ARCHITECTURES
-    ):
-        raise PackError("a Mach-O file is 32-bit, big-endian or universal, which no arm64 build makes")
+    if magic in OTHER_MACH_O or magic in UNIVERSAL:
+        raise PackError(f"{name} is a Mach-O file that is 32-bit, big-endian or universal, which no arm64 build makes")
     if magic != MH_MAGIC_64:
         return None
     if len(header) < 32:
-        raise PackError("a Mach-O file's header is cut short")
+        raise PackError(f"{name} is a Mach-O file whose header is cut short")
     count, size = struct.unpack_from("<II", header, 16)
     if size > MOST_COMMAND_BYTES:
-        raise PackError(f"a Mach-O file gives {size} bytes of load commands, more than {MOST_COMMAND_BYTES}")
+        raise PackError(f"{name} is a Mach-O file that gives {size} bytes of load commands, more than {MOST_COMMAND_BYTES}")
     commands = read(32, size)
     if len(commands) < size:
-        raise PackError("a Mach-O file's load commands are cut short")
+        raise PackError(f"{name} is a Mach-O file whose load commands are cut short")
     offset, kinds = 0, []
     for _ in range(count):
         if offset + 8 > size:
-            raise PackError("a Mach-O file's load commands run past their size")
+            raise PackError(f"{name} is a Mach-O file whose load commands run past their size")
         command, length = struct.unpack_from("<II", commands, offset)
         if length < 8 or offset + length > size:
-            raise PackError("a Mach-O file's load commands run past their size")
+            raise PackError(f"{name} is a Mach-O file whose load commands run past their size")
         kinds.append((command, offset, length))
         offset += length
     return header, commands, kinds
 
 
-def has_local_symbols(read):
-    """Whether the Mach-O file whose bytes READ(offset, length) gives has
+def has_local_symbols(read, name):
+    """Whether the Mach-O file NAME, whose bytes READ(offset, length) gives, has
     local symbols, which `strip -x` removes, as its LC_DYSYMTAB command
     counts them; with no such command, whether it has any symbol, as its
     LC_SYMTAB counts them. None for a file that is not Mach-O; refused as
     load_commands() refuses one."""
-    found = load_commands(read)
+    found = load_commands(read, name)
     if found is None:
         return None
     _, commands, kinds = found
@@ -1166,7 +1171,7 @@ def signature_of(path, name):
             file.seek(offset)
             return file.read(length)
 
-        found = load_commands(read)
+        found = load_commands(read, name)
         size = os.fstat(file.fileno()).st_size
     if found is None:
         raise PackError(f"{name} is not a Mach-O file")
@@ -1216,25 +1221,25 @@ def same_but_signature(built, signed, name):
     return True
 
 
-def read_with(reader, path):
+def read_with(reader, path, name):
     """What READER, has_symbol_table or has_local_symbols, gives of the file
-    at PATH."""
+    at PATH, which a refusal names as NAME."""
     with open(path, "rb") as file:
         def read(offset, length):
             file.seek(offset)
             return file.read(length)
 
-        return reader(read)
+        return reader(read, name)
 
 
-def has_symbol_table_in(path):
-    """has_symbol_table of the file at PATH."""
-    return read_with(has_symbol_table, path)
+def has_symbol_table_in(path, name=None):
+    """has_symbol_table of the file at PATH, named NAME, its path by default."""
+    return read_with(has_symbol_table, path, name or str(path))
 
 
-def has_local_symbols_in(path):
-    """has_local_symbols of the file at PATH."""
-    return read_with(has_local_symbols, path)
+def has_local_symbols_in(path, name=None):
+    """has_local_symbols of the file at PATH, named NAME, its path by default."""
+    return read_with(has_local_symbols, path, name or str(path))
 
 
 def file_identity(stat):
@@ -1296,13 +1301,13 @@ def strip_in_place(path, name, stripping, src, scratch):
         raise PackError(f"strip failed for {name}: {result.stderr.strip()}")
     os.replace(stripped, path)
     folder.rmdir()
-    if read_with(stripping.reader, path) is not False:
+    if read_with(stripping.reader, path, name) is not False:
         raise PackError(f"{name} is no {stripping.stripped} once stripped")
 
 
 LINUX = System(
     executable="chrome",
-    identity=(("chrome", "chrome"),),
+    identity=(Identifying("chrome", "chrome"),),
     graph=GRAPH,
     inputs=(),
     taken=linux_files,
@@ -1316,7 +1321,7 @@ LINUX = System(
 # Session on Windows presents the machine's own fonts.
 WINDOWS = System(
     executable="chrome.exe",
-    identity=(("chrome", "chrome.exe"), ("chrome_dll", "chrome.dll")),
+    identity=(Identifying("chrome", "chrome.exe"), Identifying("chrome_dll", "chrome.dll")),
     graph=WINDOWS_GRAPH,
     inputs=("win",),
     taken=windows_files,
@@ -1333,7 +1338,10 @@ WINDOWS = System(
 # Session on a Mac presents the Mac's fonts.
 MACOS = System(
     executable=MAC_EXECUTABLE,
-    identity=(("chrome_app", MAC_BUNDLE), ("chrome_packaging", MAC_PACKAGING)),
+    identity=(
+        Identifying("chrome_app", MAC_BUNDLE, bundle=True),
+        Identifying("chrome_packaging", MAC_PACKAGING, bundle=True),
+    ),
     graph=(),
     inputs=(),
     taken=mac_files,
@@ -1362,9 +1370,14 @@ def copy_and_check(files, tree, src, repo, out, record, version):
         raise PackError(f"{out}'s build record changed while it was packed: pack once no build runs there")
     hashes = {name: copy.sha256 for name, copy in copied.items()}
     links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
-    for line, name in record.system.identity:
-        checksum = hashes[name] if name in hashes else bundle_checksum(name, hashes, links)
-        if checksum != record.checksums[line]:
+    for identifying in record.system.identity:
+        name = identifying.path
+        # Checked first: a bundle the list lost would give an empty folder's
+        # checksum, and read as another build rather than as missing.
+        if not (any(taken.startswith(f"{name}/") for taken in hashes) if identifying.bundle else name in hashes):
+            raise PackError(f"the build's list takes no {name}, which build.sh's record identifies the browser by")
+        checksum = bundle_checksum(name, hashes, links) if identifying.bundle else hashes[name]
+        if checksum != record.checksums[identifying.line]:
             raise PackError(f"{name} is not the one build.sh recorded: build chrome with build.sh")
     if record.system.fonts:
         check_fonts(repo, hashes)
@@ -1518,9 +1531,9 @@ def check(archive, expected, links=None):
                 position += len(data)
                 return data
 
-            if has_symbol_table(read):
+            if has_symbol_table(read, member.name):
                 unstripped.append(member.name)
-            if has_local_symbols(read):
+            if has_local_symbols(read, member.name):
                 local.append(member.name)
     microsoft = sorted(name for name in sizes if PurePosixPath(name).name.lower() in MICROSOFT_FILES)
     if microsoft:
@@ -1696,7 +1709,7 @@ def same_as_built(built, signed, name):
     same_but_signature() reads it; the app's Info.plist, which Chromium's
     signing writes again, as same_plist() reads it; any other file the same,
     byte for byte."""
-    if has_local_symbols_in(built) is not None:
+    if has_local_symbols_in(built, name) is not None:
         return same_but_signature(built, signed, name)
     if name == MAC_INFO_PLIST:
         return same_plist(built, signed)
