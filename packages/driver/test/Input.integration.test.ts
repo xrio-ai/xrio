@@ -982,6 +982,61 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "turns the wheel on over a page whose own listener takes every wheel event, as one that zooms on the wheel",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-wheel-kept`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const hand = yield* instant(page)
+        // The page's listener keeps each notch's event from the driver's, and nothing scrolls: the driver hears no
+        // notch, judges the first by the page's frame half a second on, and turns all five.
+        yield* Input.scroll(hand, world, {
+          x: Input.ScrollDistance.make(0),
+          y: Input.ScrollDistance.make(600),
+          notch: Input.WheelNotch.make(120),
+          over: { selector: "#kept" }
+        })
+        yield* twoFrames(world)
+        assert.deepStrictEqual((yield* logged(page)).filter((line) => line.startsWith("kept ")), [
+          "kept 120",
+          "kept 120",
+          "kept 120",
+          "kept 120",
+          "kept 120"
+        ])
+        assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "goes on to the other axis over a frame of another site inside a frame of the page's own, as over a frame it can read",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage
+        yield* Page.navigate(page, `${server.origin}/input-nested`, { maxWait })
+        const world = yield* IsolatedWorld.make(page)
+        const hand = yield* instant(page)
+        // Each notch goes into the frame of the other site, which scrolls where the driver cannot see, and the driver
+        // hears none: half a second on, the page's frame judges the notch as over a frame it can read, which ends the
+        // axis after its first notch, and the scroll goes on to its other axis.
+        yield* Input.scroll(hand, world, {
+          x: Input.ScrollDistance.make(240),
+          y: Input.ScrollDistance.make(240),
+          notch: Input.WheelNotch.make(120),
+          over: { selector: "#nested-outer" }
+        })
+        const lines = yield* polled(
+          logged(page).pipe(Effect.map((logLines) => logLines.filter((line) => line.startsWith("scrolled nested ")))),
+          (seen) => seen.includes("scrolled nested 120 120")
+        )
+        assert.deepStrictEqual(lines, ["scrolled nested 120 0", "scrolled nested 120 120"])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "stops the wheel once its box stops: shrunk, put behind another, reversed in a vertical flow, holding a fixed element",
     () =>
       Effect.gen(function*() {

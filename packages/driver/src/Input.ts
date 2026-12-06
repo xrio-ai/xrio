@@ -1531,9 +1531,10 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * shadow root. Where no box moves, the wheel turns as asked, for a page that
  * scrolls on it itself. A read that
  * cannot be made, a watch lost with its document, as when the page goes to
- * another document, and a page that draws no frame that has the notch
- * within half a second, as a hidden one, end the scroll, its other axis
- * included; when the read is the first, one notch turns before it ends.
+ * another document, and a page that draws no frame within half a second,
+ * as a hidden one, or none after a notch the world heard, end the scroll,
+ * its other axis included; when the read is the first, one notch turns
+ * before it ends.
  * Fails with `EvaluationError` should the world's code fail.
  *
  * The browser answers a wheel event before its scroll reaches the page; the
@@ -1546,7 +1547,15 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * were, and so stop the wheel a notch early. Measured on Chrome 156, a read
  * right after the last notch's answer found the scroll ended 0 times in 20;
  * the page's next frame, though, can have begun before the page had the
- * notch, and then still shows the boxes where they were. Its commands wait
+ * notch, and then still shows the boxes where they were. Where no box
+ * moves, as over a page already at its end, each notch so waits one frame
+ * longer than a read of the next frame alone: 10 notches took 500 to 518
+ * ms, against 349 to 351 ms that way, on Linux at 60 frames a second; a
+ * notch that moves a box takes no longer. Where the world hears no notch though
+ * the page draws frames, as when a page's own listener keeps the wheel's
+ * event from the world's, the first notch waits half a second, after which
+ * the frame then judges it and the rest of the axis takes the next frame,
+ * as `ScrollWatch.goesOn` says. Its commands wait
  * as long as the page takes, but for the read of whether its element is in
  * view, as `shownTimeout` says, and its caller bounds them, as it bounds a click and typing. Fails as `click` does
  * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
@@ -1667,8 +1676,8 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
         for (const [index, delta] of axisNotches.entries()) {
           yield* turnAfterPause(axis, delta)
           const answer = yield* read(ScrollWatch.goesOn(key, point, axis, index === axisNotches.length - 1))
-          // A page that draws no frame that has the notch in time, a watch lost with its document, or a read that
-          // cannot be made ends the scroll, its other axis included.
+          // A page that draws no frame in time, or none after the notch, a watch lost with its document, or a read
+          // that cannot be made ends the scroll, its other axis included.
           if (Option.isNone(answer) || answer.value === "unseen" || answer.value === "lost") return
           if (answer.value === "stop") break
         }

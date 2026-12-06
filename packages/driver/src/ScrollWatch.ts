@@ -27,8 +27,9 @@ export interface Point {
 /**
  * What the read after a notch answers: `go`, the next notch may turn;
  * `stop`, the scroll's box is at its end or another box moved, so the axis
- * ends; `unseen`, the page drew no frame that has the notch within half a
- * second, as a hidden one, so where the notch went cannot be seen; `lost`,
+ * ends; `unseen`, the page drew no frame within half a second, as a hidden
+ * one, or none after the notch the world heard, so where the notch went
+ * cannot be seen; `lost`,
  * the world no longer holds the watch, as one made again in a new document.
  * Either of the last two ends the scroll.
  */
@@ -93,7 +94,8 @@ const idleMs = 30_000
  * the time the browser made it and the time it came, so that a read can
  * tell a frame that began after the page had its notch. A page's own
  * listener on its window that comes first and keeps the event from the
- * others hides the notch from the world. The listener is passive, as the
+ * others hides the notch from the world, as `goesOn` allows for. The
+ * listener is passive, as the
  * `scroll` one is, so it never holds a scroll back, and the page's script
  * sees neither: the page's own listeners hear the same events as before,
  * and nothing new is readable by the page. The browser hands each notch's
@@ -383,12 +385,18 @@ export const watch = (key: string, point: Point) =>
  *   leaves where the notch went unknown. Over a frame the world can read,
  *   whose boxes all count, so that one coming under the pointer changes
  *   nothing it can see, it stops after that first notch.
- * - When the page drew no such frame within half a second of the read's
- *   start, on its own clock, as a hidden one, or did not have the notch
- *   within it, the read answers `unseen`, and calls no box stopped. A page
- *   whose own listener keeps the wheel event from the world's, or whose
- *   element at the point is a frame the world cannot read inside one it
- *   can, ends the scroll so, both its axes, though the page had the notch.
+ * - The half second, on the page's own clock from the read's start, ends
+ *   the wait in one of two ways. When the page drew no frame within it, as
+ *   a hidden one, or none after a notch the world heard within it, the read
+ *   answers `unseen`, and calls no box stopped. When the page drew frames
+ *   but the world heard no notch within it, the page had the notch where
+ *   the world cannot hear: a page's own listener on its window that comes
+ *   first kept the event from the world's, or the element at the point is a
+ *   frame the world cannot read inside one it can. Then the frame at the
+ *   half second judges the notch, as each frame did before the world heard
+ *   notches, half a second after the notch was sent, far past the frame a
+ *   notch's scroll may come late by, and the rest of the axis takes the
+ *   frame that came.
  *
  * Each read starts the watch again from where the boxes are. It forgets the
  * watch, and its listener, when it ends the axis, and when `last`, the

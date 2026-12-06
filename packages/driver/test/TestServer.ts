@@ -734,6 +734,49 @@ addEventListener("scroll", () => {
 })
 </script>`
 
+/**
+ * A page whose own listener on its window, the first on a wheel event's
+ * path, takes every wheel event for itself, as a canvas that zooms on the
+ * wheel does: it cancels the scroll, keeps the event from every other
+ * listener, the driver's among them, and logs it. Nothing on the page
+ * scrolls.
+ */
+const inputWheelKept = `<style>body { margin: 0; overflow: hidden }</style>
+<div id="kept" style="width: 300px; height: 100px"></div>
+<pre id="log"></pre>
+<script>
+addEventListener("wheel", (event) => {
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  document.getElementById("log").textContent += "kept " + event.deltaY + "\\n"
+}, { capture: true, passive: false })
+</script>`
+
+/**
+ * A page holding a frame of its own site, `#nested-outer`, which does not
+ * scroll and is filled by a frame of the other site, whose document can
+ * scroll 700 pixels each way and tells the page where it has scrolled to.
+ */
+const inputNested = `<style>body { margin: 0; overflow: hidden }</style>
+<iframe id="nested-outer" src="/input-nested-outer" style="display: block; width: 300px; height: 200px; border: 0"></iframe>
+<pre id="log"></pre>
+<script>
+addEventListener("message", (event) => {
+  if (typeof event.data === "string") document.getElementById("log").textContent += event.data + "\\n"
+})
+</script>`
+
+/** The frame of `inputNested` of the page's own site, filled by the frame of the other site. */
+const inputNestedOuter = `<style>html, body { margin: 0; overflow: hidden }</style>
+<iframe id="nested-inner" style="display: block; width: 300px; height: 200px; border: 0"></iframe>
+<script>${otherSite}
+document.getElementById("nested-inner").src = otherSite + "/input-nested-inner"
+</script>`
+
+/** The frame of `inputNestedOuter` of the other site, which tells the top page where it has scrolled to. */
+const inputNestedInner = `<style>body { margin: 0 }</style><div style="width: 1000px; height: 900px"></div>
+<script>addEventListener("scroll", () => top.postMessage("scrolled nested " + scrollX + " " + scrollY, "*"))</script>`
+
 /** The frame of `input`, which logs to its parent when it can reach it. */
 const inputFrame =
   `<button id="inner">Inner</button><input id="inner-field"><a id="inner-link" href="/input-next">Next</a>
@@ -864,6 +907,14 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
       return send(response, 200, inputTickingFrame)
     case "/input-boxed-frame":
       return send(response, 200, inputBoxedFrame)
+    case "/input-wheel-kept":
+      return send(response, 200, inputWheelKept)
+    case "/input-nested":
+      return send(response, 200, inputNested)
+    case "/input-nested-outer":
+      return send(response, 200, inputNestedOuter)
+    case "/input-nested-inner":
+      return send(response, 200, inputNestedInner)
     case "/input-left":
       // The other site's page the leaving frame goes to, which tells the server once it has loaded.
       return send(response, 200, `<p>Left</p><script>onload = () => fetch("/input-left-landed")</script>`)
