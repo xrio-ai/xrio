@@ -6,7 +6,7 @@ import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
-import { existsSync, rmSync } from "node:fs"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 import { vi } from "vitest"
@@ -366,32 +366,35 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
   it.live("says so as the Engine exits, without waiting for the look under way to end", () =>
     Effect.gen(function*() {
       const directory = yield* openedStateDirectory
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          opens.slow = false
-          opens.delay = 0
-        })
-      )
-      // The Engine started is a holder that takes the lock, writes its record and exits with 2 500 ms later,
-      // while this process's look reads that record, whose open waits 5 s.
-      opens.delay = 5_000
-      opens.slow = true
-      const begun = Date.now()
-      const refused = yield* Effect.flip(
+      const fileSystem = yield* FileSystem.FileSystem
+      const exitNow = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
+      opens.reset()
+      // Every open of this process is held until the finder has answered. The Engine started is a holder that
+      // takes the lock, writes its record and exits with 2 once the file `exitNow` is there, which is written once
+      // this process's look has begun to open that record: the exit comes while that open is under way, however
+      // slow the machine is to start the holder or to look.
+      const release = opens.holdOpens()
+      yield* Effect.addFinalizer(() => Effect.sync(release))
+      const finding = yield* Effect.forkChild(Effect.flip(
         Finder.findOrStart(directory, {
-          xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2", "500"],
-          wait: Duration.seconds(15)
+          xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2", `when:${exitNow}`],
+          wait: Duration.minutes(10)
         })
+      ))
+      yield* until(() => opens.begun === 1, "the look's open of the record begun", Duration.minutes(1))
+      writeFileSync(exitNow, "")
+      // Told once the look under way ended, it would never come, its open held until it has.
+      const refused = yield* Fiber.join(finding).pipe(
+        orHang("the finder's answer, the look's open still held", Duration.minutes(1))
       )
-      const took = Date.now() - begun
+      assert.strictEqual(opens.opened, 0)
       assert.strictEqual(refused._tag, "EngineNotFound")
       assert.include(
         refused._tag === "EngineNotFound" ? refused.reason : "",
         "exited with 2 before it was found running"
       )
-      // Told once the look under way ended, it would have come 5 s after that look began.
-      assert.isBelow(took, 4_000)
-      // The handle of the open the look left comes 5 s after it began, and is closed then.
-      yield* settle(opens.delay)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
+      // The handle of the open the look left comes once the open is let go, and is closed then.
+      release()
+      yield* settle()
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 150_000)
 })

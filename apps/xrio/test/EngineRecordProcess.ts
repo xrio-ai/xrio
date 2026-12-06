@@ -5,6 +5,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Duration, Effect } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import * as EngineProof from "../src/EngineProof.ts"
@@ -21,8 +22,10 @@ import * as ProcessState from "../src/ProcessState.ts"
  * waits until it is ended: a stand-in for an Engine that a test can stop by
  * SIGKILL, as the system stops one. Given a number of milliseconds as its
  * third argument, it exits with 2 that long after it has written its record,
- * as an Engine that fails once it holds the state directory; a third argument
- * that is not a number, as the `serve` the finder adds to its command, is
+ * as an Engine that fails once it holds the state directory; given `when:`
+ * and a path instead, it exits with 2 once a file is at that path, so that a
+ * test that writes the file orders the exit after what it waits for; a third
+ * argument that is neither, as the `serve` the finder adds to its command, is
  * ignored. Refused, it prints why.
  */
 const main = Effect.gen(function*() {
@@ -36,6 +39,11 @@ const main = Effect.gen(function*() {
     instance: EngineProof.newInstance()
   })
   yield* Console.log("held")
+  const exitsWhen = process.argv[4]?.startsWith("when:") === true ? process.argv[4].slice("when:".length) : undefined
+  if (exitsWhen !== undefined) {
+    while (!existsSync(exitsWhen)) yield* Effect.sleep(Duration.millis(10))
+    return yield* Effect.sync(() => process.exit(2))
+  }
   const exitsAfter = Number(process.argv[4] ?? "")
   if (exitsAfter > 0) {
     yield* Effect.sleep(Duration.millis(exitsAfter))
