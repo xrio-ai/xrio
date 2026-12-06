@@ -406,6 +406,16 @@ const unopened = (contents: boolean) =>
 const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+(?:\\|$))/iu
 
 /**
+ * The names Windows reads, as an ordinary path's last part, as one of its
+ * devices: the console and its two sides, the printer, the auxiliary
+ * device, the null device, and each serial and parallel port, in any case;
+ * `pathProblem` reads a name up to its first period, without the spaces
+ * before it. On a hosted `windows-2025` runner, `<folder>\NUL` opened the
+ * null device, and `\\?\<folder>\NUL` a file of that name.
+ */
+const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/iu
+
+/**
  * Why `entryWith` will not open `path`, or `undefined` where it will. It
  * opens a path by its extended form, `\\?\` before it, as Node's
  * `win32.toNamespacedPath` gives it, and Windows reads that form as written,
@@ -420,7 +430,10 @@ const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+(?:\\|$))/iu
  *   name connects to whatever process serves it;
  * - a path with a part that ends in a period or a space, which Windows
  *   drops from a name it reads by an ordinary path and the extended form
- *   keeps, so that `C:\state.` and `C:\state` would name different folders.
+ *   keeps, so that `C:\state.` and `C:\state` would name different folders;
+ * - a path whose last part is the name of one of Windows' devices
+ *   (`deviceName`), which an ordinary path reads as that device and the
+ *   extended form as a file of that name.
  */
 export const pathProblem = (path: string): string | undefined => {
   const opened = win32.toNamespacedPath(path)
@@ -433,13 +446,21 @@ export const pathProblem = (path: string): string | undefined => {
     return "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
       + "on a drive or a share is read"
   }
-  const part = opened.slice(root[0].length).split("\\").find((name) => /[. ]$/u.test(name))
-  return part === undefined
-    ? undefined
-    : `its part ${
+  const parts = opened.slice(root[0].length).split("\\")
+  const part = parts.find((name) => /[. ]$/u.test(name))
+  if (part !== undefined) {
+    return `its part ${
       JSON.stringify(part)
     } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
       + "this read opens keeps, so the two name different entries: name it without that end"
+  }
+  const last = parts.at(-1) ?? ""
+  return deviceName.test(last.split(".")[0]?.trimEnd() ?? "")
+    ? `its last part ${
+      JSON.stringify(last)
+    } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
+      + "this read opens reads as a file: name it otherwise"
+    : undefined
 }
 
 /**

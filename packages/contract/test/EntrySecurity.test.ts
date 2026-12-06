@@ -241,6 +241,13 @@ const endsIn = (part: string) =>
   } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
   + "this read opens keeps, so the two name different entries: name it without that end"
 
+/** Why a path whose last part, `last`, is the name of one of Windows' devices is refused. */
+const device = (last: string) =>
+  `its last part ${
+    JSON.stringify(last)
+  } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
+  + "this read opens reads as a file: name it otherwise"
+
 describe("EntrySecurity.entryWith", () => {
   it.effect("reads a file's kind, names, owner and list from one handle and one read of both, and closes and frees all", () =>
     Effect.gen(function*() {
@@ -523,7 +530,15 @@ describe("EntrySecurity.entryWith", () => {
           ["\\\\.\\C:\\xrio\\State.\\engine.key", endsIn("State.")],
           ["\\\\server\\share\\state.\\engine.key", endsIn("state.")],
           ["C:\\xrio\\engine.key.", endsIn("engine.key.")],
-          ["C:\\xrio\\...", endsIn("...")]
+          ["C:\\xrio\\...", endsIn("...")],
+          // A device's name as the last part, in any case, with what follows a period and spaces before it.
+          ["C:\\xrio\\NUL", device("NUL")],
+          ["C:\\xrio\\nul.txt", device("nul.txt")],
+          ["C:\\xrio\\COM1", device("COM1")],
+          ["C:\\xrio\\lpt\u00B9", device("lpt\u00B9")],
+          ["C:\\xrio\\AUX .json", device("AUX .json")],
+          ["\\\\?\\C:\\xrio\\CONOUT$", device("CONOUT$")],
+          ["\\\\server\\share\\prn", device("prn")]
         ] as const
       ) {
         assert.strictEqual(EntrySecurity.pathProblem(given), reason, given)
@@ -546,7 +561,11 @@ describe("EntrySecurity.entryWith", () => {
           ["\\\\.\\C:\\xrio\\State\\engine.key", "\\\\.\\C:\\xrio\\State\\engine.key"],
           ["\\\\server\\share\\xrio\\engine.key", "\\\\?\\UNC\\server\\share\\xrio\\engine.key"],
           ["\\\\?\\UNC\\server\\share\\engine.key", "\\\\?\\UNC\\server\\share\\engine.key"],
-          ["C:\\", "\\\\?\\C:\\"]
+          ["C:\\", "\\\\?\\C:\\"],
+          // A device's name is one only as the last part, and only whole.
+          ["C:\\NUL\\engine.key", "\\\\?\\C:\\NUL\\engine.key"],
+          ["C:\\xrio\\COM10", "\\\\?\\C:\\xrio\\COM10"],
+          ["C:\\xrio\\nullish.key", "\\\\?\\C:\\xrio\\nullish.key"]
         ] as const
       ) {
         assert.isUndefined(EntrySecurity.pathProblem(given), given)
