@@ -113,8 +113,16 @@ describe("the Node release xrio starts on", () => {
           }
         }
       }
-      // A module with no dlopen, or with no toBuffer, is no node:ffi the reads of entries can use.
-      for (const module of [{}, { dlopen: () => ({ functions: {} }) }]) {
+      // A module with no dlopen, or with no toBuffer or getRawPointer, is no node:ffi the calls on Windows can use.
+      const dlopen = () => ({ functions: {} })
+      for (
+        const module of [
+          {},
+          { dlopen },
+          { dlopen, toBuffer: () => Buffer.alloc(0) },
+          { dlopen, getRawPointer: () => 0n }
+        ]
+      ) {
         const partial = yield* xrio(["--version"], { ffiHost: { windows: true, load: () => module } })
         assert.strictEqual(partial.code, unsupportedNode, Object.keys(module).join())
       }
@@ -122,7 +130,7 @@ describe("the Node release xrio starts on", () => {
 
   it.effect("runs the command on Windows on a Node with node:ffi, and elsewhere on one without it", () =>
     Effect.gen(function*() {
-      const ffi = { dlopen: () => ({ functions: {} }), toBuffer: () => Buffer.alloc(0) }
+      const ffi = { dlopen: () => ({ functions: {} }), toBuffer: () => Buffer.alloc(0), getRawPointer: () => 0n }
       for (const ffiHost of [{ windows: true, load: () => ffi }, { windows: false, load: () => undefined }]) {
         const ran = yield* xrio(["--version"], { nodeVersion: "24.22.1", ffiHost })
         assert.strictEqual(ran.code, 0, JSON.stringify(ffiHost.windows))

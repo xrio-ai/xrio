@@ -4,7 +4,6 @@ import type { Dirent } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { win32 } from "node:path"
 import * as EntrySecurity from "./EntrySecurity.ts"
-import * as SecurityCalls from "./SecurityCalls.ts"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
@@ -12,10 +11,9 @@ import * as SecurityCalls from "./SecurityCalls.ts"
  * mode there that its list does not decide: on a hosted Windows runner,
  * `0666` for each regular file and folder, whatever its list. This
  * module reads access lists through `node:ffi`, from a handle on each entry,
- * as the entries Windows keeps (`EntrySecurity`), and judges them as Linux's
- * checks judge mode bits; it makes a private folder through `node:ffi` too,
- * and reads this user from the process's token (`SecurityCalls`), starting
- * no program.
+ * as the entries Windows keeps, and judges them as Linux's checks judge
+ * mode bits; it makes a private folder through `node:ffi` too, and reads
+ * this user from the process's token (`EntrySecurity`), starting no program.
  *
  * `xrio` never changes the list of a folder that was already there, since
  * another account may already have reached it or what it holds, and its
@@ -520,7 +518,7 @@ export const refusalOf = (list: AccessList, user: string): string | undefined =>
 }
 
 /** `error`, an entry's security not read, or a call that makes a folder or reads this user failed, as this module's. */
-const unreadable = (error: EntrySecurity.EntryUnreadable | SecurityCalls.SecurityCallFailed) =>
+const unreadable = (error: EntrySecurity.SecurityCallFailed) =>
   new AccessListUnavailable({ path: error.path, reason: error.reason })
 
 /** What the entry at a path is, read from one handle on it (`readEntry`). */
@@ -579,10 +577,10 @@ export const read = Effect.fn("AccessList.read")(function*(path: string) {
 /** The security identifier of the account this process runs as, read once. */
 let currentUser: string | undefined
 
-/** The security identifier of the account this process runs as, read from its token (`SecurityCalls.user`). */
+/** The security identifier of the account this process runs as, read from its token (`EntrySecurity.user`). */
 export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() =>
   currentUser === undefined
-    ? SecurityCalls.user().pipe(
+    ? EntrySecurity.user().pipe(
       Effect.mapError(unreadable),
       Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
     )
@@ -782,7 +780,7 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;RC;;;OW)(A;OICI
 /**
  * Makes the folder `folder`, which is missing and whose parent is there,
  * private to this account in the one call that makes it, with
- * `privateList`'s list (`SecurityCalls.makeFolder`): a folder made first and
+ * `privateList`'s list (`EntrySecurity.makeFolder`): a folder made first and
  * given its list after takes what its parent passes on meanwhile, and under
  * a parent that lets other accounts add to what it holds, as a drive's root
  * does, another account could put an entry in it, such as a key file, before
@@ -796,7 +794,7 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;RC;;;OW)(A;OICI
  */
 export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
   const identifier = yield* user
-  return yield* SecurityCalls.makeFolder(folder, privateList(identifier)).pipe(Effect.mapError(unreadable))
+  return yield* EntrySecurity.makeFolder(folder, privateList(identifier)).pipe(Effect.mapError(unreadable))
 })
 
 /** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */

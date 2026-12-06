@@ -209,7 +209,8 @@ const kernelSignatures = {
   GetCurrentProcess: { arguments: [], return: "pointer" },
   GetProcessTimes: { arguments: ["pointer", "buffer", "buffer", "buffer", "buffer"], return: "int32" }
 } as const
-const securitySignatures = {
+/** What `node:ffi` takes for the functions of `advapi32.dll` that read a process's token, in their C order. */
+export const tokenSignatures = {
   OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
   GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
 } as const
@@ -234,8 +235,8 @@ interface KernelFunctions {
   readonly GetCurrentProcess: () => bigint
   readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
 }
-/** The functions of `advapi32.dll` that read the account a process runs as. */
-interface SecurityFunctions {
+/** The functions of `advapi32.dll` that read the account a process runs as, as `node:ffi` calls them. */
+export interface TokenFunctions {
   readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
   readonly GetTokenInformation: (
     token: bigint,
@@ -256,7 +257,7 @@ interface Ffi {
     (path: string, signatures: typeof libprocSignatures): { readonly functions: LibprocFunctions }
     (path: string, signatures: typeof ipHelperSignatures): { readonly functions: IpHelperFunctions }
     (path: string, signatures: typeof kernelSignatures): { readonly functions: KernelFunctions }
-    (path: string, signatures: typeof securitySignatures): { readonly functions: SecurityFunctions }
+    (path: string, signatures: typeof tokenSignatures): { readonly functions: TokenFunctions }
   }
   /** The address of a buffer's first byte, which does not move while the buffer lives. */
   readonly getRawPointer: (buffer: Buffer) => bigint
@@ -445,6 +446,8 @@ const ERROR_INSUFFICIENT_BUFFER = 122
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 const TOKEN_QUERY = 0x0008
 const TOKEN_USER = 1
+/** The room a TOKEN_USER record needs: its own 16 bytes, then an identifier of at most 68. */
+export const tokenUserSize = 128
 // A table is a count of rows, then the rows, from the eighth byte, since a
 // row holds eight-byte fields. An IPv4 row, a MIB_TCPROW_OWNER_MODULE, holds
 // its state at 0, this end's address at 4 and port at 8,
@@ -517,6 +520,44 @@ export const tokenUserAccount = (record: Uint8Array, address: bigint): string | 
   return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
 }
 
+/** What a read of a process's token gives: the account it runs as, or why it was not read. */
+export type TokenRead =
+  | { readonly _tag: "Read"; readonly account: string }
+  | { readonly _tag: "Failed"; readonly reason: string }
+
+/**
+ * The account the token of `process`, a handle on a process, runs as, read
+ * through `kernel` and `security` into `record`, whose address is `address`
+ * (`tokenUserAccount`), with the token it opens closed; or which step
+ * failed: the token not opened, not read, or its record's pointer to the
+ * account leading outside the record. `node:ffi` leaves Windows' own error
+ * unread, so the step is all a failure can name.
+ */
+export const tokenAccount = (
+  kernel: Pick<KernelFunctions, "CloseHandle">,
+  security: TokenFunctions,
+  process: bigint,
+  record: Buffer,
+  address: bigint
+): TokenRead => {
+  const handle = Buffer.alloc(8)
+  if (security.OpenProcessToken(process, TOKEN_QUERY, handle) === 0) {
+    return { _tag: "Failed", reason: "its token could not be opened" }
+  }
+  const token = handle.readBigUInt64LE(0)
+  try {
+    if (security.GetTokenInformation(token, TOKEN_USER, record, record.byteLength, Buffer.alloc(4)) === 0) {
+      return { _tag: "Failed", reason: "its token's account could not be read" }
+    }
+    const account = tokenUserAccount(record, address)
+    return account === undefined
+      ? { _tag: "Failed", reason: "its token's record points outside itself" }
+      : { _tag: "Read", account }
+  } finally {
+    kernel.CloseHandle(token)
+  }
+}
+
 /**
  * The Windows functions the calls of {@link WindowsCalls} make, as
  * `node:ffi` opens them from their libraries, and `node:ffi`'s way of
@@ -525,7 +566,7 @@ export const tokenUserAccount = (record: Uint8Array, address: bigint): string | 
 export interface WindowsFunctions {
   readonly ipHelper: IpHelperFunctions
   readonly kernel: KernelFunctions
-  readonly security: SecurityFunctions
+  readonly security: TokenFunctions
   readonly getRawPointer: (buffer: Buffer) => bigint
 }
 
@@ -540,7 +581,7 @@ export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: 
   const { dlopen, getRawPointer } = yield* ffi
   const ipHelper = yield* opened(ipHelperPath, () => dlopen(ipHelperPath, ipHelperSignatures))
   const kernel = yield* opened("kernel32.dll", () => dlopen("kernel32.dll", kernelSignatures))
-  const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", securitySignatures))
+  const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", tokenSignatures))
   return yield* windowsOf({ ipHelper, kernel, security, getRawPointer })
 })
 
@@ -556,8 +597,6 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
   // calls are synchronous, so no two use one at once.
   const tables = { IPv4: Buffer.alloc(64 * 1024), IPv6: Buffer.alloc(16 * 1024) }
   const size = Buffer.alloc(4)
-  const handle = Buffer.alloc(8)
-  const returned = Buffer.alloc(4)
   // A process's four times, each a FILETIME: when it started, when it ended,
   // and its time in the kernel and in user mode.
   const times = {
@@ -566,8 +605,7 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
     inKernel: Buffer.alloc(8),
     inUser: Buffer.alloc(8)
   }
-  // A TOKEN_USER: its own 16 bytes, then an identifier of at most 68.
-  const tokenUser = Buffer.alloc(128)
+  const tokenUser = Buffer.alloc(tokenUserSize)
   const tokenUserAddress = yield* starting("the address of a buffer could not be read", () => getRawPointer(tokenUser))
 
   const connectionsOf = (family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> | undefined => {
@@ -593,15 +631,8 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
     if (kernel.GetProcessTimes(processHandle, times.started, times.exited, times.inKernel, times.inUser) === 0) {
       return undefined
     }
-    if (security.OpenProcessToken(processHandle, TOKEN_QUERY, handle) === 0) return undefined
-    const token = handle.readBigUInt64LE(0)
-    try {
-      if (security.GetTokenInformation(token, TOKEN_USER, tokenUser, tokenUser.length, returned) === 0) return undefined
-      const account = tokenUserAccount(tokenUser, tokenUserAddress)
-      return account === undefined ? undefined : { account, started: times.started.readBigUInt64LE(0) }
-    } finally {
-      kernel.CloseHandle(token)
-    }
+    const read = tokenAccount(kernel, security, processHandle, tokenUser, tokenUserAddress)
+    return read._tag === "Read" ? { account: read.account, started: times.started.readBigUInt64LE(0) } : undefined
   }
 
   const accountOf = (pid: number): ProcessAccount | undefined => {
