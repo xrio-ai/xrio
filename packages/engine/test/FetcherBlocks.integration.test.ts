@@ -234,6 +234,28 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
         }))
 
+      it.effect("fails with Blocked, not Timeout, when the time is up during a retry of a refused page that has not answered", () =>
+        Effect.gen(function*() {
+          // A refusal without a body, which Chrome shows as its own error page, so
+          // that the Retry Rules try again at once; and then no answer at all, so
+          // that the retry's request is still open when the page's time ends.
+          let asked = 0
+          const server = createServer((_, response) => {
+            asked++
+            if (asked === 1) response.writeHead(403).end()
+          })
+          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+          const fetcher = yield* Fetcher.Fetcher
+          const refused = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${origin}/refused-once`, timeoutMs: 5_000 * timeScale }))
+          )
+          assert.isAtLeast(asked, 2, "the Retry Rules tried the page again")
+          assert.deepStrictEqual(
+            [refused._tag, refused._tag === "Blocked" ? refused.verdict : undefined],
+            ["Blocked", "blocked"]
+          )
+        }))
+
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
         Effect.gen(function*() {
           const { origin } = yield* makeBlockSite
