@@ -339,41 +339,41 @@ export const watch = (key: string, point: Point) =>
 })()`
 
 /**
- * The read after each notch along `axis`, once a frame of the page's has
- * the notch's scroll. The browser answers a wheel event before its scroll
- * reaches the page, and the page's next frame may have begun before the
- * page had the notch, its callbacks running after the notch's wheel event
- * with the boxes still where they were. So the read takes the first frame
- * in which a box `relevant` counts has moved, the notch's own evidence
- * whenever the frame began, or that began after the page had the notch's
- * wheel event, as the world heard it in a listener of its own, wherever the
- * point is. The notch's event is the first trusted one the browser made
- * after the last read, or the watch, ended, since the driver sends a notch
- * only then: one made before is an earlier notch's that came late, along
- * this axis or the last. A notch with no move and no wheel event heard by
- * its first frame is not judged, as where a page's own listener on its
- * window comes first and keeps the event from the world's, or the element
- * at the point is a frame the world cannot read, as one of another site,
- * where the world does not hear the notch's event: the read answers `go`,
- * unless one of the ends below that needs no notch holds, and the watch
- * keeps what it knew before the notch, where the boxes were, the scroll's
- * box and whether a first notch has been judged. Only its clock
- * moves on, so that the notch's event, should it come late, is no later
- * notch's, and where it listens, so that a window the read met without the
- * world's listener, as a frame's new document, is heard. Its move, should it
- * show, is judged by the next read against where the boxes were. So no box
- * is called stopped before the page had the notch. What it costs: where a
- * notch's event comes after its first frame, its move is judged one read
- * late, so a box the notch took to its end lets one notch more go past it,
- * to the box around it, and each such read in a row one more. The wheel
- * never turns more notches than its caller asked, so at worst the scroll
- * goes as asked, without the stop at the box's end. And where an element
- * that may hold a document the world cannot read, as a frame of another
- * site or an `embed`, under the pointer takes the notches itself, as one
- * that scrolls its own document, the world hears none of them and sees
- * nothing move, so the wheel turns on for the notches asked, where a read
- * of the next frame alone would stop after the first. A box that reaches
- * its end still stops the wheel by its move, whatever is under the pointer.
+ * The read after each notch along `axis`, once a frame of the page's has the
+ * notch's scroll. The browser answers a wheel event before its scroll
+ * reaches the page, and the page's next frame may have begun before the page
+ * had the notch, its callbacks running after the notch's wheel event with
+ * the boxes still where they were. So the read takes the first frame in
+ * which a box `relevant` counts has moved, the notch's own evidence whenever
+ * the frame began, or that began after the page had the notch's wheel event,
+ * as the world heard it in a listener of its own, wherever the point is. The
+ * notch's event is the first trusted one the browser made after the last
+ * read, or the watch, ended, since the driver sends a notch only then: one
+ * made before is an earlier notch's that came late, along this axis or the
+ * last. A notch with no move and no wheel event heard by its first frame is
+ * not judged, as where a page's own listener on its window comes first and
+ * keeps the event from the world's, or the element at the point is a frame
+ * the world cannot read, as one of another site, where the world does not
+ * hear the notch's event: the read answers `go`, unless one of the ends
+ * below that needs no notch holds, and the watch keeps what it knew before
+ * the notch, where the boxes were, the scroll's box and whether a first
+ * notch has been judged. Only its clock moves on, so that the notch's event,
+ * should it come late, is no later notch's, and where it listens, so that a
+ * window the read met without the world's listener, as a frame's new
+ * document, is heard. Its move, should it show, is judged by the next read
+ * against where the boxes were. So no box is called stopped before the page
+ * had the notch. What it costs: where a notch's event comes after its first
+ * frame, its move is judged one read late, so a box the notch took to its
+ * end lets one notch more go past it, to the box around it, and each such
+ * read in a row one more. The wheel never turns more notches than its caller
+ * asked, so at worst the scroll goes as asked, without the stop at the box's
+ * end. And over an element that may hold a document the world cannot read,
+ * as a frame of another site or an `embed`, where the world hears none of
+ * the notches and sees nothing move, the notches asked go to that document
+ * while it takes them, and past its end to the box around it, which the
+ * wheel then keeps to as the scroll's box, to that box's end or the notches
+ * asked, where a read of the next frame alone would stop at the first notch
+ * that moves a box outside it.
  *
  * Only boxes `relevant` counts: one that has scrolled along the scroll's
  * axis, the only one a notch moves, since the last read, or one that has

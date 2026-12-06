@@ -1243,7 +1243,7 @@ describe("ScrollWatch", () => {
       assert.strictEqual(frameView.wheelListeners.size, 1)
     }))
 
-  it.effect("reads the frame that came over a frame it cannot read, where it hears no wheel event", () =>
+  it.effect("turns on over a frame it cannot read, and past its end keeps to the box around it", () =>
     Effect.gen(function*() {
       const { page, viewport, view } = makePage()
       const { element } = addFrame(page, viewport, "iframe")
@@ -1257,8 +1257,13 @@ describe("ScrollWatch", () => {
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       assert.strictEqual(run.drawn.count - before, 2)
-      // At the frame's end, a notch reaches the page, and the wheel stops.
+      // At the frame's end, a notch reaches the page, the first box seen to move, which the wheel keeps to as the
+      // scroll's box, to its end.
       view.scrollY = 120
+      viewport.scrollTop = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      view.scrollY = 1_000
+      viewport.scrollTop = 1_000
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "stop")
     }))
 
