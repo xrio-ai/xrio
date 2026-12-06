@@ -604,7 +604,9 @@ const devices = [
   "PRN",
   "AUX",
   "NUL",
-  ...["COM", "LPT"].flatMap((port) => [..."0123456789\u00B9\u00B2\u00B3"].map((number) => `${port}${number}`))
+  ...["COM", "LPT"].flatMap((port) =>
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00B9", "\u00B2", "\u00B3"].map((number) => `${port}${number}`)
+  )
 ]
 
 /** A last part made from a device's name, or from a name a letter longer or shorter, in mixed case, with what may follow it. */
@@ -626,9 +628,11 @@ describe("EntrySecurity.pathProblem, for every name", () => {
         : part.change === "shorter"
         ? part.device.slice(0, -1)
         : part.device
-      const cased = [...name].map((character, index) =>
-        part.upper[index] === false ? character.toLowerCase() : character
-      ).join("")
+      // Every character of a device's name is one unit of UTF-16, so each index is one character.
+      const cased = name.replaceAll(
+        /./gu,
+        (character, index: number) => part.upper[index] === false ? character.toLowerCase() : character
+      )
       const last = `${cased}${" ".repeat(part.spaces)}${part.extension}`
       // A last space with nothing after it is the rule on a part that ends in a space, not this one.
       if (last.endsWith(" ")) return
