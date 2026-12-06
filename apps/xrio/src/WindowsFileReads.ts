@@ -6,10 +6,11 @@
  * (`AccessList.readFile`). Those are synchronous calls through `node:ffi`,
  * and a file system that stalls, as a network share or a filter driver can
  * at an open, would hold the thread that makes them. So they are made on a
- * worker thread this process keeps (`FileReaderWorker.ts`), and a caller
- * waits for its answer, which a time limit or an exit it watches for can cut
- * short, as it could cut Node's own open: the caller returns, and the worker
- * finishes the read it holds, whose answer no one takes.
+ * worker thread (`FileReaderWorker.ts`), and a caller waits for its answer,
+ * which a time limit or an exit it watches for can cut short, as it could
+ * cut Node's own open: the caller returns, and the worker finishes the read
+ * it holds, whose answer no one takes, while later reads go to another
+ * (`throughWorker`).
  */
 import { AccessList } from "@xrio-dev/engine"
 import { Context, Effect } from "effect"
