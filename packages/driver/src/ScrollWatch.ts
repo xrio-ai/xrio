@@ -129,7 +129,6 @@ const shared = (point: Point) =>
   const iframeDocument = getter(HTMLIFrameElement, "contentDocument")
   const frameDocument = getter(HTMLFrameElement, "contentDocument")
   const objectDocument = getter(HTMLObjectElement, "contentDocument")
-  const objectWindow = getter(HTMLObjectElement, "contentWindow")
   const scrollingElement = getter(Document, "scrollingElement")
   const defaultView = getter(Document, "defaultView")
   const documentQuery = method(Document, "querySelectorAll")
@@ -189,15 +188,6 @@ const shared = (point: Point) =>
   // Whether the element at the point is a frame the world can read, inside which it cannot tell the boxes under
   // the point from the others.
   const overFrame = (hit) => hit !== null && contentOf(hit) !== null
-  // Whether the element at the point may hold a document the world cannot read, into which the wheel's events go,
-  // where the world does not hear them: a frame of another site, or sandboxed; an \`object\` that holds one, unlike
-  // one that shows an image itself; and an \`embed\`, of which the DOM does not say whether it holds one.
-  const deafAt = (hit) => {
-    if (hit === null || namespaceURI(hit) !== "http://www.w3.org/1999/xhtml" || contentOf(hit) !== null) return false
-    const name = localName(hit)
-    if (name === "object") return objectWindow(hit) !== null
-    return name === "iframe" || name === "frame" || name === "fencedframe" || name === "embed"
-  }
   // The element at the point in the page's document, into its open shadow roots; a frame there is the element.
   const hitAt = () => {
     let element = documentHit(document, x, y)
@@ -337,7 +327,6 @@ export const watch = (key: string, point: Point) =>
     watched,
     holding: holding(watched, hit),
     overFrame: overFrame(hit),
-    deaf: deafAt(hit),
     box: undefined,
     first: true,
     scrolled: new Set()
@@ -364,10 +353,11 @@ export const watch = (key: string, point: Point) =>
  * this axis or the last. A notch with no move and no wheel event heard by
  * its first frame is not judged, as where a page's own listener on its
  * window comes first and keeps the event from the world's, or the element
- * at the point is a frame the world cannot read inside one it can: the read
- * answers `go`, unless one of the ends below that needs no notch holds, and
- * the watch keeps what it knew before the notch, where the boxes were, the
- * scroll's box and whether a first notch has been judged. Only its clock
+ * at the point is a frame the world cannot read, as one of another site,
+ * where the world does not hear the notch's event: the read answers `go`,
+ * unless one of the ends below that needs no notch holds, and the watch
+ * keeps what it knew before the notch, where the boxes were, the scroll's
+ * box and whether a first notch has been judged. Only its clock
  * moves on, so that the notch's event, should it come late, is no later
  * notch's, and where it listens, so that a window the read met without the
  * world's listener, as a frame's new document, is heard. Its move, should it
@@ -377,13 +367,13 @@ export const watch = (key: string, point: Point) =>
  * late, so a box the notch took to its end lets one notch more go past it,
  * to the box around it, and each such read in a row one more. The wheel
  * never turns more notches than its caller asked, so at worst the scroll
- * goes as asked, without the stop at the box's end. Where an element that
- * may hold a document the world cannot read, as a frame of another site or
- * an `embed`, was at the point at the last read and is there now, the
- * notch's wheel event went into that document, where the world does not
- * hear it, so the read takes the frame that came, which can have begun
- * before the page had the notch: there a box can be called stopped a notch
- * early.
+ * goes as asked, without the stop at the box's end. And where an element
+ * that may hold a document the world cannot read, as a frame of another
+ * site or an `embed`, under the pointer takes the notches itself, as one
+ * that scrolls its own document, the world hears none of them and sees
+ * nothing move, so the wheel turns on for the notches asked, where a read
+ * of the next frame alone would stop after the first. A box that reaches
+ * its end still stops the wheel by its move, whatever is under the pointer.
  *
  * Only boxes `relevant` counts: one that has scrolled along the scroll's
  * axis, the only one a notch moves, since the last read, or one that has
@@ -491,14 +481,12 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
     reading = readFrame()
     // The frame holds the notch's scroll once a box has moved with it, or once the frame began after the page had
     // the notch's wheel event: a frame that began before has the boxes as they were, though its callbacks run after
-    // it. A notch the world heard is waited out wherever the point is. With no move and no event, where an element
-    // that may hold a document the world cannot read was at the point at the last read and is there now, the notch
-    // went into it, where the world does not hear it, and the frame that came is all it has; anywhere else the notch
-    // is left unjudged, its move, should it show later, judged by the next read.
+    // it. A notch the world heard is waited out. With no move and no event, the notch is left unjudged, its move,
+    // should it show later, judged by the next read.
     if (reading.moved.length > 0) break
     const had = heardAt()
     if (had === undefined) {
-      unjudged = !(kept.deaf && deafAt(reading.hit))
+      unjudged = true
       break
     }
     if (began > had) break
@@ -551,7 +539,6 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   kept.watched = now
   kept.holding = holdingNow
   kept.overFrame = framed
-  kept.deaf = deafAt(hit)
   listen(kept)
   kept.box = box
   kept.first = false

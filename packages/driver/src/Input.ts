@@ -1541,36 +1541,37 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * read after each notch waits, in the world, which sends the page no event,
  * for the first frame in which a box moved or that began after the page had
  * the notch's wheel event, so that what is read next is where the scroll
- * ended; over an element that may hold a document the world cannot read,
- * as a frame of another site, where it does not hear the notch's event, it
- * takes the page's next frame, which can still show the boxes where they
- * were, and so stop the wheel a notch early. Measured on Chrome 156, a read
- * right after the last notch's answer found the scroll ended 0 times in 20;
- * the page's next frame, though, can have begun before the page had the
- * notch, and then still shows the boxes where they were. Where no box
- * moves, as over a page already at its end, each notch so waits one frame
- * longer than a read of the next frame alone: 10 notches took 500 to 518
- * ms, against 349 to 351 ms that way, on Linux at 60 frames a second; a
- * notch that moves a box takes no longer. A notch with no move and no wheel
- * event heard by its first frame, as when a page's own listener keeps the
- * wheel's event from the world's, is not judged: the wheel turns on, and
- * its move, should it show, is judged by the next read, as
- * `ScrollWatch.goesOn` says. Where a notch's event comes after its first
+ * ended. Measured on Chrome 156, a read right after the last notch's answer
+ * found the scroll ended 0 times in 20; the page's next frame, though, can
+ * have begun before the page had the notch, and then still shows the boxes
+ * where they were. Where no box moves, as over a page already at its end,
+ * each notch so waits one frame longer than a read of the next frame alone:
+ * 10 notches took 500 to 518 ms, against 349 to 351 ms that way, on Linux at
+ * 60 frames a second; a notch that moves a box takes no longer. A notch with
+ * no move and no wheel event heard by its first frame, as when a page's own
+ * listener keeps the wheel's event from the world's, is not judged: the
+ * wheel turns on, and its move, should it show, is judged by the next read,
+ * as `ScrollWatch.goesOn` says. Where a notch's event comes after its first
  * frame, a box the notch took to its end so lets one notch more go past it,
  * to the box around it, and each such read in a row one more; the wheel
  * never turns more notches than asked, so at worst the scroll goes as asked,
- * without the stop at the box's end. Its commands wait as long as the page
- * takes, but for the read of whether its element is in view, as
+ * without the stop at the box's end. Where a frame of another site, or
+ * another element that may hold a document the world cannot read, under the
+ * pointer takes the notches itself, the world hears none of them and sees
+ * nothing move, so the wheel turns on for the notches asked, where a read of
+ * the next frame alone would stop after the first; a box that reaches its
+ * end still stops the wheel by its move. Its commands wait as long as the
+ * page takes, but for the read of whether its element is in view, as
  * `shownTimeout` says, and its caller bounds them, as it bounds a click and
  * typing. Fails as `click` does for `over`, and with `InputStuck` as it
  * does. `dispatching` runs once, just before the first notch goes to the
- * page, as `click`'s runs before its press. No script runs in the page's own world, with the
- * one exception the world's making has: its check reads a single global of
- * a random name, changing nothing, and can land in the page's own world
- * only if the page goes to another site at that moment. Over an element,
- * the browser also holds a reference to it in the page's own world, as
- * `aimScroll` says, which runs nothing there, until it handles the release
- * the scroll sends as it ends.
+ * page, as `click`'s runs before its press. No script runs in the page's own
+ * world, with the one exception the world's making has: its check reads a
+ * single global of a random name, changing nothing, and can land in the
+ * page's own world only if the page goes to another site at that moment.
+ * Over an element, the browser also holds a reference to it in the page's
+ * own world, as `aimScroll` says, which runs nothing there, until it handles
+ * the release the scroll sends as it ends.
  */
 export const scroll = Effect.fn("Input.scroll")(
   function*(
