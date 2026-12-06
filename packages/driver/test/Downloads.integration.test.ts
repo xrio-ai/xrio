@@ -141,10 +141,18 @@ const downloadUntilFirstFileHeld = Effect.fn("Downloads.downloadUntilFirstFileHe
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
-  it.effect.skipIf(executablePath === undefined || process.platform !== "linux")(
+  it.effect.skipIf(executablePath === undefined)(
     "keeps download destinations inside the browser's directory",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        // The case gives the browser a home of its own and watches its
+        // Downloads folder. On macOS the browser asks Foundation for that
+        // folder, which answers from the user's account whatever HOME says,
+        // and on Windows the shell's known folders do the same.
+        test.skip(
+          process.platform !== "linux",
+          "the browser takes its Downloads folder from HOME on Linux alone; elsewhere it takes the user account's, which no test changes"
+        )
         const fileSystem = yield* FileSystem.FileSystem
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-download-home-" })
         const server = yield* makeTestServer
