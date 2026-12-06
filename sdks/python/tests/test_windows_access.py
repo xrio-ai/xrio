@@ -34,8 +34,8 @@ from xrio._windows_access import (
 TABLE: dict[str, Any] = json.loads(
     (REPOSITORY / "packages" / "contract" / "test" / "FileAccess.cases.json").read_text(encoding="utf-8")
 )
-"""The table of key files' access lists with the Engine's verdicts, which the Engine's own test reads too, kept in
-the contract's package beside the other table the clients share."""
+"""The table of key files' access lists with the Engine's verdicts, which the contract's own test of the judge the
+Engine uses reads too, kept in the contract's package beside the other table the clients share."""
 
 
 def sid_bytes(text: str) -> bytes:

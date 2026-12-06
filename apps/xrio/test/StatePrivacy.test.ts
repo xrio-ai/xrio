@@ -18,6 +18,7 @@ import {
   writeFileSync
 } from "node:fs"
 import { join, win32 } from "node:path"
+import { problemOf } from "xrio-contract/windows"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as Folders from "../src/Folders.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -64,7 +65,7 @@ const isPrivate = (path: string) =>
   onWindows
     ? Effect.map(
       Effect.all([AccessList.read(path), AccessList.user]),
-      ([list, user]) => AccessList.problemOf(list, user) === undefined
+      ([list, user]) => problemOf(list, user) === undefined
     )
     : Effect.succeed((statSync(path).mode & 0o077) === 0)
 

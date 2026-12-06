@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { EntrySecurity, NodeFfi } from "@xrio-dev/engine"
+import { NodeFfi } from "@xrio-dev/engine"
 import { Config, Context, Effect, Option, Schema } from "effect"
 import { createRequire } from "node:module"
 import semver from "semver"
+import { hasFfi } from "xrio-contract/windows"
 import { unsupportedNode } from "./ExitCode.ts"
 import { endWith } from "./Output.ts"
 
@@ -91,7 +92,7 @@ export const checkNodeRelease = Effect.fn("NodeRelease.check")(function*() {
   const version = yield* NodeVersion
   // First, so that no refusal offers a way on, a release in the range or the variable, that ends at this one.
   const host = yield* FfiHost
-  if (host.windows && !EntrySecurity.hasFfi(host.load())) {
+  if (host.windows && !hasFfi(host.load())) {
     return yield* endWith(`${NodeFfi.windowsNeeds(version)}.`, unsupportedNode)
   }
   const refusal = refusalOf(version, declaredRange)

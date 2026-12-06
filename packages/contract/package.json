@@ -6,7 +6,10 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./windows": "./src/Windows.ts",
+    "./test/Lists": "./test/Lists.ts",
+    "./test/StandIns": "./test/StandIns.ts"
   },
   "files": [
     "dist",
@@ -34,6 +37,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./windows": {
+        "types": "./dist/Windows.d.ts",
+        "default": "./dist/Windows.js"
       }
     }
   }
