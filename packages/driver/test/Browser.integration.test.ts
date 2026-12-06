@@ -150,19 +150,20 @@ const stateOnMac = (id: number, commandLine: string): "running" | "stopped" | "g
 }
 
 /**
- * The core size limit of process `id`, soft then hard, or `unread: <why>`,
- * as `core`, which fails the cases, when it cannot be read: when the process
- * is not running as `commandLine`, as `listedOnMac` read it (`stateOnMac`),
- * or `deadline` has passed. macOS gives another process's limits to a
- * debugger alone, so `lldb`, as root, attaches to the process and calls
- * `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. It attaches only to a
- * process read just before as running, and, attached, calls nothing unless
- * its command line is still `commandLine`. It ends by `deadline`, and once
- * that has passed starts no `lldb`. A process a signal had stopped before is
- * left as it is, read as unread. `attaching` is called right before `lldb`
- * starts, so the caller knows of every process it may attach to, however the
- * reading ends. An `lldb` that cannot be started, or that its time ends, reads
- * as unread.
+ * The core size limit of process `id`, soft then hard, or `unread: <why>` when
+ * it cannot be read, which the caller keeps as `core` and which fails the
+ * cases: when the process is not running as `commandLine`, as `listedOnMac`
+ * read it (`stateOnMac`), or `deadline` has passed. macOS gives another
+ * process's limits to a debugger alone, so `lldb`, as root, attaches to the
+ * process and calls `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. It
+ * attaches only to a process read just before as running, and, attached, calls
+ * nothing unless its command line is still `commandLine`. It ends by
+ * `deadline`, and once that has passed starts no `lldb`, the deadline read
+ * again after the process's state, whose `ps` can itself take past it. A
+ * process a signal had stopped before is left as it is, read as unread.
+ * `attaching` is called right before `lldb` starts, so the caller knows of
+ * every process it may attach to, however the reading ends. An `lldb` that
+ * cannot be started, or that its time ends, reads as unread.
  *
  * Attaching sends the process SIGSTOP, which a thread waiting in the kernel
  * takes only once it wakes, and that can be after `lldb` has let go: the
@@ -178,6 +179,8 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number, attac
   if (Date.now() >= deadline) return "unread: the reading's time ran out"
   const before = stateOnMac(id, commandLine)
   if (before !== "running") return `unread: it was ${before} before its reading`
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return "unread: the reading's time ran out"
   attaching()
   const getrlimit =
     "expression -l c -- unsigned long long limit[2] = {0, 0}; ((int (*)(int, void *))getrlimit)(4, limit); limit"
@@ -195,7 +198,7 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number, attac
     `script line == ${JSON.stringify(commandLine)} and lldb.debugger.HandleCommand(${JSON.stringify(getrlimit)})`,
     "-o",
     "detach"
-  ], { encoding: "utf8", timeout: Math.max(1, deadline - Date.now()) })
+  ], { encoding: "utf8", timeout: remaining })
   const after = stateOnMac(id, commandLine)
   if (after === "running" || after === "stopped") process.kill(id, "SIGCONT")
   if (read.error !== undefined) return `unread: lldb did not end: ${read.error.message}`
@@ -260,13 +263,16 @@ const listedOnMac = (executable: string, userDataDir: string) => {
   }))
 }
 
+/** A process of a launch on macOS as `listedOnMac` lists it. */
+type ListedOnMac = ReturnType<typeof listedOnMac>[number]
+
 /**
  * A process of a launch on macOS as `listedOnMac` lists it, with its core size
  * limit, soft then hard, as `coreLimitOnMac` read it, and whether the reading
  * found it running and so may have attached to it, which only such a process
  * is sent on for (`goOn`).
  */
-type ReadOnMac = ReturnType<typeof listedOnMac>[number] & { core: string; foundRunning: boolean }
+type ReadOnMac = ListedOnMac & { core: string; foundRunning: boolean }
 
 /** A process's state, as `stateOnMac` reads it of the process listed. */
 const stateOf = ({ commandLine, id }: ReadOnMac) => stateOnMac(id, commandLine)
@@ -283,26 +289,26 @@ const goOn = (found: ReadOnMac) => {
  * On macOS, what `listedOnMac` gives of the launch's processes, each added to
  * `into` before its reading, so that whoever waits for them has every process
  * the reading may have attached to, however the reading ends, and then given
- * its core size limit (`coreLimitOnMac`). The reading attaches to each process as root, so no process's
- * id may pass to another process while it runs. All of it is one synchronous
- * step, in which this process, which started the browser, collects no child,
- * so the browser keeps its id. The browser is read first, then, found
- * running, stopped while the others are read, so that it collects none of
- * its helpers, which keep their ids whether they end or not; it goes on when
- * the reading ends, however it ends. A browser a signal had stopped before
- * is left as it is. Crashpad's handlers, whose parent is the system's, end
- * only after the browser does, or when another process signals one: one that
- * ended before its reading stays listed as unread, and, as each is read
- * again just before its reading, another process would have to take its id
- * in that moment, which macOS, giving ids in order up to 99,999 and then
- * from 100 again, does only after some 99,000 other processes have started:
- * a stated limit.
+ * its core size limit (`coreLimitOnMac`). The reading attaches to each process
+ * as root, so no process's id may pass to another process while it runs. All
+ * of it is one synchronous step, in which this process, which started the
+ * browser, collects no child, so the browser keeps its id. The browser is read
+ * first, then, found running, stopped while the others are read, so that it
+ * collects none of its helpers, which keep their ids whether they end or not;
+ * it goes on when the reading ends, however it ends. A browser a signal had
+ * stopped before is left as it is. Crashpad's handlers, whose parent is the
+ * system's, end only after the browser does, or when another process signals
+ * one: one that ended before its reading stays listed as unread, and, as each
+ * is read again just before its reading, another process would have to take
+ * its id in that moment, which macOS, giving ids in order up to 99,999 and
+ * then from 100 again, does only after some 99,000 other processes have
+ * started: a stated limit.
  */
 const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string, into: Array<ReadOnMac>) {
   yield* Effect.try(() => {
     const deadline = Date.now() + readingBudgetOnMac
     const executable = realpathSync(executablePath ?? "")
-    const read = (listed: ReturnType<typeof listedOnMac>[number]) => {
+    const readOne = (listed: ListedOnMac) => {
       const found: ReadOnMac = { ...listed, core: "unread: its reading did not end", foundRunning: false }
       into.push(found)
       found.core = coreLimitOnMac(found.id, found.commandLine, deadline, () => {
@@ -313,8 +319,8 @@ const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir
     const [browser] = listedOnMac(executable, userDataDir)
     if (browser === undefined) return
     const others = () =>
-      listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).forEach((listed) => read(listed))
-    if (!read(browser).foundRunning) return others()
+      listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).forEach((listed) => readOne(listed))
+    if (!readOne(browser).foundRunning) return others()
     process.kill(browser.id, "SIGSTOP")
     try {
       others()
@@ -337,9 +343,11 @@ const named = ({ id, type }: { readonly id: number; readonly type: string }) => 
  * the close, going on as it waits should its browser's end wake it into a
  * stop, as a crash handler's does. A process counts as gone only when it is
  * read as gone by that deadline: the readings are synchronous, so one can
- * come after it. The case then fails, by each one's type and id, for one the
- * reading found running that is still stopped, or not read, after that
- * second, and for one not read as gone by the deadline.
+ * come after it. When the reading itself has not failed, the case then
+ * fails, by each one's type and id, for one the reading found running that is
+ * still stopped, or not read, after that second, and for one not read as gone
+ * by the deadline; a reading that fails ends the case with its own failure,
+ * once the cleanup has waited, and names none of them.
  */
 const checkedLaunchOnMac = Effect.fn("Browser.checkedLaunchOnMac")(function*(path: string) {
   const read: Array<ReadOnMac> = []
