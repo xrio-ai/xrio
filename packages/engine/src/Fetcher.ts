@@ -359,7 +359,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * attempt's page when the request asks for it (`blockedPage`). An attempt
    * whose Session is not prepared, in the page's time or at all, as when its
    * browser fails to launch, does not begin, and the Fetch ends with the
-   * attempt before it.
+   * attempt before it; or, when the site sent that one no response before
+   * its time ran out, with the latest attempt the site answered, if that one
+   * was a block, as `Blocked` says.
    *
    * An attempt the browser failed, its renderer crashed, a target of its
    * Session was not set up in time, its page went away or the browser's
@@ -1643,11 +1645,12 @@ const knownWhole = (headers: Page.HeldResponse["headers"], body: Uint8Array, max
  * Verdict `timeout`, which a Fetch that ends with it reports as `Timeout`.
  * `headersOnly` when the site sent a response's headers and its body, or in
  * a browser Mode the document the page was to show, did not come in time:
- * in `http` Mode, a held response's, which the Site's limits were told of as
- * its answer; in a browser Mode, any response the browser received for the
- * page's document, a redirect's among them. So the Fetch's error says so
- * rather than that the site did not answer, and the site's answer is not
- * taken for none (`siteAnswerOf`).
+ * a held response's in `http` Mode, which the Site's limits were told of as
+ * its answer, or any other the network received for the page's document;
+ * in a browser Mode, any response the browser received for it. A redirect's
+ * is none of these: after a redirect alone, the page it led to did not
+ * answer. So the Fetch's error says so rather than that the site did not
+ * answer.
  */
 export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
   url: Schema.String,
@@ -1839,8 +1842,9 @@ export const heldOrNoTurn =
 
 /**
  * A navigation, with whether the site has answered it yet, as its Site's
- * limits are told (`answered`), and whether any response of the site's has
- * come for it, its headers alone included (`responded`).
+ * limits are told (`answered`), and whether a response of the site's other
+ * than a redirect has come for it, its headers alone included
+ * (`responded`).
  */
 interface Watched<A, E, R> {
   readonly navigation: Effect.Effect<A, E, R>
@@ -2132,6 +2136,10 @@ const stoppedWith = (response: Page.Stop): StoppedFirst => ({
 const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
   typeof navigation === "object" && navigation !== null && "_tag" in navigation && navigation._tag === "StoppedFirst"
 
+/** Whether a response to a page's document, as `Page.observeDocumentResponses` reports it, is a redirect. */
+const isRedirect = (response: Page.DocumentResponse) =>
+  response._tag === "Network" && response.status >= 300 && response.status < 400
+
 /**
  * Starts watching a navigation in a turn among the Site's requests, once it
  * has started, and gives the navigation, with whether the site has answered
@@ -2150,6 +2158,9 @@ const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
  * site saw, or found a file to download. The site has also answered once
  * `answeredBefore` says it has, as when it answered with a redirect its
  * judge refused, which the limits are told nothing of (`judgingInTurn`).
+ * `onResponse` hears of each response that comes, whatever its status, and
+ * `responded` says whether one other than a redirect has, for `NoAnswer`'s
+ * `headersOnly`: after a redirect alone, the page it led to gave none.
  */
 const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
   function*(
@@ -2158,16 +2169,20 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
     url: string,
     options: Page.NavigateOptions,
     answers: DocumentAnswers = documentAnswers(turn),
-    answeredBefore: () => boolean = () => false
+    answeredBefore: () => boolean = () => false,
+    onResponse: Effect.Effect<void> = Effect.void
   ) {
     const responses = yield* Page.observeDocumentResponses(page)
-    // Whether any response came, whatever its status, which the Site's limits may not be told of yet.
+    // Whether a response other than a redirect came, which the Site's limits may not be told of yet.
     let received = false
     yield* Effect.forkScoped(Stream.runForEach(responses, (response) =>
       Effect.andThen(
-        Effect.sync(() => {
-          received = true
-        }),
+        Effect.andThen(
+          Effect.sync(() => {
+            if (!isRedirect(response)) received = true
+          }),
+          onResponse
+        ),
         response._tag === "Network"
           ? answers.fromNetwork(
             response.loaderId,
@@ -2544,6 +2559,13 @@ interface AttemptPlan {
    * and nothing left to refuse it: the attempt began, which they log.
    */
   readonly pageAskedFor: Effect.Effect<void>
+  /**
+   * Tells the rules that a response of the site's came for the attempt's
+   * page, its headers alone, a redirect's or an error's among them, so that
+   * the attempt counts as one the site answered, whatever it then ends with
+   * (`underRetryRules`).
+   */
+  readonly responseCame: Effect.Effect<void>
   /** The attempt's number, the first being 1. */
   readonly attempt: number
   /**
@@ -3159,8 +3181,10 @@ const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): Verdict
  * did not come in time (`NoAnswer` with `headersOnly`); `unanswered` when the
  * attempt's time ran out with no response (`NoAnswer` without it); and
  * `unknown` for any other end, as the network's or the browser's failure, a
- * failure on the Session's exit among them, which holds no response and so
- * tells nothing of the page.
+ * failure on the Session's exit among them, which by itself tells nothing of
+ * the page. An attempt that was told a response came (`AttemptPlan`'s
+ * `responseCame`), a redirect's included, is `answered` whatever it ended
+ * with, as one that failed after the site answered it.
  */
 type SiteAnswer = "answered" | "unanswered" | "unknown"
 
@@ -3722,13 +3746,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * leaves the attempt before it as the last; an attempt whose request's
    * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
    * with. A last attempt that the site had not answered when its time ran
-   * out (`siteAnswer` says `unanswered`) gives way to the latest attempt the
-   * site answered with a response (`answered`), when that one read the page
-   * as a block: the request ends with that block, since the time cut the
-   * retries after it off before they learned anything of the page. An
-   * attempt that tells nothing of the page (`unknown`), as one the browser
-   * failed, comes between them without changing that. The attempts are then
-   * counted to the last that began, as the `meta` of an error counts them. After
+   * out (`siteAnswer` says `unanswered`, and no response came for it, which
+   * `plan`'s `responseCame` tells) gives way to the latest attempt the site
+   * answered with a response (`answered`, or one came), when that one read
+   * the page as a block: the request ends with that block, since the time
+   * cut the retries after it off before they learned anything of the page.
+   * An attempt that tells nothing of the page (`unknown`, with no response),
+   * as one the browser failed, comes between them without changing that. The
+   * attempts are then counted to the last that began, as the `meta` of an
+   * error counts them. After
    * an attempt the browser failed (`browserFailureOfExit`), a
    * new Session takes the next, whatever the rules say. `plan` tells `load`
    * how the rules shape the attempt: when its `wait` ends, and how long its
@@ -3830,21 +3856,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // The Session an escalation keeps for the next attempt.
       let kept: KeptSession | undefined
       let before: Omit<Ended<A, E>, "retried"> | undefined
-      // The latest attempt the site answered with a response, of those that ended before the current one.
+      // The latest attempt the site answered with a response, of those that ended before the current one, and the
+      // answer of the attempt before the current one.
       let lastAnswered: Omit<Ended<A, E>, "retried"> | undefined
+      let beforeAnswer: SiteAnswer = "unknown"
       // How the request ends once `last` is its last attempt: as `last` ended, unless the site had not answered it
       // when its time ran out and the latest attempt it did answer read the page as a block, which is then the end,
       // with the attempts counted to the last that began (`live`), never one before the block's, which began. A
       // block is the page it is, so its outcome is a success here.
-      const endingWith = (last: Omit<Ended<A, E>, "retried">) => {
+      const endingWith = (last: Omit<Ended<A, E>, "retried">, lastAnswer: SiteAnswer) => {
         const answered = lastAnswered
         if (
-          answered === undefined || siteAnswer(last.outcome) !== "unanswered" || !Exit.isSuccess(answered.outcome) ||
+          answered === undefined || lastAnswer !== "unanswered" || !Exit.isSuccess(answered.outcome) ||
           !isBlock(answered.outcome.value.verdict)
         ) return Effect.succeed(last)
         const attempts = live?.attempt ?? answered.attempts
         return Effect.logInfo(
-          "The last attempt had no answer when its time ran out, so the request ends with the latest block the site answered"
+          "The last attempt had no answer when its time ran out, so the request ends with the latest attempt the site answered, a block"
         ).pipe(
           Effect.annotateLogs({ attempt: last.attempts, blockedAttempt: answered.attempts }),
           Effect.as({ ...answered, attempts })
@@ -3861,6 +3889,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         let attemptSession: Session | undefined
         const taken = new Set<RetryAction>()
         let inputBegun = false
+        // Whether a response of the site's came for the attempt's page, whatever the attempt then ends with.
+        let responseCame = false
+        // What the attempt's end tells of the site's answer: answered once a response came, however it ended.
+        const answerOf = (outcome: Exit.Exit<A, E>): SiteAnswer => responseCame ? "answered" : siteAnswer(outcome)
         const situation = (pageCanWait: boolean): NextAction.Situation => ({
           pageCanWait,
           direct: pool.direct,
@@ -3892,6 +3924,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // end, as when the process ends, can time the attempt from where the Engine's own times run; and with
           // when the attempt started on its request's time limit, the stopwatch "The request's time ran out" reads,
           // so that such a reader can time an attempt the limit stopped to that moment.
+          responseCame: Effect.sync(() => {
+            responseCame = true
+          }),
           pageAskedFor: Effect.flatMap(attemptTook, (tookMs) =>
             together(
               logRecord("The request's attempt began", {
@@ -4056,7 +4091,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           else yield* close(kept !== undefined)
           const last = retried.at(-1)
           if (last !== undefined) retried[retried.length - 1] = { ...last, notBegun: whyNotBegun }
-          const ended: Ended<A, E> = { ...(yield* endingWith(before)), retried }
+          const ended: Ended<A, E> = { ...(yield* endingWith(before, beforeAnswer)), retried }
           return ended
         }
         if (Exit.isFailure(begun)) {
@@ -4137,7 +4172,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // browser's to their closing turns the failure into the Fetch's
           // timeout. A page that loaded stays open, for the Fetch to read.
           if (Exit.isFailure(outcome)) yield* close(false)
-          const last: Ended<A, E> = { ...(yield* endingWith({ outcome, session, mode, attempts })), retried }
+          const last: Ended<A, E> = {
+            ...(yield* endingWith({ outcome, session, mode, attempts }, answerOf(outcome))),
+            retried
+          }
           return last
         }
         const tookMs = Math.round(yield* attemptTook)
@@ -4207,7 +4245,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           takenInMode.add(retryAction)
         }
         before = { outcome, session, mode, attempts }
-        if (siteAnswer(outcome) === "answered") lastAnswered = before
+        beforeAnswer = answerOf(outcome)
+        if (beforeAnswer === "answered") lastAnswered = before
       }
     }
   )
@@ -4322,7 +4361,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
               onNavigating: plan.pageAskedFor
             },
             answers,
-            () => redirectRefused
+            () => redirectRefused,
+            plan.responseCame
           )
           const answerBy = yield* answerByOf(plan, deadline)
           const navigation = yield* answeredBy(page, watched, request.url, answerBy, judging).pipe(
@@ -4657,8 +4697,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
           yield* warnOfEarlyHints(session, page, request.url)
           // Subscribed before the navigation, so that none of its reports is missed.
           const received = yield* errorAsReceived(page)
+          const responses = yield* Page.observeDocumentResponses(page)
           yield* startTurn(turn, connectionLost(session))
           let answered = false
+          // Whether a response other than a redirect came as the network received it, whatever its status: the
+          // hold gets a text one only once 1,024 bytes of its body, or its end, have come, as `errorAsReceived` says.
+          let headersCame = false
+          yield* Stream.runForEach(responses, (response) =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (!isRedirect(response)) headersCame = true
+              }),
+              plan.responseCame
+            )).pipe(Effect.forkChild)
           // The Site's limits are told of the response once, from whichever reads it first.
           const answer = answeredOnce(turn)
           // An error is the site's answer as its headers arrive, though the hold
@@ -4681,7 +4732,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
-              return answer(respondedPaused(response))
+              return Effect.andThen(plan.responseCame, answer(respondedPaused(response)))
             },
             // Once interception is enabled, as the browser's connection takes the navigation's command.
             onNavigating: plan.pageAskedFor,
@@ -4710,10 +4761,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // The setting stays on after the hold: an escalation that keeps the
           // Session clears it first (`underRetryRules`), and any other end of the
           // attempt closes the Session with it.
-          // A held response is the site's answer as its headers arrive, so whether one came is whether it answered.
           const held = yield* answeredBy(
             page,
-            { navigation, answered: () => answered, responded: () => answered },
+            { navigation, answered: () => answered, responded: () => answered || headersCame },
             request.url,
             answerBy,
             judging
@@ -4722,7 +4772,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             yield* turn.answered({ _tag: "NoResponse" })
           }
           // The site answered, and its body did not come in time.
-          if (Option.isOption(held) && Option.isNone(held) && answered) {
+          if (Option.isOption(held) && Option.isNone(held) && (answered || headersCame)) {
             return new NoAnswer({ url: request.url, headersOnly: true })
           }
           return held

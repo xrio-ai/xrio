@@ -332,6 +332,49 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, "Access denied")
         }))
 
+      it.effect("fails with Timeout when a retry of a refused page in http got a 200's headers and not the bytes its hold waits for", () =>
+        Effect.gen(function*() {
+          // The hold gets a text response only once 1,024 bytes of its body, or its end, have come; the network
+          // receives its headers before that.
+          const site = yield* answeringInTurn([
+            refusedWithPage,
+            (response) => response.writeHead(200, { "content-type": "text/plain" }).write("Not yet")
+          ])
+          const fetcher = yield* Fetcher.Fetcher
+          const failed = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${site.origin}/refused-then-stalled-held`,
+              mode: "http",
+              timeoutMs: 5_000 * timeScale,
+              retryRules: { blocked: ["new-session"] }
+            })
+          ))
+          assert.strictEqual(site.asked(), 2)
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.include(failed.message, "answered, but its body did not come in time")
+        }))
+
+      it.effect("fails with Timeout when an attempt after the refusal got a redirect that failed, and a later one no answer", () =>
+        Effect.gen(function*() {
+          // The second attempt's redirect leads to a port the browser refuses, which it fails with ERR_UNSAFE_PORT
+          // after the site answered; the third is never answered.
+          const site = yield* answeringInTurn([
+            refusedWithPage,
+            (response) => response.writeHead(302, { location: "http://127.0.0.1:1/moved" }).end()
+          ])
+          const fetcher = yield* Fetcher.Fetcher
+          const failed = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${site.origin}/refused-then-redirected`,
+              timeoutMs: 5_000 * timeScale,
+              retryRules: { blocked: ["new-session"], error: ["new-session"], timeout: [] }
+            })
+          ))
+          assert.strictEqual(site.asked(), 3)
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.include(failed.message, "did not answer in time")
+        }))
+
       it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem

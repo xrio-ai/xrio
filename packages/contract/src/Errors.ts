@@ -125,13 +125,14 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited"
  * `blocked` gives.
  */
 export const blockedDescription =
-  "The site refused the page. Of a Fetch, the page of a Fetch of several URLs or a Batch, or a page a Search or a " +
-  "Map fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
+  "The site refused the page. Of a Fetch, the page of a Fetch of several URLs or a Batch, or a page a Search, a Map " +
+  "or a Crawl fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
   "Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' verdict " +
   "and status, and the page asked for with blockedPage, are that attempt's, also when the request's time ran out " +
   "during a later attempt the site sent no response to; attempts, and the meta beside the error, count to the last " +
-  "attempt that began. An attempt that holds no response, as one the network or the browser failed, does not count " +
-  "as answered. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its " +
+  "attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
+  "response came, does not count as answered; one that got a response, a redirect's included, does, however it " +
+  "ended. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its " +
   "status is the second page's, and its attempts those of both"
 
 /**
@@ -147,14 +148,21 @@ export const blockedDescription =
  */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   message: Schema.String,
-  /** The Verdict of the last attempt the site sent a response to. */
+  /**
+   * Of a Fetch, the Verdict of the last attempt the site sent a response to;
+   * of a Search's own, `blocked` (`blockedDescription`).
+   */
   verdict: BlockVerdict,
-  /** The HTTP status of that attempt's response. */
+  /**
+   * Of a Fetch, the HTTP status of that attempt's response; of a Search's
+   * own, the second results page's.
+   */
   status: Schema.Int,
   /**
-   * Every attempt the Fetch made, the first included, whatever each ended
-   * with, to the last that began: an attempt the site sent no response to
-   * before the request's time ran out among them.
+   * Of a Fetch, every attempt it made, the first included, whatever each
+   * ended with, to the last that began: an attempt the site sent no response
+   * to before the request's time ran out among them. Of a Search's own, the
+   * attempts of both its results pages' Fetches.
    */
   attempts: Schema.Int,
   /**
