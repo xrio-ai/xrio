@@ -1546,9 +1546,9 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * were, and so stop the wheel a notch early. Measured on Chrome 156, a read
  * right after the last notch's answer found the scroll ended 0 times in 20;
  * the page's next frame, though, can have begun before the page had the
- * notch, and then still shows the boxes where they were. Its commands wait as long as the page takes, but for the
- * read of whether its element is in view, as `shownTimeout` says, and its
- * caller bounds them, as it bounds a click and typing. Fails as `click` does
+ * notch, and then still shows the boxes where they were. Its commands wait
+ * as long as the page takes, but for the read of whether its element is in
+ * view, as `shownTimeout` says, and its caller bounds them, as it bounds a click and typing. Fails as `click` does
  * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
  * just before the first notch goes to the page, as `click`'s runs before its
  * press. No script runs in the page's own world, with the one exception the world's making has: its check reads a single global of a

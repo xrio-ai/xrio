@@ -151,7 +151,12 @@ const shared = (point: Point) =>
   const viewports = new Set([window])
   const roots = new Set()
   const offsets = (box) => viewports.has(box) ? [box.scrollY, box.scrollX] : [scrollTop(box), scrollLeft(box)]
+  // Each sample meets the viewports and shadow roots afresh, so that a frame gone to another origin since an earlier
+  // sample of the same read leaves no window the world may no longer use.
   const scrollBoxes = () => {
+    viewports.clear()
+    viewports.add(window)
+    roots.clear()
     const boxes = [window]
     const visit = (root) => {
       const whole = nodeType(root) === 9
@@ -243,7 +248,9 @@ const shared = (point: Point) =>
   // Has \`kept.scrolled\` gather each box the browser fires \`scroll\` at, a viewport as its window, in the
   // documents of the viewports and in the shadow roots met so far that it does not yet listen in; and has
   // \`kept.notched\` gather each trusted wheel event the viewports' windows hear, first on the event's path, with
-  // the time the browser made it and the time it came.
+  // the time the browser made it and the time it came. A frame keeps its window across its documents, but a new
+  // document's window holds none of the old one's listeners, so each window is listened on again once it shows
+  // another document.
   const listen = (kept) => {
     if (kept.heard === undefined) {
       kept.heard = (event) => {
@@ -254,17 +261,17 @@ const shared = (point: Point) =>
       kept.wheeled = (event) => {
         if (event.isTrusted) kept.notched.push([event.timeStamp, performance.now()])
       }
-      kept.listening = new Set()
-      kept.hearing = new Set()
+      kept.scrollListened = new Set()
+      kept.wheelListened = new Map()
       kept.stop = () => {
-        for (const each of kept.listening) {
+        for (const each of kept.scrollListened) {
           try {
             each.removeEventListener("scroll", kept.heard, { capture: true })
           } catch {
             // Gone with a document the world can no longer use, and its listener with it.
           }
         }
-        for (const each of kept.hearing) {
+        for (const each of kept.wheelListened.keys()) {
           try {
             each.removeEventListener("wheel", kept.wheeled, { capture: true })
           } catch {
@@ -274,13 +281,13 @@ const shared = (point: Point) =>
       }
     }
     for (const each of [...[...viewports].map((view) => view.document), ...roots]) {
-      if (kept.listening.has(each)) continue
-      kept.listening.add(each)
+      if (kept.scrollListened.has(each)) continue
+      kept.scrollListened.add(each)
       each.addEventListener("scroll", kept.heard, { capture: true, passive: true })
     }
     for (const each of viewports) {
-      if (kept.hearing.has(each)) continue
-      kept.hearing.add(each)
+      if (kept.wheelListened.get(each) === each.document) continue
+      kept.wheelListened.set(each, each.document)
       each.addEventListener("wheel", kept.wheeled, { capture: true, passive: true })
     }
   }
@@ -346,9 +353,9 @@ export const watch = (key: string, point: Point) =>
  * `embed`, the notch's wheel event goes into that document, where the world
  * does not hear it, so the read takes the frame that came, which can have
  * begun before the page had the notch: there a box can be called stopped a
- * notch early. Only boxes
- * `relevant` counts: one that has scrolled along the
- * scroll's axis, the only one a notch moves, since the last read, or one
+ * notch early.
+ *
+ * Only boxes `relevant` counts: one that has scrolled along the scroll's axis, the only one a notch moves, since the last read, or one
  * that has come since and scrolled from 0, as one the page put under the
  * pointer and the notch scrolled; or one the browser fired `scroll` at,
  * whichever way it moved, as one the page put back. A box counts when it
@@ -394,13 +401,14 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   const name = ${JSON.stringify(key)}
   const vertical = ${String(axis === "y")}
   // Half a second for all of the read's frames together, on the page's clock: a frame, with the time it began, or
-  // false once that is up, or when the frame began after it, though its timer has not run yet.
+  // false once that is up, though its timer has not run yet, as when the frame's callbacks run after it, a page's
+  // own among them, which may have moved a box for a notch it had only then.
   const started = performance.now()
   let timer
   const bound = new Promise((done) => { timer = setTimeout(() => done(false), 500) })
   const frame = () =>
     Promise.race([new Promise((done) => requestAnimationFrame((began) => done(began))), bound]).then((began) =>
-      began !== false && began - started <= 500 ? began : false
+      began !== false && performance.now() - started <= 500 ? began : false
     )
   let began = await frame()
   const kept = watches.get(name)
@@ -419,7 +427,7 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   const held = new Set(kept.holding)
   // The element at the point and where each box is, read once a frame has come; the viewports whose frames have
   // gone to another document since, where a notch went is unknown; and the boxes that count as moved.
-  const seen = () => {
+  const readFrame = () => {
     const hit = hitAt()
     const now = scrollBoxes()
     const replaced = new Set(
@@ -434,21 +442,35 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
     }).map(([box]) => box)
     return { hit, now, replaced, moved }
   }
+  // The notch's wheel event is the first the browser made after the last read ended, since the driver sends a notch
+  // only then; one made before is a notch's before it, which came late. When it came, if within the half second.
+  // Both times are on this world's clock, the main frame's: Chromium gives an event's \`timeStamp\` on the clock of
+  // the window whose script reads it, not of the frame it was fired in.
+  const heardAt = () => {
+    const came = kept.notched.find(([made]) => made > kept.readAt)?.[1]
+    return came !== undefined && came - started <= 500 ? came : undefined
+  }
   let reading
   for (;;) {
     if (began === false) {
       clearTimeout(timer)
-      forget(name)
-      return "unseen"
+      // No frame within the half second, as on a hidden page; or none after the notch the world heard in it.
+      if (reading === undefined || heardAt() !== undefined) {
+        forget(name)
+        return "unseen"
+      }
+      // Frames came and the world heard no notch: the page had it where the world cannot hear, as in a frame it
+      // cannot read inside one it can, or a page's own listener kept the event from the world's. The last frame,
+      // half a second after the notch was sent, judges it, and the rest of the axis takes the frame that came.
+      kept.unheard = true
+      break
     }
-    reading = seen()
+    reading = readFrame()
     // The frame holds the notch's scroll once a box has moved with it, or once the frame began after the page had
-    // the notch's wheel event: the first the browser made after the last read ended, since the driver sends a notch
-    // only then; one made before is a notch's before it, which came late. A frame that began before the page had
-    // the event has the boxes as they were, though its callbacks run after it. Over a frame the world cannot read,
-    // where it hears no wheel event, the frame that came is all it has.
-    const had = kept.notched.find(([made]) => made > kept.readAt)?.[1]
-    if (kept.deaf || reading.moved.length > 0 || (had !== undefined && began > had)) break
+    // the notch's wheel event: a frame that began before has the boxes as they were, though its callbacks run after
+    // it. Where the world hears no wheel event, as over a frame it cannot read, the frame that came is all it has.
+    const had = heardAt()
+    if (kept.deaf || kept.unheard || reading.moved.length > 0 || (had !== undefined && began > had)) break
     began = await frame()
   }
   clearTimeout(timer)
