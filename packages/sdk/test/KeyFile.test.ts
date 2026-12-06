@@ -10,7 +10,7 @@ import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
 import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
-import { firstFfiRelease, pathProblem } from "xrio-contract/windows"
+import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { key } from "./StandIn.ts"
@@ -42,6 +42,9 @@ const noSuchFile = "there is no such file; xrio serve writes it as it starts"
 /** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
 const refusedIn = (stateDirectory: string) =>
   Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
+
+/** The text of a string Windows takes, as UTF-16 with its NUL at the end. */
+const wideText = (buffer: Buffer) => buffer.toString("utf16le").replace(/\0$/u, "")
 
 /** A Node program that serves a named pipe at its first argument, answering each connection with its second and ending it, and prints a line as it listens and at each connection. */
 const pipeServer = `
@@ -641,46 +644,151 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a state directory in its extended form that Node would open as another, and reads one it would not",
+    "reads on Windows a state directory in its extended form as written, as Windows opens it, and refuses one with a . or .. part",
     () =>
       Effect.gen(function*() {
         const stateDirectory = yield* directory
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
         yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
         const extended = `\\\\?\\${stateDirectory}`
-        const file = `${extended}\\engine.key`
-        // Each would reach this state directory's key file through Node, where Windows names another entry. The key
-        // file's name is joined as written, as the client joins it.
+        // Node's path module would read each as this state directory, where Windows opens it as written and finds no
+        // such file; so whether anything is there cannot be read by Node, and the key file is refused. The key file's
+        // name is joined as written, as the client joins it.
         for (const given of [`${extended}\\inner\\..`, `${extended}\\.`]) {
-          const reason = pathProblem(`${given}\\engine.key`) ?? ""
-          assert.include(reason, `would be opened as ${file}`, given)
-          assert.strictEqual(yield* refusedIn(given), reason, given)
+          const reason = yield* refusedIn(given)
+          assert.include(reason, "whether it is there cannot be read: Node reads its name as", given)
+          assert.notStrictEqual(reason, key, given)
         }
         assert.strictEqual(yield* refusedIn(extended), key)
       }).pipe(Effect.scoped)
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a state directory whose name ends in a period, beside one without, each holding a key",
+    "reads on Windows a state directory whose name ends in a period or a space as Windows reads it, the one without, beside one with it",
     () =>
       Effect.gen(function*() {
         const parent = yield* directory
-        // A private folder of the name an ordinary path reads, and one of the name as written, made through the
-        // extended form, which keeps a last period, private too and holding a key of its own.
+        // A private folder of the name an ordinary path reads, and for each end one of the name as written, made
+        // through the extended form, which keeps a last period or space, private too and holding a key of its own.
         const plain = join(parent, "State")
-        const dotted = join(parent, "State.")
         yield* Effect.promise(() => mkdir(plain))
         yield* Effect.promise(() => writeFile(join(plain, "engine.key"), key))
-        const other = Redacted.value(makeEngineKey())
-        yield* Effect.promise(() => mkdir(win32.toNamespacedPath(dotted)))
-        yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(dotted, "engine.key")), other))
         assert.strictEqual(yield* refusedIn(plain), key)
-        // Neither key is taken for the folder Windows would name otherwise.
-        const reason = yield* refusedIn(dotted)
-        assert.notInclude([key, other], reason)
-        assert.include(reason, `its part "State." ends in a period or a space`)
-        assert.strictEqual(reason, pathProblem(`${dotted}\\engine.key`))
-        yield* Effect.promise(() => rm(win32.toNamespacedPath(dotted), { recursive: true }))
+        for (const name of ["State.", "State "]) {
+          const ending = join(parent, name)
+          const other = Redacted.value(makeEngineKey())
+          yield* Effect.promise(() => mkdir(win32.toNamespacedPath(ending)))
+          yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(ending, "engine.key")), other))
+          // An ordinary path reads the folder of the name without its end, as Windows reads it and as the Engine
+          // resolves its state directory, before the key file's name is joined to it; the extended form reads the one
+          // of the name as written.
+          assert.strictEqual(yield* refusedIn(ending), key, JSON.stringify(name))
+          assert.strictEqual(yield* refusedIn(win32.toNamespacedPath(ending)), other, JSON.stringify(name))
+          yield* Effect.promise(() => rm(win32.toNamespacedPath(ending), { recursive: true }))
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    "refuses on Windows a volume's device given as the state directory by the folder's rule, opening nothing, and opens the key file at a drive's root",
+    () =>
+      Effect.gen(function*() {
+        // A node:ffi whose Windows functions read every path as Windows would read these, record each name opened, and
+        // give a handle that is a pipe's, so that the read refuses it before it would ask the host whether anything is
+        // at the name; the account is one of a stand-in's own.
+        const opened: Array<string> = []
+        const account = Buffer.alloc(8 + 4 * 5)
+        account.writeUInt8(1, 0)
+        account.writeUInt8(5, 1)
+        account.writeUInt8(5, 7)
+        for (const [index, part] of [21, 1, 2, 3, 1001].entries()) account.writeUInt32LE(part, 8 + 4 * index)
+        const at = 0x1000n
+        const ffi = {
+          dlopen: (library: string) => ({
+            functions: library === "kernel32.dll"
+              ? {
+                GetCurrentProcess: () => 1n,
+                CloseHandle: () => 1,
+                GetFullPathNameW: (path: Buffer, _size: number, answer: Buffer) => {
+                  const read = wideText(path).replaceAll("/", "\\")
+                  answer.write(`${read}\0`, "utf16le")
+                  return read.length
+                },
+                CompareStringOrdinal: () => 1,
+                CreateFileW: (path: Buffer) => {
+                  opened.push(wideText(path))
+                  return 0x44n
+                },
+                // A pipe, as Windows' GetFileType numbers it.
+                GetFileType: () => 3
+              }
+              : {
+                OpenProcessToken: (_process: bigint, _access: number, token: Buffer) => {
+                  token.writeBigUInt64LE(2n, 0)
+                  return 1
+                },
+                GetTokenInformation: (_token: bigint, _kind: number, record: Buffer) => {
+                  record.writeBigUInt64LE(at + 16n, 0)
+                  account.copy(record, 16)
+                  return 1
+                }
+              }
+          }),
+          toBuffer: () => Buffer.alloc(0),
+          getRawPointer: () => at
+        }
+        const onWindowsWith = Effect.provideService(KeyFile.FfiHost, {
+          windows: true,
+          load: () => Promise.resolve(ffi)
+        })
+        // The volume itself, by either form of its device's name, is refused by the folder's rule, with nothing opened.
+        for (const volume of ["\\\\?\\Q:", "\\\\.\\Q:"]) {
+          opened.length = 0
+          const reason = yield* refusedIn(volume).pipe(onWindowsWith)
+          assert.include(reason, `the folder it is in, ${volume}, is not read:`, volume)
+          assert.include(reason, "names no drive and no share", volume)
+          assert.deepStrictEqual(opened, [], volume)
+        }
+        // The drive's root, in each form, opens the key file there, and the refusal names it by Windows' reading: as
+        // written in the extended form, and the root itself for `Q:/` too.
+        for (
+          const [root, named] of [
+            ["\\\\?\\Q:\\", "\\\\?\\Q:\\engine.key"],
+            ["Q:\\", "Q:\\engine.key"],
+            ["Q:/", "Q:\\engine.key"]
+          ] as const
+        ) {
+          opened.length = 0
+          const read = yield* readIn(root).pipe(onWindowsWith)
+          assert.instanceOf(read, KeyUnavailable, root)
+          if (!(read instanceof KeyUnavailable)) continue
+          assert.strictEqual(read.path, named, root)
+          assert.strictEqual(read.reason, "it is no file or folder on a disk, as a pipe or another device is", root)
+          assert.deepStrictEqual(opened, ["\\\\?\\Q:\\engine.key"], root)
+        }
+      })
+  )
+
+  it.effect.runIf(onWindows)(
+    "reads on Windows a relative state directory from the client's working directory",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* directory
+        const stateDirectory = join(parent, "State")
+        yield* Effect.promise(() => mkdir(stateDirectory))
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+        // The working directory moved to the parent for the case, and back after it.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const before = process.cwd()
+            process.chdir(parent)
+            return before
+          }),
+          (before) => Effect.sync(() => process.chdir(before))
+        )
+        for (const given of ["State", ".\\State", "State\\..\\State"]) {
+          assert.strictEqual(yield* refusedIn(given), key, given)
+        }
       }).pipe(Effect.scoped)
   )
 
@@ -694,7 +802,6 @@ describe("KeyFile.read", () => {
         yield* lineTime
         assert.strictEqual(pipe.connections(), 0)
         assert.include(reason, "it names no drive and no share")
-        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
       }).pipe(Effect.scoped)
   )
 
@@ -710,7 +817,6 @@ describe("KeyFile.read", () => {
         yield* lineTime
         assert.strictEqual(pipe.connections(), 0)
         assert.include(reason, `it is in the share "pipe"`)
-        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
       }).pipe(Effect.scoped)
   )
 })

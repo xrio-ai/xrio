@@ -26,7 +26,6 @@ import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join, win32 } from "node:path"
-import { readAsAnotherName } from "xrio-contract/windows"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
@@ -2066,7 +2065,7 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
 /**
  * On Windows, refuses `resolved`, a path as the system resolves it, by the
  * name of its first part that ends in a period or a space
- * (`readAsAnotherName`, of `xrio-contract/windows`), before any list or owner is read: a
+ * (`AccessList.readAsAnotherName`), before any list or owner is read: a
  * junction may lead to such a folder, and the system's resolution keeps the
  * name as it is; its list and its owner are read by the extended path, which
  * reaches the folder as named, but what the Engine then writes there, its
@@ -2076,7 +2075,7 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
  */
 const refuseAnotherName = Effect.fn("Storage.refuseAnotherName")(function*(resolved: string) {
   if (!onWindows) return undefined
-  const part = resolved.slice(win32.parse(resolved).root.length).split(win32.sep).find(readAsAnotherName)
+  const part = resolved.slice(win32.parse(resolved).root.length).split(win32.sep).find(AccessList.readAsAnotherName)
   return part === undefined ? undefined : yield* anotherName(resolved, part)
 })
 
@@ -2125,7 +2124,7 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     if (next === undefined) break
     // Made by an ordinary path, which drops such an end, a part would be made under another name, and found missing
     // by its own again and again.
-    const unmade = missing.find(readAsAnotherName)
+    const unmade = missing.find(AccessList.readAsAnotherName)
     if (unmade !== undefined) return yield* anotherName(directory, unmade)
     yield* refuseAnotherName(reached)
     yield* refuseSharedParent(reached, directory)
