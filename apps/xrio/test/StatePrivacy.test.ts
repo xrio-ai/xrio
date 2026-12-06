@@ -53,6 +53,9 @@ const openTo = (path: string, rights: "R" | "M") => {
 /** Lets every user of the machine read `path`, and what a folder there holds. */
 const openToReading = (path: string) => openTo(path, "R")
 
+/** What a refusal of a file `openToReading` opened says of it: its access list on Windows, its mode elsewhere. */
+const openedToReading = onWindows ? "other users may read it" : "the group or other users have rights to it (mode 0644)"
+
 /** Lets every user of the machine change `path`, and what a folder there holds. */
 const openToChanging = (path: string) => openTo(path, "M")
 
@@ -146,7 +149,7 @@ describe("the Engine's private files", () => {
       assert.isFalse(yield* isPrivate(file))
       const refused = yield* Effect.flip(KeyFile.read(directory))
       assert.strictEqual(refused.path, file)
-      assert.include(refused.reason, "other users may read")
+      assert.include(refused.reason, openedToReading)
       if (onWindows) assert.include(refused.reason, `${users} (Users)`)
       assert.strictEqual(readFileSync(file, "utf8"), kept)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
@@ -162,7 +165,7 @@ describe("the Engine's private files", () => {
       const refused = yield* Effect.flip(
         Effect.flatMap(Storage.openStateDirectory(given), (opened) => KeyFile.ensure(opened))
       )
-      assert.include(refused.reason, "other users may read")
+      assert.include(refused.reason, openedToReading)
       assert.isFalse(yield* isPrivate(file))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
