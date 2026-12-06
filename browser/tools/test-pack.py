@@ -63,6 +63,16 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def symbol_table_in(path):
+    """pack.py's has_symbol_table of the file at PATH, named by its path."""
+    return pack.read_with(pack.has_symbol_table, path, str(path))
+
+
+def local_symbols_in(path):
+    """pack.py's has_local_symbols of the file at PATH, named by its path."""
+    return pack.has_local_symbols_in(path, str(path))
+
+
 class Fixture:
     """What every system's stand-in build shares, in a temporary folder: a
     checkout's src, a Git repository whose last commit the record names as
@@ -314,6 +324,17 @@ def first_on_path(test, path):
     test.addCleanup(os.environ.__setitem__, "PATH", before)
 
 
+def copy_and_check_without(fixture, scratch, dropped):
+    """copy_and_check of FIXTURE's build into a tree in SCRATCH, as pack()
+    calls it, with every file and link of the plan whose archive path
+    DROPPED gives True for left out, as a list that lost them would."""
+    record = pack.read_record(fixture.out, "release")
+    files = pack.plan(fixture.src, fixture.repo, fixture.out, record)
+    kept = {name: entry for name, entry in files.items() if not dropped(name)}
+    pack.copy_and_check(kept, scratch / "tree", fixture.src, fixture.repo, fixture.out, record,
+                        pack.browser_version(fixture.repo))
+
+
 def files_of(archive):
     with tarfile.open(archive, "r:xz") as tar:
         return {member.name: member for member in tar if member.isfile()}
@@ -363,14 +384,14 @@ class PackTest(unittest.TestCase):
         self.assertNotIn("chrome-sandbox", files_of(self.fixture.pack()))
 
     def test_strips_every_binary(self):
-        self.assertTrue(pack.has_symbol_table_in(self.fixture.out / "chrome"))
+        self.assertTrue(symbol_table_in(self.fixture.out / "chrome"))
         archive = self.fixture.pack()
         unpacked = self.root / "unpacked"
         with tarfile.open(archive, "r:xz") as tar:
             tar.extractall(unpacked)
         for name in BINARIES:
             with self.subTest(name=name):
-                self.assertIs(pack.has_symbol_table_in(unpacked / name), False)
+                self.assertIs(symbol_table_in(unpacked / name), False)
                 self.assertLess((unpacked / name).stat().st_size, (self.fixture.out / name).stat().st_size)
 
     def test_gives_the_installers_modes_and_no_owner_or_date(self):
@@ -439,6 +460,12 @@ class PackTest(unittest.TestCase):
         os.replace(self.fixture.out / "chrome.new", self.fixture.out / "chrome")
         with self.assertRaisesRegex(pack.PackError, "chrome is not the one build.sh recorded"):
             self.fixture.pack()
+
+    def test_refuses_a_list_that_lost_chrome_as_missing_it_not_as_another_build(self):
+        with self.assertRaisesRegex(
+            pack.PackError, "^the build's list takes no chrome, which build.sh's record identifies the browser by$"
+        ):
+            copy_and_check_without(self.fixture, self.root, lambda name: name == "chrome")
 
     def test_refuses_a_build_of_other_inputs_than_the_repositorys(self):
         # A version moved on in the repository, with the output directory
@@ -1478,8 +1505,8 @@ class MacPackTest(unittest.TestCase):
         unpacked = self.unpacked(self.fixture.pack())
         for name, built in MAC_BINARIES.items():
             with self.subTest(name=name):
-                self.assertIs(pack.has_local_symbols_in(self.fixture.out / name), True)
-                self.assertIs(pack.has_local_symbols_in(unpacked / name), False)
+                self.assertIs(local_symbols_in(self.fixture.out / name), True)
+                self.assertIs(local_symbols_in(unpacked / name), False)
                 self.assertLess((unpacked / name).stat().st_size, len(built))
         for name, data in {**MAC_RESOURCES, MAC_SCRIPT: b"#!/bin/sh\n"}.items():
             with self.subTest(name=name):
@@ -1532,6 +1559,38 @@ class MacPackTest(unittest.TestCase):
         resources.symlink_to(f"Versions/{VERSION}/Resources")
         with self.assertRaisesRegex(pack.PackError, "Chromium.app is not the one build.sh recorded"):
             self.fixture.pack("link.tar.xz")
+
+    def test_refuses_a_list_that_lost_a_bundle_as_missing_it_not_as_another_build(self):
+        for bundle in ("Chromium.app", "Chromium Packaging"):
+            with self.subTest(bundle=bundle), self.assertRaisesRegex(
+                pack.PackError, f"^the build's list takes no {bundle}, which build.sh's record identifies the browser by$"
+            ):
+                scratch = Path(tempfile.mkdtemp(dir=self.root))
+                copy_and_check_without(self.fixture, scratch, lambda name: name.startswith(f"{bundle}/"))
+
+    def test_refuses_a_name_the_bundles_checksum_writes_escaped(self):
+        for name in ("a\\b", "a\nb"):
+            path = self.fixture.out / VERSIONED / "Resources" / name
+            path.write_bytes(b"x")
+            with self.subTest(name=name), self.assertRaisesRegex(
+                pack.PackError, f"^{re.escape(repr(f'{VERSIONED}/Resources/{name}'))} is a name build.sh's checksum"
+            ):
+                self.fixture.pack()
+            path.unlink()
+
+    def test_refuses_a_malformed_mach_o_file_in_the_bundle_by_its_path_there(self):
+        (self.fixture.out / VERSIONED / "Resources/cut").write_bytes(mach_o(1)[:20])
+        with self.assertRaisesRegex(
+            pack.PackError, f"^{re.escape(VERSIONED)}/Resources/cut is a Mach-O file whose header is cut short$"
+        ):
+            self.fixture.pack()
+
+    def test_refuses_anything_in_the_bundle_but_a_file_a_folder_or_a_link(self):
+        os.mkfifo(self.fixture.out / VERSIONED / "Resources/pipe")
+        with self.assertRaisesRegex(
+            pack.PackError, f"^{re.escape(VERSIONED)}/Resources/pipe is neither a file, a folder nor a link$"
+        ):
+            self.fixture.pack()
 
     def test_refuses_a_link_that_is_absolute_leaves_the_bundle_or_names_nothing_in_it(self):
         resources = f"{FRAMEWORK}/Resources"
@@ -1607,12 +1666,23 @@ class MacPackTest(unittest.TestCase):
         for output, given in written:
             self.assertEqual(output, given)
 
+    def test_names_a_file_strip_left_unreadable_by_its_path_in_the_archive(self):
+        # A strip that succeeds and writes a Mach-O header cut short, so that
+        # the reading after it refuses the copy, which lies in a scratch
+        # folder, by the name it has in the archive.
+        strip = self.fixture.src / pack.LLVM_STRIP
+        strip.write_text("#!/bin/sh\nprintf '\\317\\372\\355\\376' > \"$4\"\n")
+        strip.chmod(0o755)
+        # Stripped in the order of their paths, so the packaging folder's first.
+        with self.assertRaisesRegex(pack.PackError, f"^{PACKAGING}/dmg_tool is a Mach-O file whose header is cut short$"):
+            self.fixture.pack()
+
     def test_keeps_a_file_named_as_a_binarys_stripped_copy_as_it_was_built(self):
         name = "Chromium.app/Contents/MacOS/Chromium.stripped"
         self.fixture.rebuilt(name, b"left beside the browser by a strip by hand")
         unpacked = self.unpacked(self.fixture.pack())
         self.assertEqual((unpacked / name).read_bytes(), b"left beside the browser by a strip by hand")
-        self.assertIs(pack.has_local_symbols_in(unpacked / "Chromium.app/Contents/MacOS/Chromium"), False)
+        self.assertIs(local_symbols_in(unpacked / "Chromium.app/Contents/MacOS/Chromium"), False)
 
     def test_refuses_a_pseudo_locales_folder(self):
         for folder in ("en_XA.lproj", "ar_XB_FEMININE.lproj"):
@@ -1664,7 +1734,7 @@ class MacPackTest(unittest.TestCase):
     def test_takes_the_packaging_folder_beside_the_bundle_as_recorded(self):
         unpacked = self.unpacked(self.fixture.pack())
         self.assertEqual((unpacked / PACKAGING / "signing/pipeline.py").read_bytes(), b"# Chromium's signing pipeline")
-        self.assertIs(pack.has_local_symbols_in(unpacked / PACKAGING / "dmg_tool"), False)
+        self.assertIs(local_symbols_in(unpacked / PACKAGING / "dmg_tool"), False)
         # As old as the record, so that only the folder's checksum tells it
         # apart.
         changed = self.fixture.out / PACKAGING / "app-entitlements.plist"
@@ -1761,6 +1831,23 @@ class MacSignedTest(SignedApp, unittest.TestCase):
             for name in sorted(APP_FILES | set(SEALS)):
                 with self.subTest(name=name):
                     self.assertEqual(tar.extractfile(name).read(), (self.app / name).read_bytes())
+
+    def test_names_a_mach_o_file_cut_short_by_its_path_in_the_app(self):
+        name = "Chromium.app/Contents/MacOS/Chromium"
+        refusal = f"{re.escape(name)} is a Mach-O file whose header is cut short$"
+        # The signed app's copy, read through the whole comparison.
+        signed = self.app / name
+        whole = signed.read_bytes()
+        signed.write_bytes(whole[:20])
+        with self.assertRaisesRegex(pack.PackError, f"^the signed app is not the build's, signed: {refusal}"):
+            self.pack_signed()
+        signed.write_bytes(whole)
+        # The build's copy, which no archive pack.py writes can hold, since
+        # packing refuses it, read by the comparison of that one file.
+        built = self.root / "built-cut-short"
+        built.write_bytes(mach_o(1)[:20])
+        with self.assertRaisesRegex(pack.PackError, f"^{refusal}"):
+            pack.same_as_built(built, signed, name)
 
     def test_gives_the_unsigned_builds_version_variant_inputs_and_schema_and_an_identifier_of_its_own(self):
         archive, (build, _) = self.pack_signed()
@@ -2259,7 +2346,7 @@ class SymbolTableTest(unittest.TestCase):
                 path = Path(folder) / f"elf-{case}"
                 path.write_bytes(data)
                 with self.subTest(case=case):
-                    self.assertIs(pack.has_symbol_table_in(path), symbol_table)
+                    self.assertIs(symbol_table_in(path), symbol_table)
                     if case % 4:
                         continue
                     archive = archive_of(Path(folder) / f"elf-{case}.tar.xz", {"binary": data})
@@ -2292,12 +2379,24 @@ class SymbolTableTest(unittest.TestCase):
                     data = bytes(data)
                 path = Path(folder) / f"elf-{cases}"
                 path.write_bytes(data)
+                refusal = r" is an ELF file (whose section header table is cut short|that counts \d+ sections, more than \d+)$"
                 with self.subTest(case=cases):
-                    with self.assertRaisesRegex(pack.PackError, "cut short|more than"):
-                        pack.has_symbol_table_in(path)
+                    with self.assertRaisesRegex(pack.PackError, f"^{re.escape(str(path))}{refusal}"):
+                        symbol_table_in(path)
                     archive = archive_of(Path(folder) / f"elf-{cases}.tar.xz", {"binary": data})
-                    with self.assertRaisesRegex(pack.PackError, "cut short|more than"):
+                    with self.assertRaisesRegex(pack.PackError, f"^binary{refusal}"):
                         pack.check(archive, ["binary"])
+
+    def test_both_readers_refuse_a_64_bit_header_cut_short(self):
+        data = b"\x7fELF\x02\x01" + bytes(54)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "binary"
+            path.write_bytes(data)
+            with self.assertRaisesRegex(pack.PackError, f"^{re.escape(str(path))} is an ELF file whose header is cut short$"):
+                symbol_table_in(path)
+            archive = archive_of(Path(folder) / "binary.tar.xz", {"binary": data})
+            with self.assertRaisesRegex(pack.PackError, "^binary is an ELF file whose header is cut short$"):
+                pack.check(archive, ["binary"])
 
     def test_a_file_that_is_not_elf_is_none(self):
         chance = random.Random(56)
@@ -2308,7 +2407,7 @@ class SymbolTableTest(unittest.TestCase):
                     continue
                 path = Path(folder) / "file"
                 path.write_bytes(data)
-                self.assertIsNone(pack.has_symbol_table_in(path))
+                self.assertIsNone(symbol_table_in(path))
 
 
 def generated_mach_o(chance):
@@ -2435,7 +2534,7 @@ class LocalSymbolsTest(unittest.TestCase):
                 path = Path(folder) / f"mach-o-{case}"
                 path.write_bytes(data)
                 with self.subTest(case=case):
-                    self.assertIs(pack.has_local_symbols_in(path), local)
+                    self.assertIs(local_symbols_in(path), local)
                     if case % 4:
                         continue
                     archive = archive_of(Path(folder) / f"mach-o-{case}.tar.xz", {"binary": data})
@@ -2465,26 +2564,51 @@ class LocalSymbolsTest(unittest.TestCase):
                     data = bytes(data)
                 path = Path(folder) / f"mach-o-{cases}"
                 path.write_bytes(data)
+                refusal = " is a Mach-O file whose load commands (are cut short|run past their size)$"
                 with self.subTest(case=cases):
-                    with self.assertRaisesRegex(pack.PackError, "cut short|past their size"):
-                        pack.has_local_symbols_in(path)
+                    with self.assertRaisesRegex(pack.PackError, f"^{re.escape(str(path))}{refusal}"):
+                        local_symbols_in(path)
                     archive = archive_of(Path(folder) / f"mach-o-{cases}.tar.xz", {"binary": data})
-                    with self.assertRaisesRegex(pack.PackError, "cut short|past their size"):
+                    with self.assertRaisesRegex(pack.PackError, f"^binary{refusal}"):
                         pack.check(archive, ["binary"])
 
-    def test_refuses_a_mach_o_file_no_arm64_build_makes_and_reads_a_java_class_as_none(self):
+    def test_both_readers_refuse_a_header_cut_short_or_load_commands_past_any_binarys(self):
+        whole = mach_o(1)
+        past = bytearray(whole)
+        struct.pack_into("<I", past, 20, pack.MOST_COMMAND_BYTES + 1)
+        # One command more than mach_o() writes, so that the count runs past
+        # the commands' size before a command's own header.
+        counted = bytearray(whole)
+        struct.pack_into("<I", counted, 16, 5)
+        with tempfile.TemporaryDirectory() as folder:
+            for data, refusal in (
+                (whole[:20], " is a Mach-O file whose header is cut short$"),
+                (bytes(counted), " is a Mach-O file whose load commands run past their size$"),
+                (bytes(past), f" is a Mach-O file that gives {pack.MOST_COMMAND_BYTES + 1} bytes of load commands, "
+                              f"more than {pack.MOST_COMMAND_BYTES}$"),
+            ):
+                path = Path(folder) / "binary"
+                path.write_bytes(data)
+                with self.subTest(refusal=refusal):
+                    with self.assertRaisesRegex(pack.PackError, f"^{re.escape(str(path))}{refusal}"):
+                        local_symbols_in(path)
+                    archive = archive_of(Path(folder) / "binary.tar.xz", {"binary": data})
+                    with self.assertRaisesRegex(pack.PackError, f"^binary{refusal}"):
+                        pack.check(archive, ["binary"])
+
+    def test_refuses_a_mach_o_file_no_arm64_build_makes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "file"
             for data in (b"\xce\xfa\xed\xfe" + bytes(28), b"\xfe\xed\xfa\xcf" + bytes(28),
-                         b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + bytes(24)):
+                         b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + bytes(24),
+                         # The same magic with a count as large as a Java class file's version.
+                         b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(24)):
                 with self.subTest(data=data[:8]):
                     path.write_bytes(data)
-                    with self.assertRaisesRegex(pack.PackError, "32-bit, big-endian or universal"):
-                        pack.has_local_symbols_in(path)
-            # A Java class file's version, where a universal file counts its
-            # architectures.
-            path.write_bytes(b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(24))
-            self.assertIsNone(pack.has_local_symbols_in(path))
+                    with self.assertRaisesRegex(
+                        pack.PackError, f"^{re.escape(str(path))} is a Mach-O file that is 32-bit, big-endian or universal"
+                    ):
+                        local_symbols_in(path)
 
     def test_a_file_that_is_not_mach_o_is_none(self):
         chance = random.Random(57)
@@ -2495,7 +2619,7 @@ class LocalSymbolsTest(unittest.TestCase):
                     continue
                 path = Path(folder) / "file"
                 path.write_bytes(data)
-                self.assertIsNone(pack.has_local_symbols_in(path))
+                self.assertIsNone(local_symbols_in(path))
 
 
 def generated_sources(chance):
