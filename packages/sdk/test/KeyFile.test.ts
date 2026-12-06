@@ -35,6 +35,26 @@ const readWith = (mode: number) =>
     return yield* readIn(stateDirectory)
   })
 
+/**
+ * Runs an effect with `process.geteuid` as `standIn`, or with none when it is
+ * `undefined`, as a runtime that will not say which user it runs as, and puts
+ * the process's own back when it ends.
+ */
+const withEffectiveUser = (standIn: (() => number) | undefined) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const own = Object.getOwnPropertyDescriptor(process, "geteuid")
+      Object.defineProperty(process, "geteuid", { value: standIn, configurable: true, writable: true })
+      return own
+    }),
+    () => effect,
+    (own) =>
+      Effect.sync(() => {
+        if (own === undefined) Reflect.deleteProperty(process, "geteuid")
+        else Object.defineProperty(process, "geteuid", own)
+      })
+  )
+
 /** The reason `KeyFile` gives for a state directory it cannot find, as xrio serve could not find its own. */
 const notFound = (reason: string) =>
   `the state directory cannot be found, as xrio serve could not find its own: ${reason}. Give the client its key or another state directory`
@@ -354,7 +374,7 @@ describe("KeyFile.read", () => {
           assert.instanceOf(read, KeyUnavailable, text)
           assert.strictEqual(
             read instanceof KeyUnavailable ? read.reason : "",
-            `other users may read or change it (mode ${text}), and the Engine refuses such a key file`
+            `the group or other users have rights to it (mode ${text}), and the Engine refuses such a key file`
           )
           assert.notInclude(read instanceof KeyUnavailable ? read.message : "", key)
         }
@@ -365,7 +385,7 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.skipIf(process.platform === "win32")(
-    "refuses a key file that belongs to another user, as the Engine does, read from the handle its key is read through",
+    "refuses a key file that belongs to another user, as the Engine does",
     () =>
       Effect.gen(function*() {
         const stateDirectory = yield* directory
@@ -380,6 +400,30 @@ describe("KeyFile.read", () => {
         )
         assert.notInclude(refused.message, key)
         assert.strictEqual(Redacted.value(yield* KeyFile.read(stateDirectory, { owner: uid })), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a key file whose owner cannot be checked, where the runtime will not say which user it runs as",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
+        // As Deno's process.geteuid throws without --allow-sys, and as a runtime without it gives none.
+        const denied = () => {
+          throw new Error(`Requires sys access to "uid", run again with the --allow-sys flag`)
+        }
+        for (const [standIn, name] of [[denied, "a geteuid that throws"], [undefined, "no geteuid"]] as const) {
+          const read = yield* readIn(stateDirectory).pipe(withEffectiveUser(standIn))
+          assert.instanceOf(read, KeyUnavailable, name)
+          assert.strictEqual(
+            read instanceof KeyUnavailable ? read.reason : "",
+            "the user this program runs as cannot be read, so whose the file is cannot be checked: "
+              + "allow the program to read it (in Deno, --allow-sys=uid), or give the client its key",
+            name
+          )
+        }
+        assert.strictEqual(yield* readIn(stateDirectory), key)
       }).pipe(Effect.scoped)
   )
 

@@ -71,7 +71,7 @@ export const ownershipProblem = (
   const modeText = (mode & 0o777).toString(8).padStart(4, "0")
   if (owner !== undefined && uid !== undefined && uid !== owner) return `it belongs to another user (uid ${uid})`
   if (options.othersMayRead !== true && (mode & 0o077) !== 0) {
-    return `other users may read or change it (mode ${modeText})`
+    return `the group or other users have rights to it (mode ${modeText})`
   }
   if ((mode & 0o022) !== 0) return `others may change it (mode ${modeText})`
   return undefined

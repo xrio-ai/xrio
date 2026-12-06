@@ -79,7 +79,7 @@ def test_takes_a_byte_order_mark_and_other_unicode_whitespace_around_the_key_as_
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o620])
 def test_refuses_a_file_other_users_may_read_or_change_as_the_engine_does(tmp_path: Path, mode: int) -> None:
     write_key(tmp_path, KEY).chmod(mode)
-    with pytest.raises(KeyFileError, match="can be read or changed by other users"):
+    with pytest.raises(KeyFileError, match="has a mode that gives the group or other users rights to it"):
         read_key(tmp_path)
 
 

@@ -191,7 +191,7 @@ export interface ReadOptions {
   /**
    * The user, by uid, the key file must belong to: this process's effective
    * user unless given, as a test gives another to see its own file taken for
-   * another user's.
+   * another user's. On Windows, where no owner is checked, it is not read.
    */
   readonly owner?: number
 }
@@ -205,12 +205,14 @@ export interface ReadOptions {
  * key, with space around it, is taken, so that a read never waits on
  * another process and nothing but a key is sent to the Engine. Except on
  * Windows, where a file's mode says nothing of who may read it, the file
- * must also be one the Engine takes as its own: this user's, and one no
- * other user may read or change by its mode (`ownerProblem`), read from the
- * handle its bytes are read through and judged before any of them is read,
- * since a key that another user may have read is one that user may send.
- * The key comes back redacted, so that logging it, or the client that
- * holds it, shows no key.
+ * must also be one the Engine takes as its own: this user's, and one whose
+ * mode gives the group and other users no right to it (`ownershipProblem`),
+ * read from the handle its bytes are read through and judged before any of
+ * them is read, since a key that another user may have read is one that
+ * user may send. Where the runtime will not say which user this process
+ * runs as (`effectiveUser`), the file's owner cannot be checked, and it is
+ * refused. The key comes back redacted, so that logging it, or the client
+ * that holds it, shows no key.
  */
 export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string | undefined, options: ReadOptions = {}) {
   const path = yield* pathOf(stateDirectory)
@@ -224,10 +226,10 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
       Effect.gen(function*() {
         const status = yield* system(() => handle.stat())
         if (!status.isFile()) return yield* unavailable("it is not a file")
-        const problem = process.platform === "win32"
-          ? undefined
-          : ownerProblem(status, options.owner ?? process.geteuid?.())
-        if (problem !== undefined) return yield* unavailable(problem)
+        if (process.platform !== "win32") {
+          const problem = ownershipProblem(status, options.owner ?? (yield* effectiveUser))
+          if (problem !== undefined) return yield* unavailable(problem)
+        }
         const bytes = Buffer.alloc(maxKeyFileBytes + 1)
         let length = 0
         while (length < bytes.length) {
@@ -246,19 +248,34 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
 })
 
 /**
+ * This process's effective user, by uid, or nothing where the runtime will
+ * not give it: Deno gives it only to a program allowed to read it
+ * (`--allow-sys=uid`), and otherwise throws.
+ */
+const effectiveUser = Effect.try({ try: () => process.geteuid?.(), catch: () => undefined }).pipe(
+  Effect.orElseSucceed(() => undefined)
+)
+
+/**
  * Why the Engine would not take a key file with `status` as its own, in words
  * after "cannot be used:", or nothing when it would: one whose owner is not
- * `owner`, when there is one to compare, or one whose mode gives the group or
- * other users any right, to read, to write or to run it.
+ * `owner`, or one whose mode gives the group or other users any right, to
+ * read, to write or to run it. With no `owner` to compare, as where the
+ * runtime will not say which user this process runs as, whose it is cannot
+ * be checked, and it is refused.
  */
-const ownerProblem = (status: { readonly uid: number; readonly mode: number }, owner: number | undefined) => {
-  if (owner !== undefined && status.uid !== owner) {
+const ownershipProblem = (status: { readonly uid: number; readonly mode: number }, owner: number | undefined) => {
+  if (owner === undefined) {
+    return "the user this program runs as cannot be read, so whose the file is cannot be checked: "
+      + "allow the program to read it (in Deno, --allow-sys=uid), or give the client its key"
+  }
+  if (status.uid !== owner) {
     return `it belongs to another user (uid ${status.uid}), and the Engine refuses such a key file`
   }
-  const othersBits = 0o077
-  if ((status.mode & othersBits) === 0) return undefined
+  const groupAndOthersBits = 0o077
+  if ((status.mode & groupAndOthersBits) === 0) return undefined
   const mode = (status.mode & 0o777).toString(8).padStart(4, "0")
-  return `other users may read or change it (mode ${mode}), and the Engine refuses such a key file`
+  return `the group or other users have rights to it (mode ${mode}), and the Engine refuses such a key file`
 }
 
 /**

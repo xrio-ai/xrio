@@ -6139,6 +6139,33 @@ describe("The SDK's clients", () => {
       }
     }))
 
+  // Windows keeps no such mode, and gives every file the same uid; there the Engine judges an access list.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuse a key file for its owner or its mode exactly where the Engine refuses it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+        const file = join(stateDirectory, KeyFile.fileName)
+        yield* fileSystem.writeFileString(file, `${key}\n`, { mode: 0o600 })
+        const uid = process.geteuid?.() ?? 0
+        const taken = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+          read.pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }))
+        // Every mode, read by this file's own user and as if by another, through each reader.
+        for (const owner of [uid, uid + 1]) {
+          for (let mode = 0; mode <= 0o777; mode++) {
+            yield* fileSystem.chmod(file, mode)
+            const engine = yield* taken(KeyFile.read(stateDirectory, { owner }))
+            const sdk = yield* taken(SdkKeyFile.read(stateDirectory, { owner }))
+            assert.strictEqual(sdk, engine, `owner ${owner}, mode ${mode.toString(8).padStart(4, "0")}`)
+          }
+        }
+        // And the two agree on taking one: a check that refused every file would agree too.
+        yield* fileSystem.chmod(file, 0o600)
+        assert.isTrue(yield* taken(SdkKeyFile.read(stateDirectory, { owner: uid })))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it("bound a key file and hold its key to the contract's one form, as the Engine does", () => {
     // The key file's bound and the form of a key are the contract's, for the SDK as for the Engine, so a file too long,
     // or a key outside the form, that one refuses the other refuses.

@@ -468,7 +468,7 @@ describe("xrio status and xrio stop", () => {
       yield* fileSystem.chmod(keyFile, 0o644)
       const status = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory } })
       assert.strictEqual(status.code, engineUnavailable)
-      assert.include(status.stderr, `The key file ${keyFile} cannot be used: other users may read or change it`)
+      assert.include(status.stderr, `The key file ${keyFile} cannot be used: the group or other users have rights to it`)
       assert.notInclude(status.stderr, "record")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 60_000)
 
