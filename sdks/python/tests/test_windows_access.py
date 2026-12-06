@@ -28,12 +28,14 @@ from xrio._windows_access import (
     problem_of,
     read_file,
     sid_text,
+    token_user_account,
 )
 
 TABLE: dict[str, Any] = json.loads(
-    (REPOSITORY / "packages" / "engine" / "test" / "FileAccess.cases.json").read_text(encoding="utf-8")
+    (REPOSITORY / "packages" / "contract" / "test" / "FileAccess.cases.json").read_text(encoding="utf-8")
 )
-"""The table of key files' access lists with the Engine's verdicts, which the Engine's own test reads too."""
+"""The table of key files' access lists with the Engine's verdicts, which the Engine's own test reads too, kept in
+the contract's package beside the other table the clients share."""
 
 
 def sid_bytes(text: str) -> bytes:
@@ -111,6 +113,33 @@ def test_reads_any_bytes_as_a_security_identifier_or_as_none_without_failing(dat
     assert written is None or written.startswith("S-1-")
 
 
+@given(st.binary(max_size=200), st.integers(0, 2**64 - 1), st.sampled_from([4, 8]))
+def test_reads_any_bytes_as_a_token_record_or_as_none_without_failing(record: bytes, address: int, size: int) -> None:
+    account = token_user_account(record, address, size)
+    assert account is None or account.startswith("S-1-")
+
+
+@given(identifiers, st.sampled_from([4, 8]), st.data())
+def test_reads_the_account_a_token_record_names_after_its_own_fields_alone(
+    text: str, size: int, data: st.DataObject
+) -> None:
+    # A record as GetTokenInformation writes it: a pointer and a 32-bit field, padded to two pointers, 8 bytes on a
+    # 32-bit Python and 16 on a 64-bit one, then the identifier, at an address anywhere in the pointer's range.
+    sid = sid_bytes(text)
+    address: int = data.draw(st.integers(0, (1 << (8 * size)) - 1))
+    fields = 2 * size
+
+    def record_pointing_at(at: int) -> bytes:
+        pointer = (address + at) % (1 << (8 * size))
+        return pointer.to_bytes(size, "little") + b"\0" * (fields - size) + sid
+
+    assert token_user_account(record_pointing_at(fields), address, size) == text
+    # A pointer into the record's own fields, to its end or past it, or before its start, reads nothing.
+    record = record_pointing_at(fields)
+    for at in [0, data.draw(st.integers(0, fields - 1)), len(record), len(record) + 1, -1]:
+        assert token_user_account(record_pointing_at(at), address, size) is None, at
+
+
 @given(st.lists(plain_entries | other_entries, max_size=8), st.sampled_from([2, 4]))
 def test_reads_each_entry_of_a_list_as_windows_keeps_it(entries: list[ListEntry], revision: int) -> None:
     assert entries_of(acl_bytes(entries, revision)) == tuple(entries)
@@ -124,10 +153,13 @@ def test_reads_any_bytes_as_a_list_or_as_none_without_failing(data: bytes) -> No
 
 @given(st.lists(plain_entries, min_size=1, max_size=4), st.data())
 def test_reads_a_list_cut_short_anywhere_as_none(entries: list[ListEntry], data: st.DataObject) -> None:
-    # The header still counts every entry, so a list cut short is not one whole, whatever its size says.
+    # The header still counts every entry, so a list cut short is not one whole.
     whole = acl_bytes(entries)
     cut = data.draw(st.integers(0, len(whole) - 1))
     assert entries_of(whole[:cut]) is None
+    # And with the size written as the bytes cut, so that each entry's own bounds refuse it, not the list's size.
+    if cut >= 8:
+        assert entries_of(whole[:2] + cut.to_bytes(2, "little") + whole[4:cut]) is None
 
 
 def oversized(acl: bytes) -> bytes:
@@ -139,7 +171,7 @@ def oversized(acl: bytes) -> bytes:
     ("acl", "why"),
     [
         (acl_bytes([], revision=3), "a revision but 2 or 4"),
-        (bytes([2, 0, 8, 0, 1, 0, 0, 0]) + bytes([0, 0, 4, 0, 0, 0, 0, 0]), "an entry shorter than its own header"),
+        (bytes([2, 0, 16, 0, 1, 0, 0, 0]) + bytes([9, 0, 4, 0, 0, 0, 0, 0]), "an entry shorter than its own header"),
         (oversized(acl_bytes([ListEntry(0, 0, 1, "S-1-5-18")])), "a list whose size is past its bytes"),
         (bytes([2, 0, 16, 0, 1, 0, 0, 0]) + bytes([0, 0, 8, 0, 1, 0, 0, 0]), "a plain grant with no account"),
     ],
@@ -354,13 +386,16 @@ def test_refuses_a_file_it_cannot_open_with_the_systems_words(stand_in: StandIn)
 
 def test_refuses_where_the_user_it_runs_as_cannot_be_read(stand_in: StandIn, monkeypatch: pytest.MonkeyPatch) -> None:
     def unread() -> str:
-        raise OSError(None, "its token's record holds no valid account identifier")
+        raise OSError(None, "the record of its token holds no valid account identifier")
 
     monkeypatch.setattr(stand_in, "user", unread)
-    with pytest.raises(
-        KeyFileError, match=re.escape("cannot be read: its token's record holds no valid account identifier") + "$"
-    ):
+    with pytest.raises(KeyFileError) as raised:
         _read_on_windows("C:\\state\\engine.key")
+    assert str(raised.value) == (
+        "No key was given, and the Engine's key file C:\\state\\engine.key cannot be checked: the account this program "
+        "runs as cannot be read from Windows (the record of its token holds no valid account identifier). Give the "
+        "client its key"
+    )
 
 
 def test_refuses_where_windows_calls_cannot_be_made_and_says_to_give_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,5 +404,5 @@ def test_refuses_where_windows_calls_cannot_be_made_and_says_to_give_the_key(mon
         _read_on_windows("C:\\state\\engine.key")
     assert str(raised.value) == (
         "No key was given, and the Engine's key file C:\\state\\engine.key cannot be checked: this Python cannot call "
-        "Windows' own functions through ctypes, so who may read the file cannot be read. Give the client its key"
+        "Windows' own functions through ctypes, so the file's access list cannot be read. Give the client its key"
     )

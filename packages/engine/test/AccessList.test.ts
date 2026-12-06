@@ -128,10 +128,11 @@ describe("AccessList.problemOf, for every user", () => {
 })
 
 /**
- * The table of key files' access lists, `FileAccess.cases.json`: each list as
- * Windows keeps its entries, with the user it is judged for and the Engine's
- * verdict. The file is plain data, so that the Python SDK's tests hold its
- * own judge of a key file's list to the same cases.
+ * The table of key files' access lists, the contract's
+ * `FileAccess.cases.json`: each list as Windows keeps its entries, with the
+ * user it is judged for and the Engine's verdict. The file is plain data, kept
+ * beside the other table the clients share, so that the Python SDK's tests
+ * hold its own judge of a key file's list to the same cases.
  */
 const FileAccessCases = Schema.Struct({
   description: Schema.String,
@@ -148,10 +149,12 @@ const FileAccessCases = Schema.Struct({
   }))
 })
 
-describe("AccessList.problemOf, of a key file, by the table both clients read", () => {
+describe("AccessList.problemOf, of a key file, by the table the Python client reads too", () => {
   it("judges each list in the table as the table says, in its exact words", () => {
     const table = Schema.decodeUnknownSync(FileAccessCases)(
-      JSON.parse(readFileSync(join(import.meta.dirname, "FileAccess.cases.json"), "utf8"))
+      JSON.parse(
+        readFileSync(join(import.meta.dirname, "..", "..", "contract", "test", "FileAccess.cases.json"), "utf8")
+      )
     )
     // More than 20, so that a table that moved or lost its cases fails here rather than checking none.
     assert.isAbove(table.cases.length, 20)

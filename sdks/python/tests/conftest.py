@@ -8,12 +8,14 @@ need the Engine are skipped, except in CI, where they fail.
 """
 
 import contextlib
+import functools
 import json
 import os
 import queue
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -25,7 +27,7 @@ from typing import Any
 import pytest
 
 from xrio import Batch, JobResponse
-from xrio._key_file import read_key
+from xrio._key_file import FILE_NAME, read_key
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 """The repository's root, whose ``xrio`` command the tests run."""
@@ -42,6 +44,58 @@ KEY = "A" * 43
 
 ENGINE = "http://127.0.0.1:41231"
 """Where a stand-in answers: no socket is opened at it."""
+
+
+def write_key(state_directory: Path, content: str) -> Path:
+    """A key file holding ``content`` in ``state_directory``, made if missing, private as the Engine requires.
+
+    Off Windows by its mode, ``0600``. On Windows, which keeps no modes, by
+    its access list, given to the file directly, with nothing taken from its
+    folder: this user and the system with every right, and OWNER RIGHTS
+    reading the list, as the private list a file in the Engine's private
+    state directory takes from it.
+    """
+    state_directory.mkdir(exist_ok=True)
+    path = state_directory / FILE_NAME
+    # In UTF-8, as the Engine writes and reads the file, whatever locale the tests run in.
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o600)
+    if sys.platform == "win32":
+        icacls(path, "/inheritance:r", "/grant:r", "*S-1-3-4:(RC)", "*S-1-5-18:(F)", f"*{windows_user()}:(F)")
+    return path
+
+
+def icacls(path: Path, *arguments: str) -> None:
+    """Windows' ``icacls`` on ``path``, which changes its access list by security identifiers, in any language."""
+    subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
+
+
+@functools.cache
+def windows_user() -> str:
+    """The security identifier of the account the tests run as, as Windows' own ``whoami`` gives it.
+
+    Read apart from the client's own read of its token, so that the key file a
+    test makes private is private to the account Windows names.
+    """
+    given = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True, text=True)
+    return given.stdout.strip().rsplit(",", 1)[1].strip('"')
+
+
+WINDOWS_MAY_NOT_LINK = 1314
+"""Windows' error for an account without the right to make a symbolic link, as a standard one without Developer Mode."""
+
+
+def link_or_skip(link: Path, target: Path) -> None:
+    """``link`` made a symbolic link to ``target``, or the test skipped where Windows lets this account make none.
+
+    A hosted runner's account may, so the case runs there.
+    """
+    try:
+        link.symlink_to(target)
+    except OSError as refused:
+        if getattr(refused, "winerror", None) == WINDOWS_MAY_NOT_LINK:
+            pytest.skip("Windows does not let this account make a symbolic link")
+        raise
 
 
 def batch_of(response: JobResponse) -> Batch:

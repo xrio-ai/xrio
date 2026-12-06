@@ -1,5 +1,5 @@
 {
-  "description": "Access lists of a key file, each entry as Windows keeps it: its type (0 a plain grant, 1 a plain deny, any other one with a condition, one for an object, or another kind), its flags, its rights as a mask, and its account as Windows writes a security identifier, null for an entry of another type; entries null for a file with no list at all. Each case gives the Engine's verdict for the user named here, problem null where the list is private to that user, or the exact words of why it is not. The Engine's tests and the Python SDK's tests read this file, so that each client's judge of a key file's list is the Engine's.",
+  "description": "Access lists of a key file, each entry as Windows keeps it: its type (0 a plain grant, 1 a plain deny, any other one with a condition, one for an object, or another kind), its flags, its rights as a mask, and its account as Windows writes a security identifier, null for an entry of another type; entries null for a file with no list at all. Each case gives the Engine's verdict for the user named here, problem null where the list is private to that user, or the exact words of why it is not. The Engine's tests and the Python SDK's tests read this file, so that the Python client's judge of a key file's list is held to the Engine's.",
   "user": "S-1-5-21-3844424287-2097225502-1594716964-1001",
   "cases": [
     {
@@ -719,6 +719,450 @@
         }
       ],
       "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Interactive may read it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179785,
+          "account": "S-1-5-4"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-5-4 (Interactive) read it)"
+    },
+    {
+      "name": "Guests may read it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179785,
+          "account": "S-1-5-32-546"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-5-32-546 (Guests) read it)"
+    },
+    {
+      "name": "Anonymous Logon may read it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179785,
+          "account": "S-1-5-7"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-5-7 (Anonymous Logon) read it)"
+    },
+    {
+      "name": "All Application Packages may read it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179785,
+          "account": "S-1-15-2-1"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-15-2-1 (All Application Packages) read it)"
+    },
+    {
+      "name": "Users may read its data alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-5-32-545 (Users) read it)"
+    },
+    {
+      "name": "Users may read its extended attributes alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 8,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "other users may read it (its access list lets S-1-5-32-545 (Users) read it)"
+    },
+    {
+      "name": "Users may write its data alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may append to it alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 4,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may write its extended attributes alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 16,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may delete what a folder holds alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 64,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may write its attributes alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 256,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may change its list alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 262144,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may take its ownership alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 524288,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "Users may write it by the generic right alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 131072,
+          "account": "S-1-3-4"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1073741824,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "problem": "others may change it (its access list lets S-1-5-32-545 (Users) change it)"
+    },
+    {
+      "name": "an OWNER RIGHTS entry that gives reading the list and waiting on it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179648,
+          "account": "S-1-3-4"
+        }
+      ],
+      "problem": "others may change it (its access list lets its owner change it)"
     }
   ]
 }

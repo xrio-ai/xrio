@@ -7,7 +7,6 @@ them against a real Engine.
 
 import base64
 import contextlib
-import functools
 import json
 import os
 import platform
@@ -20,7 +19,7 @@ from typing import Any, NoReturn
 
 import httpx
 import pytest
-from conftest import REPOSITORY, Engine
+from conftest import REPOSITORY, Engine, icacls, link_or_skip, write_key
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -44,35 +43,6 @@ from xrio._key_file import (
 
 # 32 bytes in base64url, as the Engine writes a key.
 KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ"
-
-
-def write_key(state_directory: Path, content: str) -> Path:
-    state_directory.mkdir(exist_ok=True)
-    path = state_directory / FILE_NAME
-    # In UTF-8, as the Engine writes and reads the file, whatever locale the tests run in.
-    path.write_text(content, encoding="utf-8")
-    path.chmod(0o600)
-    if sys.platform == "win32":
-        # Windows keeps no modes: the file is made private by its access list, as the Engine makes its key file's,
-        # taking nothing from its folder: this user and the system with every right, OWNER RIGHTS reading the list.
-        icacls(path, "/inheritance:r", "/grant:r", "*S-1-3-4:(RC)", "*S-1-5-18:(F)", f"*{windows_user()}:(F)")
-    return path
-
-
-def icacls(path: Path, *arguments: str) -> None:
-    """Windows' ``icacls`` on ``path``, which changes its access list by security identifiers, in any language."""
-    subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
-
-
-@functools.cache
-def windows_user() -> str:
-    """The security identifier of the account the tests run as, as Windows' own ``whoami`` gives it.
-
-    Read apart from the client's own read of its token, so that the key file a
-    test makes private is private to the account Windows names.
-    """
-    given = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True, text=True)
-    return given.stdout.strip().rsplit(",", 1)[1].strip('"')
 
 
 def path_named(base: Path, name: bytes) -> str:
@@ -136,6 +106,70 @@ def test_on_windows_refuses_a_junction_at_the_key_files_name_without_reading_whe
         read_key(tmp_path / "state")
 
 
+@ON_WINDOWS
+def test_on_windows_refuses_a_link_put_at_the_key_files_name_as_it_is_opened_and_reads_nothing_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Right before the client opens the file, it is replaced by a link to another private key file: the open, made
+    # once with no link followed, finds the link and reads nothing of what it names. The link is put there by
+    # whichever open the client makes, Python's own or Windows' through the client's calls.
+    path = write_key(tmp_path / "state", KEY)
+    elsewhere = write_key(tmp_path / "elsewhere", "E" * 43)
+    swapped: list[str] = []
+
+    def swap(name: str) -> None:
+        if not swapped and name.endswith(FILE_NAME):
+            path.unlink()
+            link_or_skip(path, elsewhere)
+            swapped.append(name)
+
+    python_open = os.open
+
+    def open_after_swap(name: str, flags: int, mode: int = 0o777) -> int:
+        swap(os.fspath(name))
+        return python_open(name, flags, mode)
+
+    monkeypatch.setattr(os, "open", open_after_swap)
+    calls = getattr(key_file_module, "windows_calls", lambda: None)()
+    if calls is not None:
+
+        def windows_open_after_swap(name: str, backup: bool) -> int:  # noqa: FBT001 (as Windows' own open takes it)
+            swap(name)
+            return int(calls.open(name, backup))
+
+        monkeypatch.setattr(key_file_module, "windows_calls", lambda: calls._replace(open=windows_open_after_swap))
+    with pytest.raises(KeyFileError, match=re.escape("cannot be read: it is a symbolic link or a junction") + "$"):
+        read_key(tmp_path / "state")
+    assert swapped
+
+
+@ON_WINDOWS
+def test_on_windows_without_ctypes_refuses_the_default_key_file_where_userprofile_is_unset(tmp_path: Path) -> None:
+    # The default state directory is made from LOCALAPPDATA, which names a folder, without asking Windows for the
+    # profile's folder, which a Python without ctypes cannot; and the key file there is refused, not read unchecked.
+    (tmp_path / "xrio" / "State").mkdir(parents=True)
+    write_key(tmp_path / "xrio" / "State", KEY)
+    environment = {
+        name: value for name, value in os.environ.items() if name not in ("USERPROFILE", STATE_DIRECTORY_VARIABLE)
+    }
+    environment["LOCALAPPDATA"] = str(tmp_path)
+    script = (
+        "import sys\n"
+        "sys.modules['ctypes'] = None\n"
+        "from xrio import KeyFileError, Xrio\n"
+        "try:\n"
+        "    Xrio('http://127.0.0.1:2')\n"
+        "except KeyFileError as refused:\n"
+        "    print(refused)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    refused = done.stdout.decode().strip()
+    assert refused.startswith("No key was given, and the Engine's key file ")
+    assert f"\\xrio\\State\\{FILE_NAME} cannot be checked: this Python cannot call" in refused
+    assert refused.endswith("so the file's access list cannot be read. Give the client its key")
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="the test makes a symbolic link, which Windows lets only some users make"
 )
@@ -188,7 +222,7 @@ def test_refuses_a_file_that_holds_no_key_without_saying_what_it_holds(tmp_path:
 
 def test_refuses_a_symbolic_link_without_following_it(tmp_path: Path) -> None:
     target = write_key(tmp_path / "elsewhere", KEY)
-    (tmp_path / FILE_NAME).symlink_to(target)
+    link_or_skip(tmp_path / FILE_NAME, target)
     with pytest.raises(KeyFileError, match="it is a symbolic link"):
         read_key(tmp_path)
 
@@ -318,7 +352,9 @@ def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder_to_
     monkeypatch.setenv("HOME", "C:\\Users\\u")
     monkeypatch.setenv("HOMEDRIVE", "C:")
     monkeypatch.setenv("HOMEPATH", "\\Users\\u")
-    with pytest.raises(KeyFileError, match="USERPROFILE is unset and Windows gives no profile's folder"):
+    with pytest.raises(
+        KeyFileError, match="USERPROFILE is unset and no profile's folder for this account can be read from Windows"
+    ):
         default_state_directory()
 
 
@@ -498,8 +534,8 @@ def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_ch
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     if sys.platform == "win32":
         refusal = (
-            "cannot be checked: this Python cannot call Windows' own functions through ctypes, so who may read the "
-            "file cannot be read. Give the client its key"
+            "cannot be checked: this Python cannot call Windows' own functions through ctypes, so the file's access "
+            "list cannot be read. Give the client its key"
         )
         assert done.stdout.decode().strip().endswith(refusal)
     else:

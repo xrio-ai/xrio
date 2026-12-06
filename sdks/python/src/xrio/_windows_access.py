@@ -13,9 +13,10 @@ no text parsed (``entries_of``), and judged as the Engine judges the access
 list of its key file (``problem_of``). No program is started.
 """
 
+import contextlib
 import functools
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, Final, Literal, NamedTuple
 
 
@@ -98,9 +99,9 @@ def read_file(calls: Calls, path: str, limit: int) -> Found | None:
     holds against this user, with no link or junction at ``path`` followed. A
     folder opens only with backup semantics, which for an account whose
     backup privilege is enabled reads it whatever its list says; so that open
-    is made only where the first failed, and only tells a folder, which is no
-    key file: a file that opens only so is refused with the first open's error,
-    as one this user may not read. A regular file's access list and its bytes,
+    is made only where the first failed, and only tells a folder or a link,
+    neither of which is read further: a file that opens only so is refused
+    with the first open's error, as one this user may not read. A regular file's access list and its bytes,
     up to one past ``limit``, come from the one handle; a link or a junction is
     read as itself and nothing of what it names is read.
 
@@ -184,6 +185,23 @@ def sid_text(sid: bytes) -> str | None:
     at = _SID_HEADER_SIZE
     numbers = (str(int.from_bytes(sid[at + 4 * index : at + 4 * index + 4], "little")) for index in range(parts))
     return "-".join(("S-1", written, *numbers))
+
+
+def token_user_account(record: bytes, address: int, pointer_size: int) -> str | None:
+    """The account a TOKEN_USER record names, as ``GetTokenInformation`` writes it at ``address``, or ``None``.
+
+    The record is a pointer to the account's identifier and a 32-bit field,
+    which take two of the machine's pointers, ``pointer_size`` bytes each,
+    and Windows writes the identifier in the same record after them. It is
+    read there, and a pointer that leads into those fields or past the
+    record's end, counted modulo the pointer's range as the machine counts,
+    gives none, so that no memory but the record's is read.
+    """
+    fields = 2 * pointer_size
+    if len(record) < fields:
+        return None
+    at = (int.from_bytes(record[:pointer_size], "little") - address) % 2 ** (8 * pointer_size)
+    return sid_text(record[at:]) if fields <= at < len(record) else None
 
 
 _ACL_HEADER_SIZE: Final = 8
@@ -339,16 +357,19 @@ if sys.platform == "win32":
     _INVALID_HANDLE: Final = ctypes.c_void_p(-1).value if _CTYPES else None
     _TOKEN_USER_SIZE: Final = 128
     """Room for a TOKEN_USER record: its pointer and attributes, and the longest security identifier after them."""
-    _TOKEN_USER_FIELDS: Final = 16
-    """The size of a TOKEN_USER record's own fields, before the identifier Windows writes after them."""
 
     # The annotations that name ctypes' types are written as text, so that a Python before 3.14, which reads
     # annotations as a function is defined, imports this module where ctypes cannot be imported.
 
-    def _libraries() -> "tuple[ctypes.WinDLL, ctypes.WinDLL]":
-        """``kernel32`` and ``advapi32``, with the signatures of the functions read here, keeping each one's error."""
+    @functools.cache
+    def _libraries() -> "tuple[ctypes.WinDLL, ctypes.WinDLL, ctypes.WinDLL]":
+        """``kernel32``, ``advapi32`` and ``userenv``, with the signatures of the functions read here.
+
+        Each keeps its error for ``_failed``.
+        """
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         security = ctypes.WinDLL("advapi32", use_last_error=True)
+        profiles = ctypes.WinDLL("userenv", use_last_error=True)
         handle, pointer, dword = wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD
         dword_pointer = ctypes.POINTER(dword)
         signatures: list[tuple[Any, list[Any], Any]] = [
@@ -361,15 +382,37 @@ if sys.platform == "win32":
             (security.GetSecurityInfo, [handle, ctypes.c_int, dword, *[ctypes.POINTER(pointer)] * 5], dword),
             (security.OpenProcessToken, [handle, dword, ctypes.POINTER(handle)], wintypes.BOOL),
             (security.GetTokenInformation, [handle, ctypes.c_int, pointer, dword, dword_pointer], wintypes.BOOL),
+            (profiles.GetUserProfileDirectoryW, [handle, wintypes.LPWSTR, dword_pointer], wintypes.BOOL),
         ]
         for function, arguments, result in signatures:
             function.argtypes = arguments
             function.restype = result
-        return kernel, security
+        return kernel, security, profiles
+
+    def _loaded() -> "tuple[ctypes.WinDLL, ctypes.WinDLL, ctypes.WinDLL] | None":
+        """Windows' libraries (``_libraries``), or ``None`` where this Python has no ``ctypes`` or cannot load them."""
+        if not _CTYPES:
+            return None
+        try:
+            return _libraries()
+        except (OSError, AttributeError):
+            return None
 
     def _failed() -> OSError:
         """This thread's last error, which ``use_last_error`` kept as the call that failed returned."""
         return ctypes.WinError(ctypes.get_last_error())
+
+    @contextlib.contextmanager
+    def _process_token(kernel: "ctypes.WinDLL", security: "ctypes.WinDLL") -> "Iterator[wintypes.HANDLE]":
+        """This process's own token, opened to query it, and closed once used."""
+        token_query = 0x0008
+        token = wintypes.HANDLE()
+        if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_query, ctypes.byref(token)):
+            raise _failed()
+        try:
+            yield token
+        finally:
+            kernel.CloseHandle(token)
 
     def _open(kernel: "ctypes.WinDLL", name: str, backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
         """``CreateFileW`` on the entry itself, for its security, attributes and, but with ``backup``, its data."""
@@ -426,28 +469,40 @@ if sys.platform == "win32":
         kernel.CloseHandle(handle)
 
     def _user(kernel: "ctypes.WinDLL", security: "ctypes.WinDLL") -> str:
-        """The account of this process's token, from its TOKEN_USER record.
-
-        The record holds a pointer to the account's identifier, which Windows
-        writes in the same record after its own fields: it is read there, and
-        a pointer that leads elsewhere is refused, so that no memory but the
-        record's is read.
-        """
-        token_query, token_user = 0x0008, 1
-        token = wintypes.HANDLE()
-        if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_query, ctypes.byref(token)):
-            raise _failed()
-        try:
-            record = ctypes.create_string_buffer(_TOKEN_USER_SIZE)
+        """The account of this process's token, from its TOKEN_USER record (``token_user_account``)."""
+        token_user = 1
+        record = ctypes.create_string_buffer(_TOKEN_USER_SIZE)
+        with _process_token(kernel, security) as token:
             if not security.GetTokenInformation(token, token_user, record, len(record), ctypes.byref(wintypes.DWORD())):
                 raise _failed()
-        finally:
-            kernel.CloseHandle(token)
-        at = (ctypes.c_void_p.from_buffer(record).value or 0) - ctypes.addressof(record)
-        account = sid_text(record.raw[at:]) if _TOKEN_USER_FIELDS <= at < len(record) else None
+        account = token_user_account(record.raw, ctypes.addressof(record), ctypes.sizeof(ctypes.c_void_p))
         if account is None:
-            raise OSError(None, "its token's record holds no valid account identifier")
+            raise OSError(None, "the record of its token holds no valid account identifier")
         return account
+
+    def profile_folder() -> str | None:
+        """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
+
+        Node's ``os.homedir`` asks Windows then, through ``GetUserProfileDirectoryW``
+        with the process's own token, and so does this. ``None`` where Windows
+        gives none, or where this Python cannot ask it, as one without
+        ``ctypes``.
+        """
+        libraries = _loaded()
+        if libraries is None:
+            return None
+        kernel, security, profiles = libraries
+        try:
+            with _process_token(kernel, security) as token:
+                size = wintypes.DWORD(0)
+                # The first call gives the size the folder's name needs, as Node's does.
+                profiles.GetUserProfileDirectoryW(token, None, ctypes.byref(size))
+                if size.value == 0:
+                    return None
+                name = ctypes.create_unicode_buffer(size.value)
+                return name.value if profiles.GetUserProfileDirectoryW(token, name, ctypes.byref(size)) else None
+        except OSError:
+            return None
 
     @functools.cache
     def windows_calls() -> Calls | None:
@@ -457,12 +512,10 @@ if sys.platform == "win32":
         still imports the SDK, or where Windows' libraries cannot be loaded: a
         client there cannot check the key file, and refuses it.
         """
-        if not _CTYPES:
+        libraries = _loaded()
+        if libraries is None:
             return None
-        try:
-            kernel, security = _libraries()
-        except (OSError, AttributeError):
-            return None
+        kernel, security, _ = libraries
         return Calls(
             functools.partial(_open, kernel),
             functools.partial(_attributes, kernel),
@@ -476,4 +529,8 @@ else:
 
     def windows_calls() -> Calls | None:
         """None: off Windows, the key file is checked by its owner and its mode, and no call of Windows' is made."""
+        return None
+
+    def profile_folder() -> str | None:
+        """None: off Windows there is no profile's folder, and the account database gives the home folder."""
         return None

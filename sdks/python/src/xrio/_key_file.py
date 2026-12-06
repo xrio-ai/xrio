@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
-from xrio._windows_access import problem_of, read_file, windows_calls
+from xrio._windows_access import problem_of, profile_folder, read_file, windows_calls
 
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
@@ -206,48 +206,15 @@ def _as_written(platform: str, base: str, *parts: str) -> str:
     return separator.join([base.removesuffix(separator), *parts])
 
 
-if sys.platform == "win32":
+def _profile_folder() -> str | None:
+    """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
 
-    def _profile_folder() -> str | None:
-        """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
-
-        Node's ``os.homedir`` asks Windows then, through ``GetUserProfileDirectoryW``
-        with the process's own token: so does the client, where Python's own
-        lookup would read ``HOMEDRIVE`` and ``HOMEPATH``, which may name
-        another folder. ``None`` when Windows gives none.
-        """
-        import ctypes  # noqa: PLC0415 (Windows' own libraries, loaded on Windows alone)
-        from ctypes import wintypes  # noqa: PLC0415
-
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        userenv = ctypes.WinDLL("userenv", use_last_error=True)
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-        advapi32.OpenProcessToken.restype = wintypes.BOOL
-        userenv.GetUserProfileDirectoryW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        userenv.GetUserProfileDirectoryW.restype = wintypes.BOOL
-        token_query = 0x0008
-        token = wintypes.HANDLE()
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
-            return None
-        try:
-            size = wintypes.DWORD(0)
-            # The first call gives the size the folder's name needs, as Node's does.
-            userenv.GetUserProfileDirectoryW(token, None, ctypes.byref(size))
-            if size.value == 0:
-                return None
-            name = ctypes.create_unicode_buffer(size.value)
-            return name.value if userenv.GetUserProfileDirectoryW(token, name, ctypes.byref(size)) else None
-        finally:
-            kernel32.CloseHandle(token)
-
-else:
-
-    def _profile_folder() -> str | None:
-        """None: off Windows there is no profile's folder, and the account database gives the home folder."""
-        return None
+    On Windows, as Windows gives it (``_windows_access.profile_folder``), where
+    Python's own lookup would read ``HOMEDRIVE`` and ``HOMEPATH``, which may
+    name another folder. ``None`` where Windows gives none or cannot be asked,
+    and off Windows, where the account database gives the home folder.
+    """
+    return profile_folder()
 
 
 def _on_windows(home: str, local_app_data: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
@@ -364,7 +331,7 @@ def default_state_directory() -> str:
         unfound = (
             "the account database has no home folder for this user"
             if made.variable == "HOME"
-            else "Windows gives no profile's folder for this account"
+            else "no profile's folder for this account can be read from Windows"
         )
         message = (
             f"No key was given, and the Engine's default state directory cannot be found: {made.variable} is "
@@ -642,8 +609,9 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
             bytes that are not UTF-8; or it does not exist or cannot be read,
             or resolves to a name that is not UTF-8; or the file is missing or
             cannot be read, holds no key, or is one the Engine would refuse;
-            or, on Windows, Python here cannot call Windows' own functions, so
-            that who may read the file cannot be checked. Its message names
+            or, on Windows, Python here cannot call Windows' own functions, or
+            cannot read the account it runs as, so that the file cannot be
+            checked. Its message names
             the state directory or the file, never what the file holds.
     """
     path = os.path.join(_resolved(state_directory), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
@@ -678,12 +646,11 @@ def _read_on_windows(path: str) -> bytes:
     if calls is None:
         message = (
             f"No key was given, and the Engine's key file {path} cannot be checked: this Python cannot call "
-            "Windows' own functions through ctypes, so who may read the file cannot be read. Give the client its key"
+            "Windows' own functions through ctypes, so the file's access list cannot be read. Give the client its key"
         )
         raise KeyFileError(message)
     try:
         found = read_file(calls, path, _MAX_BYTES)
-        user = calls.user()
     except OSError as error:
         message = f"No key was given, and the Engine's key file {path} cannot be read: {error.strerror}"
         raise KeyFileError(message) from None
@@ -697,6 +664,14 @@ def _read_on_windows(path: str) -> bytes:
     if found.kind == "Folder":
         message = f"No key was given, and the Engine's key file {path} is not a regular file"
         raise KeyFileError(message)
+    try:
+        user = calls.user()
+    except OSError as error:
+        message = (
+            f"No key was given, and the Engine's key file {path} cannot be checked: the account this program runs as "
+            f"cannot be read from Windows ({error.strerror}). Give the client its key"
+        )
+        raise KeyFileError(message) from None
     problem = problem_of(found.access_list, user)
     if problem is not None:
         message = f"No key was given, and the Engine's key file {path} is one the Engine refuses: {problem}"
