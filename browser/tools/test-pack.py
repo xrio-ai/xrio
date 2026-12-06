@@ -288,8 +288,8 @@ def refusal_of(names):
 def act_once_opened(pipe, action):
     """A started thread that opens the named pipe PIPE to write once a
     reader opens it, waiting 60 seconds at most, so that a test whose reader
-    never opens it leaves no thread, then runs ACTION and closes its end,
-    which the reader reads as the file's end."""
+    never opens it leaves no thread, then runs ACTION with the pipe's write
+    end and closes that end, which the reader reads as the file's end."""
 
     def act():
         deadline = time.monotonic() + 60
@@ -302,7 +302,7 @@ def act_once_opened(pipe, action):
                     return
                 time.sleep(0.01)
         try:
-            action()
+            action(end)
         finally:
             os.close(end)
 
@@ -313,20 +313,11 @@ def act_once_opened(pipe, action):
 
 def write_once_opened(pipe, text, pause):
     """A started thread that writes TEXT whole through the named pipe PIPE
-    once a reader opens it, waiting 60 seconds at most, so that a test whose
-    reader never opens it leaves no thread, and PAUSE seconds more before it
-    writes, so that whatever the reader does on opening comes first."""
+    once a reader opens it, as act_once_opened waits for one, and PAUSE
+    seconds more before it writes, so that whatever the reader does on
+    opening comes first."""
 
-    def write():
-        deadline = time.monotonic() + 60
-        while True:
-            try:
-                end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
-                break
-            except OSError as error:
-                if error.errno != errno.ENXIO or time.monotonic() > deadline:
-                    return
-                time.sleep(0.01)
+    def write(end):
         try:
             os.set_blocking(end, True)
             time.sleep(pause)
@@ -336,12 +327,8 @@ def write_once_opened(pipe, text, pause):
         except BrokenPipeError:
             # The reader closed its end: it takes no more.
             pass
-        finally:
-            os.close(end)
 
-    writer = threading.Thread(target=write)
-    writer.start()
-    return writer
+    return act_once_opened(pipe, write)
 
 
 def first_on_path(test, path):
@@ -822,7 +809,7 @@ class PackTest(unittest.TestCase):
         os.mkfifo(pipe)
         os.utime(pipe, (1_000_000_000, 1_000_000_000))
         builder = act_once_opened(
-            pipe, lambda: record.write_text(record.read_text().replace(f"source {source}", f"source {'1' * 40}"))
+            pipe, lambda _: record.write_text(record.read_text().replace(f"source {source}", f"source {'1' * 40}"))
         )
         self.addCleanup(builder.join, 70)
         before = set(self.root.iterdir())
@@ -842,12 +829,39 @@ class PackTest(unittest.TestCase):
         os.utime(pipe, (1_000_000_000, 1_000_000_000))
         rebuilt = self.fixture.out / "resources.pak.new"
 
-        def rebuild():
+        def rebuild(_):
             rebuilt.write_bytes(b"resources built again")
             os.utime(rebuilt, (1_000_000_000, 1_000_000_000))
             os.replace(rebuilt, pipe)
 
         builder = act_once_opened(pipe, rebuild)
+        self.addCleanup(builder.join, 70)
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, "resources.pak changed while it was packed: pack once no build runs"):
+            self.fixture.pack()
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_refuses_a_file_whose_time_alone_moves_while_it_is_packed(self):
+        # resources.pak is a pipe, which this test's thread opens as the
+        # packing reads it, then gives a later time no newer than the
+        # record, as a build that wrote it again in place would, before it
+        # gives the pipe's end. It first writes more than the pipe holds,
+        # which returns only once the packing reads, so that the time moves
+        # after the packing took the file's identity. Its device, inode and
+        # size stay, so that only the time in that identity can refuse it.
+        pipe = self.fixture.out / "resources.pak"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        os.utime(pipe, (1_000_000_000, 1_000_000_000))
+
+        def rewrite(end):
+            os.set_blocking(end, True)
+            data = bytes(1 << 20)
+            while data:
+                data = data[os.write(end, data) :]
+            os.utime(pipe, (1_000_000_001, 1_000_000_001))
+
+        builder = act_once_opened(pipe, rewrite)
         self.addCleanup(builder.join, 70)
         before = set(self.root.iterdir())
         with self.assertRaisesRegex(pack.PackError, "resources.pak changed while it was packed: pack once no build runs"):
