@@ -1074,13 +1074,58 @@ describe("Mapper", () => {
 
   it.live("stops reading one long document type declaration once its time is over", () =>
     Effect.gen(function*() {
-      // A sitemap whose one document type declaration, a single step of its reading, takes about half a second.
-      const slowBody = () => encode(`<!DOCTYPE urlset [${"x".repeat(45 * 1024 * 1024)}]>${urlsetText(entry(at("/a")))}`)
-      const { fetcher } = standIn({ [at("/sitemap.xml")]: { status: 200, slowBody, delayMs: 950 } })
-      const started = performance.now()
-      const response = yield* mapWith(fetcher, { sources: "sitemaps", timeoutMs: 1_000 })
+      // A sitemap whose one document type declaration, of 45 MiB, is read a byte at a time, and the entry after it.
+      const body = encode(`<!DOCTYPE urlset [${"x".repeat(45 * 1024 * 1024)}]>${urlsetText(entry(at("/a")))}`)
+      const { fetcher } = standIn({ [at("/sitemap.xml")]: { status: 200, slowBody: () => body, delayMs: 0 } })
+      // The Map's monotonic clock stands still until the sitemap is handed over, and from then on moves 1 ms at
+      // each reading until it is 1 ms past the Map's time, where it stays, as in the case of a robots.txt read
+      // again near its end: the parser asks the time once every 1,024 bytes of the declaration, so the time ends
+      // about 1 MiB into it on every machine, however long the machine takes to read that far. A sleep that ends
+      // after the hand-over waits for the clock to move, so that the Map's timer cannot read it first. What this
+      // gives up: no time is read on the machine's clock, so the case does not check that the Map answers
+      // promptly in real time, which a busy machine's stalls between two of the parser's steps move. It asserts
+      // what that rests on instead: the time asked while the declaration is read, and the reading ended once it
+      // is over, not asked again for the 44 MiB left.
+      const timeoutMs = 1_000
+      const live = yield* Clock.Clock
+      const heldAt = live.monotonicTimeNanosUnsafe()
+      const running = Deferred.makeUnsafe<void>()
+      let handedOver = false
+      let readings: number | undefined
+      let readPastTime = 0
+      const monotonic = () => {
+        if (readings === undefined) {
+          if (!handedOver) return heldAt
+          readings = 0
+          Deferred.doneUnsafe(running, Effect.void)
+        }
+        if (readings === timeoutMs + 1) readPastTime++
+        readings = Math.min(readings + 1, timeoutMs + 1)
+        return heldAt + BigInt(readings) * 1_000_000n
+      }
+      const sleep: Clock.Clock["sleep"] = (duration) =>
+        Effect.andThen(
+          live.sleep(duration),
+          Effect.suspend(() => handedOver ? Deferred.await(running) : Effect.void)
+        )
+      const clock: Clock.Clock = Object.assign(withMonotonicTime(live, monotonic), { sleep })
+      const holding: Mapper.MapFetcher = {
+        fetch: fetcher.fetch,
+        fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
+          Effect.tap(fetcher.fetchFile(url, options), () =>
+            Effect.sync(() => {
+              if (url === at("/sitemap.xml")) handedOver = true
+            }))
+      }
+      const response = yield* mapWith(holding, { sources: "sitemaps", timeoutMs }).pipe(
+        Effect.provideService(Clock.Clock, clock)
+      )
       assert.strictEqual(response.data.ended, "timeout")
-      assert.isBelow(performance.now() - started, 1_200)
+      assert.notInclude(response.data.urls.map(({ url }): string => url), at("/a"))
+      // The time ran out within the declaration, and was read past it only by the Map's own steps as it ended,
+      // not by a reading that went on through the rest of the declaration, which would ask about 45,000 times.
+      assert.strictEqual(readings, timeoutMs + 1)
+      assert.isBelow(readPastTime, 100)
     }), { timeout: 30_000 })
 
   it.effect("takes no sitemap's entry past its depth as the sitemaps' finding, nor its date", () =>
