@@ -11,7 +11,7 @@ import { personasHere, withoutPersonas } from "./Skips.ts"
  * case, and its languages. A Session without a Persona keeps the browser's
  * languages, as one that presents the machine keeps the machine's.
  */
-export interface SessionOptions {
+interface SessionOptions {
   readonly proxyServer?: string
   readonly timezone?: string
   readonly personaId?: string
@@ -26,7 +26,7 @@ export interface SessionOptions {
  * disposes of a Session, and its proxy takes loopback too, as
  * `BrowserContext.make`'s does.
  */
-export const withoutPersona = Effect.fn("SessionForms.withoutPersona")(function*(
+const withoutPersona = Effect.fn("SessionForms.withoutPersona")(function*(
   connection: Connection.Connection,
   options: SessionOptions = {}
 ) {
