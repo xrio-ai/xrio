@@ -1532,10 +1532,9 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * scrolls on it itself. A read that
  * cannot be made, a watch lost with its document, as when the page goes to
  * another document, and a page that draws no frame within half a second,
- * as a hidden one, none after a notch the world heard, or none in the last
- * 100 ms before the half second's read, as when a long task of the page's
- * holds its frames, end the scroll, its other axis included; when the read
- * is the first, one notch turns before it ends.
+ * as a hidden one, or none after a notch the world heard, end the scroll,
+ * its other axis included; when the read is the first, one notch turns
+ * before it ends.
  * Fails with `EvaluationError` should the world's code fail.
  *
  * The browser answers a wheel event before its scroll reaches the page; the
@@ -1552,21 +1551,22 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * moves, as over a page already at its end, each notch so waits one frame
  * longer than a read of the next frame alone: 10 notches took 500 to 518
  * ms, against 349 to 351 ms that way, on Linux at 60 frames a second; a
- * notch that moves a box takes no longer. Where the world hears no notch,
- * as when a page's own listener keeps the wheel's event from the world's,
- * a notch that moves nothing takes the same one frame more, its second
- * frame judging it, as `ScrollWatch.goesOn` says: 10 notches over a page
- * that keeps every wheel event took 679 to 699 ms, against 525 to 533 ms by
- * the next frame alone. Its commands wait as long as the page takes, but
+ * notch that moves a box takes no longer. A notch with no move and no wheel
+ * event heard by its first frame, as when a page's own listener keeps the
+ * wheel's event from the world's, is not judged: the wheel turns on, and
+ * its move, should it show, is judged by the next read, as
+ * `ScrollWatch.goesOn` says. Where a notch's event comes after its first
+ * frame, a box the notch took to its end so lets one notch more go past it,
+ * to the box around it. Its commands wait as long as the page takes, but
  * for the read of whether its element is in view, as `shownTimeout` says,
  * and its caller bounds them, as it bounds a click and typing. Fails as
  * `click` does for `over`, and with `InputStuck` as it does. `dispatching`
  * runs once, just before the first notch goes to the page, as `click`'s
- * runs before its press.
- * No script runs in the page's own world, with the one exception the world's making has: its check reads a single global of a
- * random name, changing nothing, and can land in the page's own world only
- * if the page goes to another site at that moment. Over an element, the
- * browser also holds a reference to it in the page's own world, as
+ * runs before its press. No script runs in the page's own world, with the
+ * one exception the world's making has: its check reads a single global of
+ * a random name, changing nothing, and can land in the page's own world
+ * only if the page goes to another site at that moment. Over an element,
+ * the browser also holds a reference to it in the page's own world, as
  * `aimScroll` says, which runs nothing there, until it handles the release
  * the scroll sends as it ends.
  */
@@ -1679,9 +1679,8 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
         for (const [index, delta] of axisNotches.entries()) {
           yield* turnAfterPause(axis, delta)
           const answer = yield* read(ScrollWatch.goesOn(key, point, axis, index === axisNotches.length - 1))
-          // A page that draws no frame in time, none after the notch, or none just before the read at the half
-          // second, a watch lost with its document, or a read that cannot be made ends the scroll, its other axis
-          // included.
+          // A page that draws no frame in time, or none after the notch, a watch lost with its document, or a read
+          // that cannot be made ends the scroll, its other axis included.
           if (Option.isNone(answer) || answer.value === "unseen" || answer.value === "lost") return
           if (answer.value === "stop") break
         }

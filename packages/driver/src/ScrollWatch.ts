@@ -28,10 +28,9 @@ export interface Point {
  * What the read after a notch answers: `go`, the next notch may turn;
  * `stop`, the scroll's box is at its end or another box moved, so the axis
  * ends; `unseen`, the page drew no frame within half a second, as a hidden
- * one, none after the notch the world heard, or none in the last 100 ms
- * before it was read at the half second, as when a long task held its
- * frames, so where the notch went cannot be seen; `lost`, the world no
- * longer holds the watch, as one made again in a new document.
+ * one, or none after the notch the world heard, so where the notch went
+ * cannot be seen; `lost`, the world no longer holds the watch, as one made
+ * again in a new document.
  * Either of the last two ends the scroll.
  */
 export type Answer = "go" | "stop" | "unseen" | "lost"
@@ -348,22 +347,24 @@ export const watch = (key: string, point: Point) =>
  * with the boxes still where they were. So the read takes the first frame
  * in which a box `relevant` counts has moved, the notch's own evidence
  * whenever the frame began, or that began after the page had the notch's
- * wheel event, as the world heard it in a listener of its own. It never
- * calls a box stopped by a frame that began before the page had a notch the
- * world heard. The notch's event is the first trusted one the browser made
+ * wheel event, as the world heard it in a listener of its own, wherever the
+ * point is. The notch's event is the first trusted one the browser made
  * after the last read, or the watch, ended, since the driver sends a notch
  * only then: one made before is an earlier notch's that came late, along
- * this axis or the last. Where the first frame shows no move and the world
- * has heard no event, the read waits one frame more, past the few
- * milliseconds a notch's event was seen to come late by: if the event comes
- * in it, a frame that began after the event judges the notch; if not, that
- * frame does, as where a page's own listener on its window comes first and
- * keeps the event from the world's, or the element at the point is a frame
- * the world cannot read inside one it can. A notch whose event comes later
- * still is judged by that frame too, and there a box can be called stopped
- * a notch early. Each notch is judged so, whatever came before it on the
- * axis. Over an element that may hold
- * a document the world cannot read, as a frame of another site or an
+ * this axis or the last. A notch with no move and no wheel event heard by
+ * its first frame is not judged, as where a page's own listener on its
+ * window comes first and keeps the event from the world's, or the element
+ * at the point is a frame the world cannot read inside one it can: the read
+ * answers `go`, unless one of the ends below that needs no notch holds, and
+ * the watch keeps what it knew before the notch, where the boxes were, the
+ * scroll's box and whether a first notch has been judged. Only its clock
+ * moves on, so that the notch's event, should it come late, is no later
+ * notch's. Its move, should it show, is judged by the next read against
+ * where the boxes were. So no box is called stopped before the page had the
+ * notch. What it costs: where a notch's event comes after its first frame,
+ * its move is judged one read late, so a box the notch took to its end lets
+ * one notch more go past it, to the box around it. Over an element that may
+ * hold a document the world cannot read, as a frame of another site or an
  * `embed`, the notch's wheel event goes into that document, where the world
  * does not hear it, so the read takes the frame that came, which can have
  * begun before the page had the notch: there a box can be called stopped a
@@ -399,19 +400,11 @@ export const watch = (key: string, point: Point) =>
  *   whose boxes all count, so that one coming under the pointer changes
  *   nothing it can see, it stops after that first notch.
  * - The half second, on the page's own clock from the read's start, bounds
- *   all of the read's frames together. The read answers `unseen`, and calls
- *   no box stopped, when the page drew no frame within it, as a hidden one;
- *   when the world heard the notch and no frame came after it in time; and
- *   when the page's last frame began more than 100 ms before the page is
- *   read at the bound, as when a long task of the page's held its frames,
- *   and with them the notch's scroll, or held the bound's own timer past
- *   its time. Otherwise the world heard no notch and the page drew a frame
- *   within those 100 ms, as a page that draws slowly does, and the page as
- *   it is then, read afresh, judges the notch. The 100 ms is a chosen bound,
- *   not a measured one: six frames at 60 a second. What it costs: where the
- *   world hears no notch, a page that draws fewer than about four frames a
- *   second, too few for the read's two frames within the half second, can
- *   end the scroll `unseen` after its first notch.
+ *   all of the read's frames together. When it is up, the read answers
+ *   `unseen` and calls no box stopped: the page drew no frame within it, as
+ *   a hidden one, or the world heard the notch and no frame came after it in
+ *   time, as when a long task of the page's held its frames, and with them
+ *   the notch's scroll.
  *
  * Each read starts the watch again from where the boxes are. It forgets the
  * watch, and its listener, when it ends the axis, and when `last`, the
@@ -471,39 +464,35 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   // reads it, not of the frame it was fired in.
   const heardAt = () => kept.notched.find(([made]) => made > kept.readAt)?.[1]
   let reading
-  // When the last frame the read took began, and how many it took with no move and no notch heard.
-  let lastBegan
-  let quiet = 0
+  // Whether the read leaves the notch unjudged: no move, and no wheel event heard, by its first frame.
+  let unjudged = false
   for (;;) {
     if (began === false) {
       clearTimeout(timer)
-      // No frame within the half second, as on a hidden page; a notch the world heard with no frame after it in
-      // time, never judged by one that began before it; or no frame in the last 100 ms before the page is read now,
-      // as when a long task of the page's held its frames, and with them the notch's scroll, or held this timer.
-      if (reading === undefined || heardAt() !== undefined || performance.now() - lastBegan > 100) {
-        forget(name)
-        return "unseen"
-      }
-      // A recent frame, and no notch heard: the page as it is now judges the notch, read afresh so that no window
-      // read before the wait is used after it.
-      reading = readFrame()
-      break
+      // No frame within the half second, as on a hidden page, or a notch the world heard with no frame after it in
+      // time, never judged by one that began before it.
+      forget(name)
+      return "unseen"
     }
-    lastBegan = began
     reading = readFrame()
     // The frame holds the notch's scroll once a box has moved with it, or once the frame began after the page had
     // the notch's wheel event: a frame that began before has the boxes as they were, though its callbacks run after
-    // it. With no move and no event heard, the frame after the first judges, should no event come in it. Where the
-    // world hears no wheel event, as over a frame it cannot read, the frame that came is all it has.
+    // it. A notch the world heard is waited out wherever the point is. With no move and no event, over an element
+    // that may hold a document the world cannot read, where it does not hear the notch, the frame that came is all
+    // it has; anywhere else the notch is left unjudged, its move, should it show later, judged by the next read.
+    if (reading.moved.length > 0) break
     const had = heardAt()
-    if (kept.deaf || reading.moved.length > 0) break
-    if (had === undefined ? ++quiet === 2 : began > had) break
+    if (had === undefined) {
+      unjudged = !kept.deaf
+      break
+    }
+    if (began > had) break
     began = await frame()
   }
   clearTimeout(timer)
   const { hit, now, replaced, moved } = reading
   const box = kept.first && moved.length === 1 ? moved[0] : kept.box
-  let going = box === undefined ? moved.length === 0 : moved.length === 1 && moved[0] === box
+  let going = unjudged || (box === undefined ? moved.length === 0 : moved.length === 1 && moved[0] === box)
   // A box that held the element at the point and has gone, as one the page replaced, leaves where its notch went
   // unknown: the wheel stops.
   const present = new Set(now.map(([each]) => each).filter((each) => !replaced.has(each)))
@@ -516,7 +505,7 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
     const same = holdingNow.length === held.size && holdingNow.every((each) => held.has(each))
     if (!same || kept.overFrame || framed) going = false
   }
-  if (going && box !== undefined) {
+  if (going && box !== undefined && !unjudged) {
     const [wasTop, wasLeft] = known.get(box) ?? [0, 0]
     const was = vertical ? wasTop : wasLeft
     const [nowTop, nowLeft] = offsets(box)
@@ -535,6 +524,12 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   if (!going || ${String(last)}) {
     forget(name)
     return going ? "go" : "stop"
+  }
+  // An unjudged notch changes nothing the watch knows, where the boxes were, the scroll's box and whether a first
+  // notch has been judged, but its clock, so that its wheel event, should it come late, is no later notch's.
+  if (unjudged) {
+    expire(kept, name)
+    return "go"
   }
   kept.watched = now
   kept.holding = holdingNow
