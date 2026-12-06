@@ -898,6 +898,18 @@ class Identifying(NamedTuple):
     path: str
     bundle: bool = False
 
+    def checksum(self, hashes, links):
+        """The SHA-256 the line would give of what the list took of PATH,
+        from HASHES, the SHA-256 of each copied file, and LINKS, the target
+        of each link, each by its path in the archive; None where the list
+        took nothing of it, so that a bundle it lost is not taken for an
+        empty one."""
+        if not self.bundle:
+            return hashes.get(self.path)
+        if not any(name.startswith(f"{self.path}/") for name in hashes):
+            return None
+        return bundle_checksum(self.path, hashes, links)
+
 
 @dataclass(frozen=True)
 class System:
@@ -1232,14 +1244,9 @@ def read_with(reader, path, name):
         return reader(read, name)
 
 
-def has_symbol_table_in(path, name=None):
-    """has_symbol_table of the file at PATH, named NAME, its path by default."""
-    return read_with(has_symbol_table, path, name or str(path))
-
-
-def has_local_symbols_in(path, name=None):
-    """has_local_symbols of the file at PATH, named NAME, its path by default."""
-    return read_with(has_local_symbols, path, name or str(path))
+def has_local_symbols_in(path, name):
+    """has_local_symbols of the file at PATH, which a refusal names as NAME."""
+    return read_with(has_local_symbols, path, name)
 
 
 def file_identity(stat):
@@ -1371,14 +1378,13 @@ def copy_and_check(files, tree, src, repo, out, record, version):
     hashes = {name: copy.sha256 for name, copy in copied.items()}
     links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
     for identifying in record.system.identity:
-        name = identifying.path
-        # Checked first: a bundle the list lost would give an empty folder's
-        # checksum, and read as another build rather than as missing.
-        if not (any(taken.startswith(f"{name}/") for taken in hashes) if identifying.bundle else name in hashes):
-            raise PackError(f"the build's list takes no {name}, which build.sh's record identifies the browser by")
-        checksum = bundle_checksum(name, hashes, links) if identifying.bundle else hashes[name]
+        checksum = identifying.checksum(hashes, links)
+        if checksum is None:
+            raise PackError(
+                f"the build's list takes no {identifying.path}, which build.sh's record identifies the browser by"
+            )
         if checksum != record.checksums[identifying.line]:
-            raise PackError(f"{name} is not the one build.sh recorded: build chrome with build.sh")
+            raise PackError(f"{identifying.path} is not the one build.sh recorded: build chrome with build.sh")
     if record.system.fonts:
         check_fonts(repo, hashes)
     schema = library_schema(tree, files, version)
