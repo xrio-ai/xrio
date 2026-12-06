@@ -142,34 +142,49 @@ describe("check", () => {
       assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("gives an answer a long message holds up for longer than ten of its checks' times, once the message has ended", () =>
+  it.effect("gives an answer a long message holds up for longer than ten of its checks' times, once the message has ended", () =>
     Effect.gen(function*() {
       const encoder = new TextEncoder()
       const scope = yield* Effect.scope
       const messages = yield* Queue.unbounded<Uint8Array>()
+      const start = encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\"")
       const piece = encoder.encode("a".repeat(16 * 1024))
       const longEnded = yield* Deferred.make<void>()
-      // A long event coming steadily for 700 ms, past ten of the check's 50 ms, and the answer after it.
-      yield* Effect.gen(function*() {
-        yield* Queue.offer(messages, encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\""))
-        for (let tick = 0; tick < 70; tick++) {
-          yield* Queue.offer(messages, piece)
-          yield* Effect.sleep("10 millis")
-        }
-        yield* Queue.offer(messages, encoder.encode("\"}}\0"))
-        yield* Deferred.succeed(longEnded, undefined)
-      }).pipe(Effect.forkIn(scope))
+      let asked = 0
       const connection = yield* Connection.make({
         incoming: (limitOf, heard) => Stream.fromQueue(messages).pipe(Framing.decodeMessages(limitOf, heard)),
         send: (message) =>
           Effect.gen(function*() {
             const { id } = yield* Schema.decodeUnknownEffect(sentCommand)(message).pipe(Effect.orDie)
+            asked++
             const answer = encoder.encode(`{"id":${id},"result":{}}\0`)
             yield* Effect.andThen(Deferred.await(longEnded), Queue.offer(messages, answer)).pipe(Effect.forkIn(scope))
           })
       })
-      yield* Effect.sleep("20 millis")
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Healthy" })
+      let written = 0
+      /** Writes `pieces` of the long event, and waits until the connection has read all of it written so far. */
+      const write = (...pieces: ReadonlyArray<Uint8Array>) =>
+        Effect.gen(function*() {
+          for (const bytes of pieces) {
+            yield* Queue.offer(messages, bytes)
+            written += bytes.length
+          }
+          while (connection.longBytesReceived() < written) yield* Effect.yieldNow
+        })
+      // A long event, long already as the check begins, with 66 pieces more, one each 10 ms of the test's clock,
+      // each read before the time moves on: 660 ms of it, past ten of the check's 50 ms; then its end and the
+      // answer after it.
+      yield* write(start, piece, piece, piece, piece)
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      for (let tick = 0; tick < 66; tick++) {
+        yield* write(piece)
+        yield* TestClock.adjust("10 millis")
+      }
+      yield* Queue.offer(messages, encoder.encode("\"}}\0"))
+      yield* Deferred.succeed(longEnded, undefined)
+      assert.deepStrictEqual(yield* Fiber.join(checking), { _tag: "Healthy" })
+      // Asked again after each 50 ms the message held its answer up: more than ten asks in all.
+      assert.isAbove(asked, 10)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("waits out a long message that comes slowly for longer than a minute, and answers after it", () =>
