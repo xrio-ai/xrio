@@ -3071,24 +3071,26 @@ describe("Page.redirectTarget", () => {
   })
 })
 
+/** A response to a page's document as the network reports it, to `https://a.test/dir/page`. */
+const networkResponse = (status: number, headers: Readonly<Record<string, unknown>>): Page.DocumentResponse => ({
+  _tag: "Network",
+  loaderId: "L1",
+  sentBefore: 0,
+  url: "https://a.test/dir/page",
+  status,
+  headers
+})
+
 describe("Page.redirectsTo", () => {
   it("gives where a redirect Chrome follows leads: one of its five statuses with a Location that is not empty, as the network reports it", () => {
-    const network = (status: number, headers: Readonly<Record<string, unknown>>): Page.DocumentResponse => ({
-      _tag: "Network",
-      loaderId: "L1",
-      sentBefore: 0,
-      url: "https://a.test/dir/page",
-      status,
-      headers
-    })
     const cases: ReadonlyArray<readonly [Page.DocumentResponse, string | undefined, string]> = [
       ...[301, 302, 303, 307, 308].map((status) =>
-        [network(status, { Location: "next" }), "https://a.test/dir/next", `${status} with a Location`] as const
+        [networkResponse(status, { Location: "next" }), "https://a.test/dir/next", `${status} with a Location`] as const
       ),
-      [network(302, {}), undefined, "302 with no Location"],
-      [network(302, { location: "" }), undefined, "302 with an empty Location"],
-      [network(300, { location: "/choices" }), undefined, "300 with a Location"],
-      [network(304, { location: "/next" }), undefined, "304 with a Location"],
+      [networkResponse(302, {}), undefined, "302 with no Location"],
+      [networkResponse(302, { location: "" }), undefined, "302 with an empty Location"],
+      [networkResponse(300, { location: "/choices" }), undefined, "300 with a Location"],
+      [networkResponse(304, { location: "/next" }), undefined, "304 with a Location"],
       [
         {
           _tag: "Page",
