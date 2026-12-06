@@ -35,6 +35,11 @@ const readWith = (mode: number) =>
     return yield* readIn(stateDirectory)
   })
 
+/** `process.geteuid` as Deno gives it to a program not allowed to read the user (`--allow-sys`): it throws. */
+const uidDenied = (): number => {
+  throw new Error(`Requires sys access to "uid", run again with the --allow-sys flag`)
+}
+
 /**
  * Runs an effect with `process.geteuid` as `standIn`, or with none when it is
  * `undefined`, as a runtime that will not say which user it runs as, and puts
@@ -409,11 +414,7 @@ describe("KeyFile.read", () => {
       Effect.gen(function*() {
         const stateDirectory = yield* directory
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
-        // As Deno's process.geteuid throws without --allow-sys, and as a runtime without it gives none.
-        const denied = () => {
-          throw new Error(`Requires sys access to "uid", run again with the --allow-sys flag`)
-        }
-        for (const [standIn, name] of [[denied, "a geteuid that throws"], [undefined, "no geteuid"]] as const) {
+        for (const [standIn, name] of [[uidDenied, "a geteuid that throws"], [undefined, "no geteuid"]] as const) {
           const read = yield* readIn(stateDirectory).pipe(withEffectiveUser(standIn))
           assert.instanceOf(read, KeyUnavailable, name)
           assert.strictEqual(
