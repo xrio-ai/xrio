@@ -296,14 +296,29 @@ describe("AccessList.parentListProblem", () => {
         ["(A;;0x2;;;BU)", "S-1-5-32-545 (Users)"],
         ["(A;;0x40;;;WD)", "S-1-1-0 (Everyone)"],
         ["(A;;WD;;;S-1-5-21-1-2-3-1002)", "S-1-5-21-1-2-3-1002"],
-        ["(A;OICI;0x1301bf;;;AU)", "S-1-5-11 (Authenticated Users)"],
-        ["(A;;0x1;;;OW)(A;;0x4;;;OW)", "S-1-3-4"]
+        ["(A;OICI;0x1301bf;;;AU)", "S-1-5-11 (Authenticated Users)"]
       ] as const
     ) {
       const list = parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)${entry}`)
       assert.include(AccessList.parentListProblem(list, user), named, entry)
     }
     assert.include(AccessList.parentListProblem({ entries: undefined, protected: false }, user), "no access list")
+  })
+
+  it("takes a grant to OWNER RIGHTS as the owner's, which its owner's own judgment holds, and refuses another account beside it", () => {
+    const ownerRights = parsed(`D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`)
+    assert.isUndefined(AccessList.parentListProblem(ownerRights, user))
+    assert.isUndefined(
+      AccessList.parentListProblem(parsed(`D:PAI(A;OICI;FA;;;${user})(A;;0x1;;;OW)(A;;0x4;;;OW)`), user)
+    )
+    assert.include(
+      AccessList.ownerProblemOf("S-1-5-32-545", user),
+      "it is owned by S-1-5-32-545 (Users), another account"
+    )
+    assert.include(
+      AccessList.parentListProblem(parsed(`D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;;0x2;;;BU)`), user),
+      "S-1-5-32-545 (Users)"
+    )
   })
 
   it("refuses one with an entry of another kind that holds for the folder itself, and passes over one passed on alone", () => {

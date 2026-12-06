@@ -438,9 +438,11 @@ def parent_problem_of(access_list: AccessList, owner: str, user: str) -> str | N
     holds; there must be a list at all; no entry of another type than a plain
     grant or deny may hold for the folder, since what it lets cannot be read;
     and its owner, who may change its list whatever it says, must be the
-    user, the system or the Administrators group. A grant passed on alone
-    holds for what the folder holds, not for the folder, and a deny only
-    takes rights away. The list's reason is given before the owner's.
+    user, the system or the Administrators group. A grant to OWNER RIGHTS
+    gives its rights to the folder's owner alone, so it is judged as the
+    owner is, not as another account's. A grant passed on alone holds for
+    what the folder holds, not for the folder, and a deny only takes rights
+    away. The list's reason is given before the owner's.
     """
     if access_list is None:
         return "it has no access list, so any account may add, rename or delete what it holds"
@@ -455,7 +457,7 @@ def parent_problem_of(access_list: AccessList, owner: str, user: str) -> str | N
         for entry in holding
         if entry.type == _ACCESS_ALLOWED
         and entry.rights & _HOLDING_RIGHTS
-        and entry.account not in (user, _SYSTEM, _ADMINISTRATORS)
+        and entry.account not in (user, _SYSTEM, _ADMINISTRATORS, _OWNER_RIGHTS)
     }
     if others:
         return f"its access list lets {', '.join(others)} add, rename or delete what it holds"

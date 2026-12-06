@@ -129,8 +129,8 @@ describe("WindowsPaths.followed", () => {
     }
   })
 
-  it("refuses a target with one separator at its start, an object manager's path or one from the drive's root, and a drive with none after it", () => {
-    for (const target of ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:"]) {
+  it("refuses a target with one separator at its start, an object manager's path or one from the drive's root, and one with a colon second and no drive's root", () => {
+    for (const target of ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:", "0:", "0:\\x"]) {
       assert.deepStrictEqual(WindowsPaths.followed("C:\\a\\link", target), {
         _tag: "Refused",
         reason:

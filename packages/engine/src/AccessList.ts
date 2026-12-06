@@ -286,7 +286,10 @@ const holdingRights = 0x00000002 | 0x00000004 | 0x00000040 | writeDac | writeOwn
  * what it takes from above included, or `undefined` when it lets none. Such
  * an account could make a folder in it before `xrio` does, or put one of its
  * own in the place of one it holds, so a state directory or a browser
- * directory is opened only in a folder that lets none.
+ * directory is opened only in a folder that lets none. A grant to OWNER
+ * RIGHTS gives its rights to the folder's owner alone, so it is judged as the
+ * owner is (`ownerProblemOf`), which every caller of this judges too: it is
+ * none of another account's here.
  */
 export const parentListProblem = (list: AccessList, user: string): string | undefined => {
   if (list.entries === undefined) return "it has no access list, so any account may add, rename or delete what it holds"
@@ -297,7 +300,7 @@ export const parentListProblem = (list: AccessList, user: string): string | unde
   const others = new Set(
     list.entries.filter((entry) => entry.type === "Allow" && !entry.inheritOnly && (entry.rights & holdingRights) !== 0)
       .map((entry) => entry.trustee).filter((trustee) =>
-        trustee !== user && trustee !== system && !isAdministrator(trustee)
+        trustee !== user && trustee !== system && trustee !== ownerRights && !isAdministrator(trustee)
       )
   )
   return others.size === 0

@@ -192,7 +192,7 @@ def test_reads_a_links_target_as_windows_follows_it(link: str, target: str, reac
     assert _followed(link, target) == reached
 
 
-@pytest.mark.parametrize("target", ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:"])
+@pytest.mark.parametrize("target", ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:", "0:", "0:\\x"])
 def test_refuses_a_target_with_one_separator_at_its_start_or_a_drive_with_none_after_it(target: str) -> None:
     # An object manager's path or one from the link's drive's root, which the target as read cannot tell apart, and a
     # drive's current folder, which names no one place: refused in the Engine's words.

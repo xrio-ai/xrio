@@ -65,14 +65,15 @@ export type Followed =
  * absolute, and from the root of the link's drive where it is relative, and
  * which the target as `readlink` gives it cannot tell apart, as a hosted
  * runner showed of a link stored as `\Device\NamedPipe\<name>`, which
- * `readlink` gave as it is and `realpath` opened as the pipe; and a drive
- * with no separator after it, read from that drive's current folder, which
- * names no one place.
+ * `readlink` gave as it is and `realpath` opened as the pipe; and one whose
+ * second character is a colon but that starts with no drive's letter and
+ * separator, which a drive's current folder, or no drive at all, would be
+ * read from, and which Python's own path module reads as a drive of its own.
  */
 export const followed = (link: string, target: string): Followed => {
   const named = target.startsWith("\\??\\") ? `\\\\?\\${target.slice(4)}` : target
   if (/^(?:[\\/]{2}|[A-Za-z]:[\\/])/u.test(named)) return { _tag: "Followed", path: named }
-  if (/^(?:[\\/]|[A-Za-z]:)/u.test(named)) {
+  if (/^(?:[\\/]|[\s\S]:)/u.test(named)) {
     return {
       _tag: "Refused",
       reason: `the link at ${link} has the target ${target}, which is neither a full path nor one from the link's `
