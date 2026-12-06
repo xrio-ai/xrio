@@ -123,12 +123,6 @@ export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(fi
   )
 })
 
-/** The system's error code of `cause`, a failure of a file system call, when it has one (`SystemErrors.codeOf`). */
-export const codeOf = SystemErrors.codeOf
-
-/** Whether `cause` is Node's error with the system's error `code`, as `ENOENT` (`SystemErrors.hasCode`). */
-export const hasCode = SystemErrors.hasCode
-
 /** What `read` finds at a file's place. */
 export type Found =
   | { readonly kind: Exclude<FileSystem.File.Type, "File"> }
@@ -247,7 +241,7 @@ const openFile = (file: string) =>
  */
 const systemReason = (cause: unknown) =>
   PlatformError.systemError({
-    _tag: hasCode(cause, "ENOENT") ? "NotFound" : "Unknown",
+    _tag: SystemErrors.isMissing(cause) ? "NotFound" : "Unknown",
     module: "PrivateFile",
     method: "read",
     ...(cause instanceof Error && "syscall" in cause && typeof cause.syscall === "string"

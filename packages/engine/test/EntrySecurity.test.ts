@@ -10,6 +10,7 @@ import * as AccessList from "../src/AccessList.ts"
 import * as EntrySecurity from "../src/EntrySecurity.ts"
 import * as NodeFfi from "../src/NodeFfi.ts"
 import * as FfiProcess from "./FfiProcess.ts"
+import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
 
 /** `text`, a security identifier as Windows writes one, as the bytes it keeps it in. */
@@ -569,13 +570,6 @@ describe.runIf(FfiProcess.hasFfi)("EntrySecurity on a Node whose node:ffi is tur
     30_000
   )
 })
-
-/** Runs Windows' own `icacls` with `args`. */
-const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
-    windowsHide: true,
-    stdio: "ignore"
-  })
 
 /** Runs `script` in Windows PowerShell, given as its own text. */
 const powershell = (script: string) =>

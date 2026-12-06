@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
+import { icacls } from "./Icacls.ts"
 import { listOf, machineAdministrator } from "./Lists.ts"
 
 /** A user's security identifier, of the form Windows gives a local account's. */
@@ -565,13 +566,6 @@ const setList = (path: string, kind: "Directory" | "File", text: string) =>
       `[System.IO.${kind}]::SetAccessControl($path, $security)`
     ].join("\n")
   )
-
-/** Runs Windows' own `icacls` with `args`, as a user would, to give an entry a list the module did not set. */
-const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
-    windowsHide: true,
-    stdio: "ignore"
-  })
 
 /**
  * A program that changes the files of the folder its argument names until

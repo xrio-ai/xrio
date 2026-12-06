@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { SystemErrors } from "@xrio-dev/engine"
 import { Config, Context, Effect, Exit as EffectExit, Option, Ref, Result, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { createHash, randomBytes } from "node:crypto"
@@ -12,7 +13,7 @@ import { Exit, exitCodes } from "./ExitCode.ts"
 import { lookUp, type LookupFailed, type Lookups, type PathRefused, reaches, sharedReason } from "./FolderLookup.ts"
 import { inHome, replacementCharacter } from "./Folders.ts"
 import { warn, writeOwnOutput } from "./Output.ts"
-import { codeOf, readBounded, sameEntry } from "./PrivateFile.ts"
+import { readBounded, sameEntry } from "./PrivateFile.ts"
 
 /** The coding tools whose skill folders `xrio skill install` writes to. */
 const skillTools = ["claude", "codex"] as const
@@ -128,7 +129,7 @@ class SystemCallFailed extends Schema.TaggedError<SystemCallFailed>()("SystemCal
 
 /** `effect`, a call of the file system's, failing with `SystemCallFailed` and the system's error code. */
 const systemCall = <A>(effect: () => Promise<A>) =>
-  Effect.tryPromise({ try: effect, catch: (cause) => new SystemCallFailed({ code: codeOf(cause) }) })
+  Effect.tryPromise({ try: effect, catch: (cause) => new SystemCallFailed({ code: SystemErrors.codeOf(cause) }) })
 
 /** `(<code>)` after a reason, for the system's error code when it gave one, and nothing otherwise. */
 const codeWords = (code: string | undefined) => code === undefined ? "" : ` (${code})`
@@ -752,7 +753,9 @@ const install = Command.make("install", skillFlags, ({ tool, project, force }) =
     const source = yield* Effect.tryPromise({
       try: () => readFile(skillSource, "utf8"),
       catch: (cause) =>
-        new SkillNotWritten({ reason: `its source, ${skillSource}, cannot be read${codeWords(codeOf(cause))}` })
+        new SkillNotWritten({
+          reason: `its source, ${skillSource}, cannot be read${codeWords(SystemErrors.codeOf(cause))}`
+        })
     }).pipe(Effect.catch((error) => stopFor("the skill", error)))
     const text = stamped(source)
     yield* onAPlatformItRunsOn().pipe(Effect.catch((error) => stopFor("the skill", error)))

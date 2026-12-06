@@ -7,9 +7,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-dev/engine"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, Exit, FileSystem, Option } from "effect"
-import { execFileSync } from "node:child_process"
 import { renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { win32 } from "node:path"
 import { vi } from "vitest"
@@ -53,13 +53,6 @@ vi.mock("node:fs/promises", async (original) => {
     }
   }
 })
-
-/** Runs Windows' own `icacls` with `args`, as a user would, to give an entry a list `xrio` did not set. */
-const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
-    windowsHide: true,
-    stdio: "ignore"
-  })
 
 describe.runIf(process.platform === "win32")("xrio's own small files on Windows, read through one open", () => {
   it.effect("uses no default file put in place between a look at its name and its read, unjudged", () =>

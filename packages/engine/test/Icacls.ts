@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { execFileSync } from "node:child_process"
+import { win32 } from "node:path"
+
+/**
+ * Runs Windows' own `icacls` with `args`, from Windows' system folder, as a
+ * user would, to give an entry an access list or an owner `xrio` did not
+ * set; its output is not kept. For the tests of every package that run on
+ * Windows.
+ */
+export const icacls = (...args: Array<string>) =>
+  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
+    windowsHide: true,
+    stdio: "ignore"
+  })

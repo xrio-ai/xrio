@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { SystemErrors } from "@xrio-dev/engine"
 import { Effect } from "effect"
 import { readFileSync, readlinkSync } from "node:fs"
-import { hasCode } from "./PrivateFile.ts"
 
 /** Whether no process has the id `pid`, as `kill` with no signal tells it: one this user may not signal is there. */
 const noneHas = (pid: number): boolean => {
@@ -9,7 +9,7 @@ const noneHas = (pid: number): boolean => {
     process.kill(pid, 0)
     return false
   } catch (cause) {
-    return hasCode(cause, "ESRCH")
+    return SystemErrors.hasCode(cause, "ESRCH")
   }
 }
 
@@ -121,7 +121,7 @@ export const currentTimeNamespace = Effect.fn("ProcessState.currentTimeNamespace
       const link = readlinkSync("/proc/self/ns/time")
       return link === "" ? undefined : link
     } catch (cause) {
-      return hasCode(cause, "ENOENT") ? noTimeNamespaces : undefined
+      return SystemErrors.hasCode(cause, "ENOENT") ? noTimeNamespaces : undefined
     }
   })
 })
