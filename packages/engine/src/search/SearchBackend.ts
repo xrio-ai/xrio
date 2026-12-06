@@ -94,9 +94,8 @@ export type PageReading =
 
 /**
  * A search engine that Search can query: how its results page's URL is
- * built, which page it is asked from, in which Mode the page is fetched,
- * with which actions, how the page is read, and how a link the page wraps is
- * unwrapped.
+ * built, in which Mode the page is fetched, with which actions, how the page
+ * is read, and how a link the page wraps is unwrapped.
  *
  * The parts are kept apart, rather than one call that searches, so that each
  * is a pure function a test can hold to a hand-written page, and the Fetch,
@@ -121,13 +120,6 @@ export interface SearchBackend {
   readonly mode: ResolvedMode
   /** The results page's URL for `query`. */
   readonly pageUrl: (query: PageQuery) => URL
-  /**
-   * The page the results page for `query` is asked from, as a person
-   * searching there asks for it, where the browser arrives from a page as a
-   * link on it does: for an engine that serves a page asked from no page
-   * otherwise than one asked from its own. From no page, if not given.
-   */
-  readonly referer?: (query: PageQuery) => URL
   /**
    * The actions the page's Fetch runs before the page is read, given how
    * many results the Search still wants, at least 1, as a page that shows

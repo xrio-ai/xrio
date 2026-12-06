@@ -30,7 +30,6 @@ import { Fetcher, type FetchError } from "./Fetcher.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type { PageExtras, PageQuery, PageResult, SearchBackend } from "./search/SearchBackend.ts"
-import { SessionPool } from "./SessionPool.ts"
 import * as TimeLimit from "./TimeLimit.ts"
 
 /** The least time a page's Fetch can be given (`FetchRequest.timeoutMs`). */
@@ -105,11 +104,11 @@ export class Searcher extends Context.Service<Searcher, {
    * `meta` may name. Each page's Fetch has the Retry Rules, the politeness
    * limits of the backend's Site and the Verdict of any Fetch, in a Fresh
    * Session from `request.country`, read live, never from the cache,
-   * arriving, in Xrio Browser, from the page its backend asks it from, as a
-   * person searching there would, and otherwise from no page, as in any
-   * other browser, with the actions its backend asks for, given how
-   * many results the Search still wants, as a page that shows more results
-   * as a button is pressed needs, and within the Search's time left, on the
+   * arriving as a Fetch that names no referer does, from Google's results
+   * in Xrio Browser and from no page in any other browser, with the actions
+   * its backend asks for, given how many results the Search still wants, as
+   * a page that shows more results as a button is pressed needs, and within
+   * the Search's time left, on the
    * monotonic clock: it is given the least a Fetch takes when less is left,
    * and the Search's time ends it all the same, the Search answering then
    * while the stopped Fetch finishes closing what it opened. A page the
@@ -307,47 +306,34 @@ const costOf = (error: FetchError | UnreadableResultsPage): ReadonlyArray<FetchC
 const endedBlocked = (exit: Exit.Exit<SearchResponse, SearchError | InvalidRequest>) =>
   Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag === "Blocked")
 
-/** `url`, which a backend gave as what `what` says, as an http or https URL, or the Engine's own error. */
-const httpUrlOf = (url: URL, what: string) =>
-  Schema.decodeEffect(HttpUrl)(url.href).pipe(
-    Effect.mapError(() => new Internal({ message: `The backend ${what} that is not http or https` }))
-  )
-
 /** The error of a Search whose time ran out. */
 const timedOut = (time: SearchTime) =>
   new Timeout({ message: "The Search ran out of time before its results were read", timeoutMs: time.timeoutMs })
 
 /**
- * The Searcher over `fetch`, as `settings` set it up, in `browser`, a
- * browser that arrives from no page unless it says otherwise. Given the
- * Fetch apart from the Fetcher, so that a test can answer each results page
- * with a page of its own, as a search engine would. A page's Fetch stopped
- * at the end of its Search's time finishes stopping in the scope it is made
- * in, as its pages and Sessions close, once the Search has answered, so that
- * the scope's close waits for them.
+ * The Searcher over `fetch`, as `settings` set it up. Given the Fetch apart
+ * from the Fetcher, so that a test can answer each results page with a
+ * page of its own, as a search engine would. A page's Fetch stopped at the
+ * end of its Search's time finishes stopping in the scope it is made in, as
+ * its pages and Sessions close, once the Search has answered, so that the
+ * scope's close waits for them.
  */
-export const make = Effect.fn("Searcher.make")(function*(
-  fetch: FetchPage,
-  settings: SearcherSettings = {},
-  browser: Pick<SessionPool["Service"], "xrioBrowser"> = { xrioBrowser: false }
-) {
+export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, settings: SearcherSettings = {}) {
   const stoppedPages = yield* Effect.scope
 
   /**
-   * The page of `query` on `backend`, fetched once, arriving from `referer`,
-   * with `actions`, within the time `run` has left and read, with its
-   * Fetch's response, or the error its Fetch or its reading ended with. The
-   * Fetch's cost goes into the run's `spent`, whether it answers or fails,
-   * when its error gives one. A page the backend reads as one that did not
-   * answer the query asked is given as such whatever its Verdict, so that it
-   * is asked for once more; any other page whose Verdict is not `ok` is no
-   * results page.
+   * The page of `query` on `backend`, fetched once, with `actions`, within
+   * the time `run` has left and read, with its Fetch's response, or the
+   * error its Fetch or its reading ended with. The Fetch's cost goes into
+   * the run's `spent`, whether it answers or fails, when its error gives one. A
+   * page the backend reads as one that did not answer the query asked is
+   * given as such whatever its Verdict, so that it is asked for once more;
+   * any other page whose Verdict is not `ok` is no results page.
    */
   const fetchPage = Effect.fn("Searcher.fetchPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
     url: HttpUrl,
-    referer: HttpUrl | null,
     actions: ReadonlyArray<Action>,
     { requestId, spent, time }: SearchRun
   ) {
@@ -372,7 +358,12 @@ export const make = Effect.fn("Searcher.make")(function*(
             // time cuts short, in the whole milliseconds a Fetch takes.
             timeoutMs: Math.max(Math.ceil(left), minPageTimeMs),
             maxAgeMs: 0,
-            referer,
+            // No referer named, so that the page arrives as the Fetcher has
+            // any page reached for the first time arrive. As measured on
+            // Bing, a results page asked from no page, or from the engine's
+            // start page in a Session that never loaded it, was redirected
+            // away from the query asked far more often than one that
+            // arrived so.
             ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),
@@ -442,8 +433,7 @@ export const make = Effect.fn("Searcher.make")(function*(
   })
 
   /**
-   * The page of `query` on `backend`, fetched arriving from the page the
-   * backend asks it from where the browser can, with the actions the backend
+   * The page of `query` on `backend`, fetched with the actions the backend
    * asks for when the Search still wants `wanted` results and read as
    * `fetchPage` does, each Fetch's cost going into the run's `spent`: a page
    * that did not answer the query asked is fetched once more, in a new Fetch
@@ -456,18 +446,13 @@ export const make = Effect.fn("Searcher.make")(function*(
     wanted: number,
     run: SearchRun
   ) {
-    const url = yield* httpUrlOf(backend.pageUrl(query), "built a results page URL")
-    // In Xrio Browser, the one browser that arrives from a page as a link on
-    // it does, from the page the backend asks the results page from; in any
-    // other, from no page, since the Fetcher refuses a referer such a browser
-    // would send as no link does.
-    const referer = browser.xrioBrowser && backend.referer !== undefined
-      ? yield* httpUrlOf(backend.referer(query), "named a page to arrive from")
-      : null
+    const url = yield* Schema.decodeEffect(HttpUrl)(backend.pageUrl(query).href).pipe(
+      Effect.mapError(() => new Internal({ message: "The backend built a results page URL that is not http or https" }))
+    )
     const actions = backend.pageActions?.(wanted) ?? []
-    const first = yield* fetchPage(backend, query, url, referer, actions, run)
+    const first = yield* fetchPage(backend, query, url, actions, run)
     if (first._tag === "Read") return first
-    const second = yield* fetchPage(backend, query, url, referer, actions, run)
+    const second = yield* fetchPage(backend, query, url, actions, run)
     if (second._tag === "Read") return second
     return yield* new Blocked({
       message:
@@ -588,13 +573,12 @@ export const make = Effect.fn("Searcher.make")(function*(
   return Searcher.of({ search })
 })
 
-/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher in its Session Pool's browser. */
+/** The Searcher, as `settings` set it up, fetching through the Engine's Fetcher. */
 export const layer = (settings: SearcherSettings = {}) =>
   Layer.effect(
     Searcher,
     Effect.gen(function*() {
       const fetcher = yield* Fetcher
-      const pool = yield* SessionPool
-      return yield* make(fetcher.fetch, settings, { xrioBrowser: pool.xrioBrowser })
+      return yield* make(fetcher.fetch, settings)
     })
   )

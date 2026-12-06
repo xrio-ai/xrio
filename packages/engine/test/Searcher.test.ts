@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Tracer } from "effect"
+import { Arbitrary, Clock, Effect, Fiber, Logger, References, Result, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import {
   Blocked,
@@ -20,11 +20,10 @@ import {
   SearchRequest,
   SearchResponse
 } from "xrio-contract"
-import { Fetcher, type FetchError, type FetchOptions, type RefusedPageOptions } from "../src/Fetcher.ts"
+import type { FetchError, FetchOptions, RefusedPageOptions } from "../src/Fetcher.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
-import { SessionPool } from "../src/SessionPool.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoPage } from "./DuckDuckGoPages.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
@@ -34,13 +33,9 @@ import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
  * page's Fetch stopped at the end of the Search's time finishes stopping, so
  * that a test can hold it as a plain value.
  */
-const searcherOver = (
-  fetch: Searcher.FetchPage,
-  settings?: Searcher.SearcherSettings,
-  browser?: Pick<SessionPool["Service"], "xrioBrowser">
-) => ({
+const searcherOver = (fetch: Searcher.FetchPage, settings?: Searcher.SearcherSettings) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
-    Effect.flatMap(Searcher.make(fetch, settings, browser), (searcher) => searcher.search(request, options))
+    Effect.flatMap(Searcher.make(fetch, settings), (searcher) => searcher.search(request, options))
 })
 
 /** `count` results, numbered from `from`, each on a page of its own on a domain reserved for examples. */
@@ -83,14 +78,10 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
 /**
  * A Searcher whose Fetch answers each results page with `answer` of its
  * page, from 0, and of how many times it was asked for before, written as
- * the Bing backend's pages are, in `browser`, and keeps the requests and
- * options it was given.
+ * the Bing backend's pages are, and keeps the requests and options it was
+ * given.
  */
-const searcherAnswering = (
-  answer: (page: number, asked: number) => Answer,
-  settings?: Searcher.SearcherSettings,
-  browser?: Pick<SessionPool["Service"], "xrioBrowser">
-) => {
+const searcherAnswering = (answer: (page: number, asked: number) => Answer, settings?: Searcher.SearcherSettings) => {
   const requests: Array<FetchRequest> = []
   const options: Array<(FetchOptions & RefusedPageOptions<{ readonly _tag: string }>) | undefined> = []
   const searcher = searcherOver(
@@ -104,8 +95,7 @@ const searcherAnswering = (
         answered(request, bingPage(page), page.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url)
       )
     },
-    settings,
-    browser
+    settings
   )
   return { options, requests, searcher }
 }
@@ -137,60 +127,9 @@ const refusedPageMeta: FailureMeta = {
   cost: { bytes: 10_485_760, browserMs: 40, price: 0.2 }
 }
 
-/** A part of a stand-in service that a Search never reaches, which ends the test where it is reached. */
-const unreached = () => Effect.die("A Search reached a part of the Engine it does not use")
-
-/**
- * The Searcher as the Engine builds it (`Searcher.layer`), over a stand-in
- * Session Pool whose browser is Xrio Browser or not as `xrioBrowser` says,
- * and a stand-in Fetcher whose Fetch is `fetch`.
- */
-const layerSearcher = (fetch: Searcher.FetchPage, xrioBrowser: boolean) =>
-  Searcher.layer().pipe(Layer.provide(Layer.mergeAll(
-    Layer.succeed(Fetcher)(Fetcher.of({
-      fetch,
-      fetchUnlessHeld: unreached,
-      fetchFile: unreached,
-      fetchUrls: unreached,
-      refuseShared: unreached,
-      diagnose: unreached
-    })),
-    Layer.succeed(SessionPool)(SessionPool.of({
-      xrioBrowser,
-      browserVersion: "156.0.8078.80",
-      browserProduct: "HeadlessChrome/156.0.8078.80",
-      browserBuild: undefined,
-      presentsPersonas: xrioBrowser,
-      direct: true,
-      headedOutOfSight: false,
-      refuseHeaded: () => Effect.void,
-      refuseCountry: () => Effect.void,
-      refuseOs: () => Effect.void,
-      fresh: unreached
-    }))
-  )))
-
 /** A Search of "night trains" on the Bing backend, with what `fields` give. */
 const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> = {}) =>
   new SearchRequest({ query: "night trains", backend: "bing", ...fields })
-
-/**
- * The referer of each results page's request in a Search on the Bing backend
- * by the Searcher as the Engine builds it (`layerSearcher`), its Session
- * Pool's browser Xrio Browser or not as `xrioBrowser` says.
- */
-const referersThroughLayer = (xrioBrowser: boolean) =>
-  Effect.gen(function*() {
-    const requests: Array<FetchRequest> = []
-    yield* Effect.gen(function*() {
-      const searcher = yield* Searcher.Searcher
-      return yield* searcher.search(search())
-    }).pipe(Effect.provide(layerSearcher((request) => {
-      requests.push(request)
-      return Effect.succeed(answered(request, bingPage({ results: results(10) })))
-    }, xrioBrowser)))
-    return requests.map((request): string | null | undefined => request.referer)
-  })
 
 /**
  * A Searcher whose first Fetch of a results page answers, at a redirected
@@ -387,7 +326,7 @@ describe("Searcher", () => {
       assert.notProperty(data.results[2], "sitelinks")
     }))
 
-  it.effect("fetches each page live, in the backend's Mode, from the country asked for, arriving from no page", () =>
+  it.effect("fetches each page live, in the backend's Mode, from the country asked for", () =>
     Effect.gen(function*() {
       const { requests, searcher } = searcherAnswering(() => ({ results: results(3) }))
       const country = Schema.decodeSync(CountryCode)("FR")
@@ -395,7 +334,6 @@ describe("Searcher", () => {
       const [request] = requests
       assert.strictEqual(request?.mode, "headless")
       assert.strictEqual(request?.maxAgeMs, 0)
-      assert.isNull(request?.referer)
       assert.strictEqual(request?.country, country)
       assert.deepStrictEqual(request?.formats, ["rawHtml"])
       const url = new URL(request?.url ?? "")
@@ -403,38 +341,24 @@ describe("Searcher", () => {
       assert.strictEqual(url.searchParams.get("setlang"), "fr")
     }))
 
-  it.effect("arrives in Xrio Browser from the page the backend asks each results page from, the page fetched once more too", () =>
+  it.effect("names no referer on any page's Fetch, on either backend, a page fetched once more and a later page among them", () =>
     Effect.gen(function*() {
-      const xrioBrowser = { xrioBrowser: true }
-      const { requests, searcher } = searcherAnswering(
-        (page, asked) => ({ results: results(10, page * 10 + 1), next: true, redirected: page === 0 && asked === 0 }),
-        {},
-        xrioBrowser
-      )
+      const { requests, searcher } = searcherAnswering((page, asked) => ({
+        results: results(10, page * 10 + 1),
+        next: true,
+        redirected: page === 0 && asked === 0
+      }))
       yield* searcher.search(search({ limit: 20 }))
-      // The first page from the engine's start page, asked once more after it did not answer; the second from the first.
-      assert.deepStrictEqual(requests.map((request): string | null | undefined => request.referer), [
-        "https://www.bing.com/",
-        "https://www.bing.com/",
-        requests[0]?.url
-      ])
-      // A backend that names no such page is asked from none, in Xrio Browser too.
+      // The first page, asked once more after it did not answer, and the second.
+      assert.strictEqual(requests.length, 3)
       const duckDuckGo: Array<FetchRequest> = []
-      yield* searcherOver(
-        (request) => {
-          duckDuckGo.push(request)
-          return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
-        },
-        {},
-        xrioBrowser
-      ).search(search({ backend: "duckduckgo" }))
-      assert.deepStrictEqual(duckDuckGo.map((request) => request.referer), [null])
-    }))
-
-  it.effect("is built by the Engine to arrive from the backend's page where its Session Pool's browser is Xrio Browser", () =>
-    Effect.gen(function*() {
-      assert.deepStrictEqual(yield* referersThroughLayer(true), ["https://www.bing.com/"])
-      assert.deepStrictEqual(yield* referersThroughLayer(false), [null])
+      yield* searcherOver((request) => {
+        duckDuckGo.push(request)
+        return Effect.succeed(answered(request, duckDuckGoPage({ results: results(10) })))
+      }).search(search({ backend: "duckduckgo" }))
+      assert.strictEqual(duckDuckGo.length, 1)
+      // Left out, so that the Fetch arrives as the Fetcher has a page reached for the first time arrive.
+      for (const request of [...requests, ...duckDuckGo]) assert.notProperty(request, "referer")
     }))
 
   it.effect("gives a page's Fetch the actions its backend asks for, for the results the Search still wants", () =>
