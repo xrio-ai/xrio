@@ -104,6 +104,71 @@ def link_or_skip(link: Path, target: Path) -> None:
         raise
 
 
+SPELLINGS: dict[str, Any] = json.loads(
+    (REPOSITORY / "packages" / "contract" / "test" / "Spellings.cases.json").read_text(encoding="utf-8")
+)
+"""The spellings of a path, each with Windows' answer for it and the read's verdict, which the contract's tests read
+too, each written by the names of a place's parts in braces, as ``{base}``."""
+
+
+def place_of(base: str, pipe: str) -> dict[str, str]:
+    """The parts of a place the spellings are written at, as the contract's ``placeOf`` gives them, for ``base``."""
+    drive = base[:2]
+    share_name = drive[0] + "$"
+    return {
+        "base": base,
+        "drive": drive,
+        "rest": base[2:],
+        "slashed": base.replace("\\", "/"),
+        "share": "\\\\localhost\\" + share_name,
+        "shareName": share_name,
+        "pipe": pipe,
+        "long": base + ("\\" + "l" * 40) * 7,
+    }
+
+
+def spellings_at(place: dict[str, str]) -> list[dict[str, Any]]:
+    """Every spelling of the table written at ``place``: each name of a part in braces replaced by that part."""
+
+    def at(value: Any) -> Any:  # noqa: ANN401 (any value of the table)
+        if not isinstance(value, str):
+            return value
+        for part, text in place.items():
+            value = value.replace("{" + part + "}", text)
+        return value
+
+    return [{key: at(value) for key, value in spelling.items()} for spelling in SPELLINGS["spellings"]]
+
+
+def reason_of(spelling: dict[str, Any]) -> str | None:
+    """The words a state directory spelled so is refused with, or ``None`` where the rule takes it.
+
+    A separator at the end, which the read of a file refuses, a folder may have.
+    """
+    refused = spelling.get("refused")
+    if refused is None or refused == "separator":
+        return None
+    read = (
+        "it"
+        if spelling.get("asked") is False or spelling["answer"] == spelling["given"]
+        else f"Windows reads it as {spelling['answer']}, which"
+    )
+    if refused == "notFull":
+        return (
+            "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so "
+            "Windows would read it from this process's current folder or drive: name it in full"
+        )
+    if refused == "noDisk":
+        return (
+            f"{read} names no drive and no share, as a pipe's or another device's name does, and only a file or a "
+            "folder on a drive or a share is read"
+        )
+    return (
+        f"{read} is in the share {json.dumps(spelling['share'], ensure_ascii=False)}, through which a server gives "
+        "its pipes and mailslots, not files, and only a file or a folder is read"
+    )
+
+
 def batch_of(response: JobResponse) -> Batch:
     """The Batch a read of a job or its cancel gave, which these tests make: a job of another kind fails them."""
     assert isinstance(response.data, Batch), response.data

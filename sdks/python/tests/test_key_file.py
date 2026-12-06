@@ -23,7 +23,7 @@ from typing import Any, NoReturn
 
 import httpx
 import pytest
-from conftest import REPOSITORY, Engine, OnWindows, icacls, link_or_skip, write_key
+from conftest import REPOSITORY, Engine, OnWindows, icacls, link_or_skip, place_of, reason_of, spellings_at, write_key
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -560,26 +560,22 @@ def served_pipe() -> Iterator[tuple[str, Callable[[], int]]]:
 def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_none(
     served_pipe: tuple[str, Callable[[], int]],
 ) -> None:
-    # In the pipe namespace and through this machine's share of pipes: the state directory is refused by how Windows
-    # reads it, before the resolve, which would open the name and so connect to the pipe.
+    # In the pipe namespace and through this machine's share of pipes, the table's two: the state directory is refused
+    # by how Windows reads it, before the resolve, which would open the name and so connect to the pipe.
     name, connections = served_pipe
-    reasons = {
-        f"\\\\.\\pipe\\{name}": (
-            "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
-            "on a drive or a share is read"
-        ),
-        f"\\\\localhost\\pipe\\{name}": (
-            'it is in the share "pipe", through which a server gives its pipes and mailslots, not files, and only a '
-            "file or a folder is read"
-        ),
-    }
-    for state_directory, reason in reasons.items():
+    rows = {spelling["given"]: spelling for spelling in spellings_at(place_of("C:\\unused", name))}
+    for state_directory in (f"\\\\.\\pipe\\{name}", f"\\\\localhost\\pipe\\{name}"):
         with pytest.raises(KeyFileError) as refused:
             read_key(state_directory)
         assert str(refused.value) == (
-            f"No key was given, and the Engine's state directory {state_directory!r} is not read: {reason}. Give the "
-            "client its key or another state directory"
+            f"No key was given, and the Engine's state directory {state_directory!r} is not read: "
+            f"{reason_of(rows[state_directory])}. Give the client its key or another state directory"
         )
+    # And in the extended form, whose `..` Windows reads as written and a normpath that reads that form by the text
+    # reads out of the drive or the share: refused by the rule, or by Windows' own open, connecting to none.
+    for state_directory in (f"\\\\?\\C:\\..\\pipe\\{name}", f"\\\\?\\UNC\\localhost\\C$\\..\\pipe\\{name}"):
+        with pytest.raises(KeyFileError):
+            read_key(state_directory)
     # Time for the pipe's server to take a connection any read made.
     time.sleep(1)
     assert connections() == 0

@@ -30,6 +30,7 @@ import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 import * as SystemErrors from "./SystemErrors.ts"
+import * as WindowsPaths from "./WindowsPaths.ts"
 import * as WindowsSecurity from "./WindowsSecurity.ts"
 
 /**
@@ -1795,24 +1796,27 @@ export interface StateDirectoryOptions {
 
 /**
  * On Windows, refuses `path`, a state directory, a browser directory or a
- * part of one's path, before anything opens, stats or resolves it, where the
- * contract's rule on how Windows reads it refuses it as a folder
- * (`WindowsSecurity.folderName`): a path that is not fully qualified, one
- * Windows reads as naming no drive and no share, as a pipe's, a mailslot's,
- * the null device's or a volume's name does, and one in a share of pipes. On
- * Windows, `realpath` and `readlink` open the path, and opening a pipe's name
- * connects to whatever process serves it, so the rule the read of a file
- * holds comes first here too. Node's `fs.promises.realpath` and
- * `fs.readlink` pass the path on as written, with no reading of their own,
- * so what they open is the path Windows reads, which the rule judged.
- * Elsewhere nothing is refused here.
+ * part of one's path, before anything opens, stats or resolves it, where
+ * Windows' reading of it, or the reading Node's own file calls open, is not
+ * a folder on one drive or share (`WindowsPaths.problemOf`): a path that is
+ * not fully qualified, one read as naming no drive and no share, as a
+ * pipe's, a mailslot's, the null device's or a volume's name does, one in a
+ * share of pipes, and one Node would open elsewhere than Windows reads it.
+ * On Windows `realpath` and `readlink` open the path, and opening a pipe's
+ * name connects to whatever process serves it. Elsewhere nothing is refused
+ * here.
  */
 const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*(path: string) {
   if (!onWindows) return undefined
-  const named = yield* WindowsSecurity.folderName(path).pipe(
+  const windows = yield* WindowsSecurity.reading(path).pipe(
     Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
   )
-  return named._tag === "Refused" ? yield* new StorageUnavailable({ path, reason: named.reason }) : undefined
+  const problem = yield* Effect.try({
+    try: () => WindowsPaths.problemOf(path, windows),
+    catch: (cause) =>
+      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+  })
+  return problem === undefined ? undefined : yield* new StorageUnavailable({ path, reason: problem })
 })
 
 /**
@@ -1990,9 +1994,9 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * (`restrictFolder`).
  *
  * On Windows, which keeps no mode, that is by access lists and owners, by
- * three rules (`openOnWindows`), once the path, and each part of it read,
- * is one Windows reads as on a drive or a share, fully qualified, before
- * anything opens it (`heldToWindowsReading`). An owner may change its folder's list
+ * three rules (`openOnWindows`), once the path, and each part of it that is
+ * read, is held to how Windows reads it and Node opens it, before anything
+ * opens it (`heldToWindowsReading`). An owner may change its folder's list
  * whatever the list says, so each folder whose owner they read must be owned
  * by this user, the system or the administrators (`AccessList.ownerProblemOf`):
  *
@@ -2294,9 +2298,10 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
  * it, when it exists, without creating it or changing its permissions:
  * refused unless it is a folder this user owns that no other user may write
  * in, so that what it holds was put there by this user, and on Windows
- * unless Windows reads it as on a drive or a share, before anything opens it
- * (`heldToWindowsReading`), no part of its path ends in a period or a space
- * (`refuseAnotherName`), the folder it is in lets no other account change what it holds
+ * unless Windows reads it, and Node opens it, as a folder on a drive or a
+ * share, before anything opens it (`heldToWindowsReading`), no part of its
+ * path ends in a period or a space (`refuseAnotherName`), the folder it is
+ * in lets no other account change what it holds
  * (`refuseSharedParentOnWindows`) and its access list makes it private
  * (`refuseNotPrivate`). None when it is missing. For a folder whose files
  * `xrio` runs, as the browser directory's.
@@ -2321,10 +2326,10 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
  * only looks in a state directory, such as `xrio status`: read as the system
  * reads it and checked as `openStateDirectory` checks it, an entry that is
  * not a folder and a folder another user owns refused, and on Windows one
- * Windows does not read as on a drive or a share, before anything opens it
- * (`heldToWindowsReading`), one a part of whose path ends in a period or a
- * space (`refuseAnotherName`), one
- * in a folder that lets another account change what it holds
+ * that Windows does not read, or Node would not open, as a folder on a drive
+ * or a share, before anything opens it (`heldToWindowsReading`), one a part
+ * of whose path ends in a period or a space (`refuseAnotherName`), one in a
+ * folder that lets another account change what it holds
  * (`refuseSharedParentOnWindows`) or one its access list does not make
  * private (`refuseNotPrivate`), but neither created nor its permissions
  * changed. Gives `undefined` when there is no folder there, which no Engine

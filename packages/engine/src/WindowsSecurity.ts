@@ -3,7 +3,6 @@ import { Effect } from "effect"
 import { win32 } from "node:path"
 import {
   entryWith,
-  folderNameOf,
   type Functions as ReadFunctions,
   functionsOf as readFunctionsOf,
   hasFfi as hasReadFfi,
@@ -19,8 +18,8 @@ import * as NodeFfi from "./NodeFfi.ts"
 //   it, and the account this process runs as, read as the contract reads
 //   them (`entryWith`, `userWith`, of `xrio-contract/windows`), so that the
 //   Engine and a client read a file alike;
-// - how Windows reads a folder's path, held to the contract's rule
-//   (`folderNameOf`), which only reads text and opens nothing;
+// - how Windows reads a path and a share's name (`windowsReadingOf`), which
+//   only reads text and opens nothing;
 // - a folder made with an access list in the one call that makes it:
 //   `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `NtCreateFile`
 //   and `SetSecurityInfo`.
@@ -338,21 +337,12 @@ export const entryOf = Effect.fn("WindowsSecurity.entryOf")(function*(path: stri
 })
 
 /**
- * The name, in the extended form, of the folder Windows reads `path` as, or
- * why it names none, by the contract's rule on Windows' answer
- * (`folderNameOf`): a path not fully qualified, or one Windows reads as naming
- * no drive and no share, as a pipe's or another device's name does, or as in
- * a share of pipes, is refused. Windows is asked through `node:ffi`, which
- * this Node must have (`functionsOf`), by calls that read text and open
- * nothing.
+ * How Windows reads a path and a share's name (`windowsReadingOf`), asked
+ * through `node:ffi`, which this Node must have (`functionsOf`), for a call
+ * about `path`, by calls that read text and open nothing.
  */
-export const folderName = Effect.fn("WindowsSecurity.folderName")(function*(path: string) {
-  const { kernel } = (yield* functions(path)).read
-  return yield* Effect.try({
-    try: () => folderNameOf(path, windowsReadingOf(kernel)),
-    catch: (cause) =>
-      new SecurityCallFailed({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
-  })
+export const reading = Effect.fn("WindowsSecurity.reading")(function*(path: string) {
+  return windowsReadingOf((yield* functions(path)).read.kernel)
 })
 
 /** The security identifier of the account this process runs as (`userWith`). */

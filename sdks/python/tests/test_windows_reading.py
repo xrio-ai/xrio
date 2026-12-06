@@ -1,93 +1,35 @@
 # SPDX-License-Identifier: MIT
-"""A state directory on Windows, held to how Windows reads it before anything opens it, as the Engine holds its own.
+"""A state directory on Windows, held to how Windows reads it and how the client opens it, before anything opens it.
 
-The rule is read against the contract's table of spellings, which the contract's tests of the same rule read too:
-on every system with Windows' answers as the table records them, and on Windows with Windows' own. The case of a
-pipe named as the state directory, read through the client, is with the key file's other tests.
+The rule is read against the contract's table of spellings, which the contract's and the Engine's tests of the same
+rule read too: on every system with Windows' answers as the table records them, and on Windows with Windows' own.
+Its properties and the contract's named cases hold it where the table does not reach. The case of a pipe named as
+the state directory, read through the client, is with the key file's other tests.
 """
 
 import json
+import ntpath
 import platform
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
-from conftest import REPOSITORY
+from conftest import SPELLINGS, place_of, reason_of, spellings_at
+from hypothesis import given
+from hypothesis import strategies as st
 
 from xrio._key_file import _windows_refusal
 from xrio._windows_access import Reading, windows_reading
-
-TABLE: dict[str, Any] = json.loads(
-    (REPOSITORY / "packages" / "contract" / "test" / "Spellings.cases.json").read_text(encoding="utf-8")
-)
-"""The spellings of a path, each with Windows' answer for it and the read's verdict, which the contract's tests read
-too, each written by the names of a place's parts in braces, as ``{base}``."""
 
 ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows reads a path as Windows does")
 
 ORDINAL_LESS, ORDINAL_EQUAL, ORDINAL_GREATER = 1, 2, 3
 """``CompareStringOrdinal``'s answers."""
 
-
-def place_of(base: str, pipe: str) -> dict[str, str]:
-    """The parts of a place the spellings are written at, as the contract's ``placeOf`` gives them, for ``base``."""
-    drive = base[:2]
-    share_name = drive[0] + "$"
-    return {
-        "base": base,
-        "drive": drive,
-        "rest": base[2:],
-        "slashed": base.replace("\\", "/"),
-        "share": "\\\\localhost\\" + share_name,
-        "shareName": share_name,
-        "pipe": pipe,
-        "long": base + ("\\" + "l" * 40) * 7,
-    }
-
-
-def spellings_at(place: dict[str, str]) -> list[dict[str, Any]]:
-    """Every spelling of the table written at ``place``: each name of a part in braces replaced by that part."""
-
-    def at(value: Any) -> Any:  # noqa: ANN401 (any value of the table)
-        if not isinstance(value, str):
-            return value
-        for part, text in place.items():
-            value = value.replace("{" + part + "}", text)
-        return value
-
-    return [{key: at(value) for key, value in spelling.items()} for spelling in TABLE["spellings"]]
-
-
-def reason_of(spelling: dict[str, Any]) -> str | None:
-    """The words a state directory spelled so is refused with, or ``None`` where the rule takes it.
-
-    A separator at the end, which the read of a file refuses, a folder may have.
-    """
-    refused = spelling.get("refused")
-    if refused is None or refused == "separator":
-        return None
-    read = (
-        "it"
-        if spelling.get("asked") is False or spelling["answer"] == spelling["given"]
-        else f"Windows reads it as {spelling['answer']}, which"
-    )
-    if refused == "notFull":
-        return (
-            "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so "
-            "Windows would read it from this process's current folder or drive: name it in full"
-        )
-    if refused == "noDisk":
-        return (
-            f"{read} names no drive and no share, as a pipe's or another device's name does, and only a file or a "
-            "folder on a drive or a share is read"
-        )
-    return (
-        f"{read} is in the share {json.dumps(spelling['share'], ensure_ascii=False)}, through which a server gives "
-        "its pipes and "
-        "mailslots, not files, and only a file or a folder is read"
-    )
+NORMPATH_READS_EXTENDED = ntpath.normpath("\\\\?\\C:\\a\\..\\b") != "\\\\?\\C:\\a\\..\\b"
+r"""Whether this Python's ``ntpath.normpath``, which ``os.path.realpath`` opens, reads a ``..`` in the extended form
+by the text: 3.15 does, 3.10 does not."""
 
 
 def ordinal(first: str, second: str) -> int:
@@ -108,7 +50,15 @@ def stand_in(answers: dict[str, str], asked: list[str], compare: Callable[[str, 
     return Reading(full_path, compare)
 
 
-RECORDED = place_of(TABLE["recorded"]["base"], TABLE["recorded"]["pipe"])
+def rewritten(opened: str) -> str:
+    """The words of a refusal of a path in the extended form that Python reads as ``opened``."""
+    return (
+        f"Python, which opens it, reads it as {opened}, where Windows opens a path in the extended form as written, "
+        "so that the two would reach different entries: name it in the ordinary form, as C:\\folder"
+    )
+
+
+RECORDED = place_of(SPELLINGS["recorded"]["base"], SPELLINGS["recorded"]["pipe"])
 """The place the answers were recorded at, on the runner."""
 
 
@@ -116,12 +66,61 @@ def test_holds_each_spelling_of_the_table_to_the_rule_the_engine_holds_its_state
     spellings = spellings_at(RECORDED)
     assert len(spellings) == 80
     answers = {spelling["given"]: spelling["answer"] for spelling in spellings}
+    base = RECORDED["base"]
+    # The spellings in the extended form with a `..`, a `.` or a doubled separator, which a normpath that reads such
+    # a form by the text opens as another entry than Windows does.
+    by_python = (
+        {f"\\\\?\\{base}\\{part}y": rewritten(f"\\\\?\\{base}\\y") for part in ("x\\..\\", "\\", ".\\")}
+        if NORMPATH_READS_EXTENDED
+        else {}
+    )
     for spelling in spellings:
-        given = spelling["given"]
+        path = spelling["given"]
         asked: list[str] = []
-        assert _windows_refusal(given, stand_in(answers, asked)) == reason_of(spelling), given
+        expected = reason_of(spelling) or by_python.get(path)
+        assert _windows_refusal(path, stand_in(answers, asked)) == expected, path
         # Windows is asked how it reads the path, but for one in the extended form or one not fully qualified.
-        assert asked == ([] if spelling.get("asked") is False else [given]), given
+        assert asked[:1] == ([] if spelling.get("asked") is False else [path]), path
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state", "names no drive and no share"),
+        ("\\\\?\\GLOBALROOT\\Device\\Null", "names no drive and no share"),
+        # A `/` in the extended form is part of a name, so neither is a share's root, nor a share's path.
+        ("\\\\?\\UNC\\server\\share/file/", "names no drive and no share"),
+        ("\\\\?\\UNC\\server/share\\x", "names no drive and no share"),
+        ("\\\\?\\UNC\\server\\pipe/x", "names no drive and no share"),
+        # The Kelvin sign and the long s, which a folding of case takes for a K and an s, name no drive to Windows.
+        ("\\\\?\\\u212a:\\file", "names no drive and no share"),
+        ("\\\\?\\\u017f:\\file", "names no drive and no share"),
+        ("\\\\.\\\u212a:\\file", "names no drive and no share"),
+        ("\u017f:\\file", "it is not fully qualified"),
+        # A server alone is no share's, and is not fully qualified.
+        ("\\\\?\\UNC\\server", "it is not fully qualified"),
+        ("\\\\server", "it is not fully qualified"),
+    ],
+)
+def test_refuses_the_contracts_named_spellings_that_name_no_drive_and_no_share(path: str, reason: str) -> None:
+    why = _windows_refusal(path, stand_in({}, []))
+    assert why is not None
+    assert reason in why
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\\\server\\pipes\\state",
+        "\\\\server\\share\\pipe\\state",
+        "\\\\server\\share\\",
+        # `UNC` in any case, and a drive's letter in either, as Windows reads them.
+        "\\\\?\\unc\\server\\share\\x",
+        "\\\\?\\c:\\x",
+    ],
+)
+def test_takes_the_contracts_named_spellings_on_a_drive_or_a_share(path: str) -> None:
+    assert _windows_refusal(path, stand_in({}, [])) is None
 
 
 @pytest.mark.parametrize(
@@ -147,18 +146,120 @@ def test_refuses_a_share_windows_compares_as_one_of_pipes_or_cannot_compare(
     assert (why is not None and f"is in the share {expected}, through which" in why) == refused, why
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["\\\\?\\C:\\..\\pipe\\xrio", "\\\\?\\C:\\a\\..\\..\\pipe\\xrio", "\\\\?\\UNC\\localhost\\C$\\..\\pipe\\xrio"],
+)
+def test_refuses_an_extended_path_whose_dot_dot_python_reads_out_of_its_drive_or_share(path: str) -> None:
+    # Where normpath reads such a `..` by the text, Python would open another entry than Windows: refused. Where it
+    # does not, Python opens it as written, as Windows does, and Windows refuses a `..` there itself.
+    expected = rewritten(ntpath.normpath(path)) if NORMPATH_READS_EXTENDED else None
+    assert _windows_refusal(path, stand_in({}, [])) == expected
+
+
+def test_refuses_a_device_path_python_reads_into_the_pipes_where_windows_reads_a_drive() -> None:
+    # Windows reads a device path's `..` from the device's root; a normpath that reads the device form clamps it at the
+    # first part, and would open a pipe's name.
+    path = "\\\\.\\pipe\\x\\..\\..\\C:\\Windows"
+    why = _windows_refusal(path, stand_in({path: "\\\\.\\C:\\Windows"}, []))
+    if ntpath.normpath(path) == path:
+        assert why is None
+    else:
+        assert why == (
+            f"Python, which opens it, reads it as {ntpath.normpath(path)}, and it names no drive and no share, as a "
+            "pipe's or another device's name does, and only a file or a folder on a drive or a share is read"
+        )
+
+
+ROOTS = ["C:\\", "\\\\server\\share\\", "\\\\?\\C:\\", "\\\\.\\C:\\", "\\\\?\\UNC\\server\\share\\"]
+"""The start of a path, each form of a drive and a share Windows may give or a caller write in the extended form."""
+
+NAMES = st.lists(st.text(alphabet="a. ", min_size=1, max_size=4), max_size=3)
+"""Up to three names of one to four characters, each a letter, a period or a space."""
+
+
+@given(st.sampled_from(ROOTS), NAMES, st.sampled_from(["", "\\", "/"]))
+def test_takes_a_path_on_a_drive_or_a_share_unless_python_would_open_another_entry(
+    root: str, names: list[str], end: str
+) -> None:
+    # Windows' answer is the path itself, so that the rule is held on every path the strategies make: each names a
+    # drive or a share, which Windows' reading takes; only Python's own reading of it refuses one.
+    path = root + "\\".join(names) + end
+    why = _windows_refusal(path, stand_in({}, []))
+    assert why is None or why.startswith(f"Python, which opens it, reads it as {ntpath.normpath(path)}"), path
+
+
+SERVER_PART = st.text(alphabet="a./", min_size=1, max_size=3)
+"""A server's or a share's name of one to three characters, each a letter, a period or a ``/``."""
+
+
+@given(SERVER_PART, SERVER_PART)
+def test_refuses_an_extended_share_whose_server_or_share_holds_a_slash(server: str, share: str) -> None:
+    path = f"\\\\?\\UNC\\{server}\\{share}\\x"
+    why = _windows_refusal(path, stand_in({}, []))
+    if "/" in server + share:
+        assert why is not None
+        assert "names no drive and no share" in why or why.startswith("it is not fully qualified"), path
+    else:
+        # As written, but where Python's own reading of a `.` or `..` name would open another entry.
+        assert why is None or why.startswith("Python, which opens it"), path
+
+
+PIPE_SHARES_AND_OTHERS = ["pipe", "mailslot", "ipc$", "pipes", "share", "pip"]
+
+
+@given(st.sampled_from(PIPE_SHARES_AND_OTHERS), st.lists(st.sampled_from(["lower", "upper", "dotless"]), max_size=8))
+def test_refuses_a_share_of_pipes_in_any_case_and_no_other(share: str, cases: list[str]) -> None:
+    # Each letter in either case, and an i as the dotless one, which Python's upper case reads as an I; with
+    # Windows' own comparison as a stand-in that never finds two names one, so that the rule's own reading holds it.
+    cased = "".join(
+        letter.upper()
+        if index < len(cases) and cases[index] == "upper"
+        else "\u0131"
+        if index < len(cases) and cases[index] == "dotless" and letter == "i"
+        else letter
+        for index, letter in enumerate(share)
+    )
+    why = _windows_refusal(f"\\\\server\\{cased}\\x", stand_in({}, [], lambda _share, _name: ORDINAL_LESS))
+    is_pipes = share in ("pipe", "mailslot", "ipc$")
+    assert (why is not None) == is_pipes, cased
+    if why is not None:
+        assert f"is in the share {json.dumps(cased, ensure_ascii=False)}" in why
+
+
+@given(
+    st.sampled_from(["C:\\", "C:/", "c:\\", "\\\\", "//", "\\\\.\\", "\\\\?\\", "C:", "\\", "/", "", "a\\", "?:\\"]),
+    st.text(alphabet="a. ", min_size=1, max_size=4),
+)
+def test_asks_windows_first_for_every_fully_qualified_path_but_one_in_the_extended_form(start: str, name: str) -> None:
+    path = start + name
+    asked: list[str] = []
+    why = _windows_refusal(path, stand_in({}, asked))
+    full = start in ("C:\\", "C:/", "c:\\", "\\\\.\\", "\\\\?\\")
+    assert asked[:1] == ([path] if full and start != "\\\\?\\" else []), path
+    if not full:
+        assert why is not None
+        assert why.startswith("it is not fully qualified"), path
+
+
 @ON_WINDOWS
 def test_on_windows_reads_each_spelling_as_the_table_records_it_and_holds_it_to_the_rule(tmp_path: Path) -> None:
-    # Windows' own reading, which only reads text: each answer as the runner the table was recorded on gave it,
-    # and each verdict the table's. A device's name is read as each release reads it, so its rows hold only on the
-    # release they were recorded on.
+    # Windows' own reading, which only reads text: each answer as the runner the table was recorded on gave it, and
+    # each verdict of Windows' reading the table's. A device's name is read as each release reads it, so its rows hold
+    # only on the release they were recorded on.
     reading = windows_reading()
     assert reading is not None
-    recorded_here = platform.version() == TABLE["release"]
+    recorded_here = platform.version() == SPELLINGS["release"]
     for spelling in spellings_at(place_of(str(tmp_path / "norm"), "xrio-reading")):
-        given = spelling["given"]
+        path = spelling["given"]
         if spelling.get("byRelease") is True and not recorded_here:
             continue
         if spelling.get("asked") is not False:
-            assert reading.full_path(given) == spelling["answer"], given
-        assert _windows_refusal(given, reading) == reason_of(spelling), given
+            assert reading.full_path(path) == spelling["answer"], path
+        expected = reason_of(spelling)
+        why = _windows_refusal(path, reading)
+        if expected is not None:
+            assert why == expected, path
+        else:
+            # Taken by Windows' reading; refused only where Python's own would open another entry.
+            assert why is None or why.startswith("Python, which opens it"), path

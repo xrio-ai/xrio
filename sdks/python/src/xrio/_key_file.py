@@ -8,6 +8,7 @@ defines it, and its words for a refusal of a key outside it.
 import errno
 import functools
 import json
+import ntpath
 import os
 import re
 import stat
@@ -240,18 +241,23 @@ def _is_pipe_share(share: str, reading: Reading) -> bool:
     )
 
 
-def _windows_refusal(path: str, reading: Reading) -> str | None:
-    r"""Why ``path``, a state directory, is refused on Windows before anything opens it, by how Windows reads it.
+class _Named(NamedTuple):
+    """A folder's path as Windows reads it, in the extended form, and the root of the drive or the share it is on."""
 
-    The contract's rule for a folder (``folderNameOf``), which the Engine holds
-    its state directory to before it resolves it: a path that is not fully
-    qualified, which Windows would read from this process's current folder
-    or drive; and one whose reading names no drive and no share, as a pipe's,
+    name: str
+    root: str
+
+
+def _folder_named(path: str, reading: Reading) -> _Named | str:
+    r"""The folder Windows reads ``path`` as, or why it names none, by the contract's rule for a folder.
+
+    The contract's ``folderNameOf``: a path that is not fully qualified, which
+    Windows would read from this process's current folder or drive, is
+    refused; so is one whose reading names no drive and no share, as a pipe's,
     the null device's or a volume's name does, or is in a share of pipes, as
-    Windows compares a share's name, since opening a pipe's name connects to
-    whatever process serves it. A path in the extended form, ``\\?\`` before
-    it, is read as written, as Windows opens it; any other as Windows reads it
-    (``Reading.full_path``). ``None`` where it is taken.
+    Windows compares a share's name. A path in the extended form, ``\\?\``
+    before it, is read as written, as Windows opens it; any other as Windows
+    reads it (``Reading.full_path``).
     """
     if not _FULLY_QUALIFIED_ON_WINDOWS.match(path):
         return _NOT_FULLY_QUALIFIED
@@ -278,6 +284,40 @@ def _windows_refusal(path: str, reading: Reading) -> str | None:
         return (
             f"{read} is in the share {json.dumps(share, ensure_ascii=False)}, through which a server gives its pipes "
             "and mailslots, not files, and only a file or a folder is read"
+        )
+    return _Named(name, root.group(0))
+
+
+def _windows_refusal(path: str, reading: Reading) -> str | None:
+    r"""Why ``path``, a state directory, is refused on Windows before anything opens it, or ``None`` where it is taken.
+
+    By how Windows reads it and how this client opens it, both held to the
+    contract's rule for a folder (``_folder_named``), which the Engine holds
+    its state directory to: opening a pipe's name connects to whatever process
+    serves it. The client resolves the state directory with
+    ``os.path.realpath``, which opens ``ntpath.normpath``'s reading of it, and
+    from Python 3.12 that reads a ``.`` or ``..`` part, a ``/`` and a doubled
+    separator by the text in the extended form too, where Windows opens a path
+    as written. So that reading must name the drive or the share Windows reads
+    the path on, and a path in the extended form it reads otherwise, but for a
+    separator at its end, is refused, since Windows would open another entry.
+    """
+    as_windows = _folder_named(path, reading)
+    if isinstance(as_windows, str):
+        return as_windows
+    opened = ntpath.normpath(path)
+    if path.startswith(_EXTENDED) and opened not in (path, re.sub(r"[\\/]\Z", "", path)):
+        return (
+            f"Python, which opens it, reads it as {opened}, where Windows opens a path in the extended form as "
+            "written, so that the two would reach different entries: name it in the ordinary form, as C:\\folder"
+        )
+    as_python = _folder_named(opened, reading)
+    if isinstance(as_python, str):
+        return f"Python, which opens it, reads it as {opened}, and {as_python}"
+    if as_python.root.rstrip("\\") != as_windows.root.rstrip("\\"):
+        return (
+            f"Python, which opens it, reads it as {opened}, on another drive or share than Windows reads it on, "
+            f'{as_windows.name}: name it in full, without a ".." part'
         )
     return None
 
