@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 
 from xrio import KeyFileError
 from xrio import _key_file as key_file_module
-from xrio._key_file import _read_on_windows
+from xrio._key_file import _read_on_windows, read_key
 from xrio._windows_access import (
     FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -337,22 +337,23 @@ def test_reads_up_to_one_byte_past_the_limit_in_as_many_reads_as_the_file_gives(
 
 
 @pytest.fixture
-def stand_in(monkeypatch: pytest.MonkeyPatch) -> StandIn:
-    """Stands in for Windows' calls where the key file's reader takes them."""
-    calls = StandIn(contents=b"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ\n")
-    monkeypatch.setattr(key_file_module, "windows_calls", calls.as_calls)
-    return calls
+def stand_in() -> StandIn:
+    """Stands in for Windows' calls, which the key file's reader is given, for a private file that holds a key."""
+    return StandIn(contents=b"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ\n")
 
 
 def test_gives_a_private_files_bytes(stand_in: StandIn) -> None:
-    assert _read_on_windows("C:\\state\\engine.key") == b"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ\n"
+    assert (
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
+        == b"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdQ\n"
+    )
     assert stand_in.handles_of("access_list") == [7]
 
 
 def test_refuses_a_file_whose_list_lets_users_read_it_in_the_engines_words(stand_in: StandIn) -> None:
     stand_in.acl = acl_bytes([*PRIVATE_ENTRIES, ListEntry(0, 0, 0x120089, "S-1-5-32-545")])
     with pytest.raises(KeyFileError) as raised:
-        _read_on_windows("C:\\state\\engine.key")
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
     assert str(raised.value) == (
         "No key was given, and the Engine's key file C:\\state\\engine.key is one the Engine refuses: other users "
         "may read it (its access list lets S-1-5-32-545 (Users) read it)"
@@ -369,19 +370,19 @@ def test_refuses_a_file_whose_list_lets_users_read_it_in_the_engines_words(stand
 def test_refuses_a_link_and_a_folder(stand_in: StandIn, attributes: int, words: str) -> None:
     stand_in.bits = attributes
     with pytest.raises(KeyFileError, match=re.escape(f"key file C:\\state\\engine.key {words}") + "$"):
-        _read_on_windows("C:\\state\\engine.key")
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
 
 
 def test_refuses_a_missing_file_saying_how_to_make_one(stand_in: StandIn) -> None:
     stand_in.plain = FileNotFoundError(2, "The system cannot find the file specified")
     with pytest.raises(KeyFileError, match=re.escape("does not exist: start the Engine with xrio serve") + "$"):
-        _read_on_windows("C:\\state\\engine.key")
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
 
 
 def test_refuses_a_file_it_cannot_open_with_the_systems_words(stand_in: StandIn) -> None:
     stand_in.plain = ACCESS_DENIED
     with pytest.raises(KeyFileError, match=re.escape("engine.key cannot be read: Access is denied") + "$"):
-        _read_on_windows("C:\\state\\engine.key")
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
 
 
 def test_refuses_where_the_user_it_runs_as_cannot_be_read(stand_in: StandIn, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,7 +391,7 @@ def test_refuses_where_the_user_it_runs_as_cannot_be_read(stand_in: StandIn, mon
 
     monkeypatch.setattr(stand_in, "user", unread)
     with pytest.raises(KeyFileError) as raised:
-        _read_on_windows("C:\\state\\engine.key")
+        _read_on_windows(stand_in.as_calls(), "C:\\state\\engine.key")
     assert str(raised.value) == (
         "No key was given, and the Engine's key file C:\\state\\engine.key cannot be checked: the account this program "
         "runs as cannot be read from Windows (the record of its token holds no valid account identifier). Give the "
@@ -398,11 +399,28 @@ def test_refuses_where_the_user_it_runs_as_cannot_be_read(stand_in: StandIn, mon
     )
 
 
-def test_refuses_where_windows_calls_cannot_be_made_and_says_to_give_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+class _OnWindows:
+    """``sys`` as the client reads it on Windows, so that its Windows branch runs on any system."""
+
+    platform = "win32"
+
+
+@pytest.mark.parametrize("state_directory", [None, "C:\\state"])
+def test_refuses_where_windows_calls_cannot_be_made_before_any_state_directory_is_looked_for(
+    monkeypatch: pytest.MonkeyPatch, state_directory: str | None
+) -> None:
+    # No key file could be checked there, so no state directory is looked for or resolved, and only a key given is
+    # named as the way on: a setting of a folder would lead to this same refusal.
+    def looked_for(*_: object) -> str:
+        pytest.fail("a state directory was looked for")
+
+    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
     monkeypatch.setattr(key_file_module, "windows_calls", lambda: None)
+    monkeypatch.setattr(key_file_module, "default_state_directory", looked_for)
+    monkeypatch.setattr(key_file_module, "_resolved", looked_for)
     with pytest.raises(KeyFileError) as raised:
-        _read_on_windows("C:\\state\\engine.key")
+        read_key(state_directory)
     assert str(raised.value) == (
-        "No key was given, and the Engine's key file C:\\state\\engine.key cannot be checked: this Python cannot call "
-        "Windows' own functions through ctypes, so the file's access list cannot be read. Give the client its key"
+        "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own "
+        "functions through ctypes, so the file's access list cannot be read. Give the client its key"
     )

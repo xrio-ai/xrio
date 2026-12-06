@@ -11,6 +11,11 @@ the name between two opens is read. The list's entries are read from the
 bytes Windows keeps them in, each one's type, flags, rights and account, with
 no text parsed (``entries_of``), and judged as the Engine judges the access
 list of its key file (``problem_of``). No program is started.
+
+It also reads the profile's folder of the account this process runs as
+(``profile_folder``), through the same libraries and the same open of the
+process's token, as the default state directory is made from where
+``USERPROFILE`` is unset.
 """
 
 import contextlib

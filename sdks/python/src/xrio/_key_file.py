@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
-from xrio._windows_access import problem_of, profile_folder, read_file, windows_calls
+from xrio._windows_access import Calls, problem_of, profile_folder, read_file, windows_calls
 
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
@@ -206,17 +206,6 @@ def _as_written(platform: str, base: str, *parts: str) -> str:
     return separator.join([base.removesuffix(separator), *parts])
 
 
-def _profile_folder() -> str | None:
-    """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
-
-    On Windows, as Windows gives it (``_windows_access.profile_folder``), where
-    Python's own lookup would read ``HOMEDRIVE`` and ``HOMEPATH``, which may
-    name another folder. ``None`` where Windows gives none or cannot be asked,
-    and off Windows, where the account database gives the home folder.
-    """
-    return profile_folder()
-
-
 def _on_windows(home: str, local_app_data: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
     r"""The default state directory on Windows, the contract's: ``xrio\State`` in its ``localAppDataFolder``.
 
@@ -299,7 +288,7 @@ def default_state_directory() -> str:
     home = os.environ.get(home_variable)
     if home is None and sys.platform == "win32":
         # With no USERPROFILE, the folder Windows gives for the account's profile, as Node's lookup takes it.
-        home = _profile_folder()
+        home = profile_folder()
     elif home is None:
         # With no HOME, the account's own home folder, as Node's and Python's lookups both take it.
         try:
@@ -327,11 +316,12 @@ def default_state_directory() -> str:
         )
         raise KeyFileError(message)
     if home is None:
-        # The Engine cannot find its default either.
+        # Windows gives no profile's folder, or the account database no home folder, to the Engine either, which
+        # asks the same; a client that cannot ask Windows is refused before this (read_key).
         unfound = (
             "the account database has no home folder for this user"
             if made.variable == "HOME"
-            else "no profile's folder for this account can be read from Windows"
+            else "Windows gives no profile's folder for this account"
         )
         message = (
             f"No key was given, and the Engine's default state directory cannot be found: {made.variable} is "
@@ -578,9 +568,13 @@ def _resolved(state_directory: str | os.PathLike[str]) -> str:
     return resolved
 
 
-def read_key(state_directory: str | os.PathLike[str]) -> str:
-    """The key in the key file of ``state_directory``, read as the Engine reads it.
+def read_key(state_directory: str | os.PathLike[str] | None) -> str:
+    """The key in the key file of ``state_directory``, or of the default one for ``None``, read as the Engine reads it.
 
+    On Windows, where only Windows' own calls read who may read the file, a
+    Python that cannot make them, as one built without libffi, is refused
+    first, before any state directory is looked for, since no key file could
+    be checked there and only a key given leads on.
     The state directory is read as the system reads it, every link in it
     followed, as the Engine opens it. The file is then opened once, with no
     link at its name followed, and what it is, who may read it and its bytes
@@ -596,7 +590,8 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
     takes them.
 
     Args:
-        state_directory: The Engine's state directory.
+        state_directory: The Engine's state directory, or ``None`` for the
+            default one (``default_state_directory``).
 
     Returns:
         The key.
@@ -611,13 +606,22 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
             cannot be read, holds no key, or is one the Engine would refuse;
             or, on Windows, Python here cannot call Windows' own functions, or
             cannot read the account it runs as, so that the file cannot be
-            checked. Its message names
+            checked; or no default state directory can be found or made.
+            Its message names
             the state directory or the file, never what the file holds.
     """
-    path = os.path.join(_resolved(state_directory), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
     if sys.platform == "win32":
-        content = _read_on_windows(path)
+        calls = windows_calls()
+        if calls is None:
+            message = (
+                "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own "
+                "functions through ctypes, so the file's access list cannot be read. Give the client its key"
+            )
+            raise KeyFileError(message)
+        path = _key_file_of(state_directory)
+        content = _read_on_windows(calls, path)
     else:
+        path = _key_file_of(state_directory)
         content = _read_elsewhere(path)
     key = _AROUND.sub("", content.decode("utf-8", errors="replace")) if len(content) <= _MAX_BYTES else ""
     if not is_engine_key(key):
@@ -632,23 +636,21 @@ def _missing(path: str) -> KeyFileError:
     return KeyFileError(message)
 
 
-def _read_on_windows(path: str) -> bytes:
+def _key_file_of(state_directory: str | os.PathLike[str] | None) -> str:
+    """The key file's path in ``state_directory``, or in the default one for ``None``, read as the Engine opens it."""
+    named = default_state_directory() if state_directory is None else state_directory
+    return os.path.join(_resolved(named), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
+
+
+def _read_on_windows(calls: Calls, path: str) -> bytes:
     """The bytes of the key file at ``path``, up to one past the most it holds, once its access list is judged.
 
     Read through one handle on the entry at ``path`` itself, by Windows' own
     calls (``_windows_access.read_file``): a symbolic link or a junction
     there is refused and never followed, a folder is no regular file, and the
     list judged (``_windows_access.problem_of``) is that of the file whose
-    bytes are given. Where Python cannot make those calls, as one built
-    without libffi, the file is refused rather than read unchecked.
+    bytes are given, by ``calls``.
     """
-    calls = windows_calls()
-    if calls is None:
-        message = (
-            f"No key was given, and the Engine's key file {path} cannot be checked: this Python cannot call "
-            "Windows' own functions through ctypes, so the file's access list cannot be read. Give the client its key"
-        )
-        raise KeyFileError(message)
     try:
         found = read_file(calls, path, _MAX_BYTES)
     except OSError as error:

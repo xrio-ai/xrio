@@ -143,16 +143,41 @@ def test_on_windows_refuses_a_link_put_at_the_key_files_name_as_it_is_opened_and
     assert swapped
 
 
+NO_CTYPES_REFUSAL = (
+    "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own functions "
+    "through ctypes, so the file's access list cannot be read. Give the client its key"
+)
+"""Where Windows' own calls cannot be made, the refusal of every key file, before any state directory is looked for."""
+
+
+def in_a_child(script: str, *arguments: str, environment: dict[str, str] | None = None) -> str:
+    """What a child Python running ``script`` prints, which it writes as UTF-8 whatever the system's code page."""
+    variables = dict(os.environ if environment is None else environment, PYTHONIOENCODING="utf-8")
+    done = subprocess.run([sys.executable, "-c", script, *arguments], env=variables, capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    return done.stdout.decode("utf-8").strip()
+
+
 @ON_WINDOWS
-def test_on_windows_without_ctypes_refuses_the_default_key_file_where_userprofile_is_unset(tmp_path: Path) -> None:
-    # The default state directory is made from LOCALAPPDATA, which names a folder, without asking Windows for the
-    # profile's folder, which a Python without ctypes cannot; and the key file there is refused, not read unchecked.
-    (tmp_path / "xrio" / "State").mkdir(parents=True)
-    write_key(tmp_path / "xrio" / "State", KEY)
+@pytest.mark.parametrize("local_app_data", [True, False], ids=["LOCALAPPDATA names a folder", "LOCALAPPDATA unset"])
+def test_on_windows_without_ctypes_refuses_the_default_key_file_where_userprofile_is_unset(
+    tmp_path: Path,
+    local_app_data: bool,  # noqa: FBT001 (a parameter of the case)
+) -> None:
+    # A Python without ctypes cannot ask Windows for the profile's folder nor check a key file: whether a default
+    # could be made from LOCALAPPDATA or none could be made at all, the client says to give it its key, the one way
+    # on, rather than to name a folder whose key file it could not check either. In a folder whose name is outside
+    # ASCII, as a user's profile often is.
+    local = tmp_path / "Ren\u00e9"
+    (local / "xrio" / "State").mkdir(parents=True)
+    write_key(local / "xrio" / "State", KEY)
     environment = {
-        name: value for name, value in os.environ.items() if name not in ("USERPROFILE", STATE_DIRECTORY_VARIABLE)
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("USERPROFILE", "LOCALAPPDATA", STATE_DIRECTORY_VARIABLE)
     }
-    environment["LOCALAPPDATA"] = str(tmp_path)
+    if local_app_data:
+        environment["LOCALAPPDATA"] = str(local)
     script = (
         "import sys\n"
         "sys.modules['ctypes'] = None\n"
@@ -162,12 +187,7 @@ def test_on_windows_without_ctypes_refuses_the_default_key_file_where_userprofil
         "except KeyFileError as refused:\n"
         "    print(refused)\n"
     )
-    done = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, check=False)
-    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    refused = done.stdout.decode().strip()
-    assert refused.startswith("No key was given, and the Engine's key file ")
-    assert f"\\xrio\\State\\{FILE_NAME} cannot be checked: this Python cannot call" in refused
-    assert refused.endswith("so the file's access list cannot be read. Give the client its key")
+    assert in_a_child(script, environment=environment) == NO_CTYPES_REFUSAL
 
 
 @pytest.mark.skipif(
@@ -345,16 +365,14 @@ def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder_to_
     # HOMEDRIVE and HOMEPATH, as Python's own lookup does. Off Windows the lookup finds none, as when Windows gives
     # none.
     monkeypatch.setattr(key_file_module, "sys", _OnWindows)
-    monkeypatch.setattr(key_file_module, "_profile_folder", lambda: None)
+    monkeypatch.setattr(key_file_module, "profile_folder", lambda: None)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("USERPROFILE", raising=False)
     monkeypatch.setenv("HOME", "C:\\Users\\u")
     monkeypatch.setenv("HOMEDRIVE", "C:")
     monkeypatch.setenv("HOMEPATH", "\\Users\\u")
-    with pytest.raises(
-        KeyFileError, match="USERPROFILE is unset and no profile's folder for this account can be read from Windows"
-    ):
+    with pytest.raises(KeyFileError, match="USERPROFILE is unset and Windows gives no profile's folder"):
         default_state_directory()
 
 
@@ -515,8 +533,9 @@ def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_ch
     # A Python built without libffi cannot import ctypes; the SDK still imports there and finds no C library to
     # call. Off Windows it reads the key by Python's own realpath, the stated limit, and checks the file by its owner
     # and mode; on Windows, where who may read the file is its access list, which only Windows' own calls read, it
-    # refuses the file and says to give the client its key.
-    write_key(tmp_path, KEY)
+    # refuses the file and says to give the client its key. In a folder whose name is outside ASCII.
+    state_directory = tmp_path / "Ren\u00e9"
+    write_key(state_directory, KEY)
     script = (
         "import sys\n"
         "sys.modules['ctypes'] = None\n"
@@ -530,16 +549,7 @@ def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_ch
         "except KeyFileError as refused:\n"
         "    print(refused)\n"
     )
-    done = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, check=False)
-    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    if sys.platform == "win32":
-        refusal = (
-            "cannot be checked: this Python cannot call Windows' own functions through ctypes, so the file's access "
-            "list cannot be read. Give the client its key"
-        )
-        assert done.stdout.decode().strip().endswith(refusal)
-    else:
-        assert done.stdout.decode().strip() == KEY
+    assert in_a_child(script, str(state_directory)) == (NO_CTYPES_REFUSAL if sys.platform == "win32" else KEY)
 
 
 @pytest.mark.parametrize(
