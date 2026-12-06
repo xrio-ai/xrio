@@ -571,7 +571,7 @@ describe("EntrySecurity.tokenUserAccount", () => {
   )
 
   it.prop(
-    "reads the identifier the record points to inside itself, and nothing for a pointer outside it",
+    "reads the identifier the record points to after its fields, and nothing for a pointer into its fields or past it",
     [authorityOf, sidParts, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 32 })), uint64],
     ([authority, parts, gap, address]) => {
       const sid = identifierBytes(authority, parts)
@@ -794,7 +794,7 @@ describe.runIf(process.platform === "win32")("EntrySecurity on Windows", () => {
     ))
 })
 
-/** What a stand-in for the functions was asked to do. */
+/** What a stand-in for the functions that make a folder was asked to do. */
 interface FolderCalls {
   converted: Array<{ readonly text: string; readonly revision: number }>
   daclOf: Array<bigint>

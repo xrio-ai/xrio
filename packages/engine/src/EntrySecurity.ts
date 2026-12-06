@@ -135,7 +135,7 @@ export interface TokenFunctions {
  * `node:ffi`'s ways of reading Windows' memory and where a buffer is, and
  * Node's `lstat`, which tells an entry that could not be opened from one that
  * is not there. Each call takes the part it uses (`EntryFunctions`,
- * `FolderFunctions`), for which a test gives stand-ins.
+ * `FolderFunctions`, `UserFunctions`), for which a test gives stand-ins.
  */
 export interface Functions {
   /** From `ntdll.dll`: make a folder, and give a handle on the very folder made. */
@@ -343,7 +343,8 @@ export const sidText = (sid: Uint8Array): string | undefined => {
  * The account a TOKEN_USER record names, as `GetTokenInformation` writes it
  * at `address`: a pointer to the account's identifier, which it writes in
  * the same record, after its own fields. Undefined when the pointer leads
- * outside the record.
+ * into those fields or past the record's end, or to bytes that hold no
+ * identifier.
  */
 export const tokenUserAccount = (record: Uint8Array, address: bigint): string | undefined => {
   if (record.byteLength < 16) return undefined
