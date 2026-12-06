@@ -976,31 +976,18 @@ describe("ScrollWatch", () => {
       assert.strictEqual(run.drawn.count - before, 2)
     }))
 
-  it.effect("keeps to a frame's viewport it hears no notch in, as over a frame of another site inside it", () =>
+  it.effect("ends the axis over a frame it can read whose notch it does not hear, as a frame of another site in it takes", () =>
     Effect.gen(function*() {
       const { page, viewport } = makePage()
-      const { framed } = addFrame(page, viewport, "iframe")
-      // The frame's own page has room to scroll, which its viewport, read through its window, takes.
-      const frameView = framed.defaultView
-      const frameRoot = framed.scrollingElement
-      if (frameRoot === null) return assert.fail("the frame has a scrolling element")
-      frameRoot.scrollHeight = 700
-      const scrollFrame = (to: number) => {
-        frameView.scrollY = to
-        frameRoot.scrollTop = to
-      }
+      addFrame(page, viewport, "iframe")
       const run = makeWorld(page, "drawn", unchanged, "unheard")
+      // The notch goes into a frame of another site inside the frame at the point, which scrolls where the world
+      // cannot see: nothing it sees moves, and it hears no wheel event. At the half second the frame then judges the
+      // notch as over a frame it can read, whose boxes all count: the axis ends, and not the scroll.
       yield* run(ScrollWatch.watch("k", point))
-      // The notches go into a frame of another site inside it, which passes each on to the frame's viewport; the
-      // world hears none. The first is judged at the half second by its move, the rest by the frame that came.
-      scrollFrame(120)
-      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       const before = run.drawn.count
-      scrollFrame(240)
-      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
-      scrollFrame(360)
-      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", true)), "go")
-      assert.strictEqual(run.drawn.count - before, 2)
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "x", false)), "stop")
+      assert.strictEqual(run.drawn.count - before, 29)
     }))
 
   it.effect("judges a notch the page has only after half a second by the frame then, though its timer has not run", () =>
