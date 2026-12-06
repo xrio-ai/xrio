@@ -119,40 +119,46 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited"
 }) {}
 
 /**
- * What the document says of `blocked` (`Blocked`): which attempt its
+ * What the document says of `blocked` (`Blocked`): which attempt a Fetch's
  * Verdict, status and page are of, when the request's time ran out during
- * an attempt after it that the site had not answered.
+ * a later attempt that the site sent no response to; and what a Search's own
+ * `blocked` gives.
  */
 export const blockedDescription =
-  "The site refused the page: the last attempt the site answered ended blocked, challenged or on a CAPTCHA, and " +
-  "the Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' " +
-  "verdict and status, and the page the request asked for with blockedPage, are that attempt's. When the request's " +
-  "time ran out during a later attempt that the site had not answered, they are still those of the attempt it " +
-  "answered, while attempts, and the meta beside the error, count to the last attempt that began"
+  "The site refused the page. Of a Fetch, the page of a Fetch of several URLs or a Batch, or a page a Search or a " +
+  "Map fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
+  "Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' verdict " +
+  "and status, and the page asked for with blockedPage, are that attempt's, also when the request's time ran out " +
+  "during a later attempt the site sent no response to; attempts, and the meta beside the error, count to the last " +
+  "attempt that began. An attempt that holds no response, as one the network or the browser failed, does not count " +
+  "as answered. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its " +
+  "status is the second page's, and its attempts those of both"
 
 /**
- * The site refused the page: the last attempt the site answered ended
- * blocked, challenged or on a CAPTCHA, and the Retry Rules had nothing left
- * to take, or no time or turn among the Site's requests for it. That
+ * The site refused the page: the last attempt the site sent a response to
+ * ended blocked, challenged or on a CAPTCHA, and the Retry Rules had nothing
+ * left to take, or no time or turn among the Site's requests for it. That
  * attempt is the last, unless the request's time ran out during a later
- * attempt that the site had not answered: that attempt learned nothing of
- * the page, so the refusal stands as the attempt before it read it
- * (`blockedDescription`).
+ * attempt the site sent no response to: such an attempt learned nothing of
+ * the page, so the refusal stands as that earlier attempt read it, whatever
+ * attempts that hold no response came between (`blockedDescription`). A
+ * Search also ends with it when its results page did not answer its query,
+ * as `blockedDescription` says.
  */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   message: Schema.String,
-  /** The Verdict of the last attempt the site answered. */
+  /** The Verdict of the last attempt the site sent a response to. */
   verdict: BlockVerdict,
-  /** The HTTP status of the response of the last attempt the site answered. */
+  /** The HTTP status of that attempt's response. */
   status: Schema.Int,
   /**
    * Every attempt the Fetch made, the first included, whatever each ended
-   * with: an attempt the site had not answered when the request's time ran
-   * out among them.
+   * with, to the last that began: an attempt the site sent no response to
+   * before the request's time ran out among them.
    */
   attempts: Schema.Int,
   /**
-   * The page of the last attempt the site answered, when the request asked for it
+   * The page of the last attempt the site sent a response to, when the request asked for it
    * (`FetchRequest.blockedPage`): its content in the request's Formats, as a
    * result's `data` holds it, with its Screenshot when the request asked for
    * one and one was drawn: not when the response showed no page, nor when the

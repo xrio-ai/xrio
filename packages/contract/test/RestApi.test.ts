@@ -184,7 +184,7 @@ describe("RestApi", () => {
 
   it("says which attempt a blocked error's details are of, when the time ran out during one the site had not answered", () => {
     assert.strictEqual(spec.components.schemas["BlockedError"]?.description, blockedDescription)
-    assert.include(blockedDescription, "the last attempt the site answered")
+    assert.include(blockedDescription, "the last attempt the site sent a response to")
     assert.include(blockedDescription, "count to the last attempt that began")
   })
 

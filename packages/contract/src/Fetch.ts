@@ -760,16 +760,16 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   /**
    * Also the page the site refused, which is never a result: a Fetch that
    * ends with `Blocked` then carries the page of the last attempt the site
-   * answered, as `Blocked` says, in the error's
+   * sent a response to, as `Blocked` says, in the error's
    * `page`, as a result's `data` would hold it, in the request's Formats,
    * with `fullPage` as asked, and with its Screenshot when the request asks
    * for one and one was drawn (see `Blocked.page`). Without it, `Blocked` carries
-   * none, and no Screenshot of the block is drawn. The pages of earlier
-   * attempts are not kept, and nothing of a refused page is cached.
+   * none, and no Screenshot of the block is drawn. The pages of the attempts
+   * before that one are not kept, and nothing of a refused page is cached.
    */
   blockedPage: described(
     Schema.Boolean,
-    "Whether a page the site refused is carried in the blocked error: that of the last attempt the site answered",
+    "Whether a page the site refused is carried in the blocked error: that of the last attempt the site sent a response to",
     { default: blockedPageByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(blockedPageByDefault)),
