@@ -13,8 +13,8 @@ import { isXrioBrowser } from "./XrioBrowser.ts"
 
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
-/** Whether the browser is Xrio Browser, asked on Linux alone, where the cases of what only it does run. */
-const xrioBrowser = process.platform === "linux" && (await isXrioBrowser())
+/** Whether the browser is Xrio Browser, asked on Linux and macOS, where the cases of what only it does run. */
+const xrioBrowser = (process.platform === "linux" || process.platform === "darwin") && (await isXrioBrowser())
 
 /** Waits for the triggered download, ignoring terminal updates from earlier ones. */
 const download = Effect.fn("Downloads.download")(function*(page: Page.Page, trigger: Effect.Effect<unknown, unknown>) {

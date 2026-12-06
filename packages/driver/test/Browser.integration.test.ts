@@ -619,11 +619,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // In Xrio Browser alone, on Linux: Chrome keeps a BrowserContext's storage
-  // in memory. The two cases after it check, in either browser, that a later
-  // launch removes what a killed one left, which in Xrio Browser includes
-  // the Session's storage this case checks.
-  it.effect.skipIf(!xrioBrowser)(
+  // In Xrio Browser alone: Chrome keeps a BrowserContext's storage in memory.
+  // The two cases after it check, in either browser, that a later launch
+  // removes what a killed one left, which in Xrio Browser includes the
+  // Session's storage this case checks.
+  it.effect.skipIf(!xrioBrowserBuild)(
     "keeps a Session's storage on disk, in a directory of its own, which outlives its killed browser",
     () =>
       Effect.gen(function*() {
