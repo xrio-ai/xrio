@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schedule } from "effect"
+import { Effect, Fiber, Schedule } from "effect"
 import * as SocketCalls from "../src/SocketCalls.ts"
 import {
   NodeWithoutFfi,
@@ -10,7 +10,7 @@ import {
   type WindowsCalls,
   WindowsTcpState
 } from "../src/SocketCalls.ts"
-import { OwnerUnknown } from "../src/SocketOwners.ts"
+import { type ConnectionClosed, OwnerUnknown } from "../src/SocketOwners.ts"
 import * as TcpTable from "../src/TcpTable.ts"
 import { hasFfi } from "./FfiProcess.ts"
 import { connectFromChild, connectFromHere, holdingServer, otherWindowsAccount } from "./LoopbackClients.ts"
@@ -304,16 +304,47 @@ describe("TcpTable.makeOwners", () => {
       )
     }))
 
-  it.effect("reads each table once for every lookup waiting", () =>
+  // Counts the calls, which only a stand-in can.
+  it.effect("reads each table once for the lookups that asked before the read began", () =>
     Effect.gen(function*() {
       const { calls, reads } = standIn({ IPv4: connectionRows(50001, 10) })
       const owners = yield* makeOwners(calls)
       const lookups = Array.from({ length: 10 }, (_, index) =>
         Effect.result(owners.ownerOf(client(50001 + index), relay)))
       yield* Effect.all(lookups, { concurrency: "unbounded" })
-      // The first lookup's read, and one for every lookup that asked while it
-      // was under way; the nine the IPv4 table does not list, the same in IPv6.
-      assert.deepStrictEqual(reads, { IPv4: 2, IPv6: 2 })
+      // All ten asked before the first read began, so it serves them all; the
+      // nine the IPv4 table does not list share one read of the IPv6 table.
+      assert.deepStrictEqual(reads, { IPv4: 1, IPv6: 1 })
+    }))
+
+  // A race only a stand-in can give: a connection accepted while the table is
+  // being read, which that read cannot list. The calls are synchronous, as
+  // Windows' are, so the read's own call starts the later lookup, and that
+  // lookup asks before the call returns because `Effect.runFork` runs a fiber
+  // at once up to its first wait; were it only scheduled, it would ask after
+  // the read and pass even against a read that lets a lookup join it.
+  it.effect("answers a lookup that asks while a read is under way only by a read that began after it", () =>
+    Effect.gen(function*() {
+      let ipv4Reads = 0
+      let late: Fiber.Fiber<string | number, OwnerUnknown | ConnectionClosed> | undefined
+      const later = connectionRows(50002, 10)
+      const calls: WindowsCalls = {
+        connectionsOf: (family) => {
+          if (family === "IPv6") return []
+          ipv4Reads += 1
+          if (ipv4Reads > 1) return [...connectionRows(50001, 10), ...later]
+          late = Effect.runFork(owners.ownerOf(client(50002), relay))
+          return connectionRows(50001, 10)
+        },
+        accountOf: (pid) => pid === 10 ? { account: ownAccount, started: 500n } : undefined,
+        ownAccount
+      }
+      const owners = yield* makeOwners(calls)
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), ownAccount)
+      // Answered by the read under way, it would find neither end and take the
+      // connection as closed.
+      assert.strictEqual(yield* Fiber.join(late!), ownAccount)
+      assert.strictEqual(ipv4Reads, 2)
     }))
 
   it.effect("checks for the account it is given, or else for the Engine's own", () =>

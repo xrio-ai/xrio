@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schedule } from "effect"
+import { Effect, Fiber, Schedule } from "effect"
 import { fileURLToPath } from "node:url"
 import * as ProcessSockets from "../src/ProcessSockets.ts"
 import * as SocketCalls from "../src/SocketCalls.ts"
@@ -12,7 +12,7 @@ import {
   type TcpSocket,
   TcpState
 } from "../src/SocketCalls.ts"
-import { OwnerUnknown } from "../src/SocketOwners.ts"
+import { type ConnectionClosed, OwnerUnknown } from "../src/SocketOwners.ts"
 import { hasFfi } from "./FfiProcess.ts"
 import { canReadAs, canRunAs, connectFromChild, connectFromHere, holdingServer } from "./LoopbackClients.ts"
 import { checkAs } from "./OwnerCheckProcess.ts"
@@ -333,7 +333,7 @@ describe("ProcessSockets.makeOwners", () => {
     }))
 
   // Counts the calls, which only a stand-in can.
-  it.effect("searches once for every lookup waiting, reading each process once however many it serves", () =>
+  it.effect("searches once for the lookups that asked before the search began, reading each process once however many it serves", () =>
     Effect.gen(function*() {
       const processes = [10, 11, 12, 13]
       const { calls, read, listed } = standIn(processes.map((pid) => [pid, []]))
@@ -345,11 +345,39 @@ describe("ProcessSockets.makeOwners", () => {
       )
       const errors = yield* Effect.all(lookups, { concurrency: "unbounded" })
       assert.isTrue(errors.every((error) => error._tag === "OwnerUnknown"))
-      // The first lookup's search, and one for every lookup that asked while
-      // it was under way, each reading every process once, and the Engine's
-      // own end of the connections once.
-      assert.strictEqual(listed(), 2)
-      assert.deepStrictEqual(read, [...processes, process.pid, ...processes, process.pid])
+      // All ten asked before the search began, so one search serves them all,
+      // reading every process once, and the Engine's own end of the
+      // connections once.
+      assert.strictEqual(listed(), 1)
+      assert.deepStrictEqual(read, [...processes, process.pid])
+    }))
+
+  // A race only a stand-in can give: a connection accepted while the user's
+  // processes are being listed, held by a process that list cannot name. The
+  // calls are synchronous, as libproc's are, so the search's own call starts
+  // the later lookup, and that lookup asks before the call returns because
+  // `Effect.runFork` runs a fiber at once up to its first wait; were it only
+  // scheduled, it would ask after the search and pass even against a search
+  // that lets a lookup join it.
+  it.effect("answers a lookup that asks while a search is under way only by a search that began after it", () =>
+    Effect.gen(function*() {
+      let listings = 0
+      let late: Fiber.Fiber<string | number, OwnerUnknown | ConnectionClosed> | undefined
+      const { calls } = standIn([[10, [browserEnd(50001)]], [11, [browserEnd(50002)]]])
+      const owners = yield* makeOwners({
+        ...calls,
+        processesOf: (listedUser) => {
+          listings += 1
+          if (listings > 1) return calls.processesOf(listedUser)
+          late = Effect.runFork(owners.ownerOf(client(50002), relay))
+          return [10]
+        }
+      })
+      assert.strictEqual(yield* owners.ownerOf(client(50001), relay), user)
+      // Answered by the search under way, it would find no process of the
+      // user's holding its socket, and refuse it.
+      assert.strictEqual(yield* Fiber.join(late!), user)
+      assert.strictEqual(listings, 2)
     }))
 
   // As "ProcessSockets.makeOwners without libproc" shows on macOS with a path
