@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
 import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Schema } from "effect"
-import { writeFileSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -332,27 +332,30 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, "Access denied")
         }))
 
-      it.effect("fails with Timeout when a retry of a refused page in http got a 200's headers and not the bytes its hold waits for", () =>
-        Effect.gen(function*() {
-          // The hold gets a text response only once 1,024 bytes of its body, or its end, have come; the network
-          // receives its headers before that.
-          const site = yield* answeringInTurn([
-            refusedWithPage,
-            (response) => response.writeHead(200, { "content-type": "text/plain" }).write("Not yet")
-          ])
-          const fetcher = yield* Fetcher.Fetcher
-          const failed = yield* Effect.flip(fetcher.fetch(
-            yield* request({
-              url: `${site.origin}/refused-then-stalled-held`,
-              mode: "http",
-              timeoutMs: 5_000 * timeScale,
-              retryRules: { blocked: ["new-session"] }
-            })
-          ))
-          assert.strictEqual(site.asked(), 2)
-          assert.strictEqual(failed._tag, "Timeout")
-          assert.include(failed.message, "answered, but its body did not come in time")
-        }))
+      // A 300 is no redirect Chrome follows, so its headers are the site's answer as a 200's are.
+      for (const status of [200, 300]) {
+        it.effect(`fails with Timeout when a retry of a refused page in http got a ${status}'s headers and not the bytes its hold waits for`, () =>
+          Effect.gen(function*() {
+            // The hold gets a text response only once 1,024 bytes of its body, or its end, have come; the network
+            // receives its headers before that.
+            const site = yield* answeringInTurn([
+              refusedWithPage,
+              (response) => response.writeHead(status, { "content-type": "text/plain" }).write("Not yet")
+            ])
+            const fetcher = yield* Fetcher.Fetcher
+            const failed = yield* Effect.flip(fetcher.fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-stalled-held`,
+                mode: "http",
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"] }
+              })
+            ))
+            assert.strictEqual(site.asked(), 2)
+            assert.strictEqual(failed._tag, "Timeout")
+            assert.include(failed.message, "answered, but its body did not come in time")
+          }))
+      }
 
       it.effect("fails with Timeout when an attempt after the refusal got a redirect that failed, and a later one no answer", () =>
         Effect.gen(function*() {
@@ -433,8 +436,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       // A plain text response's document is shown only once the browser has
       // sniffed 1,024 bytes of its body, or its end, which a body that stalls
       // short of them never brings: an error's headers are told to the Site's
-      // limits as they arrive, and any other's are not.
-      for (const status of [404, 200]) {
+      // limits as they arrive, and any other's are not. A 300 is no redirect
+      // Chrome follows, so its headers are the site's answer too.
+      for (const status of [404, 200, 300]) {
         it.effect(`fails with Timeout when a retry of a refused page got a ${status}'s headers and not its document in time`, () =>
           Effect.gen(function*() {
             const site = yield* answeringInTurn([
@@ -452,6 +456,71 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(failed.message, "answered, but its body did not come in time")
           }))
       }
+
+      it.effect("fails with Blocked when the browser reports a retry's headers only after its time ran out", () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const stalled = `${directory}/stalled`
+          // The retry gets a 200's headers and stalls, marking as it is served that its page is the retry's.
+          const site = yield* answeringInTurn([
+            refusedWithoutBody,
+            (response) => {
+              writeFileSync(stalled, "")
+              response.writeHead(200, { "content-type": "text/plain", "x-held": "late" }).write("Not yet")
+            }
+          ])
+          // The browser's reports of the retry's response, which carry its headers, are held until the Engine stops
+          // the navigation at the page's deadline, and passed on within a fraction of a millisecond of that, read
+          // from the pipe as it comes rather than by line, so that they reach the Engine as it ends the attempt.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "while (my $message = <STDIN>) {",
+              String.raw`  mark("$ARGV[0].stopped") if -e $ARGV[0] && $message =~ /"method":"Page\.stopLoading"/;`,
+              "  print $message;",
+              "}"
+            ],
+            stalled,
+            executablePath,
+            [
+              "use IO::Select;",
+              "my $input = IO::Select->new(\\*STDIN);",
+              "my ($buffer, @held, $released) = (\"\");",
+              "while (1) {",
+              "  if (!$released && @held && -e \"$ARGV[0].stopped\") {",
+              "    $released = 1;",
+              "    mark(\"$ARGV[0].released\");",
+              "    print @held;",
+              "  }",
+              "  next unless $input->can_read($released || !@held ? undef : 0.0002);",
+              "  last unless sysread(STDIN, $buffer, 65536, length $buffer);",
+              "  while ((my $end = index($buffer, \"\\0\")) >= 0) {",
+              "    my $message = substr($buffer, 0, $end + 1, \"\");",
+              String.raw`    if (!$released && $message =~ /"x-held"/) {`,
+              "      push @held, $message;",
+              "      next;",
+              "    }",
+              "    print $message;",
+              "  }",
+              "}"
+            ]
+          )
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-told-late`,
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"], timeout: [] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 2)
+          assert.isTrue(existsSync(`${stalled}.released`))
+          assertRefused(error, 2)
+        }))
 
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
         Effect.gen(function*() {
