@@ -8,9 +8,9 @@ import { decimal, statusField } from "./ProcStatus.ts"
 /**
  * How the temporary directories that `make` creates, one per launch, are
  * named. Each holds the browser's user data directory, `user-data`, its
- * temporary directory on Linux and macOS, `tmp`, and beside them what the launch alone
- * uses: the socket that holds the directory, its record and, for a browser
- * with windows on Linux, the X server's cookie. Beside the user data
+ * temporary directory on Linux and macOS, `tmp`, and beside them what the
+ * launch alone uses: the socket that holds the directory, its record and, for
+ * a browser with windows on Linux, the X server's cookie. Beside the user data
  * directory, they are out of reach of the browser's network service, which on
  * Linux may open any file under it: its sandbox's broker allows it everything
  * there.

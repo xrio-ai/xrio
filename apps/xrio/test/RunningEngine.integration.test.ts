@@ -3,9 +3,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect, FileSystem } from "effect"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { keyFileName } from "xrio-contract"
-import { exitCodes } from "../src/ExitCode.ts"
+import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import { executablePath, serve } from "./ServeProcess.ts"
 import { standIn } from "./StandInEngine.ts"
 import { placesWithEngine, recordedPid } from "./StartedEngines.ts"
@@ -270,5 +270,26 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
         assert.match(mcp?.stdout ?? "", /"id":1,"result":\{"protocolVersion":/u)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     180_000
+  )
+
+  // The helper's own case: the Engine a command starts writes to no output, so without what the helper keeps a
+  // failure says only that it exited. A shell script stands for the browser.
+  it.live.skipIf(process.platform === "win32")(
+    "says what an Engine a command started wrote when it exits before it is found",
+    () =>
+      Effect.gen(function*() {
+        const { where, run } = yield* placesWithEngine
+        const fileSystem = yield* FileSystem.FileSystem
+        // A browser that cannot start, which stops the Engine as it starts, before it is found running.
+        const browser = join(dirname(where.cacheFolder), "browser-that-exits")
+        yield* fileSystem.writeFileString(browser, "#!/bin/sh\necho 'the stand-in browser exits at once' >&2\nexit 1\n")
+        yield* fileSystem.chmod(browser, 0o755)
+        const ran = yield* run(["job", "show", noBatch], { XRIO_BROWSER_PATH: browser })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        assert.match(ran.stderr, /exited with 3 before it was found running/u)
+        assert.match(ran.stderr, /What the Engine of process \d+ wrote:\n/u)
+        assert.include(ran.stderr, "the stand-in browser exits at once")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
   )
 })

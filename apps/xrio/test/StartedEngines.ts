@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Duration, Effect, Exit, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { environmentFor, type Launched, main, places, stillOurs, type Where } from "./ServeProcess.ts"
@@ -18,7 +19,8 @@ const xrioProcess = (
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>> = {},
   input?: ReadonlyArray<string>,
-  seen: (text: string) => Effect.Effect<void> = () => Effect.void
+  seen: (text: string) => Effect.Effect<void> = () => Effect.void,
+  script: string = main
 ) =>
   Effect.gen(function*() {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -32,7 +34,7 @@ const xrioProcess = (
       ? {}
       : { stdin: Stream.make(...input.map((line) => new TextEncoder().encode(`${line}\n`))) }
     const handle = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, [main, ...args], { env: environment, ...stdin })
+      ChildProcess.make(process.execPath, [script, ...args], { env: environment, ...stdin })
     )
     const [stdout, stderr, code] = yield* Effect.all([
       Stream.mkString(Stream.decodeText(handle.stdout)),
@@ -50,6 +52,23 @@ const recorded = (stateDirectory: string): Launched | undefined => {
   } catch {
     return undefined
   }
+}
+
+/** `xrio` with what an Engine it starts writes kept (`KeepEngineOutput.ts`). */
+const keepEngineOutput = fileURLToPath(new URL("KeepEngineOutput.ts", import.meta.url))
+
+/** The finder's failure for an Engine a command started that exited before it was found (`Finder.failure`). */
+const exitedBeforeFound = /the Engine started there exited with .* before it was found running/u
+
+/** What the Engines kept in `folder` wrote, each under its process's id, for a failure to give. */
+const keptOutput = (folder: string): string => {
+  const files = readdirSync(folder).filter((name) => name.endsWith(".log")).toSorted()
+  return files.length === 0
+    ? "\nThe Engine it started wrote nothing the test kept."
+    : files.map((name) =>
+      `\nWhat the Engine of process ${name.slice(0, -4)} wrote:\n${readFileSync(join(folder, name), "utf8")}`
+    )
+      .join("")
 }
 
 /** The process of the Engine whose record is in `stateDirectory`, if one can be read. */
@@ -156,11 +175,20 @@ export const placesWithEngine = Effect.gen(function*() {
         }
       })
   }
+  // What each Engine the commands start writes, kept by `KeepEngineOutput.ts`, which `run` runs as `xrio`, and added
+  // to what a command wrote when the Engine it started exited before it was found, so that the failure says why.
+  const engineOutput = join(dirname(where.cacheFolder), "engine-output")
+  mkdirSync(engineOutput, { recursive: true })
   const run = (
     args: ReadonlyArray<string>,
     env: Readonly<Record<string, string | undefined>> = {},
     input?: ReadonlyArray<string>
-  ) => xrioProcess(where, args, env, input, seenBy())
+  ) =>
+    xrioProcess(where, args, { KEEP_ENGINE_OUTPUT: engineOutput, ...env }, input, seenBy(), keepEngineOutput).pipe(
+      Effect.map((ran) =>
+        exitedBeforeFound.test(ran.stderr) ? { ...ran, stderr: `${ran.stderr}${keptOutput(engineOutput)}` } : ran
+      )
+    )
   /** Records the Engine whose record is in the state directory, for the finalizer. */
   const note = Effect.sync(() => {
     const engine = recorded(stateDirectory)

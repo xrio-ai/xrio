@@ -65,10 +65,10 @@ export interface LaunchOptions {
   /**
    * The browser's environment variables, exactly, but for those a launch sets:
    * on Linux `TMPDIR` and on macOS `MAC_CHROMIUM_TMPDIR`
-   * (`temporaryEnvironment`), and the X server's for a
-   * browser with windows (`virtualDisplay`). The X server itself starts with
-   * only their `PATH`. Build them with `environmentFrom`, so that the
-   * Engine's own secrets stay out.
+   * (`temporaryEnvironment`), and the X server's for a browser with windows
+   * (`virtualDisplay`). The X server itself starts with only their `PATH`.
+   * Build them with `environmentFrom`, so that the Engine's own secrets stay
+   * out.
    */
   readonly environment: Readonly<Record<string, string>>
   /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
@@ -97,9 +97,10 @@ export interface Browser {
    * The browser's temporary user data directory: its profile, its Sessions'
    * storage, downloads and crash database. It is in a directory of the launch's
    * own (`UserDataDir.make`), beside, on Linux and macOS, the browser's
-   * temporary directory (`temporaryEnvironment`). Closing the browser's scope removes
-   * the launch's directory, and should the process that launched the browser
-   * be killed first, on Linux and macOS a later launch does: see `launch`.
+   * temporary directory (`temporaryEnvironment`). Closing the browser's scope
+   * removes the launch's directory, and should the process that launched the
+   * browser be killed first, on Linux and macOS a later launch does: see
+   * `launch`.
    */
   readonly userDataDir: string
 }
@@ -249,7 +250,8 @@ const temporaryVariables: Partial<Record<NodeJS.Platform, TemporaryVariable>> = 
  * Nothing, so that the browser keeps the temporary directory it would
  * otherwise use, with a warning, when the socket Chromium's ProcessSingleton
  * makes in that directory would have a path too long, which stops Chromium
- * as it starts; and nothing on Windows (`temporaryVariables`).
+ * as it starts; and nothing on other systems, Windows among them, whose
+ * Chromium reads other variables (`temporaryVariables`).
  */
 export const temporaryEnvironment = Effect.fn("Browser.temporaryEnvironment")(function*(
   temporaryDirectory: string,
