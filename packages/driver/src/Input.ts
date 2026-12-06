@@ -1522,30 +1522,54 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * a scroll of its own, which the browser gives to whatever box is first
  * under the pointer then. So `world`, the driver's world in the page's main
  * frame, watches where the boxes it can see have scrolled to, and after each
- * notch, once the page's next frame has its scroll, which moved, as
+ * notch, once a frame of the page's has its scroll, which moved, as
  * `ScrollWatch.goesOn` says: the wheel keeps to the box the first notch
  * moved, and stops at that box's end, without the notch that would go past
- * it, or when another box moves. One notch can so reach another box before the
- * wheel stops: one the page put under the pointer, or the box around one
- * whose end the world cannot see, as in a frame of another site or a closed
- * shadow root. Where no box moves, the wheel turns as asked, for a page that
- * scrolls on it itself. A read that
- * cannot be made, a watch lost with its document, as when the page goes to
- * another document, and a page that draws no frame, as a hidden one, end
- * the scroll, its other axis included; when the read is the first, one notch turns before it ends.
+ * it, or when another box moves. One notch can so reach another box before
+ * the wheel stops: one the page put under the pointer, or the box around one
+ * whose end the world cannot see, as in a closed shadow root. Over an
+ * element that may hold a document the world cannot read, as a frame of
+ * another site, the notches asked go to that document while it takes them,
+ * and past its end to the box around it, which the wheel then keeps to as
+ * the scroll's box, where no notch had chosen one, to that box's end or the
+ * notches asked. Where no box moves, the wheel turns as asked, for a page
+ * that scrolls on it itself. A read that cannot be made, a watch lost with
+ * its document, as when the page goes to another document, and a page that
+ * draws no frame within half a second, as a hidden one, or none after a
+ * notch the world heard, end the scroll, its other axis included; when the
+ * read is the first, one notch turns before it ends.
  * Fails with `EvaluationError` should the world's code fail.
  *
  * The browser answers a wheel event before its scroll reaches the page; the
- * read after each notch waits for the page's next frame, in the world, which
- * sends the page no event, so that what is read next is where the scroll
- * ended. Measured on Chrome 156, a read right after the last notch's answer
- * found the scroll ended 0 times in 20, and one after the page's next frame
- * 20 times in 20. Its commands wait as long as the page takes, but for the
- * read of whether its element is in view, as `shownTimeout` says, and its
- * caller bounds them, as it bounds a click and typing. Fails as `click` does
- * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
- * just before the first notch goes to the page, as `click`'s runs before its
- * press. No script runs in the page's own world, with the one exception the world's making has: its check reads a single global of a
+ * read after each notch waits, in the world, which sends the page no event,
+ * for the first frame in which a box moved or that began after the page had
+ * the notch's wheel event, so that what is read next is where the scroll
+ * ended, but for a last notch left unjudged, as below, whose move can still
+ * be to come when the scroll returns. Measured on Chrome 156, a read right
+ * after the last notch's answer found the scroll ended 0 times in 20; the
+ * page's next frame, though, can have begun before the page had the notch,
+ * and then still shows the boxes where they were. Where no box moves, as
+ * over a page already at its end, each notch so waits one frame longer than
+ * a read of the next frame alone: 10 notches took 500 to 518 ms, against 349
+ * to 351 ms that way, on Linux at 60 frames a second; a notch that moves a
+ * box takes no longer. A notch with no move and no wheel event heard by its
+ * first frame, as when a page's own listener keeps the wheel's event from
+ * the world's, is not judged: the wheel turns on, and its move, should it
+ * show, is judged by the next read, as `ScrollWatch.goesOn` says. Where a
+ * notch's event comes after its first frame, a box the notch took to its end
+ * so lets one notch more go past it, to the box around it, and each such
+ * read in a row one more; the wheel never turns more notches than asked, so
+ * at worst the scroll goes as asked, without the stop at the box's end. Over
+ * an element that may hold a document the world cannot read, where the world
+ * hears none of the notches and sees nothing move, the wheel so turns on,
+ * where a read of the next frame alone would stop at the first notch that
+ * moves a box outside it. Its commands wait as long as the page takes, but
+ * for the read of whether its element is in view, as `shownTimeout` says,
+ * and its caller bounds them, as it bounds a click and typing. Fails as
+ * `click` does for `over`, and with `InputStuck` as it does. `dispatching`
+ * runs once, just before the first notch goes to the page, as `click`'s runs
+ * before its press. No script runs in the page's own world, with the one
+ * exception the world's making has: its check reads a single global of a
  * random name, changing nothing, and can land in the page's own world only
  * if the page goes to another site at that moment. Over an element, the
  * browser also holds a reference to it in the page's own world, as
@@ -1661,8 +1685,8 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
         for (const [index, delta] of axisNotches.entries()) {
           yield* turnAfterPause(axis, delta)
           const answer = yield* read(ScrollWatch.goesOn(key, point, axis, index === axisNotches.length - 1))
-          // A page that draws no frame, a watch lost with its document, or a read that cannot be made ends the
-          // scroll, its other axis included.
+          // A page that draws no frame in time, or none after the notch, a watch lost with its document, or a read
+          // that cannot be made ends the scroll, its other axis included.
           if (Option.isNone(answer) || answer.value === "unseen" || answer.value === "lost") return
           if (answer.value === "stop") break
         }
