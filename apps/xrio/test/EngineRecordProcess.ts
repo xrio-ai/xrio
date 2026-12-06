@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Duration, Effect } from "effect"
+import { Console, Deferred, Duration, Effect } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname } from "node:path"
@@ -68,19 +68,33 @@ export const path = fileURLToPath(import.meta.url)
  * Starts this process on `stateDirectory`, with `url` and `exits` as its
  * second and third arguments when given, and gives it once it has printed
  * its first line, with that line. It is killed by SIGKILL when the scope
- * closes, if it still runs.
+ * closes, if it still runs, whether or not that line has come.
  */
 export const start = (stateDirectory: string, url?: string, exits?: string) =>
+  Effect.flatMap(
+    spawned([path, stateDirectory, ...(url === undefined ? [] : [url]), ...(exits === undefined ? [] : [exits])]),
+    ({ child, firstLine }) => Effect.map(Deferred.await(firstLine), (line) => ({ child, line }))
+  )
+
+/**
+ * Starts Node with `args`, and gives the process with its first line to come,
+ * or its death if it exits before printing one. Its SIGKILL on the scope's
+ * close is registered as it starts, and the wait for that line is the
+ * caller's, so that a limit on the wait can cut it off and a process that
+ * never prints is still ended.
+ */
+export const spawned = (args: ReadonlyArray<string>) =>
   Effect.acquireRelease(
-    Effect.callback<{ readonly child: ChildProcess; readonly line: string }>((resume) => {
-      const child = spawn(
-        process.execPath,
-        [path, stateDirectory, ...(url === undefined ? [] : [url]), ...(exits === undefined ? [] : [exits])],
-        { stdio: ["ignore", "pipe", "inherit"] }
-      )
-      const lines = createInterface({ input: child.stdout })
-      lines.once("line", (line) => resume(Effect.succeed({ child, line })))
-      child.once("exit", (code) => resume(Effect.die(`the holder exited with ${code} before it printed a line`)))
+    Effect.sync(() => {
+      const firstLine = Deferred.makeUnsafe<string>()
+      const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"] })
+      createInterface({ input: child.stdout }).once("line", (line) => {
+        Deferred.doneUnsafe(firstLine, Effect.succeed(line))
+      })
+      child.once("exit", (code) => {
+        Deferred.doneUnsafe(firstLine, Effect.die(`the process exited with ${code} before it printed a line`))
+      })
+      return { child, firstLine }
     }),
     ({ child }) =>
       Effect.sync(() => {

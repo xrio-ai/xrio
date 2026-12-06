@@ -28,10 +28,10 @@ import * as RobotsTxts from "../src/RobotsTxts.ts"
 import { withMonotonicTime } from "./WallClock.ts"
 
 /**
- * The bytes a sitemap's parser reads, while a case sets `buffer` to the body
+ * The reads a sitemap's parser makes, while a case sets `buffer` to the body
  * it hands over: `Buffer.from` over that body's memory, as the parser makes
- * its buffer, gives it behind a proxy that calls `read` for each byte read by
- * its index. Every other `Buffer.from` is Node's own.
+ * its buffer, gives it behind a proxy that calls `read` for each read of a
+ * byte by its index. Every other `Buffer.from` is Node's own.
  */
 const parsing = vi.hoisted(() => ({
   buffer: undefined as ArrayBufferLike | undefined,
@@ -1131,12 +1131,12 @@ describe("Mapper", () => {
       // bytes of the declaration, so the time ends about 1 MiB into it on every machine, however long the machine
       // takes to read that far. Once it is over, the parser asks no more, so what it reads after is counted
       // where it reads: the buffer it makes over the body with `Buffer.from` is given to it behind a proxy that
-      // counts each byte read by its index once the time is over (`parsing`). What this gives up: the case does not check
-      // that the Map answers within its time in real time, which a busy machine's stalls between two of the
-      // parser's steps move.
+      // counts each read of a byte by its index once the time is over (`parsing`). What this gives up: the case
+      // does not check that the Map answers within its time in real time, which a busy machine's stalls between
+      // two of the parser's steps move.
       const timeoutMs = 1_000
       const { clock, handOver, readPastTime, readings } = readingClock(yield* Clock.Clock, timeoutMs)
-      let bytesReadPastTime = 0
+      let readsPastTime = 0
       const holding: Mapper.MapFetcher = {
         fetch: fetcher.fetch,
         fetchFile: <E = never>(url: HttpUrl, options: FileOptions & RedirectOptions<E>) =>
@@ -1149,7 +1149,7 @@ describe("Mapper", () => {
         Effect.sync(() => {
           parsing.buffer = body.buffer
           parsing.read = () => {
-            if (readings() === timeoutMs + 1) bytesReadPastTime++
+            if (readings() === timeoutMs + 1) readsPastTime++
           }
         }),
         () => mapWith(holding, { sources: "sitemaps", timeoutMs }).pipe(Effect.provideService(Clock.Clock, clock)),
@@ -1167,7 +1167,7 @@ describe("Mapper", () => {
       assert.isAtMost(readPastTime(), 10)
       // And the parser read no byte of the declaration once told that the time was over, where one that read on
       // without asking would read the 44 MiB left.
-      assert.strictEqual(bytesReadPastTime, 0)
+      assert.strictEqual(readsPastTime, 0)
     }), { timeout: 60_000 })
 
   it.effect("takes no sitemap's entry past its depth as the sitemaps' finding, nor its date", () =>

@@ -368,9 +368,6 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
       const directory = yield* openedStateDirectory
       const fileSystem = yield* FileSystem.FileSystem
       const exitNow = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
-      // Written as the case ends too, before its folder is removed, so that a holder a failed case left waiting
-      // exits with it.
-      yield* Effect.addFinalizer(() => Effect.sync(() => writeFileSync(exitNow, "")))
       opens.reset()
       // Every open of this process is held until the finder has answered. The Engine started is a holder that
       // takes the lock, writes its record and exits with 2 once the file `exitNow` is there, which is written once
