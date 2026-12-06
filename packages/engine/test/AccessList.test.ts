@@ -448,10 +448,10 @@ const passed = (text: string, kind: AccessList.EntryKind) => AccessList.passedOn
 describe("AccessList.passedOn", () => {
   it("gives a file and a folder made in a private folder its entries, the folder's passed on again", () => {
     const own = AccessList.privateList(user)
-    assert.deepStrictEqual(passed(own, "File"), parsed(`D:AI(A;ID;FA;;;${user})(A;ID;FA;;;SY)(A;ID;RC;;;OW)`).entries)
+    assert.deepStrictEqual(passed(own, "File"), parsed(`D:AI(A;ID;RC;;;OW)(A;ID;FA;;;SY)(A;ID;FA;;;${user})`).entries)
     assert.deepStrictEqual(
       passed(own, "Folder"),
-      parsed(`D:AI(A;OICIID;FA;;;${user})(A;OICIID;FA;;;SY)(A;OICIID;RC;;;OW)`).entries
+      parsed(`D:AI(A;OICIID;RC;;;OW)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;${user})`).entries
     )
   })
 
@@ -844,7 +844,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       Effect.gen(function*() {
         // A parent that lets other users add to what it holds, as a drive's root does.
         icacls(parent, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
-        // A space, a quote, a dollar sign and a backtick, each of which PowerShell would read in a command's text.
+        // A space, a quote, a dollar sign and a backtick, each made into the folder's name as it is.
         const name = "it's $HOME `x"
         const folder = join(parent, name)
         assert.isTrue(yield* AccessList.makePrivateFolder(folder))

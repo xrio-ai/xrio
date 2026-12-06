@@ -4,8 +4,9 @@
 // which Node 26.1 added, for the calls into the operating system that no
 // module of Node's makes: which processes hold a machine's sockets; and on
 // Windows, the owner and the access list of the state directory, the browser
-// directory, all they hold and the folders they are in, and the key file's
-// move into place. Node 24, the oldest Node the packages take, has no such
+// directory, all they hold and the folders they are in, the account the
+// Engine runs as, the private folders it makes, and the key file's move into
+// place. Node 24, the oldest Node the packages take, has no such
 // module, so each caller checks the module for the part it uses.
 
 /** Whether a warning Node emits is the one it gives, once a process, as `node:ffi` first loads. */
