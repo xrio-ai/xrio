@@ -1551,14 +1551,14 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * moves, as over a page already at its end, each notch so waits one frame
  * longer than a read of the next frame alone: 10 notches took 500 to 518
  * ms, against 349 to 351 ms that way, on Linux at 60 frames a second; a
- * notch that moves a box takes no longer. Where the world hears no notch though
- * the page draws frames, as when a page's own listener keeps the wheel's
- * event from the world's, the first notch waits half a second, after which
- * the frame then judges it and the rest of the axis takes the next frame,
- * as `ScrollWatch.goesOn` says. Its commands wait
- * as long as the page takes, but for the read of whether its element is in
- * view, as `shownTimeout` says, and its caller bounds them, as it bounds a click and typing. Fails as `click` does
- * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
+ * notch that moves a box takes no longer. Where the world hears no notch
+ * though the page draws frames, as when a page's own listener keeps the
+ * wheel's event from the world's, the first notch waits half a second,
+ * after which the page as it is then judges it and the rest of the axis
+ * takes the next frame, as `ScrollWatch.goesOn` says. Its commands wait as
+ * long as the page takes, but for the read of whether its element is in
+ * view, as `shownTimeout` says, and its caller bounds them, as it bounds a
+ * click and typing. Fails as `click` does for `over`, and with `InputStuck` as it does. `dispatching` runs once,
  * just before the first notch goes to the page, as `click`'s runs before its
  * press. No script runs in the page's own world, with the one exception the world's making has: its check reads a single global of a
  * random name, changing nothing, and can land in the page's own world only
