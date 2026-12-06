@@ -458,6 +458,8 @@ done
 name_executable "$plist" --none
 refused "Info.plist names no executable" "an app whose Info.plist names no executable" \
   check developer-id --team "$team" "$input" "$work/identity"
+# Contents/MacOS is there, as in a real app, so that the name resolves.
+mkdir -p "$work/identity/Chromium.app/Contents/MacOS"
 printf '\xcf\xfa\xed\xfe' >"$work/identity/$extra"
 name_executable "$plist" "../Frameworks/Chromium Framework.framework/Helpers/extra_tool"
 refused "Info.plist names the executable '../Frameworks/Chromium Framework.framework/Helpers/extra_tool', not a file's name in Contents/MacOS" \
