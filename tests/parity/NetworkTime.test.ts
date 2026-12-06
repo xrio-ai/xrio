@@ -13,6 +13,7 @@ import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { onLinux, withoutTrustStore } from "./Skips.ts"
 import { trustDirectory } from "./Trust.ts"
 
 const key = readFileSync(new URL("./fixtures/network-time-key.pem", import.meta.url))
@@ -137,8 +138,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   // Quiet arms use the production setting; positive arms enable time queries.
   for (const querying of [false, true]) {
     for (const regular of [true, false]) {
-      it.effect(`${querying ? "enabled" : "disabled"} queries retain HTTPS and date errors in ${regular ? "the regular profile" : "a Session"}`, () =>
+      it.effect(`${querying ? "enabled" : "disabled"} queries retain HTTPS and date errors in ${regular ? "the regular profile" : "a Session"}`, (test) =>
         Effect.gen(function*() {
+          test.skip(!onLinux, withoutTrustStore)
           const valid = new X509Certificate(validCertificate)
           assert.isAbove(Date.now(), Date.parse(valid.validFrom), "the system clock is within the fixture's validity")
           assert.isBelow(Date.now(), Date.parse(valid.validTo), "refresh the fixture before it expires")
@@ -208,8 +210,9 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }))
   }
 
-  it.effect("the valid certificate is rejected without the scoped CA", () =>
+  it.effect("the valid certificate is rejected without the scoped CA", (test) =>
     Effect.gen(function*() {
+      test.skip(!onLinux, withoutTrustStore)
       const site = yield* fixture()
       const connection = yield* launch(
         [

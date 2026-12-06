@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const generics = ["serif", "sans-serif", "monospace", "system-ui"] as const
 type Generic = (typeof generics)[number]
@@ -264,6 +265,7 @@ const read = Effect.fn("SessionFonts.read")(function*(page: Page.Page) {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session fonts", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   it.effect("refuses a Linux Persona whose font set is not presented, whose system-ui family its set does not match, or with fonts of its own, before allocating a context", () =>
     Effect.gen(function*() {
       const connection = yield* launch()

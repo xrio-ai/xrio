@@ -10,6 +10,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const Geometry = Schema.Struct({
   screenX: Schema.Finite,
@@ -92,6 +93,7 @@ const versionOf = Effect.fn("SessionWindow.versionOf")(function*(connection: Con
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Session window", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   it.effect(
     "each Session's window reaches its page's first script and the pages it opens, without changing the regular profile",
     () =>

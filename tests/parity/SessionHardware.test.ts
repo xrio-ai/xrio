@@ -9,6 +9,7 @@ import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 const HardwareReading = Schema.Struct({
   concurrency: Schema.Finite,
@@ -221,8 +222,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }
     ]
   ) {
-    it.effect(`refuses ${name} before creating a context`, () =>
+    it.effect(`refuses ${name} before creating a context`, (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch()
         const { product } = yield* connection.send("Browser.getVersion", {})
         const { persona } = windowsSession(product.slice(product.indexOf("/") + 1))
@@ -278,8 +280,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }
     ]
   ) {
-    it.effect(`refuses ${name} without changing regular pages or creating a context`, () =>
+    it.effect(`refuses ${name} without changing regular pages or creating a context`, (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch(["--enable-precise-memory-info", ...switches], undefined, {}, requestSettings)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const { persona } = windowsSession(product.slice(product.indexOf("/") + 1))
@@ -305,8 +308,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }).pipe(Effect.scoped))
   }
 
-  it.effect("the host's own memory bucket is admitted", () =>
+  it.effect("the host's own memory bucket is admitted", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -326,6 +330,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
 
   it.effect("a Session's reported memory sizes its heap as on its device, and another Session's stays representative", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch(["--enable-precise-memory-info"])
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -357,6 +362,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
 
   it.effect("refuses memory above the host bucket before creating a context", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -374,8 +380,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       assert.deepStrictEqual(yield* readPageHardware(regular), native)
     }).pipe(Effect.scoped))
 
-  it.effect("an unrelated feature name does not disable an assigned CPU tier", () =>
+  it.effect("an unrelated feature name does not disable an assigned CPU tier", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch(["--disable-blink-features=UnrelatedCpuPerformance"])
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -408,8 +415,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }
     }).pipe(Effect.scoped))
 
-  it.effect("renderer and navigation memory hints belong to the Session", () =>
+  it.effect("renderer and navigation memory hints belong to the Session", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -449,8 +457,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       }
     }).pipe(Effect.scoped))
 
-  it.effect("clearing CPU and detaching core overrides restore assigned values", () =>
+  it.effect("clearing CPU and detaching core overrides restore assigned values", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -493,8 +502,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session hardware", (it
       assert.deepStrictEqual(yield* readPageHardware(regular), regularBefore)
     }).pipe(Effect.scoped))
 
-  it.effect("native cores, memory, tiers and allocations stay independent across all scopes", () =>
+  it.effect("native cores, memory, tiers and allocations stay independent across all scopes", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch(["--enable-precise-memory-info"])
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})

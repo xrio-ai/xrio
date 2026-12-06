@@ -9,6 +9,7 @@ import { evaluate, openWindowsSession } from "./GraphicsPages.ts"
 import { assertUnmarked } from "./IdentityMarker.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { serveBlankPage } from "./Server.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 // A Session whose Persona has a WebGPU adapter is given the host's, behind the
 // Persona's values, while contexts outside a Session keep Chrome's answer.
@@ -473,8 +474,9 @@ const readShown = `(async () => {
 })()`
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) => {
-  it.effect("a Session's WebGPU canvases draw, keeping the page's other devices, canvases and WebGL", () =>
+  it.effect("a Session's WebGPU canvases draw, keeping the page's other devices, canvases and WebGL", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -493,8 +495,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       })
     }).pipe(Effect.scoped))
 
-  it.effect("every copy of a Session's WebGPU canvas gives its texels, keeping the page's other devices and WebGL", () =>
+  it.effect("every copy of a Session's WebGPU canvas gives its texels, keeping the page's other devices and WebGL", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -510,8 +513,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       })
     }).pipe(Effect.scoped))
 
-  it.effect("a Session's WebGPU canvas copies after its frame is presented, in a worker and once its device is destroyed", () =>
+  it.effect("a Session's WebGPU canvas copies after its frame is presented, in a worker and once its device is destroyed", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -535,8 +539,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       })
     }).pipe(Effect.scoped))
 
-  it.effect("nothing a Session's adapter shows names Xrio, nor do its shader errors", () =>
+  it.effect("nothing a Session's adapter shows names Xrio, nor do its shader errors", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -554,6 +559,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
 
   it.effect("a Session with an adapter gets one while a regular page keeps Chrome's none", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -571,8 +577,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       assert.isNull((yield* evaluate(regular, readAdapter, Adapter)).vendor)
     }).pipe(Effect.scoped))
 
-  it.effect("a Persona without an adapter gets none", () =>
+  it.effect("a Persona without an adapter gets none", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url, (settings) => ({
@@ -584,6 +591,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
 
   it.effect("a device gets what it requests and fails as out of memory beyond the host", (test) =>
     Effect.gen(function*() {
+      // Past the host's reading, the case opens a Session with a Persona.
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const host = yield* evaluate(yield* openRegularPage(connection, url), readHostLimits, HostLimits)

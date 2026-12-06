@@ -4,9 +4,11 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
+import { gpuAttributes } from "./GpuProcess.ts"
 import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
+import { withoutSwiftShader } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 class GpuRoutinesTestError extends Schema.TaggedError<GpuRoutinesTestError>()("GpuRoutinesTestError", {
@@ -263,6 +265,19 @@ const inTrials = Effect.fn("GpuRoutines.inTrials")(
   }
 )
 
+/**
+ * Whether the browser's GPU process runs GL on SwiftShader, whose routines
+ * these cases time, read once for the file from a browser started and closed
+ * for the question: headless on Linux it does, and on macOS ANGLE runs on
+ * Metal.
+ */
+const onSwiftShader = Effect.runSync(Effect.cached(Effect.scoped(Effect.gen(function*() {
+  const connection = yield* launch()
+  const { glRenderer } = yield* gpuAttributes(connection)
+  yield* closeBrowser(connection)
+  return glRenderer.includes("SwiftShader")
+}))))
+
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>
   `${origin}?kind=${kind}&states=${states.join(",")}`
@@ -292,8 +307,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
   for (const { kind, work, held, fresh } of cases) {
     it.effect(
       `${work} another Session's live context used cost a Session what new ones do, and its renderers share them`,
-      () =>
+      (test) =>
         Effect.gen(function*() {
+          test.skip(!(yield* onSwiftShader), withoutSwiftShader)
           const base = yield* serve()
           const results = yield* inTrials((connection, trial) =>
             Effect.gen(function*() {
@@ -344,37 +360,45 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
     )
   }
 
-  it.effect("keeps a Session's routines between its pages, as Chrome keeps a profile's", () =>
-    Effect.gen(function*() {
-      const [{ held, fresh }] = cases
-      const base = yield* serve()
-      const results = yield* inTrials((connection) =>
-        Effect.gen(function*() {
-          const session = yield* BrowserContext.make(connection)
-          const first = yield* Effect.scoped(
-            Effect.flatMap(Page.open(session), (opened) => measure(connection, opened, pageUrl(base, "sampling", held)))
-          )
-          assert.lengthOf(first.rendererPids, 1)
-          // The Session's only page has closed. Another Session's page takes the
-          // spare renderer Chrome keeps for the last BrowserContext that navigated,
-          // so none of this Session's renderers remains.
-          yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
-            maxWait: browserEventBound,
-            until: "load"
+  it.effect(
+    "keeps a Session's routines between its pages, as Chrome keeps a profile's",
+    (test) =>
+      Effect.gen(function*() {
+        test.skip(!(yield* onSwiftShader), withoutSwiftShader)
+        const [{ held, fresh }] = cases
+        const base = yield* serve()
+        const results = yield* inTrials((connection) =>
+          Effect.gen(function*() {
+            const session = yield* BrowserContext.make(connection)
+            const first = yield* Effect.scoped(
+              Effect.flatMap(
+                Page.open(session),
+                (opened) => measure(connection, opened, pageUrl(base, "sampling", held))
+              )
+            )
+            assert.lengthOf(first.rendererPids, 1)
+            // The Session's only page has closed. Another Session's page takes the
+            // spare renderer Chrome keeps for the last BrowserContext that navigated,
+            // so none of this Session's renderers remains.
+            yield* Page.navigate(yield* Page.open(yield* BrowserContext.make(connection)), `${base}blank`, {
+              maxWait: browserEventBound,
+              until: "load"
+            })
+            yield* untilRenderersEnd(connection, first.rendererPids)
+            const later = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", held))
+            const unused = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", fresh))
+            return { first, later, unused }
           })
-          yield* untilRenderersEnd(connection, first.rendererPids)
-          const later = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", held))
-          const unused = yield* measure(connection, yield* Page.open(session), pageUrl(base, "sampling", fresh))
-          return { first, later, unused }
-        })
-      )
-      const times = JSON.stringify(
-        results.map((result) => [result.first.chosen, result.later.chosen, result.unused.chosen])
-      )
-      assert.isBelow(
-        fastest(results.map((result) => result.later.chosen / result.unused.chosen)),
-        warmShare,
-        `a later page of the Session finds them: ${times}`
-      )
-    }), 120_000)
+        )
+        const times = JSON.stringify(
+          results.map((result) => [result.first.chosen, result.later.chosen, result.unused.chosen])
+        )
+        assert.isBelow(
+          fastest(results.map((result) => result.later.chosen / result.unused.chosen)),
+          warmShare,
+          `a later page of the Session finds them: ${times}`
+        )
+      }),
+    120_000
+  )
 })

@@ -5,7 +5,9 @@ import { Browser } from "@xrio-dev/driver"
 import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync, statfsSync } from "node:fs"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import { createServer } from "node:https"
+import { connect } from "node:net"
 import { createSecureContext } from "node:tls"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { lowDiskRefusal } from "../reference/Allowed.ts"
@@ -13,6 +15,7 @@ import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
+import { listen } from "./Server.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 /** The ScreenAI library's component, which Chrome's PDF viewer asks for to read text in images. */
@@ -125,27 +128,23 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   let pageRequests = 0
   let googleConnections = 0
   let failedHandshakes = 0
+  let failedPageHandshakes = 0
   const context = createSecureContext({ key: certificate, cert: certificate })
-  const server = createServer({
-    key: certificate,
-    cert: certificate,
-    // Counted by the name the browser asks for, before it judges the
-    // certificate: a build that sends to Google's name may refuse this one.
-    SNICallback: (name, done) => {
-      if (name === googleUpdateHost) googleConnections++
-      done(null, context)
-    }
-  }, (request, response) => {
-    if (request.url?.startsWith("/update") === true || request.url === googleUpdatePath) {
-      const chunks: Array<Buffer> = []
-      request.on("data", (chunk: Buffer) => chunks.push(chunk))
-      request.on("end", () => {
-        requests.push({ body: Buffer.concat(chunks).toString(), elapsedMs: performance.now() - started })
-        // Counting the real request requires no fabricated signed update reply.
-        response.writeHead(503).end()
-      })
-    } else if (request.url === "/speech") {
-      pageRequests++
+  // Every request the update server's stand-in reads is the updater's, on
+  // whatever path, and `requestsFor` fails on one that is not an update
+  // request rather than pass it over.
+  const respondAsUpdateServer = (request: IncomingMessage, response: ServerResponse) => {
+    const chunks: Array<Buffer> = []
+    request.on("data", (chunk: Buffer) => chunks.push(chunk))
+    request.on("end", () => {
+      requests.push({ body: Buffer.concat(chunks).toString(), elapsedMs: performance.now() - started })
+      // Counting the real request requires no fabricated signed update reply.
+      response.writeHead(503).end()
+    })
+  }
+  const respondAsPages = (request: IncomingMessage, response: ServerResponse) => {
+    pageRequests++
+    if (request.url === "/speech") {
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
         window.report={exposed:typeof SpeechRecognition==='function',started:false};
         window.speechResult=new Promise(resolve=>{
@@ -160,7 +159,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         });
       </script>`)
     } else if (request.url === "/availability") {
-      pageRequests++
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
         window.started=typeof LanguageModel==='function'&&typeof Summarizer==='function';
         window.completed=false;
@@ -170,7 +168,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         }))().finally(()=>window.completed=true);
       </script>`)
     } else if (request.url === "/pdf") {
-      pageRequests++
       // The page asks the viewer as a scripting embedder does: the first
       // message makes the page the viewer's embedder, and the viewer holds it
       // until the document has loaded; then it selects all and reads the text.
@@ -193,29 +190,33 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         });
       </script>`)
     } else if (request.url === "/image.pdf") {
-      pageRequests++
       response.writeHead(200, { "content-type": "application/pdf" }).end(imageOnlyPdf())
     } else {
-      pageRequests++
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Local page</title>")
     }
-  })
+  }
+  // The update server's stand-in, Google's or the user's own, has a server of
+  // its own, apart from the pages', so that a contact counted is one that
+  // asked for the update server. The browser's own connections to a page,
+  // whole or cut short, as when a change of its certificate settings at its
+  // start refreshes its socket pools, reach the pages' server alone.
+  const updateServer = createServer({
+    key: certificate,
+    cert: certificate,
+    // Counted by the name the browser asks for, before it judges the
+    // certificate: a build that sends to Google's name may refuse this one.
+    SNICallback: (name, done) => {
+      if (name === googleUpdateHost) googleConnections++
+      done(null, context)
+    }
+  }, respondAsUpdateServer)
   // The updater's plain HTTP fallback to Google's host reaches this TLS
   // server too, and fails here.
-  server.on("tlsClientError", () => failedHandshakes++)
-  const port = yield* Effect.acquireRelease(
-    Effect.callback<number>((resume) => {
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address()
-        resume(address === null || typeof address === "string" ? Effect.die("no port") : Effect.succeed(address.port))
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections()
-        server.close(() => resume(Effect.void))
-      })
-  )
+  updateServer.on("tlsClientError", () => failedHandshakes++)
+  const pageServer = createServer({ key: certificate, cert: certificate }, respondAsPages)
+  pageServer.on("tlsClientError", () => failedPageHandshakes++)
+  const port = yield* listen(updateServer)
+  const pagePort = yield* listen(pageServer)
   const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
     const received: Array<{ elapsedMs: number; version: string }> = []
     for (const request of requests) {
@@ -238,7 +239,8 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     trust
   ]
   return {
-    url: `https://127.0.0.1:${port}/`,
+    url: `https://127.0.0.1:${pagePort}/`,
+    pagePort,
     /** Names the fixture as the user's own update server. */
     switches: ownServer(),
     /**
@@ -271,7 +273,9 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     /** Each request that asked for the component `identifier`, with when it came and the version it named. */
     requestsFor: readRequestsFor,
     firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
-    pageRequests: () => pageRequests
+    pageRequests: () => pageRequests,
+    /** The handshakes with the pages' server that failed, none of them the updater's. */
+    failedPageHandshakes: () => failedPageHandshakes
   }
 })
 
@@ -379,7 +383,31 @@ const demandsManifest = Effect.fn("ComponentUpdate.demandsManifest")(function*(
   yield* closeBrowser(browser)
 })
 
+/**
+ * Opens a connection to `port` and closes it partway through a TLS
+ * handshake: the start of a ClientHello, a record that announces more than it
+ * holds, as a browser's preconnect cut short leaves it.
+ */
+const cutShortHandshake = Effect.fn("ComponentUpdate.cutShortHandshake")((port: number) =>
+  Effect.callback<void>((resume) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.end(Buffer.from([0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc, 0x03, 0x03]))
+    })
+    // The server may answer the cut with a reset; the close that follows ends the wait.
+    socket.on("error", () => undefined)
+    socket.once("close", () => resume(Effect.void))
+    return Effect.sync(() => socket.destroy())
+  })
+)
+
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Component update", (it) => {
+  it.effect("a handshake with the pages' server cut short is not counted as the updater's", () =>
+    Effect.gen(function*() {
+      const fixture = yield* serve()
+      yield* cutShortHandshake(fixture.pagePort)
+      yield* until(Effect.sync(() => fixture.failedPageHandshakes() > 0 ? true : undefined))
+      assert.deepEqual(fixture.updaterContacts(), noContact)
+    }))
   it.effect("an empty browser does not request the AI manifest before any page uses AI", () =>
     Effect.gen(function*() {
       const fixture = yield* serve()

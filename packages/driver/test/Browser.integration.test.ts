@@ -48,6 +48,32 @@ const debugsAsRoot = process.platform === "darwin" &&
 /** Whether the browser is Xrio Browser on macOS where `debugsAsRoot`, for the core size limit's cases. */
 const xrioBrowserOnMac = debugsAsRoot && xrioBrowserBuild
 
+/**
+ * Whether a debugger may attach to the browser at `path` on macOS, read from
+ * its signature before anything is attached: unless it is signed with the
+ * hardened runtime and without the `get-task-allow` entitlement, as a build
+ * signed for release is, which macOS lets no debugger attach to, root's
+ * included.
+ */
+const attachable = (path: string): boolean => {
+  // The flags are in the code directory's line, as `CodeDirectory v=20500 size=518 flags=0x10002(adhoc,runtime) ...`.
+  const signature = spawnSync("codesign", ["-d", "--verbose=2", path], { encoding: "utf8" })
+  if (!/\bflags=0x[0-9a-f]+\([^)]*\bruntime\b/.test(signature.stderr)) return true
+  const entitlements = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", path], { encoding: "utf8" })
+  return /<key>com\.apple\.security\.get-task-allow<\/key>\s*<true\/>/.test(entitlements.stdout)
+}
+
+/**
+ * Why the core size limit's cases skip on macOS for a browser no debugger
+ * may attach to (`attachable`): macOS gives another process's limits to a
+ * debugger alone.
+ */
+const unattachable =
+  "no debugger may attach to a build signed with the hardened runtime and without get-task-allow, and on macOS only a debugger reads another process's limits"
+
+/** Whether the core size limit's cases can read the browser's processes here (`attachable`). */
+const limitsReadable = !xrioBrowserOnMac || attachable(executablePath ?? "")
+
 const options = (path: string): Browser.LaunchOptions => ({
   executablePath: path,
   headless: true,
@@ -518,8 +544,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
       })
   )
 
-  // In Xrio Browser alone, on Linux and, where `lldb` runs as root, on macOS:
-  // Chrome keeps the limit it inherits. CI's runner containers start every
+  // In Xrio Browser alone, on Linux and, where `lldb` runs as root, on macOS
+  // for a build a debugger may attach to (`limitsReadable`): Chrome keeps the
+  // limit it inherits. CI's runner containers start every
   // process with an unlimited core size limit, from their Docker daemon,
   // which a crashing process would otherwise use. The limit is 1 byte, not 0,
   // so that a core pattern piping to a collector starts none (`do_coredump`).
@@ -528,8 +555,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   // and whoever starts the browser may raise the soft one.
   it.effect.skipIf(!xrioBrowser && !xrioBrowserOnMac)(
     "starts every process with a core size limit of 1 byte",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(!limitsReadable, unattachable)
         const userDataDir = yield* userDataDirOfLaunch(executablePath ?? "")
         const processes: ReadonlyArray<{ readonly type: string; readonly core: string }> = process.platform === "darwin"
           ? yield* processesOnMac(userDataDir)
@@ -551,8 +579,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
   // last list.
   it.effect.skipIf(!xrioBrowserOnMac)(
     "starts every Aperitif helper with a core size limit of 1 byte",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(!limitsReadable, unattachable)
         const features = [...Browser.requestSettings.enabledFeatures, "AperitifHelpers"].join(",")
         const withAperitif = yield* browserScript(
           `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@" '--enable-features=${features}'`

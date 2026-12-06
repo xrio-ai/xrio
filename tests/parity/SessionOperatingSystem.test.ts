@@ -15,6 +15,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { killNetworkService } from "./NetworkService.ts"
 import { listen } from "./Server.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 class FixtureFailure extends Schema.TaggedError<FixtureFailure>()("FixtureFailure", { cause: Schema.Unknown }) {}
 
@@ -253,8 +254,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }
     ]
   ) {
-    it.effect(`refuses ${name} before allocating a context and keeps regular identity`, () =>
+    it.effect(`refuses ${name} before allocating a context and keeps regular identity`, (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch(switches, undefined, {}, requestSettings)
         const { product } = yield* connection.send("Browser.getVersion", {})
         const version = product.slice(product.indexOf("/") + 1)
@@ -278,8 +280,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped))
   }
 
-  it.effect("already-created network contexts supply assigned defaults on the first request and after service restart", () =>
+  it.effect("already-created network contexts supply assigned defaults on the first request and after service restart", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
@@ -354,8 +357,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))
 
-  it.effect("temporary native overrides retain Session defaults for omitted metadata and restore assigned identity", () =>
+  it.effect("temporary native overrides retain Session defaults for omitted metadata and restore assigned identity", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
@@ -421,8 +425,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
 
   it.effect(
     "native same-site and isolated cross-site prefetch use assigned identity without expanding hint eligibility",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch([
           `--ignore-certificate-errors-spki-list=${publicKeyHash}`,
           "--host-resolver-rules=MAP *.test 127.0.0.1"
@@ -479,8 +484,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped)
   )
 
-  it.effect("cross-site redirects and subsequent navigations retain assigned identity", () =>
+  it.effect("cross-site redirects and subsequent navigations retain assigned identity", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)
@@ -534,8 +540,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped)
   )
 
-  it.effect("admits every Linux Session in a browser launched as for any other", () =>
+  it.effect("admits every Linux Session in a browser launched as for any other", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       for (const session of linuxHardwareSessionsFor(product.slice(product.indexOf("/") + 1))) {
@@ -629,8 +636,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
       }).pipe(Effect.scoped)
   )
 
-  it.effect("each Session supplies native identity in every scope and both header producers", () =>
+  it.effect("each Session supplies native identity in every scope and both header producers", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const version = product.slice(product.indexOf("/") + 1)

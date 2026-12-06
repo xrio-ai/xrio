@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Option, Redacted } from "effect"
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join, sep } from "node:path"
-import { keyText } from "../src/ConfigFile.ts"
+import { keyText, Place } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import { comparable, engineOptionsFor, pathSettings, valuesOf } from "../src/Settings.ts"
 import { settingsRead } from "./ReadSettings.ts"
@@ -49,16 +49,19 @@ const folders = Effect.gen(function*() {
  * The settings read with `args`, in `root`, with a state directory of its
  * own and, unless `args` names one, a browser, so that no default build is
  * looked for in a browser directory; the Engine's options for them, as
- * `xrio serve` makes them; and what it compares (`comparable`).
+ * `xrio serve` makes them on `platform`, this system unless a case gives
+ * another; and what it compares (`comparable`).
  */
-const engineIn = (root: string, args: ReadonlyArray<string>) =>
+const engineIn = (root: string, args: ReadonlyArray<string>, platform: NodeJS.Platform = process.platform) =>
   Effect.gen(function*() {
     const named = args.includes("--browser") ? [] : ["--browser", join(root, "first", "chrome")]
     const reads = Option.getOrThrow(
       yield* readsIn(root, ["--state-directory", join(root, "state"), ...args, ...named])
     )
     const settings = valuesOf(reads)
-    const options = yield* engineOptionsFor(settings, Option.getOrThrow(settings.browser))
+    const options = yield* engineOptionsFor(settings, Option.getOrThrow(settings.browser)).pipe(
+      Effect.provideService(Place, { workingDirectory: root, platform, home: root })
+    )
     return { settings, options, compared: comparable(reads, key, Option.some(options)) }
   })
 
@@ -171,7 +174,7 @@ describe("path settings", () => {
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.
   it.effect.skipIf(process.platform === "win32")(
-    "keep a browser's own name as written, so that two links to one program stay two browsers",
+    "keep a browser's own name as written on Linux, so that two links to one program stay two browsers",
     () =>
       Effect.gen(function*() {
         const { first, root } = yield* folders
@@ -180,10 +183,29 @@ describe("path settings", () => {
         const other = join(first, "other-browser")
         symlinkSync(join(first, "chrome"), one)
         symlinkSync(join(first, "chrome"), other)
-        const engine = yield* engineIn(root, ["--browser", one])
+        const engine = yield* engineIn(root, ["--browser", one], "linux")
         assert.strictEqual(engine.options.browser.executablePath, one)
-        const otherEngine = yield* engineIn(root, ["--browser", other])
+        const otherEngine = yield* engineIn(root, ["--browser", other], "linux")
         assert.notDeepEqual(otherEngine.compared.values["browser"], engine.compared.values["browser"])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  // A Chromium build on macOS loads its framework from beside the path it was started by, so it starts only by its
+  // path inside its app.
+  it.effect.skipIf(process.platform === "win32")(
+    "resolve a browser's link on macOS to the file it leads to, through a linked folder too, one browser for both links",
+    () =>
+      Effect.gen(function*() {
+        const { first, link, root } = yield* folders
+        const one = join(first, "one-browser")
+        const other = join(first, "other-browser")
+        symlinkSync(join(first, "chrome"), one)
+        symlinkSync(join(first, "chrome"), other)
+        const engine = yield* engineIn(root, ["--browser", one], "darwin")
+        assert.strictEqual(engine.options.browser.executablePath, join(first, "chrome"))
+        const otherEngine = yield* engineIn(root, ["--browser", join(link, "other-browser")], "darwin")
+        assert.strictEqual(otherEngine.options.browser.executablePath, join(first, "chrome"))
+        assert.deepStrictEqual(otherEngine.compared.values["browser"], engine.compared.values["browser"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 })

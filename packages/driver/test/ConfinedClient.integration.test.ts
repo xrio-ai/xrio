@@ -275,16 +275,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("ConfinedClient", (it) 
             confined.call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page),
             (answer) => decodeValue(resultOf(answer)).result.value
           )
-        // The first client copies a text of its page's into the clipboard, which the browser then holds.
+        // The first client copies a text of its page's into the clipboard, which the browser then holds, by the
+        // system's own shortcut: Control and C, or on macOS Command and C, whose copy the app's menu makes, which a
+        // key event sent over the protocol does not reach, so the key event names the editing command itself.
         const copying = yield* pageOf(client, "<textarea>copied in the first</textarea>")
         yield* evaluate(client, copying, "document.querySelector('textarea').select(), true")
+        const onMac = process.platform === "darwin"
         for (const type of ["rawKeyDown", "keyUp"]) {
           yield* client.call("Input.dispatchKeyEvent", {
             type,
-            modifiers: 2,
+            modifiers: onMac ? 4 : 2,
             key: "c",
             code: "KeyC",
-            windowsVirtualKeyCode: 67
+            windowsVirtualKeyCode: 67,
+            ...(onMac && type === "rawKeyDown" ? { commands: ["copy"] } : {})
           }, copying)
         }
         yield* connection.send("Browser.grantPermissions", {

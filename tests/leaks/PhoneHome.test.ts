@@ -29,7 +29,7 @@ import {
   until,
   withoutSearchDomains
 } from "./Fixtures.ts"
-import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere } from "./Machine.ts"
+import { type Machine, machineHere, machineRunsHere, webRtcControlsRunHere, withoutHostWebRtc } from "./Machine.ts"
 import { asFindings, poll, type Readings } from "./Poll.ts"
 
 /**
@@ -1103,10 +1103,11 @@ layer(
       )
     }).pipe(Effect.scoped), { timeout: 180_000 })
 
-  it.effect.skipIf(!machineRunsHere || !webRtcControlsRunHere)(
+  it.effect.skipIf(!machineRunsHere)(
     "the sockets, packets and groups witnesses fail for a peer connection without the WebRTC policy",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(!webRtcControlsRunHere, withoutHostWebRtc)
         const machine = yield* machineHere()
         const echo = yield* serveEcho(formsPage)
         const regularUrl = `https://${addresses.echo.v4}:${echo.port}/page?session=control`

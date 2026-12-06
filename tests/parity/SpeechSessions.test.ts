@@ -9,6 +9,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, launch } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutHostSpeech } from "./Skips.ts"
 import { startSpeechDispatcher } from "./Speech.ts"
 
 // Each Session speaks through a controller of its own, which has no speech
@@ -237,6 +238,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Speech in the Engine's
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Speech with a speech service on the host", (it) => {
+  skipAllUnless(onLinux, withoutHostSpeech)
   const launchWithSpeech = Effect.fn("SpeechSessions.launchWithSpeech")(function*() {
     const runtimeDirectory = yield* startSpeechDispatcher()
     return yield* launch(["--enable-speech-dispatcher"], undefined, { XDG_RUNTIME_DIR: runtimeDirectory })

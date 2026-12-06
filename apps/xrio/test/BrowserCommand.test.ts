@@ -26,6 +26,7 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
@@ -1962,6 +1963,12 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
   const readError = Schema.decodeUnknownSync(Schema.fromJsonString(ErrorBody))
   // A connection that fails the test if asked, so that each run shows it looks for no Engine.
   const connection = EngineConnection.of({ connect: () => Effect.die("no Engine is to be looked for") })
+  // The command run as on `system`, for the reading of a link to the browser that system's launch takes: on macOS
+  // the file the link leads to, and elsewhere the link by its own name.
+  const on = (system: NodeJS.Platform) => ({
+    connection,
+    place: { workingDirectory: process.cwd(), platform: system, home: homedir() }
+  })
 
   it.effect("writes the browser a setting names, as a line and in the envelope, looking for no Engine", () =>
     Effect.gen(function*() {
@@ -1994,23 +2001,27 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
         yield* fileSystem.makeDirectory(`${scratch}/${folder}`, { recursive: true })
         const named = `${scratch}/${folder}/chrome`
         yield* fileSystem.symlink(browser, named)
-        // In its folder as the system resolves it, as the Engine launches it: `//` is one separator.
+        // On Linux, in its folder as the system resolves it, as the Engine launches it: `//` is one separator.
         const launched = `${yield* systemPath(`${scratch}/${folder}`)}/chrome`
-        const ran = yield* xrio([...args, "--browser", named], { connection })
+        const ran = yield* xrio([...args, "--browser", named], on("linux"))
         assert.strictEqual(ran.code, 0, ran.stderr)
         assert.strictEqual(ran.stdout, `${launched}\n`)
-        const json = yield* xrio([...args, "--browser", named, "--json"], { connection })
+        const json = yield* xrio([...args, "--browser", named, "--json"], on("linux"))
         assert.strictEqual(json.code, 0, json.stderr)
         assert.strictEqual(readPath(json.stdout.trim()).data.path, launched)
+        // On macOS, the file the link leads to.
+        const resolved = yield* xrio([...args, "--browser", named], on("darwin"))
+        assert.strictEqual(resolved.code, 0, resolved.stderr)
+        assert.strictEqual(resolved.stdout, `${browser}\n`)
       }
       // A tab, which a line would otherwise carry raw, written as its escape, and the path itself in JSON's text.
       const tabbed = `${scratch}/https\t:reader:PASSWORD4471@example.test`
       yield* fileSystem.makeDirectory(tabbed, { recursive: true })
       yield* fileSystem.symlink(browser, `${tabbed}/chrome`)
-      const ran = yield* xrio([...args, "--browser", `${tabbed}/chrome`], { connection })
+      const ran = yield* xrio([...args, "--browser", `${tabbed}/chrome`], on("linux"))
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(ran.stdout, `${scratch}/https\\u0009:reader:PASSWORD4471@example.test/chrome\n`)
-      const json = yield* xrio([...args, "--browser", `${tabbed}/chrome`, "--json"], { connection })
+      const json = yield* xrio([...args, "--browser", `${tabbed}/chrome`, "--json"], on("linux"))
       assert.strictEqual(readPath(json.stdout.trim()).data.path, `${tabbed}/chrome`)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -2020,18 +2031,26 @@ describe.skipIf(process.platform === "win32")("xrio browser path", () => {
       const { browser, directory } = yield* setUp
       const first = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
       const second = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // The second folder's link leads to another file, so that the reading of each system shows which folder won.
+      const other = `${second}/other-chrome`
+      yield* fileSystem.writeFileString(other, "", { mode: 0o755 })
       yield* fileSystem.symlink(browser, `${first}/xrio-path-browser`)
-      yield* fileSystem.symlink(browser, `${second}/xrio-path-browser`)
+      yield* fileSystem.symlink(other, `${second}/xrio-path-browser`)
       const args = ["browser", "path", "--browser-directory", directory]
       // The command runs in this process, whose own PATH the browser's look reads, so it is set here and put back.
-      const ran = yield* withVariable(
-        "PATH",
-        `${first}:${second}:${process.env["PATH"] ?? ""}`,
-        xrio([...args, "--browser", "xrio-path-browser"], { connection })
-      )
+      const path = `${first}:${second}:${process.env["PATH"] ?? ""}`
+      const ran = yield* withVariable("PATH", path, xrio([...args, "--browser", "xrio-path-browser"], on("linux")))
       assert.strictEqual(ran.code, 0, ran.stderr)
-      // The file joined as written, not resolved through its link.
+      // On Linux, the file joined as written, not resolved through its link.
       assert.strictEqual(ran.stdout, `${first}/xrio-path-browser\n`)
+      // On macOS, the file the first folder's link leads to.
+      const resolved = yield* withVariable(
+        "PATH",
+        path,
+        xrio([...args, "--browser", "xrio-path-browser"], on("darwin"))
+      )
+      assert.strictEqual(resolved.code, 0, resolved.stderr)
+      assert.strictEqual(resolved.stdout, `${browser}\n`)
       // A name no folder holds is refused, naming it, as xrio fetch refuses it.
       const missing = yield* withVariable(
         "PATH",

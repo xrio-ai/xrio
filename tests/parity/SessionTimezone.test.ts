@@ -8,6 +8,7 @@ import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 const DateReading = Schema.Struct({
   timezone: Schema.String,
@@ -187,8 +188,9 @@ const close = Effect.fn("SessionTimezone.close")(function*(
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {
   for (const lazy of [false, true]) {
-    it.effect(`clearing and detaching temporary overrides restore the Session zone (${lazy ? "lazy" : "eager"})`, () =>
+    it.effect(`clearing and detaching temporary overrides restore the Session zone (${lazy ? "lazy" : "eager"})`, (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch([], undefined, { TZ: "UTC" }, {
           ...Browser.requestSettings,
           enabledFeatures: [...Browser.requestSettings.enabledFeatures, ...(lazy ? ["LazyBlinkTimezoneInit"] : [])],
@@ -234,8 +236,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       }).pipe(Effect.scoped))
   }
 
-  it.effect("refuses unknown and non-IANA zones before allocating a context", () =>
+  it.effect("refuses unknown and non-IANA zones before allocating a context", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const session = windowsSession(product.replace(/^[^/]*\//, ""))
@@ -268,8 +271,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       }
     }).pipe(Effect.scoped))
 
-  it.effect("accepts IANA aliases and fixed-offset zones with native Date behavior", () =>
+  it.effect("accepts IANA aliases and fixed-offset zones with native Date behavior", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch([], undefined, { TZ: "UTC" })
       const site = yield* serve()
       const { product } = yield* connection.send("Browser.getVersion", {})
@@ -284,8 +288,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       yield* close(connection)
     }).pipe(Effect.scoped))
 
-  it.effect("assigned Date calculations stay separate from peers and the browser default", () =>
+  it.effect("assigned Date calculations stay separate from peers and the browser default", (test) =>
     Effect.gen(function*() {
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch([], undefined, { TZ: "UTC" })
       const site = yield* serve()
       const regular = yield* openRegularPage(connection, site.url)

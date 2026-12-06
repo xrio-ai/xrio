@@ -9,6 +9,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const Reading = Schema.Struct({
   width: Schema.Finite,
@@ -218,6 +219,7 @@ const paintColors = Effect.fn("SessionDisplay.paintColors")(function*(page: Page
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Session display", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   for (
     const { profile, gamut } of [
       { profile: "display-p3-d65", gamut: "p3" },

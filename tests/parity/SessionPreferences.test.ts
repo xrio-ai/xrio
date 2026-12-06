@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { windowsSession } from "../persona/Sessions.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const Reading = Schema.Struct({
   pointers: Schema.Array(Schema.String),
@@ -57,6 +58,7 @@ const read = Effect.fn("SessionPreferences.read")(function*(page: Page.Page) {
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session preferences", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   it.effect("CSS uses Session defaults and restores them after explicit emulation", () =>
     Effect.gen(function*() {
       const url = yield* serve()

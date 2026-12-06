@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import { complete } from "../src/PersonaLibrary.ts"
 import { host } from "../src/SessionPool.ts"
 import { pinnedLibrary } from "./Library.ts"
+import { personasHere, withoutPersonas } from "./Presenting.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -19,8 +20,11 @@ const bucketAtMost = (memory: number) => buckets.findLast((bucket) => bucket <= 
 layer(NodeServices.layer, { excludeTestServices: true })("the Persona library in the browser", (it) => {
   it.effect.skipIf(executablePath === undefined)(
     "Xrio Browser admits every device of the library, completed for a Session in English and in Japanese",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        // Where the Engine presents the machine, its Sessions carry no Persona,
+        // and Xrio Browser refuses one by name.
+        test.skip(!personasHere, withoutPersonas)
         const { entries } = yield* pinnedLibrary
         const { connection } = yield* Browser.launch({
           executablePath: executablePath ?? "",

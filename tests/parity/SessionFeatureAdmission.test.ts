@@ -7,6 +7,7 @@ import type { Persona } from "xrio-contract"
 import { windowsSession } from "../persona/Sessions.ts"
 import { serve } from "../persona/Site.ts"
 import { launch } from "./Launch.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 const availabilitySchema = Schema.Struct({
   fontAccess: Schema.Boolean,
@@ -46,6 +47,7 @@ const readAvailability = Effect.fn("SessionFeatureAdmission.readAvailability")(f
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session feature admission", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   for (
     const { name, switches, disabledFeatures, fontAccess, cpuPerformance, reason, omitCpuPerformance } of [
       {

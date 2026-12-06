@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
+import { gpuAttributes } from "./GpuProcess.ts"
 import { launch } from "./Launch.ts"
 import { sandboxedThreads } from "./Seccomp.ts"
-
-/** What the GPU process reports of itself, in `SystemInfo.getInfo`. */
-const GpuAttributes = Schema.Struct({ sandboxed: Schema.Boolean, glRenderer: Schema.String })
+import { onLinux, skipAllUnless, withoutSeccomp } from "./Skips.ts"
 
 /**
  * SwiftShader's worker threads, which its scheduler names `Thread<00>` and on,
@@ -15,6 +14,7 @@ const GpuAttributes = Schema.Struct({ sandboxed: Schema.Boolean, glRenderer: Sch
 const startedByGl = (name: string | undefined) => name === "ANGLE-GC" || /^Thread<\d+>$/u.test(name ?? "")
 
 layer(NodeServices.layer, { excludeTestServices: true })("GpuSandbox", (it) => {
+  skipAllUnless(onLinux, withoutSeccomp)
   // Patch "Start the GPU sandbox over SwiftShader's threads". GL here is ANGLE
   // on SwiftShader, whose threads start before the sandbox; without the patch,
   // the driver's --gpu-sandbox-failures-fatal stops the GPU process, and the
@@ -22,8 +22,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("GpuSandbox", (it) => {
   it.effect("the headless GPU process runs GL on SwiftShader with every thread under its system call filter", () =>
     Effect.gen(function*() {
       const connection = yield* launch()
-      const { gpu } = yield* connection.send("SystemInfo.getInfo", {})
-      const attributes = yield* Schema.decodeUnknownEffect(GpuAttributes)(gpu.auxAttributes)
+      const attributes = yield* gpuAttributes(connection)
       assert.include(attributes.glRenderer, "SwiftShader")
       assert.isTrue(attributes.sandboxed)
 

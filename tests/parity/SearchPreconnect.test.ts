@@ -10,6 +10,7 @@ import { browserExitBound, eligibilitySettings, launch } from "./Launch.ts"
 import { NetLog, resolvers } from "./NetLog.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
+import { onLinux, skipAllUnless, withoutTrustStore } from "./Skips.ts"
 import { trustDirectory } from "./Trust.ts"
 
 const Request = Schema.Struct({ url: Schema.String })
@@ -89,6 +90,7 @@ const requestJobs = Effect.fn("SearchPreconnect.requestJobs")(function*(log: typ
 })
 
 layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTests })("Search preconnect", (it) => {
+  skipAllUnless(onLinux, withoutTrustStore)
   // These arms check the driver's PreconnectToSearch entry while retaining
   // the native search and independent eligibility positive controls.
   // The selected resolver stage does not require a successful TLS handshake;

@@ -4,8 +4,10 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, FileSystem, Schedule } from "effect"
 import { launch } from "./Launch.ts"
 import { filteredThreads } from "./Seccomp.ts"
+import { onLinux, skipAllUnless, withoutSeccomp } from "./Skips.ts"
 
 layer(NodeServices.layer, { excludeTestServices: true })("RendererSandbox", (it) => {
+  skipAllUnless(onLinux, withoutSeccomp)
   // Chromium's sandbox starts each renderer in a PID namespace of its own,
   // inside the user namespace its zygote made, so neither is the browser
   // process's, and every thread of it under its system call filter. Where

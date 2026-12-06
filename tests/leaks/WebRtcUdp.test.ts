@@ -21,7 +21,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
+import { Guard, Relay } from "@xrio-dev/engine"
+import { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -195,7 +196,7 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
   const page = yield* Page.open(
     yield* BrowserContext.make(connection, {
       proxyServer: plain.proxyServer,
-      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+      ...(personasHere ? { session: windowsSession(version) } : {})
     })
   )
   const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
@@ -208,10 +209,11 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
-  it.effect.skipIf(!machineRunsHere || !SessionPool.presentsPersonasOn(process.platform))(
+  it.effect.skipIf(!machineRunsHere)(
     "a Session's WebRTC UDP goes through a Proxy Source that carries it, its .local host candidate reveals no address of the machine, and a Session after it whose source carries none sends no UDP",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(!personasHere, withoutPersonas)
         const stood = yield* setUp()
         const { exit, machine, pin, relay, stun } = stood
         yield* runWatched(machine, pin, (started) =>

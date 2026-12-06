@@ -58,15 +58,19 @@ export const forVersion = (browserVersion: string) => (entry: EntryJson): EntryJ
  * the one the Engine reads for it (`SessionPool.buildLibraryFolder`), into
  * `folder`, where a script runs that build in its place: the Engine reads a
  * build's library beside the executable it is named by, which is then the
- * script. Nothing is linked where `folder` holds a library already, or where
- * no build is named, as where its test is skipped.
+ * script. Nothing is linked where `folder` holds a library or a link already,
+ * or where no build is named, as where its test is skipped.
  */
 export const libraryBesideWrapper = (executablePath: string, folder: string) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const library = path.join(folder, "personas")
-    if (executablePath === "" || (yield* fileSystem.exists(library))) return
+    if (executablePath === "") return
+    // `exists` follows a link, and a build run from its output folder has no
+    // library beside it, so the link an earlier call made there leads nowhere
+    // and would read as absent.
+    if ((yield* Effect.isSuccess(fileSystem.readLink(library))) || (yield* fileSystem.exists(library))) return
     yield* fileSystem.symlink(yield* buildLibraryFolder(executablePath), library)
   })
 

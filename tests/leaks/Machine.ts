@@ -149,14 +149,18 @@ export const machineRunsHere = process.platform === "linux" ||
  * policy run here. Each opens WebRTC's sockets on every interface of the
  * machine but the loopback, and lets its mDNS responder announce a name on
  * them: on Linux, in the test's network namespace, whose devices lead
- * nowhere. On macOS they would open on the Mac's own network, any VPN's or
- * tailnet's interface among them, which reaches past the local network, so
- * they are skipped there until runs on a Mac may open such sockets. Until
- * then, the witnesses those controls show can fail stand on macOS without
- * them: the sockets witness, the groups witness's reading of the browser's
- * mDNS socket, and the leak tests' STUN server and lookups of a peer's names.
+ * nowhere; elsewhere, on the machine's own network, any VPN's or tailnet's
+ * interface among them, which only the machine's owner can allow. So off
+ * Linux they run only where `XRIO_TEST_HOST_WEBRTC` is `allowed`, which such
+ * an owner sets for a run under a watch of the machine's listeners. The
+ * driver's case of the default WebRTC policy reads the same variable.
  */
-export const webRtcControlsRunHere = process.platform === "linux"
+export const webRtcControlsRunHere = process.platform === "linux" ||
+  process.env["XRIO_TEST_HOST_WEBRTC"] === "allowed"
+
+/** Why a control without the WebRTC policy skips where `webRtcControlsRunHere` is false. */
+export const withoutHostWebRtc =
+  "off Linux, WebRTC's default policy opens UDP sockets on the machine's own network, which XRIO_TEST_HOST_WEBRTC has not allowed"
 
 /** Each line of `lines` once, with how many times it was there. */
 const tallied = (lines: ReadonlyArray<string>) => {
