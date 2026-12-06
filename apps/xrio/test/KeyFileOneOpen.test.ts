@@ -13,7 +13,6 @@ import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Effect, FileSystem, Option, type Path, Redacted } from "effect"
 import { readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
-import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 import { vi } from "vitest"
 import { makeEngineKey } from "xrio-contract"
@@ -51,13 +50,21 @@ vi.mock("node:fs/promises", async (original) => {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
       hooks.run(hooks.beforeOpen, args[0])
-      const handle: FileHandle = await actual.open(...args)
-      const read = handle.read.bind(handle) as (...given: Array<unknown>) => ReturnType<FileHandle["read"]>
-      handle.read = (async (...given: Array<unknown>) => {
-        const result = await read(...given)
-        if (result.bytesRead === 0) hooks.run(hooks.atEnd, args[0])
-        return result
-      }) as FileHandle["read"]
+      const handle = await actual.open(...args)
+      // Each read, with the hook run once a read gives no byte, before the reader goes on.
+      handle.read = new Proxy(handle.read.bind(handle), {
+        apply: (target, self, given: ReadonlyArray<unknown>) => {
+          const reading: unknown = Reflect.apply(target, self, given)
+          return reading instanceof Promise
+            ? reading.then((result: unknown) => {
+              if (typeof result === "object" && result !== null && "bytesRead" in result && result.bytesRead === 0) {
+                hooks.run(hooks.atEnd, args[0])
+              }
+              return result
+            })
+            : reading
+        }
+      })
       return handle
     }
   }
