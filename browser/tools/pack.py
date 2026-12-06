@@ -7,6 +7,7 @@ carries Linux and macOS archives so far: its writer refuses a Windows one.
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
     pack.py --signed UNSIGNED SIGNED ARCHIVE
+    pack.py --tests [--variant VARIANT] SRC REPO OUT BUNDLE
 
 SRC is the src directory of the Chromium checkout the build was made from,
 with git on PATH, and depot_tools' gn for a Linux build; REPO the copy of
@@ -55,6 +56,32 @@ personas/, chosen, copied and checked as below, and an xrio-build.json
 that gives the version and the library's Persona schema alone. It needs no
 build, so that a test of a commit can load the library its archive would
 carry with that commit's Engine before any build is made.
+
+With --tests, it writes BUNDLE, a .tar.xz that must not exist, of a
+Windows build's native test binaries, so that a machine that runs Windows
+can run them: no other system's leave the machine that builds them, which
+runs them where they are. The binaries are those build.sh recorded last in
+OUT/XRIO_NATIVE_TESTS_BUILD.txt, each of browser/unit_tests.txt's, whose
+inputs must be REPO's for VARIANT on Windows and its binaries the ones it
+identifies. With each it takes what it needs to run, as gn gen wrote its
+runtime dependencies in OUT/<binary>.runtime_deps, which must be no newer
+than that record: the files of OUT they name, each no newer than the record
+and the same once copied, and the files of the source tree they name, a
+folder's with everything below it, read from SRC's history at the revision
+the record names as the build's source, as the build compiled them, with
+the modes and symbolic links that history gives them. A path of the source
+tree they name that history does not hold, and a repository of its own that
+history holds in a folder they name, refuse the build unless
+NOT_IN_SOURCE_HISTORY names it, with why. The bundle lays
+them out as the checkout does, OUT at its path in SRC, which must be two
+folders deep, as a Chromium test binary on Windows finds the source tree
+two folders above itself; a link leads only to what the bundle holds. It
+leaves out the files of OUT that LEFT_OUT_OF_TESTS names, each with why,
+and the files MICROSOFT_FILES names, which the dependencies name and which
+no bundle holds, as no archive does: a test binary loads Windows's own
+copy where Windows has one. To them it adds xrio-tests.json, which gives the
+version, the variant, the inputs and each binary's path in the bundle. It is
+written and read back as an archive is, below, through the same check.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT
@@ -300,6 +327,31 @@ PROFILE_SUFFIXES = (".profdata", ".profile")
 PROFILE_HEADS = (
     b"\xfflprofi\x81", b"block,", b"block_count,", b"block_hint,", b"builtin_count,", b"builtin_hash,",
 )
+
+# build.sh's record of the native test binaries it built last in an output
+# directory, and the test bundle's file that says what it holds.
+TESTS_RECORD = "XRIO_NATIVE_TESTS_BUILD.txt"
+TESTS_FILE = "xrio-tests.json"
+
+# What a test binary's runtime dependencies name in the output directory that
+# the test bundle leaves out, by the ending of its name, with why.
+LEFT_OUT_OF_TESTS = {
+    ".pdb": "a binary's symbols, which no test reads to run: a failing test's stack is printed without names",
+}
+
+# The paths of the source tree that a test binary's runtime dependencies name,
+# or that a folder they name holds, which the source's history does not hold
+# as files, and the test bundle goes without, with why.
+NOT_IN_SOURCE_HISTORY = {
+    "content/test/data/plugin": "Google's internal plugin tests, a repository of their own, which Chromium's DEPS "
+    "checks out only with checkout_src_internal, which no checkout of Xrio Browser's sets",
+    "testing/location_tags.json": "the tests' locations for Chromium's results service, which a hook of its DEPS "
+    "writes and only the harness that uploads results reads (testing/test.gni's tests_have_location_tags)",
+}
+
+# The lines of build.sh's records that are not a browser's or a test binary's
+# checksum: the head build_record_head in common.sh writes.
+RECORD_HEAD = ("inputs", "variant", "target_os", "source", "dependency")
 
 # The app bundle a macOS build makes, named after the unbranded product, and
 # its executable, which only loads the framework inside it.
@@ -998,29 +1050,41 @@ class Record:
         return self.file.modified
 
 
-def read_record(out, variant):
-    """build.sh's record of the last build of chrome in OUT, whose lines are
-    each a name and a value, naming its inputs, the revision of src it
-    compiled and each line its system identifies the browser by once each:
-    a build of VARIANT, or of any variant when VARIANT is None."""
-    path = out / "XRIO_CHROME_BUILD.txt"
+def record_fields(path, variant, remedy):
+    """The record build.sh wrote at PATH, whose lines are each a name and a
+    value, naming its inputs and the revision of src it compiled once each:
+    its text, its file's status as it was read, and the values of each
+    line's name, in order, of a build of VARIANT, or of any variant when
+    VARIANT is None. REMEDY says what makes a record that is missing or
+    names neither."""
     try:
         with open(path, "rb") as file:
             stat = os.fstat(file.fileno())
             text = file.read()
     except FileNotFoundError:
-        raise PackError(f"{out} has no XRIO_CHROME_BUILD.txt: build chrome with build.sh") from None
+        raise PackError(f"{path.parent} has no {path.name}: {remedy}") from None
     fields = {}
     for line in text.decode(errors="replace").splitlines():
         name, _, value = line.partition(" ")
         fields.setdefault(name, []).append(value)
-    inputs, sources, variants, systems = (fields.get(name, []) for name in ("inputs", "source", "variant", "target_os"))
+    inputs, sources, variants = (fields.get(name, []) for name in ("inputs", "source", "variant"))
     if not (len(inputs) == 1 and re.fullmatch(r"[0-9a-f]{16}", inputs[0])):
-        raise PackError(f"{path} names no inputs: build chrome with build.sh")
+        raise PackError(f"{path} names no inputs: {remedy}")
     if not (len(sources) == 1 and REVISION.fullmatch(sources[0])):
-        raise PackError(f"{path} names no source revision: build chrome with build.sh")
+        raise PackError(f"{path} names no source revision: {remedy}")
     if variant is not None and variants != [variant]:
         raise PackError(f"{path} is of a {' '.join(variants) or 'unnamed'} build, not a {variant} one")
+    return text, stat, fields
+
+
+def read_record(out, variant):
+    """build.sh's record of the last build of chrome in OUT, as
+    record_fields() reads it, naming each line its system identifies the
+    browser by once: a build of VARIANT, or of any variant when VARIANT is
+    None."""
+    path = out / "XRIO_CHROME_BUILD.txt"
+    text, stat, fields = record_fields(path, variant, "build chrome with build.sh")
+    systems = fields.get("target_os", [])
     # build.sh names the target system only for a Windows build, which it
     # makes on Linux; a build for the system it runs on is a macOS one if
     # its record names the app bundle.
@@ -1036,7 +1100,7 @@ def read_record(out, variant):
         if not (len(values) == 1 and SHA256.fullmatch(values[0])):
             raise PackError(f"{path} names no {identifying.path}: build chrome with build.sh")
         checksums[identifying.line] = values[0]
-    return Record(inputs[0], sources[0], system, checksums, text, file_identity(stat))
+    return Record(fields["inputs"][0], fields["source"][0], system, checksums, text, file_identity(stat))
 
 
 # The settings build.sh writes for gn, which `gn desc` evaluates the build
@@ -1661,6 +1725,319 @@ def pack(src, repo, out, archive, variant="release"):
     return build, sizes, record.system.executable, built
 
 
+@dataclass(frozen=True)
+class TestsRecord:
+    """build.sh's record of the native test binaries it built last in an
+    output directory: the inputs it names, the revision of src it compiled,
+    the SHA-256 of each binary, by its name, and its text and file, by which
+    it is told from a record written since."""
+
+    inputs: str
+    source: str
+    binaries: dict
+    text: bytes
+    file: FileIdentity
+
+    @property
+    def written(self):
+        """When build.sh wrote it, in nanoseconds: after every binary."""
+        return self.file.modified
+
+
+def read_tests_record(out, variant):
+    """build.sh's record of the native test binaries of a Windows build in
+    OUT, as record_fields() reads it, each binary named once with its
+    SHA-256: of a build of VARIANT, or of any variant when VARIANT is
+    None."""
+    path = out / TESTS_RECORD
+    text, stat, fields = record_fields(path, variant, "build the native tests with build.sh")
+    if fields.get("target_os") != ["win"]:
+        raise PackError(
+            f"{path} is not of a Windows build: pack.py --tests packs a Windows build's tests alone, "
+            "and a build for another system runs them where it is"
+        )
+    binaries = {}
+    for name, values in fields.items():
+        if name in RECORD_HEAD:
+            continue
+        if not (len(values) == 1 and SHA256.fullmatch(values[0])):
+            raise PackError(f"{path} gives {name} no single SHA-256")
+        binaries[name] = values[0]
+    if not binaries:
+        raise PackError(f"{path} names no test binary: build the native tests with build.sh")
+    return TestsRecord(fields["inputs"][0], fields["source"][0], binaries, text, file_identity(stat))
+
+
+@dataclass(frozen=True)
+class Blob:
+    """One file of the test bundle read from the source's history: its
+    object's name there, and its mode."""
+
+    object: str
+    mode: int
+
+
+def bundle_folder(src, out):
+    """OUT's path in SRC, the path in the test bundle of what the binaries'
+    dependencies name in OUT: two folders deep, as Chromium's test binaries
+    on Windows find the source tree two folders above themselves
+    (base/base_paths_win.cc, DIR_SRC_TEST_DATA_ROOT)."""
+    try:
+        folder = PurePosixPath(out.relative_to(src).as_posix())
+    except ValueError:
+        raise PackError(f"{out} is not inside {src}") from None
+    if len(folder.parts) != 2 or ".." in folder.parts:
+        raise PackError(f"{out} is not two folders below {src}, where a test binary finds the source tree")
+    return str(folder)
+
+
+def tests_dependencies(out, folder, record):
+    """What the runtime dependencies of each binary RECORD names name, by
+    their paths in the test bundle, where FOLDER is OUT's: those of OUT and
+    those of the source tree, a folder's with a trailing /, each set sorted.
+    The binaries themselves are among those of OUT. Refused: a binary
+    without its dependencies, a dependencies file newer than the record, and
+    a path outside the source tree."""
+    made, source = {f"{folder}/{binary}.exe" for binary in record.binaries}, set()
+    for binary in sorted(record.binaries):
+        try:
+            lines = generated_lines(out / f"{binary}.runtime_deps", record.written)
+        except FileNotFoundError:
+            raise PackError(f"{out} has no {binary}.runtime_deps: build the native tests with build.sh") from None
+        for line in lines:
+            entry = line.strip()
+            if not entry:
+                continue
+            path = posixpath.normpath(posixpath.join(folder, entry))
+            if posixpath.isabs(entry) or path == ".." or path.startswith("../"):
+                raise PackError(f"{binary}'s runtime dependencies name {entry}, outside the source tree")
+            if path == folder:
+                raise PackError(f"{binary}'s runtime dependencies name the whole of {out}")
+            named = f"{path}/" if entry.endswith("/") else path
+            (made if path.startswith(f"{folder}/") else source).add(named)
+    return sorted(made), sorted(source)
+
+
+def left_out_of_tests(name):
+    """Why the test bundle leaves out NAME, a path in an output directory,
+    or None where it takes it."""
+    if PurePosixPath(name).name.lower() in MICROSOFT_FILES:
+        return "Microsoft's toolchain's, which no bundle holds"
+    return next((why for ending, why in LEFT_OUT_OF_TESTS.items() if name.lower().endswith(ending)), None)
+
+
+def made_tests_files(out, folder, named):
+    """The files of OUT, whose path in the bundle is FOLDER, that NAMED, paths
+    in the bundle, names, a folder's every file below it, less what
+    left_out_of_tests() leaves out: each File by its path in the bundle, a
+    binary or a library EXECUTABLE, and why each file left out is, by its
+    path in OUT. Refused: a named file OUT lacks, and a link, which a build
+    writes in no folder a test binary needs."""
+    files, left = {}, {}
+    for name in named:
+        path = out / name[len(folder) + 1 :].rstrip("/")
+        if path.is_symlink():
+            raise PackError(f"{path} is a symbolic link, which the test bundle does not take from a build")
+        found = [path] if path.is_file() else list(below(path)) if path.is_dir() else None
+        if found is None:
+            raise PackError(f"{out} has no {name[len(folder) + 1 :]}, which a test binary's runtime dependencies name")
+        for file in found:
+            if file.is_symlink():
+                raise PackError(f"{file} is a symbolic link, which the test bundle does not take from a build")
+            relative = file.relative_to(out).as_posix()
+            why = left_out_of_tests(relative)
+            if why is not None:
+                left[relative] = why
+                continue
+            files[f"{folder}/{relative}"] = File(file, EXECUTABLE if relative.endswith((".exe", ".dll")) else REGULAR)
+    return files, left
+
+
+def git_in(src, *arguments, given=None):
+    """What git ARGUMENTS prints in SRC, as bytes, given GIVEN on its input,
+    with every path an argument names taken literally."""
+    try:
+        result = subprocess.run(
+            ["git", "--literal-pathspecs", "-C", str(src), *arguments], input=given, capture_output=True
+        )
+    except FileNotFoundError:
+        raise PackError("git is not on PATH") from None
+    if result.returncode != 0:
+        raise PackError(f"git {arguments[0]} in {src} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def source_tests_files(src, record, named):
+    """The files and symbolic links of the source tree that NAMED, paths in
+    it, a folder's with a trailing /, names, everything below a folder, as
+    SRC's history holds them at the revision RECORD names as the build's
+    source: each file a Blob, EXECUTABLE where history gives it an execute
+    bit, and each link a Link, by its path; and why each path the bundle
+    goes without is, by its path. Refused: a path the history does not hold
+    and a repository of its own that it holds where NAMED reaches, unless
+    NOT_IN_SOURCE_HISTORY names it, and a file named as a folder or a folder
+    as a file."""
+    if not named:
+        return {}, {}
+    paths = [name.rstrip("/") for name in named]
+    listed = git_in(src, "ls-tree", "-r", "-z", "--full-tree", record.source, "--", *paths)
+    entries = {}
+    for line in listed.split(b"\0"):
+        if line:
+            fields, _, path = line.decode().partition("\t")
+            mode, kind, name = fields.split(" ")
+            entries[path] = (mode, kind, name)
+    files, links, left = {}, {}, {}
+    for named_path in named:
+        path = named_path.rstrip("/")
+        below_it = {name: entry for name, entry in entries.items() if name == path or name.startswith(f"{path}/")}
+        if not below_it:
+            if path in NOT_IN_SOURCE_HISTORY:
+                left[path] = NOT_IN_SOURCE_HISTORY[path]
+                continue
+            raise PackError(
+                f"{src}'s history at {record.source} holds no {named_path}, which a test binary's runtime dependencies "
+                "name: name it, with why, among what the bundle goes without"
+            )
+        exact = below_it.get(path)
+        if exact is not None and exact[1] == "blob" and named_path.endswith("/"):
+            raise PackError(f"a test binary's runtime dependencies name {named_path}, which history holds as a file")
+        if exact is None and not named_path.endswith("/"):
+            raise PackError(f"a test binary's runtime dependencies name {named_path}, which history holds as a folder")
+        for name, (mode, kind, object_name) in below_it.items():
+            if kind == "commit":
+                if name not in NOT_IN_SOURCE_HISTORY:
+                    raise PackError(
+                        f"{name}, which a test binary's runtime dependencies name or reach through {named_path}, is a "
+                        "repository of its own, which pack.py reads no test data from: name it, with why, among what "
+                        "the bundle goes without"
+                    )
+                left[name] = NOT_IN_SOURCE_HISTORY[name]
+                continue
+            if mode == "120000":
+                links[name] = object_name
+            elif mode in ("100644", "100755"):
+                files[name] = Blob(object_name, EXECUTABLE if mode == "100755" else REGULAR)
+            else:
+                raise PackError(f"{name} has the mode {mode} in {src}'s history, which is neither a file's nor a link's")
+    targets = blobs(src, sorted(set(links.values())))
+    return {**files, **{name: Link(targets[object_name].decode()) for name, object_name in links.items()}}, left
+
+
+def blobs(src, names):
+    """The bytes of each of the objects NAMES names in SRC's repository, by
+    its name, read in one git."""
+    given = "".join(f"{name}\n" for name in names).encode()
+    batch = git_in(src, "cat-file", "--batch", given=given)
+    found, at = {}, 0
+    for name in names:
+        end = batch.index(b"\n", at)
+        header = batch[at:end].decode().split(" ")
+        if len(header) != 3 or header[0] != name or header[1] != "blob":
+            raise PackError(f"{src}'s repository holds no blob {name}")
+        size = int(header[2])
+        found[name] = batch[end + 1 : end + 1 + size]
+        at = end + 2 + size
+    return found
+
+
+def check_links(files):
+    """Refuses a link of FILES, the test bundle's entries by their paths in
+    it, whose target is absolute or leads, from the link's folder, outside
+    the bundle or to nothing it holds."""
+    folders = {str(parent) for name in files for parent in PurePosixPath(name).parents}
+    for name, entry in sorted(files.items()):
+        if isinstance(entry, Link):
+            reached = posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.target))
+            if posixpath.isabs(entry.target) or reached == ".." or reached.startswith("../") or (
+                reached not in files and reached not in folders
+            ):
+                raise PackError(f"{name} links to {entry.target}, which is nothing the test bundle holds")
+
+
+def tests_plan(src, out, record):
+    """Every file and link of the test bundle of the Windows build in OUT
+    but its own file, by its path in it: the binaries RECORD names and what
+    their runtime dependencies name, as tests_dependencies() reads them, of
+    OUT as made_tests_files() takes them, of the source tree as
+    source_tests_files() reads them; the path of OUT in it; and why each
+    path the dependencies name or reach is left out, by its path in OUT or in
+    the source tree."""
+    folder = bundle_folder(src, out)
+    made, source = tests_dependencies(out, folder, record)
+    made_files, left = made_tests_files(out, folder, made)
+    source_files, gone_without = source_tests_files(src, record, source)
+    files = {**made_files, **source_files}
+    left.update(gone_without)
+    for binary in record.binaries:
+        if f"{folder}/{binary}.exe" not in files:
+            raise PackError(f"{binary}.exe is not a file the test bundle takes")
+    refuse_microsoft_files(files)
+    check_links(files)
+    return files, folder, left
+
+
+def copy_tests(files, tree, src, out, record, folder):
+    """Copies the files of FILES into TREE, by their paths in the bundle, and
+    checks the copies: those of OUT were built no later than RECORD, which is
+    still as it was read; those of history are its objects, by their names;
+    and each binary RECORD names is the one it identifies, in FOLDER."""
+    blobs_named = {name: entry for name, entry in files.items() if isinstance(entry, Blob)}
+    hashes = {
+        name: copy_hashed(entry.source, tree / name, record.written).sha256
+        for name, entry in files.items()
+        if isinstance(entry, File)
+    }
+    # In batches, so that no more than one batch's bytes are held at once.
+    names = sorted(blobs_named)
+    for start in range(0, len(names), 256):
+        batch = names[start : start + 256]
+        read = blobs(src, sorted({blobs_named[name].object for name in batch}))
+        for name in batch:
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "xb") as written:
+                written.write(read[blobs_named[name].object])
+    if read_tests_record(out, variant=None) != record:
+        raise PackError(f"{out}'s native tests record changed while it was packed: pack once no build runs there")
+    for binary, sha256 in sorted(record.binaries.items()):
+        if hashes.get(f"{folder}/{binary}.exe") != sha256:
+            raise PackError(f"{binary}.exe is not the one build.sh recorded: build the native tests with build.sh")
+
+
+def pack_tests(src, repo, out, bundle, variant="release"):
+    """Packs the native test binaries of the Windows build of VARIANT in OUT,
+    with what they need to run, into BUNDLE: the sizes of its files by their
+    paths in it, and why each path its dependencies named or reached is left
+    out, by its path in OUT or in the source tree."""
+    if bundle.exists():
+        raise PackError(f"{bundle} exists already")
+    version = browser_version(repo)
+    record = read_tests_record(out, variant)
+    inputs = inputs_of(repo, variant, WINDOWS)
+    if record.inputs != inputs:
+        raise PackError(f"{out} holds native tests of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
+    files, folder, left = tests_plan(src, out, record)
+    with tempfile.TemporaryDirectory(prefix=".packing-", dir=bundle.parent) as scratch:
+        tree = Path(scratch) / "tree"
+        copy_tests(files, tree, src, out, record, folder)
+        modes = {name: entry.mode for name, entry in files.items() if not isinstance(entry, Link)}
+        links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
+        tests_file = {
+            "version": version,
+            "variant": variant,
+            "inputs": inputs,
+            "binaries": {binary: f"{folder}/{binary}.exe" for binary in sorted(record.binaries)},
+        }
+        (tree / TESTS_FILE).write_text(json.dumps(tests_file, indent=2) + "\n")
+        modes[TESTS_FILE] = REGULAR
+        partial = Path(scratch) / "bundle.tar.xz"
+        write(partial, tree, modes, links)
+        sizes = check(partial, modes, links)
+        publish(partial, bundle)
+    return sizes, left
+
+
 class Tree(NamedTuple):
     """An archive as unpacked() unpacks it: the FOLDER its files are written
     in, and the MODES of its files and the TARGETS of its symbolic links, each
@@ -1885,6 +2262,32 @@ def main(arguments):
             print(f"pack.py: {error}", file=sys.stderr)
             return 1
         print(f"library {options.folder}: Persona schema {schema}")
+        return 0
+    if arguments[:1] == ["--tests"]:
+        parser = argparse.ArgumentParser(
+            prog="pack.py --tests",
+            description="Pack a Windows build's native test binaries, with what they need to run.",
+        )
+        parser.add_argument(
+            "--variant", choices=("release", "dcheck"), default="release", help="the browser/args file the build was made with"
+        )
+        parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with git on PATH")
+        parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
+        parser.add_argument("out", type=Path, help="the build's output directory, two folders below src")
+        parser.add_argument("bundle", type=Path, help="the .tar.xz to write")
+        options = parser.parse_args(arguments[1:])
+        try:
+            sizes, left = pack_tests(
+                options.src.resolve(), options.repo.resolve(), options.out.resolve(), options.bundle, options.variant
+            )
+        except (PackError, OSError) as error:
+            print(f"pack.py: {error}", file=sys.stderr)
+            return 1
+        print(f"bundle {options.bundle}: {options.bundle.stat().st_size} bytes")
+        print(f"unpacked: {sum(sizes.values())} bytes in {len(sizes)} files")
+        for why in sorted(set(left.values())):
+            names = sorted(name for name, reason in left.items() if reason == why)
+            print(f"left out, {why}: {', '.join(names)}")
         return 0
     if arguments[:1] == ["--list"]:
         parser = argparse.ArgumentParser(
