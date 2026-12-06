@@ -8,13 +8,15 @@ import { Duration, Effect, Fiber, FileSystem } from "effect"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { vi } from "vitest"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as PrivateFile from "../src/PrivateFile.ts"
+import { fileReaderWorkerScript } from "../src/Scripts.ts"
+import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -43,8 +45,6 @@ const opens = vi.hoisted(() => {
     openHold: undefined as Promise<void> | undefined,
     /** While set, each handle's `close` waits for it before the handle's own. */
     closeHold: undefined as Promise<void> | undefined,
-    /** While set, called with each path opened once its handle is given, before the read goes on. */
-    afterOpen: undefined as ((path: string) => void) | undefined,
     /** The opens begun, the handles they gave, the handles closed, and the opens that failed. */
     begun: 0,
     opened: 0,
@@ -113,8 +113,9 @@ const opens = vi.hoisted(() => {
 // `opens.delay`, or `openDelay` when that is 0, while `opens.slow` is set, for a path in `opens.slowWithin` alone
 // when that is set; with each handle's `close` held while `opens.closeHold` is; counting the handles it gives,
 // those closed and the opens that failed, each count waking the cases' waits, so that a case waits for what it
-// checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The finder's, the record's and `xrio serve`'s cases below are
-// here for this same mock, which reaches every read of the Engine's private files.
+// checks, such as a handle that came after its read ended to be closed, not for a time it guesses long enough. The
+// finder's, the record's and `xrio serve`'s cases below are here for this same mock, which reaches every read of the
+// Engine's private files off Windows, and `heldReads` on Windows.
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>()
   return {
@@ -123,18 +124,58 @@ vi.mock("node:fs/promises", async (original) => {
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
-      const slowed = opens.slowWithin === undefined || String(args[0]).startsWith(`${opens.slowWithin}/`)
-      if (opens.slow && slowed) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      if (opens.slow && slowedAt(String(args[0]))) {
+        await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      }
       const handle = await actual.open(...args).catch((cause: unknown) => {
         opens.failed++
         opens.changed()
         throw cause
       })
-      opens.afterOpen?.(String(args[0]))
       return opens.counted(handle)
     }
   }
 })
+
+/** Whether an open of `path` waits while `opens.slow` is set: any, or one in `opens.slowWithin` alone when that is set. */
+const slowedAt = (path: string) => opens.slowWithin === undefined || path.startsWith(`${opens.slowWithin}${sep}`)
+
+/** The reads through a worker of this process's own, as `WindowsFileReads.Reader` makes them by default. */
+const throughWorker = WindowsFileReads.throughWorker(fileReaderWorkerScript)
+
+/**
+ * On Windows, where each of the Engine's private files is read through one
+ * handle on a worker (`WindowsFileReads.Reader`), the reads the mock's state
+ * stands for: counted as each begins, held while `opens.openHold` is set,
+ * made to wait as the mock's open waits, then read through the worker, the
+ * one handle it opens counted as given and, once `opens.closeHold` lets it,
+ * closed. A read given up on goes on to its end, as an open given up on
+ * does. The cases of an interrupted read and of a file system slow to open
+ * below are given it; off Windows nothing reads through it.
+ */
+const heldReads: WindowsFileReads.ReadThroughOneHandle = (path, limit) =>
+  Effect.callback((resume) => {
+    let abandoned = false
+    void (async () => {
+      opens.begun++
+      opens.changed()
+      if (opens.openHold !== undefined) await opens.openHold
+      if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
+      const read = await Effect.runPromise(Effect.exit(throughWorker(path, limit)))
+      opens.opened++
+      opens.changed()
+      if (!abandoned) resume(read)
+      if (opens.closeHold !== undefined) await opens.closeHold
+      opens.closed++
+      opens.changed()
+    })()
+    return Effect.sync(() => {
+      abandoned = true
+    })
+  })
+
+/** Gives `heldReads` as the reads of the Engine's private files on Windows. */
+const withHeldReads = Effect.provideService(WindowsFileReads.Reader, heldReads)
 
 /** Fails the case, saying what did not happen, when `effect` takes longer than `within`, by default `hang`. */
 const orHang = (what: string, within: Duration.Input = hang) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -190,7 +231,7 @@ describe("PrivateFile.read, interrupted", () => {
         release()
         yield* until(() => opens.closed === 1, "the handle that came after the read ended closed")
         assert.strictEqual(opens.opened, 1)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 
@@ -207,7 +248,7 @@ describe("PrivateFile.read, interrupted", () => {
       assert.strictEqual(found?.kind === "File" ? found.bytes?.toString() : undefined, "{}")
       yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+    }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 
   it.live("ends without waiting for its handle's close, which comes later", () =>
     Effect.gen(function*() {
@@ -227,51 +268,28 @@ describe("PrivateFile.read, interrupted", () => {
       release()
       yield* until(() => opens.closed === 1, "its handle closed")
       assert.strictEqual(opens.opened, 1)
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
+    }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)), 10_000)
 })
 
-describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, of a file removed once opened", () => {
+describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, through one handle", () => {
   it.live(
-    "gives no file where the file goes before its access list is read, as a stopping Engine's record does",
+    "reads a file through no open of Node's, and fails, naming it, where this user may not read its access list",
     () =>
       Effect.gen(function*() {
         const directory = yield* openedStateDirectory
         const file = join(directory, EngineRecord.recordFileName)
         yield* Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.writeFileString(file, "{}"))
-        // Removed once the read has its handle, which Node opens letting others remove the file: the bytes are read
-        // through the handle, and the list, by the path, finds nothing there.
-        opens.afterOpen = (path) => {
-          if (path === file) rmSync(file)
-        }
-        yield* Effect.addFinalizer(() => Effect.sync(() => (opens.afterOpen = undefined)))
         opens.reset()
-        assert.isUndefined(yield* PrivateFile.read(file, 1_024))
-        assert.isFalse(existsSync(file))
-        yield* settle()
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    10_000
-  )
-
-  it.live(
-    "fails where the list of the file read cannot be read and the file is still there, giving the list's failure",
-    () =>
-      Effect.gen(function*() {
-        const directory = yield* openedStateDirectory
-        const file = join(directory, EngineRecord.recordFileName)
-        yield* Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.writeFileString(file, "{}"))
-        const identifier = yield* AccessList.user
-        // Once the read has its handle, reading the file's list is denied to this user and to its owner, which may
-        // otherwise always read it, so that the read of its list fails while the file stays as it was.
-        opens.afterOpen = (path) => {
-          if (path !== file) return
-          icacls(file, "/deny", `*${identifier}:(RC)`, "*S-1-3-4:(RC)")
-        }
-        yield* Effect.addFinalizer(() => Effect.sync(() => (opens.afterOpen = undefined)))
-        opens.reset()
+        const found = yield* PrivateFile.read(file, 1_024)
+        assert.strictEqual(found?.kind === "File" ? found.bytes?.toString() : found?.kind, "{}")
+        assert.strictEqual(opens.begun, 0)
+        // Reading the file's list is denied to this user and to its owner, which may otherwise always read it: the
+        // file is there, and is refused rather than taken for none.
+        icacls(file, "/deny", `*${yield* AccessList.user}:(RC)`, "*S-1-3-4:(RC)")
         const failed = yield* Effect.flip(PrivateFile.read(file, 1_024))
-        assert.include(failed.message, "PrivateFile.windowsAccess")
+        assert.include(failed.message, "PrivateFile.read")
+        assert.include(failed.message, file)
         assert.isTrue(existsSync(file))
-        yield* settle()
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
@@ -295,7 +313,7 @@ describe("Finder.findOrStart, on a file system slow to open", () => {
         // Before the fix, the finder paused `lookEvery`, 100 ms, after the look that took the last of the time.
         assert.isBelow(took, 30 + Duration.toMillis(Finder.lookEvery) - 10)
         yield* settle(openDelay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 })
@@ -316,7 +334,7 @@ describe("EngineRecord.holder, on a file system slow to open", () => {
         assert.isUndefined(running?.record)
         assert.include(running?.unreadable?.reason ?? "", "it could not be read within 50ms")
         yield* settle(openDelay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     10_000
   )
 })
@@ -357,46 +375,50 @@ describe("xrio serve, refused, on a file system slow to open", () => {
         // Given 3 s of its own, the look would read the record and the key file, 2 s each, and end at 5 s.
         assert.isBelow(took, 4_000)
         yield* settle(opens.delay)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     20_000
   )
 })
 
 describe("Finder.findOrStart, on a file system slow to open, when the Engine it started fails", () => {
-  it.live("says so as the Engine exits, without waiting for the look under way to end", () =>
-    Effect.gen(function*() {
-      const directory = yield* openedStateDirectory
-      const fileSystem = yield* FileSystem.FileSystem
-      const exitNow = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
-      opens.reset()
-      // Every open of this process is held until the finder has answered. The Engine started is a holder that
-      // takes the lock, writes its record and exits with 2 once the file `exitNow` is there, which is written once
-      // this process's look has begun to open that record: the exit comes while that open is under way, however
-      // slow the machine is to start the holder or to look.
-      const release = opens.holdOpens()
-      yield* Effect.addFinalizer(() => Effect.sync(release))
-      const finding = yield* Effect.forkChild(Effect.flip(
-        Finder.findOrStart(directory, {
-          xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2", `when:${exitNow}`],
-          wait: Duration.minutes(10)
-        })
-      ))
-      yield* until(() => opens.begun === 1, "the look's open of the record begun", Duration.minutes(1))
-      writeFileSync(exitNow, "")
-      // Told once the look under way ended, it would never come, its open held until it has.
-      const refused = yield* Fiber.join(finding).pipe(
-        orHang("the finder's answer, the look's open still held", Duration.minutes(1))
-      )
-      assert.strictEqual(opens.opened, 0)
-      assert.strictEqual(refused._tag, "EngineNotFound")
-      assert.include(
-        refused._tag === "EngineNotFound" ? refused.reason : "",
-        "exited with 2 before it was found running"
-      )
-      // The handle of the open the look left comes once the open is let go, and is closed then.
-      release()
-      yield* settle()
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 150_000)
+  it.live(
+    "says so as the Engine exits, without waiting for the look under way to end",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* openedStateDirectory
+        const fileSystem = yield* FileSystem.FileSystem
+        const exitNow = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
+        opens.reset()
+        // Every open of this process is held until the finder has answered. The Engine started is a holder that
+        // takes the lock, writes its record and exits with 2 once the file `exitNow` is there, which is written once
+        // this process's look has begun to open that record: the exit comes while that open is under way, however
+        // slow the machine is to start the holder or to look.
+        const release = opens.holdOpens()
+        yield* Effect.addFinalizer(() => Effect.sync(release))
+        const finding = yield* Effect.forkChild(Effect.flip(
+          Finder.findOrStart(directory, {
+            xrio: [process.execPath, EngineRecordProcess.path, directory, "http://127.0.0.1:2", `when:${exitNow}`],
+            wait: Duration.minutes(10)
+          })
+        ))
+        yield* until(() => opens.begun === 1, "the look's open of the record begun", Duration.minutes(1))
+        writeFileSync(exitNow, "")
+        // Told once the look under way ended, it would never come, its open held until it has.
+        const refused = yield* Fiber.join(finding).pipe(
+          orHang("the finder's answer, the look's open still held", Duration.minutes(1))
+        )
+        assert.strictEqual(opens.opened, 0)
+        assert.strictEqual(refused._tag, "EngineNotFound")
+        assert.include(
+          refused._tag === "EngineNotFound" ? refused.reason : "",
+          "exited with 2 before it was found running"
+        )
+        // The handle of the open the look left comes once the open is let go, and is closed then.
+        release()
+        yield* settle()
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
+    150_000
+  )
 
   it.live(
     "leaves no holder waiting for a file to exit on once the folder that file goes in is gone",
@@ -414,7 +436,7 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
         rmSync(folder, { recursive: true, force: true })
         yield* EngineRecordProcess.exited(child).pipe(orHang("the holder's exit", Duration.minutes(1)))
         assert.strictEqual(child.exitCode, 3)
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(withHeldReads, Effect.scoped, Effect.provide(NodeServices.layer)),
     150_000
   )
 })

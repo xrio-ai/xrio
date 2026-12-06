@@ -191,6 +191,37 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "reads the key file at its name, and refuses a symbolic link and a junction there, each to a private key, unfollowed",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* Storage.openStateDirectory(join(yield* folder, "state"))
+        const key = `${Redacted.value(yield* KeyFile.ensure(directory))}\n`
+        const file = join(directory, KeyFile.fileName)
+        // xrio's read, and an Engine's as it starts.
+        const reads = [KeyFile.read(directory), KeyFile.ensure(directory)]
+        for (const read of reads) assert.strictEqual(`${Redacted.value(yield* read)}\n`, key)
+        const refusedEach = Effect.forEach(reads, (read) =>
+          Effect.map(Effect.flip(read), (refused) => {
+            assert.strictEqual(refused.path, file)
+            assert.include(refused.reason, "it is a symbolic link, not a file")
+          }))
+        // The key moved aside, private as the folder passes its list on, and a link to it put at its name.
+        const kept = join(directory, "kept.key")
+        renameSync(file, kept)
+        symlinkSync(kept, file, "file")
+        yield* refusedEach
+        rmSync(file)
+        // A junction at its name, to a private folder that holds a key file.
+        const inner = join(directory, "inner")
+        mkdirSync(inner)
+        writeFileSync(join(inner, KeyFile.fileName), key)
+        symlinkSync(inner, file, "junction")
+        yield* refusedEach
+        assert.strictEqual(readFileSync(kept, "utf8"), key)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect.runIf(onWindows)(
     "refuses a state directory whose database is a hard link to a private file outside it, and leaves both lists",
     () =>
       Effect.gen(function*() {

@@ -7,13 +7,13 @@
  *
  *   node scripts/build.ts [--release-list LIST]
  *
- * - `dist/main.js`, the command, and the content package's two worker
- *   scripts, which it starts by path, as entry points of their own, with the
- *   modules they share beside them: all in one folder, so that every lookup a
- *   module makes from its own file, as `../package.json`, `../skill/SKILL.md`
- *   and `../personas` are, reaches the package's root from any of them. Not
- *   minified, and with no source maps: the names Effect's spans carry stay as
- *   written, and the source is public.
+ * - `dist/main.js`, the command, the content package's two worker scripts
+ *   and `xrio`'s own, which it starts by path, as entry points of their own,
+ *   with the modules they share beside them: all in one folder, so that
+ *   every lookup a module makes from its own file, as `../package.json`,
+ *   `../skill/SKILL.md` and `../personas` are, reaches the package's root
+ *   from any of them. Not minified, and with no source maps: the names
+ *   Effect's spans carry stay as written, and the source is public.
  * - `personas/`, the Persona library, copied from the folder the Engine names
  *   for it (`personaLibraryFolder`), to where the bundled Engine's same lookup
  *   finds it.
@@ -42,7 +42,9 @@ import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import { pinFileName } from "../src/PinnedBuild.ts"
+import * as WorkspaceScripts from "../src/Scripts.ts"
 import * as BundledFiles from "./BundledFiles.ts"
+import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
 import { noticesFileName, writeThirdPartyNotices } from "./ThirdPartyNotices.ts"
 
@@ -56,28 +58,43 @@ const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 /** What this build writes in the package's folder, each removed before it writes. */
 const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as const
 
-/** The content package's module of where its files are, and the bundle's in its place. */
-const workspaceFilesModule = fileURLToPath(import.meta.resolve("@xrio-dev/content/Files"))
-const bundledFilesModule = fileURLToPath(new URL("./BundledFiles.ts", import.meta.url))
+/**
+ * Each workspace module of where scripts the bundle starts are, with the
+ * bundle's module in its place: the content package's (`Files.ts`, and
+ * `BundledFiles.ts` in its place) and `xrio`'s own (`Scripts.ts`, and
+ * `BundledScripts.ts`).
+ */
+const bundledInPlace: ReadonlyMap<string, string> = new Map([
+  [
+    fileURLToPath(import.meta.resolve("@xrio-dev/content/Files")),
+    fileURLToPath(new URL("./BundledFiles.ts", import.meta.url))
+  ],
+  [
+    fileURLToPath(new URL("../src/Scripts.ts", import.meta.url)),
+    fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
+  ]
+])
 
 /**
- * Resolves every import of the content package's `Files.ts` to
- * `BundledFiles.ts`. Its imports are written `./Files.ts`, which the filter
- * matches before the resolution says which module it is.
+ * Resolves every import of a module `bundledInPlace` names to the bundle's
+ * module in its place. Their imports are written `./Files.ts` and
+ * `./Scripts.ts`, which the filter matches before the resolution says which
+ * module each is.
  */
-const bundledFilesInPlace: Plugin = {
-  name: "xrio-bundled-files",
+const bundledModulesInPlace: Plugin = {
+  name: "xrio-bundled-modules",
   resolveId: {
-    filter: { id: /(^|\/)Files\.ts$/ },
+    filter: { id: /(^|\/)(Files|Scripts)\.ts$/ },
     handler: async function(source, importer, options) {
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
-      return resolved?.id === workspaceFilesModule ? bundledFilesModule : resolved
+      const inPlace = resolved === null ? undefined : bundledInPlace.get(resolved.id)
+      return inPlace ?? resolved
     }
   }
 }
 
 const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
-  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts` gives its file.
+  // An entry point is written as `<name>.js`, by the name `BundledFiles.ts` or `BundledScripts.ts` gives its file.
   const entryName = (bundled: URL) => path.basename(fileURLToPath(bundled), ".js")
   const written = yield* Effect.acquireUseRelease(
     Effect.tryPromise({
@@ -87,10 +104,11 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
           input: {
             main: path.join(packageFolder, "src", "main.ts"),
             [entryName(BundledFiles.workerScript)]: fileURLToPath(WorkspaceFiles.workerScript),
-            [entryName(BundledFiles.memoryWatchScript)]: fileURLToPath(WorkspaceFiles.memoryWatchScript)
+            [entryName(BundledFiles.memoryWatchScript)]: fileURLToPath(WorkspaceFiles.memoryWatchScript),
+            [entryName(BundledScripts.fileReaderWorkerScript)]: fileURLToPath(WorkspaceScripts.fileReaderWorkerScript)
           },
           platform: "node",
-          plugins: [bundledFilesInPlace]
+          plugins: [bundledModulesInPlace]
         }),
       catch: failed
     }),
@@ -109,16 +127,18 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
       }),
     (built) => Effect.promise(() => built.close())
   )
-  // A bundle that still holds the workspace's module, or lacks the bundle's,
-  // would start its workers from paths the package does not have.
+  // A bundle that still holds a workspace module, or lacks the bundle's in its
+  // place, would start its workers from paths the package does not have.
   const modules = written.output.flatMap((file) => file.type === "chunk" ? file.moduleIds : [])
-  if (modules.includes(workspaceFilesModule)) {
-    return yield* new BuildFailed({
-      reason: `the bundle holds ${workspaceFilesModule}, which the build replaces with ${bundledFilesModule}`
-    })
-  }
-  if (!modules.includes(bundledFilesModule)) {
-    return yield* new BuildFailed({ reason: `the bundle lacks ${bundledFilesModule}` })
+  for (const [workspaceModule, bundledModule] of bundledInPlace) {
+    if (modules.includes(workspaceModule)) {
+      return yield* new BuildFailed({
+        reason: `the bundle holds ${workspaceModule}, which the build replaces with ${bundledModule}`
+      })
+    }
+    if (!modules.includes(bundledModule)) {
+      return yield* new BuildFailed({ reason: `the bundle lacks ${bundledModule}` })
+    }
   }
   return modules
 })

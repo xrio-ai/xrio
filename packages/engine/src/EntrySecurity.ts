@@ -7,12 +7,14 @@ import * as SystemErrors from "./SystemErrors.ts"
 
 // On Windows, through `node:ffi`, with no program started:
 // - an entry's kind, the number of its names, its owner and its access list,
-//   read from one handle opened for its security alone: Windows' own
-//   `GetFileInformationByHandle`, `GetSecurityInfo` and
-//   `GetSecurityDescriptorControl`, and the list's entries read from the
-//   bytes Windows keeps them in, each one's type, flags, rights and account,
-//   with no text read. A condition an entry holds is never read, only its
-//   type seen, so nothing can hide inside one, and a read writes nothing;
+//   read from one handle opened for its security and attributes, and for its
+//   data too where a regular file's bytes are asked for, which then come from
+//   the same handle (`entryWith`): Windows' own `GetFileInformationByHandle`,
+//   `GetSecurityInfo`, `GetSecurityDescriptorControl` and `ReadFile`, and the
+//   list's entries read from the bytes Windows keeps them in, each one's
+//   type, flags, rights and account, with no text read. A condition an entry
+//   holds is never read, only its type seen, so nothing can hide inside one,
+//   and a read writes nothing;
 // - a folder made with an access list in the one call that makes it:
 //   `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `NtCreateFile`
 //   and `SetSecurityInfo`;

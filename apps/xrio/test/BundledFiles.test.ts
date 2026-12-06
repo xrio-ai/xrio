@@ -2,6 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
 import * as BundledFiles from "../scripts/BundledFiles.ts"
+import * as BundledScripts from "../scripts/BundledScripts.ts"
+import * as WorkspaceScripts from "../src/Scripts.ts"
 
 describe("BundledFiles", () => {
   it("exports every name the content package's Files.ts does, and only those, as the bundle holds it in that one's place", () => {
@@ -11,5 +13,18 @@ describe("BundledFiles", () => {
   it("names the worker scripts as the bundle's entry points, beside it", () => {
     assert.strictEqual(BundledFiles.workerScript.href, new URL("../scripts/Worker.js", import.meta.url).href)
     assert.strictEqual(BundledFiles.memoryWatchScript.href, new URL("../scripts/MemoryWatch.js", import.meta.url).href)
+  })
+})
+
+describe("BundledScripts", () => {
+  it("exports every name src/Scripts.ts does, and only those, as the bundle holds it in that one's place", () => {
+    assert.deepStrictEqual(Object.keys(BundledScripts).toSorted(), Object.keys(WorkspaceScripts).toSorted())
+  })
+
+  it("names the worker script as an entry point of the bundle, beside it", () => {
+    assert.strictEqual(
+      BundledScripts.fileReaderWorkerScript.href,
+      new URL("../scripts/FileReaderWorker.js", import.meta.url).href
+    )
   })
 })

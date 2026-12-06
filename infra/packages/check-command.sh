@@ -6,7 +6,7 @@
 #   list at least one bundled package with its license's text, and its
 #   character maps' LICENSE is the one pdf.js ships with them;
 # - its packed files are each one the list below allows, and none else: the
-#   manifest and the notices; in dist/, the command and the two worker
+#   manifest and the notices; in dist/, the command and the three worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
 #   Persona library, file for file as the Engine holds it; pdf.js's character
 #   maps and their license, Adobe's, and none of pdf.js's other data, which
@@ -60,14 +60,14 @@ source "$here/license-files.sh"
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
 # as written, not as a pattern: the manifest, the third-party notices the
-# build writes, the location database's notice, the command, the two worker
+# build writes, the location database's notice, the command, the three worker
 # scripts it starts by path, the character maps' license and the skill file,
 # and each Persona of the Engine's library, added below.
 allowed=(
   'package/package\.json'
   'package/LICENSE'
   'package/NOTICE'
-  'package/dist/(main|Worker|MemoryWatch)\.js'
+  'package/dist/(main|Worker|MemoryWatch|FileReaderWorker)\.js'
   'package/dist/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js'
   'package/cmaps/LICENSE'
   'package/cmaps/[A-Za-z0-9_-]+\.bcmap'
@@ -81,6 +81,7 @@ required=(
   package/dist/main.js
   package/dist/Worker.js
   package/dist/MemoryWatch.js
+  package/dist/FileReaderWorker.js
   package/cmaps/LICENSE
   package/skill/SKILL.md
 )

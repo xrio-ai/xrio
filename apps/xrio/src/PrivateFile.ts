@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { AccessList, SystemErrors } from "@xrio-dev/engine"
-import { Effect, FileSystem, Option, PlatformError, Result } from "effect"
+import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
+import * as WindowsFileReads from "./WindowsFileReads.ts"
 
 /**
  * Reads a file through `readAt`, from its start, until its end or one byte past
@@ -83,6 +84,14 @@ export interface WindowsAccess {
 }
 
 /**
+ * Who may read or change a file: its owner by uid and its mode, or on
+ * Windows, where neither says it, its access list.
+ */
+export type Access =
+  | { readonly uid: number | undefined; readonly mode: number; readonly windows?: undefined }
+  | { readonly windows: WindowsAccess }
+
+/**
  * Why a file of the Engine's own may not be trusted, as `ownershipProblem`
  * judges its owner `uid` and its `mode`, or on Windows, where neither says
  * who may read or change it, as `AccessList.problemOf` judges its access
@@ -93,7 +102,7 @@ export interface WindowsAccess {
  * on Linux the private folder around it keeps them out whatever its mode.
  */
 export const accessProblem = (
-  access: { readonly uid: number | undefined; readonly mode: number; readonly windows: WindowsAccess | undefined },
+  access: Access,
   options: { readonly owner?: number | undefined; readonly othersMayRead?: boolean } = {}
 ): string | undefined =>
   access.windows === undefined
@@ -104,17 +113,17 @@ export const accessProblem = (
  * The access list of the file at `file`, on Windows, with this process's
  * account (`WindowsAccess`), or none on any other system. It is read by the
  * path, from a handle on the entry at `file` itself, a link there read as
- * itself and not followed (`AccessList.read`). `read` checks that the
- * entry is still the one whose bytes it read; another caller, as the lock's
- * look in `EngineRecord`, which SQLite then opens by its name, does not, and
- * relies on this: only an account that may change the folder can put
- * another entry in its place meanwhile. In a state directory or a browser
- * directory that is this one: one `xrio` made is private from the
- * call that made it; one that was there before is opened only if it is
- * private already with all it holds, as `Storage.openStateDirectory` walks
- * it; and a look, as `xrio serve` takes before it starts an Engine, judges
- * the folder's own list and the folder it is in, and then this file's own
- * list as it is read.
+ * itself and not followed (`AccessList.read`), for a caller that does not
+ * read the file through that handle, as the lock's look in `EngineRecord`,
+ * which SQLite then opens by its name. Such a caller relies on this: only an
+ * account that may change the folder can put another entry in its place
+ * meanwhile. In a state directory or a browser directory that is this one:
+ * one `xrio` made is private from the call that made it; one that was there
+ * before is opened only if it is private already with all it holds, as
+ * `Storage.openStateDirectory` walks it; and a look, as `xrio serve` takes
+ * before it starts an Engine, judges the folder's own list and the folder it
+ * is in, and then this file's own list as it is read. `read` reads a file's
+ * list and its bytes from one handle instead.
  */
 export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(file: string) {
   if (process.platform !== "win32") return undefined
@@ -127,37 +136,32 @@ export const windowsAccess = Effect.fn("PrivateFile.windowsAccess")(function*(fi
 export type Found =
   | { readonly kind: Exclude<FileSystem.File.Type, "File"> }
   | { readonly kind: "Replaced" }
-  | {
+  | ({
     readonly kind: "File"
     /** Its bytes, or `undefined` when it holds more than the most asked for. */
     readonly bytes: Buffer | undefined
-    readonly mode: number
-    readonly uid: number
-    /** Its access list on Windows, read once its bytes are, of the entry they were read from. */
-    readonly windows: WindowsAccess | undefined
-  }
+  } & Access)
 
 /**
  * What is at `file`, read as a private file of the Engine's is read:
  * nothing, when there is no entry; the kind of an entry that is not a
  * regular file, which is neither followed nor read; or the file's bytes, up
- * to one past `max`, with its permissions and owner. The entry's own kind is
- * read first, not that of what a link there names; then the file is opened
- * with no link followed and without waiting, so that a pipe or a device put
- * in its place meanwhile neither holds the open nor is read, and its kind,
- * its permissions and its bytes are read through that one handle. On
- * Windows, where its mode says nothing of who may read it, its access list
- * is read after its bytes, by its path, and the entry is read again after
- * that, so that the list judged is the one of the file read. One that is not
- * the entry first read was replaced as it was read. Where the list cannot be
- * read, the entry is read again too: one gone meanwhile gives nothing, one
- * replaced gives `Replaced`, and the failure stands only for the file read.
- * Node's own `open`, since Effect's has no flag for not waiting. A read that
- * is interrupted, as by a caller's timeout, ends at once: it waits neither
- * for an open still under way, whose handle is closed when it comes, nor for
- * the handle's close (`openFile`).
+ * to one past `max`, with who may read or change it (`Access`). The entry's
+ * own kind is read first, not that of what a link there names; then the file
+ * is opened with no link followed and without waiting, so that a pipe or a
+ * device put in its place meanwhile neither holds the open nor is read, and
+ * its kind, its permissions and its bytes are read through that one handle;
+ * one that is not the entry first read was replaced as it was read. Node's
+ * own `open`, since Effect's has no flag for not waiting. A read that is
+ * interrupted, as by a caller's timeout, ends at once: it waits neither for
+ * an open still under way, whose handle is closed when it comes, nor for the
+ * handle's close (`openFile`). On Windows, where Node's `open` has no
+ * `O_NOFOLLOW` and a file's mode says nothing of who may read it, it is read
+ * instead through one handle on the entry itself, which Windows' own call
+ * opens without following a link (`readOnWindows`).
  */
 export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: number) {
+  if (process.platform === "win32") return yield* readOnWindows(file, max)
   const fileSystem = yield* FileSystem.FileSystem
   return yield* Effect.gen(function*() {
     const entry = yield* fileSystem.lstat(file)
@@ -180,29 +184,39 @@ export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: n
               }),
             max
           )
-          // Read by its path, so the entry is read again after it to show that the list is that of the file read,
-          // or, where the list could not be read, whether the file read is still there: one removed meanwhile, as a
-          // stopping Engine removes its record, gives no file, by the read's NotFound.
-          const listed = yield* Effect.result(windowsAccess(file))
-          const windows = Result.isSuccess(listed) ? listed.success : undefined
-          if (windows !== undefined || Result.isFailure(listed)) {
-            const after = yield* fileSystem.lstat(file)
-            if (!sameEntry(info, { dev: after.dev, ino: Option.getOrUndefined(after.ino) })) {
-              return { kind: "Replaced" } satisfies Found
-            }
-            if (Result.isFailure(listed)) return yield* listed.failure
-          }
-          return {
-            kind: "File",
-            bytes,
-            mode: Number(info.mode) & 0o777,
-            uid: Number(info.uid),
-            windows
-          } satisfies Found
+          return { kind: "File", bytes, mode: Number(info.mode) & 0o777, uid: Number(info.uid) } satisfies Found
         }),
       (handle) => Effect.sync(() => closeLater(handle))
     )
   }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
+})
+
+/**
+ * What is at `file` on Windows, read through one handle on the entry at its
+ * name, opened as itself, so that a link or a junction there is read and
+ * never followed: its kind, its access list and its bytes, up to one past
+ * `max`, all come from that handle (`AccessList.readFile`). So the list
+ * judged is that of the file whose bytes are used, and since the name is
+ * read once, no entry put there between two reads of it can be. A link or a
+ * junction is `SymbolicLink`, as Node's `lstat` gives either; nothing, only
+ * where the system says no such entry is there. The read is made on a
+ * worker thread (`WindowsFileReads.Reader`), so that a file system that
+ * stalls holds that thread, and a caller's time limit still ends the read.
+ */
+const readOnWindows = Effect.fn("PrivateFile.readOnWindows")(function*(file: string, max: number) {
+  const asPlatformError = Effect.mapError(AccessList.asPlatformError("PrivateFile", "read"))
+  const readFile = yield* WindowsFileReads.Reader
+  const entry = yield* readFile(file, max).pipe(asPlatformError)
+  if (entry === undefined) return undefined
+  if (entry.reparsePoint) return { kind: "SymbolicLink" } satisfies Found
+  if (entry.kind === "Folder") return { kind: "Directory" } satisfies Found
+  // A regular file that is no link always comes with its bytes; anything else is not one this reads.
+  if (entry.contents === undefined) return { kind: "Unknown" } satisfies Found
+  return {
+    kind: "File",
+    bytes: entry.contents.byteLength > max ? undefined : entry.contents,
+    windows: { list: entry.list, user: yield* AccessList.user.pipe(asPlatformError) }
+  } satisfies Found
 })
 
 /** Closes `handle` without waiting for it: a handle only read from has nothing to write back. */
