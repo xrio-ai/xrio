@@ -313,7 +313,9 @@ const makeWorld = (
         callback()
         return 0
       }
-      ;(ms === 500 ? halfSeconds : timers).set(++next, ms === 500 ? { callback, frames: 30 } : callback)
+      next += 1
+      if (ms === 500) halfSeconds.set(next, { callback, frames: 30 })
+      else timers.set(next, callback)
       return next
     },
     clearTimeout: (id: number) => {
@@ -335,6 +337,9 @@ const makeWorld = (
 }
 
 const point = { x: 50, y: 50 }
+
+/** A frame that changes nothing on the page. */
+const unchanged = () => {}
 
 describe("ScrollWatch", () => {
   it.effect("keeps to the box the first notch moved, and stops at its end without a notch past it", () =>
@@ -760,7 +765,7 @@ describe("ScrollWatch", () => {
   it.effect("calls a box stopped only by a frame that began after the page had the notch, not one that began before", () =>
     Effect.gen(function*() {
       const { page, inner } = makePage()
-      let onFrame = () => {}
+      let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
       wheel(page)
@@ -799,7 +804,7 @@ describe("ScrollWatch", () => {
   it.effect("takes a move as its notch's at once, and does not take that notch's late wheel event for the next", () =>
     Effect.gen(function*() {
       const { page, inner } = makePage()
-      let onFrame = () => {}
+      let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
       wheel(page)
@@ -830,7 +835,7 @@ describe("ScrollWatch", () => {
   it.effect("counts no untrusted wheel event as the page having the notch", () =>
     Effect.gen(function*() {
       const { page, inner } = makePage()
-      let onFrame = () => {}
+      let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
       wheel(page)
@@ -855,7 +860,7 @@ describe("ScrollWatch", () => {
   it.effect("answers unseen when the page does not have the notch within half a second, though it draws frames", () =>
     Effect.gen(function*() {
       const { page, inner } = makePage()
-      const run = makeWorld(page, "drawn", () => {}, "unheard")
+      const run = makeWorld(page, "drawn", unchanged, "unheard")
       yield* run(ScrollWatch.watch("k", point))
       wheel(page)
       inner.scrollTop = 120
@@ -872,7 +877,7 @@ describe("ScrollWatch", () => {
       const { element } = addFrame(page, viewport, "iframe")
       // A frame of another site: its document cannot be read, and the notches go into it.
       delete element.contentDocument
-      const run = makeWorld(page, "drawn", () => {}, "unheard")
+      const run = makeWorld(page, "drawn", unchanged, "unheard")
       yield* run(ScrollWatch.watch("k", point))
       // The frame's own box takes the notches, which the world cannot see: one frame each, and the wheel turns on.
       const before = run.drawn.count
