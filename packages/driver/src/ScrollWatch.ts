@@ -88,14 +88,17 @@ const idleMs = 30_000
  * the watch all the same, as the contract says: the world sees only what
  * the page shows it.
  *
- * `listen` also has the world hear each trusted `wheel` event in those
- * documents, but not in shadow roots, which the event leaves, and note the
- * time it came, so that a read can tell a frame that began after the page
- * had its notch. The listener is passive, as the `scroll` one is, so it
- * never holds a scroll back, and the page's script sees neither: the page's
- * own listeners hear the same events as before, and nothing new is
- * readable by the page. The browser hands each notch's wheel event to the
- * page's main thread for it, as it does for a page's own listener.
+ * `listen` also has the world hear each trusted `wheel` event on the
+ * windows of those documents, the first place on the event's path, and note
+ * the time the browser made it and the time it came, so that a read can
+ * tell a frame that began after the page had its notch. A page's own
+ * listener on its window that comes first and keeps the event from the
+ * others hides the notch from the world. The listener is passive, as the
+ * `scroll` one is, so it never holds a scroll back, and the page's script
+ * sees neither: the page's own listeners hear the same events as before,
+ * and nothing new is readable by the page. The browser hands each notch's
+ * wheel event to the page's main thread for it, as it does for a page's own
+ * listener, which a page with none of its own could at most time.
  */
 const shared = (point: Point) =>
   `const { x, y } = ${JSON.stringify(point)}
@@ -334,12 +337,16 @@ export const watch = (key: string, point: Point) =>
  * page had the notch, its callbacks running after the notch's wheel event
  * with the boxes still where they were. So the read takes the first frame
  * in which a box `relevant` counts has moved, or that began after the page
- * had the notch's wheel event, the one the world heard for this notch, in
- * order, in a listener of its own; never one that began before. Over a frame
- * the world cannot read, as one of another site, the notch's wheel event
- * goes into that frame's document, where the world does not hear it, so the
- * read takes the frame that came, which can have begun before the page had
- * the notch: there a box can be called stopped a notch early. Only boxes
+ * had the notch's wheel event, as the world heard it in a listener of its
+ * own; never one that began before. The notch's event is the first trusted
+ * one the browser made after the last read, or the watch, ended, since the
+ * driver sends a notch only then: one made before is an earlier notch's
+ * that came late, along this axis or the last. Over an element that may hold
+ * a document the world cannot read, as a frame of another site or an
+ * `embed`, the notch's wheel event goes into that document, where the world
+ * does not hear it, so the read takes the frame that came, which can have
+ * begun before the page had the notch: there a box can be called stopped a
+ * notch early. Only boxes
  * `relevant` counts: one that has scrolled along the
  * scroll's axis, the only one a notch moves, since the last read, or one
  * that has come since and scrolled from 0, as one the page put under the
@@ -369,11 +376,12 @@ export const watch = (key: string, point: Point) =>
  *   leaves where the notch went unknown. Over a frame the world can read,
  *   whose boxes all count, so that one coming under the pointer changes
  *   nothing it can see, it stops after that first notch.
- * - When the page drew no such frame within half a second, as a hidden one,
- *   or did not have the notch within it, as one whose own listener keeps the
- *   wheel event from the world's or whose element at the point is a frame
- *   the world cannot read inside one it can, the read answers `unseen`, and
- *   calls no box stopped.
+ * - When the page drew no such frame within half a second of the read's
+ *   start, on its own clock, as a hidden one, or did not have the notch
+ *   within it, the read answers `unseen`, and calls no box stopped. A page
+ *   whose own listener keeps the wheel event from the world's, or whose
+ *   element at the point is a frame the world cannot read inside one it
+ *   can, ends the scroll so, both its axes, though the page had the notch.
  *
  * Each read starts the watch again from where the boxes are. It forgets the
  * watch, and its listener, when it ends the axis, and when `last`, the

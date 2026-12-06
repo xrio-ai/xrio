@@ -1540,10 +1540,13 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * read after each notch waits, in the world, which sends the page no event,
  * for the first frame in which a box moved or that began after the page had
  * the notch's wheel event, so that what is read next is where the scroll
- * ended. Measured on Chrome 156, a read right after the last notch's answer
- * found the scroll ended 0 times in 20; the page's next frame, though, can
- * have begun before the page had the notch, and then still shows the boxes
- * where they were. Its commands wait as long as the page takes, but for the
+ * ended; over an element that may hold a document the world cannot read,
+ * as a frame of another site, where it does not hear the notch's event, it
+ * takes the page's next frame, which can still show the boxes where they
+ * were, and so stop the wheel a notch early. Measured on Chrome 156, a read
+ * right after the last notch's answer found the scroll ended 0 times in 20;
+ * the page's next frame, though, can have begun before the page had the
+ * notch, and then still shows the boxes where they were. Its commands wait as long as the page takes, but for the
  * read of whether its element is in view, as `shownTimeout` says, and its
  * caller bounds them, as it bounds a click and typing. Fails as `click` does
  * for `over`, and with `InputStuck` as it does. `dispatching` runs once,
@@ -1664,8 +1667,8 @@ const scrollAimed = Effect.fn("Input.scrollAimed")(
         for (const [index, delta] of axisNotches.entries()) {
           yield* turnAfterPause(axis, delta)
           const answer = yield* read(ScrollWatch.goesOn(key, point, axis, index === axisNotches.length - 1))
-          // A page that draws no frame, a watch lost with its document, or a read that cannot be made ends the
-          // scroll, its other axis included.
+          // A page that draws no frame that has the notch in time, a watch lost with its document, or a read that
+          // cannot be made ends the scroll, its other axis included.
           if (Option.isNone(answer) || answer.value === "unseen" || answer.value === "lost") return
           if (answer.value === "stop") break
         }
