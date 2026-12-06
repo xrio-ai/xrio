@@ -25,6 +25,16 @@ const readIn = (stateDirectory: string) =>
     Effect.catchTag("KeyUnavailable", (refused) => Effect.succeed(refused))
   )
 
+/** What reading a key file of `mode`, in a state directory of the test's own, gives: the key, or why there is none. */
+const readWith = (mode: number) =>
+  Effect.gen(function*() {
+    const stateDirectory = yield* directory
+    const file = join(stateDirectory, "engine.key")
+    yield* Effect.promise(() => writeFile(file, key, { mode: 0o600 }))
+    yield* Effect.promise(() => chmod(file, mode))
+    return yield* readIn(stateDirectory)
+  })
+
 /** The reason `KeyFile` gives for a state directory it cannot find, as xrio serve could not find its own. */
 const notFound = (reason: string) =>
   `the state directory cannot be found, as xrio serve could not find its own: ${reason}. Give the client its key or another state directory`
@@ -337,15 +347,6 @@ describe("KeyFile.read", () => {
     "refuses a key file the group or other users have any right to, as the Engine does, and takes this user's alone",
     () =>
       Effect.gen(function*() {
-        /** What reading a key file of `mode` gives. */
-        const readWith = (mode: number) =>
-          Effect.gen(function*() {
-            const stateDirectory = yield* directory
-            const file = join(stateDirectory, "engine.key")
-            yield* Effect.promise(() => writeFile(file, key, { mode: 0o600 }))
-            yield* Effect.promise(() => chmod(file, mode))
-            return yield* readIn(stateDirectory)
-          })
         // Each right of the group's and of other users' alone, and the usual modes of a file left open to them.
         for (const mode of [0o601, 0o602, 0o604, 0o610, 0o620, 0o640, 0o644, 0o664, 0o666]) {
           const text = mode.toString(8).padStart(4, "0")
