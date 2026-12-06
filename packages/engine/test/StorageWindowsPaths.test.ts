@@ -54,6 +54,19 @@ const folder = Effect.acquireRelease(
 /** Time for the pipe's server to take a connection any way in made. */
 const connectionTime = Effect.promise(() => setTimeout(1_000))
 
+/** Each path of `refusals` refused at each of Storage's ways in, by its path and with its reason. */
+const refusedAtEachWayIn = (refusals: ReadonlyArray<readonly [string, string | undefined]>) =>
+  Effect.gen(function*() {
+    for (const [given, reason] of refusals) {
+      assert.isDefined(reason, given)
+      for (const [name, wayIn] of Object.entries(waysIn)) {
+        const refused = yield* Effect.flip(wayIn(given))
+        assert.strictEqual(refused.path, given, name)
+        assert.strictEqual(refused.reason, reason, `${name}: ${given}`)
+      }
+    }
+  })
+
 /** What Node's own `realpath` gives for `path`: the path it resolves to, or the error it fails with. */
 const resolvedByNode = (path: string) =>
   Effect.promise(() =>
@@ -67,41 +80,41 @@ describe.runIf(onWindows)(
   "Storage, on a path Windows does not read, or Node would not open, as on a drive or a share",
   () => {
     it.effect(
-      "refuses a pipe named as the folder, in the pipe namespace, through this machine's share of pipes and by a .. Node reads out of a drive or a share, at each way in, connecting to none",
+      "refuses a pipe named as the folder, in the pipe namespace and through this machine's share of pipes, at each way in, connecting to none",
       () =>
         Effect.gen(function*() {
           const pipe = `xrio-storage-${process.pid}-${Date.now()}`
           const served = yield* servedPipe(pipe)
           const place = placeOf(join(yield* folder, "norm"), pipe)
-          const reading = yield* WindowsSecurity.reading(place.base)
-          // The table's two, refused by Windows' reading; and two in the extended form, which Windows reads as written
-          // on a drive or a share and Node opens as the pipe.
-          const fromTable = spellingsAt(place).filter(refusedAsFolder).filter((spelling) =>
+          // The table's two, refused by Windows' reading.
+          const pipes = spellingsAt(place).filter(refusedAsFolder).filter((spelling) =>
             [`\\\\.\\pipe\\${pipe}`, `\\\\localhost\\pipe\\${pipe}`].includes(spelling.given)
           )
-          assert.strictEqual(fromTable.length, 2)
+          assert.strictEqual(pipes.length, 2)
+          yield* refusedAtEachWayIn(pipes.map((spelling) => [spelling.given, reasonOf(spelling)] as const))
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a pipe reached by a .. in the extended form, which Windows reads as written on a drive or a share and Node out of it, at each way in, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const pipe = `xrio-storage-up-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          const place = placeOf(join(yield* folder, "norm"), pipe)
           const byNode = [
             `\\\\?\\${place.drive}\\..\\pipe\\${pipe}`,
             `\\\\?\\UNC\\localhost\\${place.shareName}\\..\\pipe\\${pipe}`
           ]
-          const reasons = [
-            ...fromTable.map((spelling) => [spelling.given, reasonOf(spelling)] as const),
-            ...byNode.map((given) => [given, WindowsPaths.problemOf(given, reading)] as const)
-          ]
+          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of the path.
+          const reading = yield* WindowsSecurity.reading(place.base)
+          const reasons = byNode.map((given) => [given, WindowsPaths.problemOf(given, reading)] as const)
           for (const [given, reason] of reasons) {
-            assert.isDefined(reason, given)
-            for (const [name, wayIn] of Object.entries(waysIn)) {
-              const refused = yield* Effect.flip(wayIn(given))
-              assert.strictEqual(refused.path, given, name)
-              assert.strictEqual(refused.reason, reason, `${name}: ${given}`)
-            }
+            assert.include(reason, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
           }
-          for (const given of byNode) {
-            assert.include(
-              WindowsPaths.problemOf(given, reading),
-              `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`
-            )
-          }
+          yield* refusedAtEachWayIn(reasons)
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
