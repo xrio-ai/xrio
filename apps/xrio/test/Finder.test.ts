@@ -33,12 +33,12 @@ const children = vi.hoisted(() => new Map<number, import("node:child_process").C
 // one it started.
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>()
-  const spawn = (...args: Parameters<typeof actual.spawn>) => {
+  const kept = (...args: Parameters<typeof actual.spawn>) => {
     const child = actual.spawn(...args)
     if (child.pid !== undefined) children.set(child.pid, child)
     return child
   }
-  return { ...actual, spawn }
+  return { ...actual, spawn: kept }
 })
 
 /**
