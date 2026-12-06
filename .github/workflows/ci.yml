@@ -98,6 +98,8 @@ jobs:
       - run: bash infra/release/test-check-published-list.sh
       - run: bash infra/release/test-write-list-branch.sh
       - run: bash infra/release/test-install-node.sh
+      - run: bash infra/release/test-check-release-note.sh
+      - run: node infra/release/test-release-note-workflow.mjs
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh
