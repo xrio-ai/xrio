@@ -7,7 +7,10 @@ import * as NodeFfi from "./NodeFfi.ts"
 // machine's TCP sockets, where no file lists them as Linux's `/proc` does.
 // They are made through Node's own foreign function interface, `node:ffi`,
 // which Node 26.1 added, so nothing compiled ships with the Engine. Every
-// call is synchronous: it holds the event loop while it runs.
+// call is synchronous: it holds the event loop while it runs. On Windows,
+// the read of the account a process's token names, and a security
+// identifier written as text, also serve `EntrySecurity`'s read of this
+// process's account and of an entry's owner and list.
 
 /**
  * A TCP socket as a process holds it: its two ends, each address written as
@@ -529,8 +532,8 @@ export type TokenRead =
  * The account the token of `process`, a handle on a process, runs as, read
  * through `kernel` and `security` into `record`, whose address is `address`
  * (`tokenUserAccount`), with the token it opens closed; or which step
- * failed: the token not opened, not read, or its record's pointer to the
- * account leading outside the record. `node:ffi` leaves Windows' own error
+ * failed: the token not opened, not read, or its record holding no account
+ * identifier where its pointer leads. `node:ffi` leaves Windows' own error
  * unread, so the step is all a failure can name.
  */
 export const tokenAccount = (
@@ -551,7 +554,7 @@ export const tokenAccount = (
     }
     const account = tokenUserAccount(record, address)
     return account === undefined
-      ? { _tag: "Failed", reason: "its token's record points outside itself" }
+      ? { _tag: "Failed", reason: "its token's record holds no valid account identifier" }
       : { _tag: "Read", account }
   } finally {
     kernel.CloseHandle(token)

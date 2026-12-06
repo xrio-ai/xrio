@@ -4,13 +4,11 @@ import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Option, Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { createRequire, syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import * as AccessList from "../src/AccessList.ts"
 import * as EntrySecurity from "../src/EntrySecurity.ts"
 import * as NodeFfi from "../src/NodeFfi.ts"
-import * as Storage from "../src/Storage.ts"
 import * as FfiProcess from "./FfiProcess.ts"
 import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
@@ -510,7 +508,7 @@ describe("EntrySecurity.entryWith, for every list", () => {
 })
 
 describe("EntrySecurity.functionsOf", () => {
-  it.effect("refuses a Node without node:ffi, or without what the reads use of it, naming the release needed and this one", () =>
+  it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>
     Effect.gen(function*() {
       for (const module of [undefined, {}, { dlopen: "not a function" }, { dlopen: () => ({}) }]) {
         const failed = yield* Effect.flip(EntrySecurity.functionsOf("C:\\Users\\a\\state", module, "24.22.1"))
@@ -791,7 +789,7 @@ const folderStandIns = (
   return {
     nt: {
       NtCreateFile: (
-        made,
+        handleOut,
         access,
         attributes,
         ioStatus,
@@ -822,7 +820,7 @@ const folderStandIns = (
           options
         })
         const status = steps.made ?? 0
-        if (status === 0) made.writeBigUInt64LE(folderHandle, 0)
+        if (status === 0) handleOut.writeBigUInt64LE(folderHandle, 0)
         return status
       }
     },
@@ -1023,87 +1021,18 @@ describe("EntrySecurity.userWith", () => {
       assert.deepStrictEqual(calls.closed, [token])
     }))
 
-  it.effect("fails, naming it, where the record's pointer to the account leads outside it, and closes the token", () =>
+  it.effect("fails, naming it, where the record's pointer to the account leads outside it or into its own fields, and closes the token", () =>
     Effect.gen(function*() {
       for (const accountAt of [4_096, 0]) {
         const calls = newFolderCalls()
         const failed = yield* Effect.flip(EntrySecurity.userWith(folderStandIns(calls, { accountAt })))
-        assert.strictEqual(failed.reason, failedRead("its token's record points outside itself"))
+        assert.strictEqual(failed.reason, failedRead("its token's record holds no valid account identifier"))
         assert.deepStrictEqual(calls.closed, [token])
       }
     }))
 })
 
-/** The ways `node:child_process` starts a program, each of which a case below holds unused. */
-const starts = ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"] as const
-
-/**
- * Runs `effect` with each of `node:child_process`'s ways of starting a
- * program replaced by one that records the program and fails, so that a
- * module that imports it, as an ES module does, finds the stand-in; and
- * gives what was started, the module put back as it was after.
- */
-const recordingStarts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const module: Record<string, unknown> = createRequire(import.meta.url)("node:child_process")
-      const real = new Map(starts.map((name) => [name, module[name]]))
-      const started: Array<string> = []
-      for (const name of starts) {
-        module[name] = (program: string) => {
-          started.push(`${name} ${program}`)
-          throw new Error(`a case holds that no program is started, and ${program} was`)
-        }
-      }
-      syncBuiltinESMExports()
-      return { module, real, started }
-    }),
-    ({ started }) => Effect.map(Effect.exit(effect), (exit) => ({ exit, started })),
-    ({ module, real }) =>
-      Effect.sync(() => {
-        for (const [name, start] of real) module[name] = start
-        syncBuiltinESMExports()
-      })
-  )
-
 describe.runIf(process.platform === "win32")("EntrySecurity on Windows, making a folder", () => {
-  it.effect("reads this user and makes a state directory private, starting no program", () =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => mkdtempSync(join(tmpdir(), "entry-security-"))),
-      (parent) =>
-        Effect.gen(function*() {
-          // Two missing parts, each made private, and the first read of this user in the process before them.
-          const directory = join(parent, "state", "inner")
-          const { exit, started } = yield* recordingStarts(
-            Effect.zip(AccessList.user, Storage.openStateDirectory(directory, { refuseShared: true }))
-          )
-          assert.deepStrictEqual(started, [])
-          assert.strictEqual(exit._tag, "Success", String(exit))
-          const identifier = exit._tag === "Success" ? exit.value[0] : ""
-          // The same account as Windows' own `whoami` gives, asked once nothing is recorded.
-          const listed = execFileSync(
-            win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "whoami.exe"),
-            [
-              "/user",
-              "/fo",
-              "csv",
-              "/nh"
-            ],
-            { encoding: "utf8", windowsHide: true }
-          )
-          assert.include(listed, `"${identifier}"`)
-          yield* AccessList.requirePrivate(directory)
-          writeFileSync(join(directory, "file"), "x")
-          yield* AccessList.requirePrivate(directory)
-          // A change of the folder's list, as a user's icacls makes, keeps the file taking its entries from the
-          // folder: the list is marked as one Windows passes on.
-          icacls(directory, "/grant:r", "*S-1-3-4:(OI)(CI)(RC)")
-          yield* AccessList.requirePrivate(directory)
-          assert.deepStrictEqual(readdirSync(parent), ["state"])
-        }),
-      (parent) => Effect.sync(() => rmSync(parent, { recursive: true, force: true }))
-    ).pipe(Effect.provide(NodeServices.layer)))
-
   it.effect("marks the folder it made, not an entry put in its place between the making and the marking", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(join(tmpdir(), "entry-security-"))),

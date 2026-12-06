@@ -283,7 +283,7 @@ const LINKS_AT = 40
  */
 const OBJECT_ATTRIBUTES_SIZE = 48
 const OBJECT_NAME_AT = 16
-const ATTRIBUTES_AT = 24
+const OBJECT_FLAGS_AT = 24
 const SECURITY_DESCRIPTOR_AT = 32
 const UNICODE_STRING_SIZE = 16
 const STRING_BUFFER_AT = 8
@@ -547,7 +547,7 @@ const objectAttributes = (name: string, descriptor: bigint, getRawPointer: (buff
   const start = getRawPointer(attributes)
   attributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0)
   attributes.writeBigUInt64LE(start + BigInt(OBJECT_NAME_FROM), OBJECT_NAME_AT)
-  attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, ATTRIBUTES_AT)
+  attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, OBJECT_FLAGS_AT)
   attributes.writeBigUInt64LE(descriptor, SECURITY_DESCRIPTOR_AT)
   attributes.writeUInt16LE(length, OBJECT_NAME_FROM)
   attributes.writeUInt16LE(length, OBJECT_NAME_FROM + 2)
