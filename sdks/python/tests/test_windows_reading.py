@@ -10,6 +10,7 @@ the state directory, read through the client, is with the key file's other tests
 import json
 import ntpath
 import platform
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -18,9 +19,10 @@ import pytest
 from conftest import SPELLINGS, place_of, reason_of, spellings_at
 from hypothesis import given
 from hypothesis import strategies as st
+from test_windows_access import acl_bytes
 
-from xrio._key_file import _followed, _windows_refusal
-from xrio._windows_access import Reading, windows_reading
+from xrio._key_file import _followed, _holder_refusal, _Unfollowed, _Windows, _windows_door, _windows_refusal
+from xrio._windows_access import Calls, ListEntry, Reading, windows_reading
 
 ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows reads a path as Windows does")
 
@@ -178,16 +180,34 @@ def test_refuses_a_device_path_python_reads_into_the_pipes_where_windows_reads_a
         ("C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"),
         ("C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"),
         ("C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"),
+        ("C:\\a\\link", "//localhost/share/x", "//localhost/share/x"),
         ("C:\\a\\link", "D:\\x", "D:\\x"),
         ("C:\\a\\link", "..\\y", "C:\\y"),
-        ("C:\\a\\link", "\\x", "C:\\x"),
         ("\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"),
     ],
 )
 def test_reads_a_links_target_as_windows_follows_it(link: str, target: str, reached: str) -> None:
-    # The object manager's form as the extended one, the extended one as written, and any other from the link's
-    # folder, as the Engine reads it (`WindowsPaths.followed`).
+    # The object manager's form as the extended one, a full path as written, and any other from the link's folder, as
+    # the Engine reads it (`WindowsPaths.followed`).
     assert _followed(link, target) == reached
+
+
+@pytest.mark.parametrize("target", ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:"])
+def test_refuses_a_target_with_one_separator_at_its_start_or_a_drive_with_none_after_it(target: str) -> None:
+    # An object manager's path or one from the link's drive's root, which the target as read cannot tell apart, and a
+    # drive's current folder, which names no one place: refused in the Engine's words.
+    assert _followed("C:\\a\\link", target) == _Unfollowed(
+        f"the link at C:\\a\\link has the target {target}, which is neither a full path nor one from the link's "
+        "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
+        "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
+        "apart: make the link's target a full path, or one from the link's folder"
+    )
+
+
+@given(st.text())
+def test_follows_a_target_only_to_a_path_from_two_separators_or_a_drive_and_its_separator(target: str) -> None:
+    followed = _followed("C:\\a\\link", target)
+    assert isinstance(followed, _Unfollowed) or re.match(r"[\\/]{2}|[A-Za-z]:[\\/]", followed), target
 
 
 ROOTS = ["C:\\", "\\\\server\\share\\", "\\\\?\\C:\\", "\\\\.\\C:\\", "\\\\?\\UNC\\server\\share\\"]
@@ -282,3 +302,72 @@ def test_on_windows_reads_each_spelling_as_the_table_records_it_and_holds_it_to_
         else:
             # Taken by Windows' reading; refused only where Python's own would open another entry.
             assert why is None or why.startswith("Python, which opens it"), path
+
+
+class _Folders:
+    """Windows' entry calls as stand-ins: every name opened is a folder whose list is ``acl``, owned by ``owner``."""
+
+    def __init__(self, acl: bytes, owner: str) -> None:
+        self.acl, self.owner_account = acl, owner
+        self.opened: list[str] = []
+
+    def open(self, name: str, _backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
+        self.opened.append(name)
+        return 7
+
+    def attributes(self, _handle: int) -> int:
+        return 0x10
+
+    def access_list(self, _handle: int) -> bytes:
+        return self.acl
+
+    def read(self, _handle: int, _size: int) -> bytes:
+        return b""
+
+    def close(self, _handle: int) -> None:
+        return None
+
+    def user(self) -> str:
+        return USER
+
+    def owner(self, _handle: int) -> str:
+        return self.owner_account
+
+    def as_calls(self) -> Calls:
+        return Calls(self.open, self.attributes, self.access_list, self.read, self.close, self.user, self.owner)
+
+
+USER = "S-1-5-21-3844424287-2097225502-1594716964-1001"
+"""The user the stand-ins run as."""
+
+
+def _list_of(*entries: tuple[int, str]) -> bytes:
+    """A list of plain grants, each with its rights and its account, as Windows keeps it, through the access tests'."""
+    return acl_bytes([ListEntry(0, 0, rights, account) for rights, account in entries])
+
+
+def test_refuses_a_state_directory_whose_holding_folder_another_account_may_change_opening_only_that_folder() -> None:
+    # The folder that holds it lets Users add what it holds: refused by that folder's list, read before anything
+    # resolves the path, and the path itself never opened.
+    shared = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18"), (0x2, "S-1-5-32-545")), USER)
+    why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), shared.as_calls()))
+    assert why is not None
+    assert why.startswith(
+        "the folder it is in, C:\\a: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    )
+    assert shared.opened == ["\\\\?\\C:\\a"]
+
+
+def test_refuses_a_state_directory_whose_holding_folder_another_account_owns() -> None:
+    owned = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), "S-1-5-19")
+    why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), owned.as_calls()))
+    assert why is not None
+    assert why.startswith("the folder it is in, C:\\a: it is owned by S-1-5-19, another account")
+    assert owned.opened == ["\\\\?\\C:\\a"]
+
+
+def test_reads_no_folder_above_a_drives_root_given_as_the_state_directory() -> None:
+    # A root, which no folder holds: nothing is opened for it, and a private root is no reason to refuse.
+    folders = _Folders(_list_of((0x1F01FF, USER)), USER)
+    assert _holder_refusal("C:\\", _Windows(stand_in({}, []), folders.as_calls())) is None
+    assert folders.opened == []

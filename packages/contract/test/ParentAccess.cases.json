@@ -1,0 +1,645 @@
+{
+  "description": "Access lists and owners of the folder that holds a state directory or a browser directory, each entry as Windows keeps it: its type (0 a plain grant, 1 a plain deny, any other one with a condition, one for an object, or another kind), its flags, its rights as a mask, and its account as Windows writes a security identifier, null for an entry of another type; entries null for a folder with no list at all. Each case gives the Engine's verdict for the user named here: problem null where no account but this user, the system and the administrators may add, rename or delete what the folder holds, and its owner is one of those, or the exact words of the first thing wrong, the list's before the owner's. The Engine's tests, of the rule it holds such a folder to, and the Python SDK's tests read this file, so that the Python client's rule on the folder that holds a state directory is held to the Engine's.",
+  "user": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+  "cases": [
+    {
+      "name": "this user, the system and the administrators with every right, owned by this user",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "the same, each entry taken from the folder above",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 16,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 16,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 16,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "owned by the system",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        }
+      ],
+      "owner": "S-1-5-18",
+      "problem": null
+    },
+    {
+      "name": "owned by the administrators",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        }
+      ],
+      "owner": "S-1-5-32-544",
+      "problem": null
+    },
+    {
+      "name": "owned by another account",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        }
+      ],
+      "owner": "S-1-5-32-545",
+      "problem": "it is owned by S-1-5-32-545 (Users), another account, which may change its access list whatever the list says"
+    },
+    {
+      "name": "no access list at all",
+      "entries": null,
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "it has no access list, so any account may add, rename or delete what it holds"
+    },
+    {
+      "name": "Users may add a file",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "Authenticated Users may add a folder",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 4,
+          "account": "S-1-5-11"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-11 (Authenticated Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "Users may delete what it holds",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 64,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "Users may change its list",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 262144,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "Users may change its owner",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 524288,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "Everyone with generic write",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1073741824,
+          "account": "S-1-1-0"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-1-0 (Everyone) add, rename or delete what it holds"
+    },
+    {
+      "name": "Everyone with generic all",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 268435456,
+          "account": "S-1-1-0"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-1-0 (Everyone) add, rename or delete what it holds"
+    },
+    {
+      "name": "Users may read and run what it holds",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 1179817,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "Users may write a file's attributes and data, but add nothing",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 272,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "Users may change what it holds, passed on alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 11,
+          "rights": 1245631,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "Users denied every right",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 1,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "two other accounts, one twice, in the order they come",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2,
+          "account": "S-1-5-32-545"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 4,
+          "account": "S-1-5-11"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 64,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-32-545 (Users), S-1-5-11 (Authenticated Users) add, rename or delete what it holds"
+    },
+    {
+      "name": "another domain's account ending in 500",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-1111111111-2222222222-3333333333-500"
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list lets S-1-5-21-1111111111-2222222222-3333333333-500 add, rename or delete what it holds"
+    },
+    {
+      "name": "an entry with a condition that holds for the folder",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 9,
+          "flags": 0,
+          "rights": 2,
+          "account": null
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": "its access list holds an entry with a condition, or of another kind than a plain grant or deny, which may let another account add, rename or delete what it holds"
+    },
+    {
+      "name": "an entry with a condition passed on alone",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 9,
+          "flags": 11,
+          "rights": 2,
+          "account": null
+        }
+      ],
+      "owner": "S-1-5-21-3844424287-2097225502-1594716964-1001",
+      "problem": null
+    },
+    {
+      "name": "Users may add a file and another account owns it",
+      "entries": [
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-21-3844424287-2097225502-1594716964-1001"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-18"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2032127,
+          "account": "S-1-5-32-544"
+        },
+        {
+          "type": 0,
+          "flags": 0,
+          "rights": 2,
+          "account": "S-1-5-32-545"
+        }
+      ],
+      "owner": "S-1-5-19",
+      "problem": "its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    }
+  ]
+}

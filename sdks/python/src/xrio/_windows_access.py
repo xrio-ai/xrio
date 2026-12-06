@@ -55,6 +55,17 @@ class Found(NamedTuple):
     """A regular file's bytes, up to one past the limit asked for; none read for a folder or a link."""
 
 
+class Entry(NamedTuple):
+    """What is at a path, its kind, its owner and its access list, read from one handle on the entry itself."""
+
+    kind: Literal["File", "Folder", "Link"]
+    """A regular file, a folder, or a link or a junction, which is read as itself and never followed."""
+    owner: str
+    """The account that owns it, as Windows writes a security identifier."""
+    access_list: "AccessList"
+    """Its access list."""
+
+
 class Calls(NamedTuple):
     """Windows' own calls ``read_file`` makes, each failing with ``OSError`` and Windows' error, as ``WinError``."""
 
@@ -71,6 +82,8 @@ class Calls(NamedTuple):
     """Closes a handle."""
     user: Callable[[], str]
     """The account this process runs as, read from its token, as Windows writes a security identifier."""
+    owner: Callable[[int], str]
+    """The account that owns the entry, read through its handle (``GetSecurityInfo``), as Windows writes it."""
 
 
 class Reading(NamedTuple):
@@ -167,6 +180,53 @@ def _opened_with_backup(calls: Calls, name: str, refused: OSError) -> Found:
     if found is None:
         raise refused from None
     return found
+
+
+def read_entry(calls: Calls, path: str) -> Entry | None:
+    """What is at ``path``, absolute, read through ``calls`` from one handle on the entry itself.
+
+    Opened as ``read_file`` opens an entry, with no link or junction at
+    ``path`` followed: as any account opens it, and, where that fails, as a
+    folder opens, with backup semantics. Its kind, its owner and its access
+    list all come from that one handle, so that what is judged of them is of
+    one entry.
+
+    Returns:
+        What is there, or ``None`` where Windows says no such entry is there.
+
+    Raises:
+        OSError: Both opens failed for another reason than that nothing is
+            there, with the first's error, or a read through the handle
+            failed, or the list read is not one whole.
+    """
+    name = _extended(path)
+    try:
+        handle = calls.open(name, False)  # noqa: FBT003 (the backup flag, positional as Windows' own)
+    except FileNotFoundError:
+        return None
+    except OSError as refused:
+        try:
+            handle = calls.open(name, True)  # noqa: FBT003 (the backup flag, positional as Windows' own)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise refused from None
+    try:
+        attributes = calls.attributes(handle)
+        kind: Literal["File", "Folder", "Link"] = (
+            "Link"
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT
+            else "Folder"
+            if attributes & FILE_ATTRIBUTE_DIRECTORY
+            else "File"
+        )
+        access_list = calls.access_list(handle)
+        entries = None if access_list is None else entries_of(access_list)
+        if access_list is not None and entries is None:
+            raise OSError(None, "its access list could not be read whole")
+        return Entry(kind, calls.owner(handle), entries)
+    finally:
+        calls.close(handle)
 
 
 def _contents(calls: Calls, handle: int, limit: int) -> bytes:
@@ -362,6 +422,50 @@ def problem_of(access_list: AccessList, user: str) -> str | None:
 _CTYPES = False
 """Whether ``ctypes`` imports, on Windows: a Python built without libffi has none, and the SDK still imports there."""
 
+_HOLDING_RIGHTS: Final = 0x00000002 | 0x00000004 | 0x00000040 | 0x00040000 | 0x00080000 | _GENERIC_WRITE | _GENERIC_ALL
+"""Adding a file or a folder to a folder, deleting what it holds, changing its list or its owner, by which an account
+could give itself those, or every right."""
+
+
+def parent_problem_of(access_list: AccessList, owner: str, user: str) -> str | None:
+    """Why a folder with ``access_list`` and ``owner`` may not hold a state directory of ``user``'s, or ``None``.
+
+    The rule the Engine holds the folder that holds its state directory to:
+    no account but the user, the system and the Administrators group may add,
+    rename or delete what the folder holds, by a grant that holds for the
+    folder itself, what it takes from the folder above included, since such
+    an account could put an entry of its own in the place of one the folder
+    holds; there must be a list at all; no entry of another type than a plain
+    grant or deny may hold for the folder, since what it lets cannot be read;
+    and its owner, who may change its list whatever it says, must be the
+    user, the system or the Administrators group. A grant passed on alone
+    holds for what the folder holds, not for the folder, and a deny only
+    takes rights away. The list's reason is given before the owner's.
+    """
+    if access_list is None:
+        return "it has no access list, so any account may add, rename or delete what it holds"
+    holding = [entry for entry in access_list if not entry.flags & _INHERIT_ONLY]
+    if any(entry.type not in (_ACCESS_ALLOWED, _ACCESS_DENIED) for entry in holding):
+        return (
+            "its access list holds an entry with a condition, or of another kind than a plain grant or deny, which "
+            "may let another account add, rename or delete what it holds"
+        )
+    others = {
+        _named(str(entry.account)): None
+        for entry in holding
+        if entry.type == _ACCESS_ALLOWED
+        and entry.rights & _HOLDING_RIGHTS
+        and entry.account not in (user, _SYSTEM, _ADMINISTRATORS)
+    }
+    if others:
+        return f"its access list lets {', '.join(others)} add, rename or delete what it holds"
+    if owner not in (user, _SYSTEM, _ADMINISTRATORS):
+        return (
+            f"it is owned by {_named(owner)}, another account, which may change its access list whatever the list says"
+        )
+    return None
+
+
 if sys.platform == "win32":
     try:
         import ctypes
@@ -503,6 +607,27 @@ if sys.platform == "win32":
             raise OSError(None, "the record of its token holds no valid account identifier")
         return account
 
+    def _owner(kernel: "ctypes.WinDLL", security: "ctypes.WinDLL", handle: int) -> str:
+        """The account that owns the entry, through ``GetSecurityInfo``, which gives its error as its result."""
+        file_object, owner_information = 1, 0x1
+        owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+        status = security.GetSecurityInfo(
+            handle, file_object, owner_information, ctypes.byref(owner), None, None, None, ctypes.byref(descriptor)
+        )
+        if status != 0:
+            raise ctypes.WinError(status)
+        # The identifier points into the descriptor Windows made for this call, so it is read before that is freed.
+        try:
+            if owner.value is None:
+                raise OSError(None, "it has no owner")
+            parts = ctypes.string_at(owner.value, 2)[1]
+            account = sid_text(ctypes.string_at(owner.value, 8 + 4 * parts))
+        finally:
+            kernel.LocalFree(descriptor)
+        if account is None:
+            raise OSError(None, "its owner is no valid account identifier")
+        return account
+
     def profile_folder() -> str | None:
         """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
 
@@ -577,6 +702,7 @@ if sys.platform == "win32":
             functools.partial(_read, kernel),
             functools.partial(_close, kernel),
             functools.partial(_user, kernel, security),
+            functools.partial(_owner, kernel, security),
         )
 
 else:

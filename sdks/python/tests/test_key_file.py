@@ -23,7 +23,18 @@ from typing import Any, NoReturn
 
 import httpx
 import pytest
-from conftest import REPOSITORY, Engine, OnWindows, icacls, link_or_skip, place_of, reason_of, spellings_at, write_key
+from conftest import (
+    REPOSITORY,
+    Engine,
+    OnWindows,
+    absolute_link_or_skip,
+    icacls,
+    link_or_skip,
+    place_of,
+    reason_of,
+    spellings_at,
+    write_key,
+)
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -558,21 +569,12 @@ def served_pipe() -> Iterator[tuple[str, Callable[[], int]]]:
 
 @ON_WINDOWS
 def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_none(
-    served_pipe: tuple[str, Callable[[], int]], tmp_path: Path
+    served_pipe: tuple[str, Callable[[], int]],
 ) -> None:
+    # Named by any account, with no link made. In the pipe namespace and through this machine's share of pipes, the
+    # table's two: refused by how Windows reads them, before the resolve, which would open the name and so connect.
     name, connections = served_pipe
     rows = {spelling["given"]: spelling for spelling in spellings_at(place_of("C:\\unused", name))}
-    # Links at a state directory's name that lead to the pipe, by its name or through the share, made first: on
-    # Windows os.symlink asks whether its target is a folder, which opens the pipe, so the connections the reads may
-    # make are counted from after the links are made.
-    links = {link_name: tmp_path / link_name for link_name in ("by-name", "by-share")}
-    link_or_skip(links["by-name"], Path(f"\\\\.\\pipe\\{name}"))
-    link_or_skip(links["by-share"], Path(f"\\\\localhost\\pipe\\{name}"))
-    # Time for the pipe's server to take the connections making the links made.
-    time.sleep(1)
-    made = connections()
-    # In the pipe namespace and through this machine's share of pipes, the table's two: the state directory is refused
-    # by how Windows reads it, before the resolve, which would open the name and so connect to the pipe.
     for state_directory in (f"\\\\.\\pipe\\{name}", f"\\\\localhost\\pipe\\{name}"):
         with pytest.raises(KeyFileError) as refused:
             read_key(state_directory)
@@ -585,8 +587,31 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
     for state_directory in (f"\\\\?\\C:\\..\\pipe\\{name}", f"\\\\?\\UNC\\localhost\\C$\\..\\pipe\\{name}"):
         with pytest.raises(KeyFileError):
             read_key(state_directory)
-    # And the links, which the resolve would open as the pipe: refused by the target's own refusal in the table,
-    # Windows' reading of it.
+    # Time for the pipe's server to take a connection any read made.
+    time.sleep(1)
+    assert connections() == 0
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_link_to_a_pipe_at_the_state_directorys_name_connecting_to_none(
+    served_pipe: tuple[str, Callable[[], int]], tmp_path: Path
+) -> None:
+    # Links at a state directory's name that lead to the pipe, by its name or through the share, which the resolve
+    # would open as the pipe. Made first: on Windows os.symlink asks whether its target is a folder, which opens the
+    # pipe, so the connections the reads may make are counted from after the links are made.
+    name, connections = served_pipe
+    rows = {spelling["given"]: spelling for spelling in spellings_at(place_of("C:\\unused", name))}
+    links = {link_name: tmp_path / link_name for link_name in ("by-name", "by-share")}
+    link_or_skip(links["by-name"], Path(f"\\\\.\\pipe\\{name}"))
+    link_or_skip(links["by-share"], Path(f"\\\\localhost\\pipe\\{name}"))
+    # And one stored as the pipe's path in Windows' object manager, with one separator at its start.
+    nt_link = tmp_path / "nt-link"
+    nt_target = f"\\Device\\NamedPipe\\{name}"
+    absolute_link_or_skip(nt_link, nt_target)
+    # Time for the pipe's server to take the connections making the links made.
+    time.sleep(1)
+    made = connections()
+    # Refused by the target's own refusal in the table, Windows' reading of it.
     for link in links.values():
         # As Windows follows it: a target in the object manager's form, with \??\ before it, names its object in the
         # extended form.
@@ -600,9 +625,33 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
             f"{reached}, which is refused: {reason_of(rows[reached])}. Give the client its key or another state "
             "directory"
         )
+    # Refused as a target that is neither a full path nor one from the link's folder.
+    with pytest.raises(KeyFileError) as refused:
+        read_key(nt_link)
+    assert str(refused.value).startswith(
+        f"No key was given, and the Engine's state directory {str(nt_link)!r} is not read: the link at {nt_link} has "
+        f"the target {nt_target}, which is neither a full path nor one from the link's folder"
+    )
     # Time for the pipe's server to take a connection any read made.
     time.sleep(1)
     assert connections() == made
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_state_directory_whose_holding_folder_another_account_may_change(tmp_path: Path) -> None:
+    # Such an account could put a link to a pipe of its own at the state directory's name between the client's read
+    # of it and its resolve: the folder is read, by its list and owner, before anything resolves the path.
+    holder = tmp_path / "shared"
+    holder.mkdir()
+    icacls(holder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+    state_directory = holder / "state"
+    with pytest.raises(KeyFileError) as refused:
+        read_key(state_directory)
+    assert str(refused.value).startswith(
+        f"No key was given, and the Engine's state directory {str(state_directory)!r} is not read: the folder it is "
+        f"in, {holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds, so another "
+        "account could put a link to a pipe of its own in its place"
+    )
 
 
 def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_check_the_file(tmp_path: Path) -> None:

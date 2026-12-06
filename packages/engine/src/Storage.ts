@@ -26,6 +26,7 @@ import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
 import { lstat, readlink, realpath } from "node:fs/promises"
 import { join, win32 } from "node:path"
+import { folderNameOf, type WindowsReading } from "xrio-contract/windows"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
@@ -1794,6 +1795,26 @@ export interface StateDirectoryOptions {
   readonly refuseShared?: boolean | undefined
 }
 
+/** How Windows reads a path and a share's name (`WindowsSecurity.reading`), for a call about `path`. */
+const windowsReading = (path: string) =>
+  WindowsSecurity.reading(path).pipe(
+    Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
+  )
+
+/**
+ * Refuses `path` where Windows' reading of it, or the reading Node's own
+ * file calls open, is not a folder on one drive or share
+ * (`WindowsPaths.problemOf`), by `windows`; reads text and opens nothing.
+ */
+const refusedByReading = Effect.fn("Storage.refusedByReading")(function*(path: string, windows: WindowsReading) {
+  const problem = yield* Effect.try({
+    try: () => WindowsPaths.problemOf(path, windows),
+    catch: (cause) =>
+      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+  })
+  return problem === undefined ? undefined : yield* new StorageUnavailable({ path, reason: problem })
+})
+
 /** The most links `heldToWindowsReading` follows from one path, as Windows follows at most 63. */
 const maxLinks = 63
 
@@ -1833,29 +1854,26 @@ const linkTargetOf = (path: string) =>
  */
 const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*(path: string) {
   if (!onWindows) return undefined
-  const windows = yield* WindowsSecurity.reading(path).pipe(
-    Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
-  )
+  const windows = yield* windowsReading(path)
   let reached = path
   for (let links = 0;; links++) {
     const current = reached
-    const problem = yield* Effect.try({
-      try: () => WindowsPaths.problemOf(current, windows),
-      catch: (cause) =>
-        new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
-    })
-    if (problem !== undefined) {
-      return yield* new StorageUnavailable({
-        path,
-        reason: current === path ? problem : `it leads by a link to ${current}, which is refused: ${problem}`
-      })
-    }
+    yield* refusedByReading(current, windows).pipe(
+      Effect.mapError((refused) =>
+        current === path ? refused : new StorageUnavailable({
+          path,
+          reason: `it leads by a link to ${current}, which is refused: ${refused.reason}`
+        })
+      )
+    )
     const target = yield* linkTargetOf(current)
     if (target === undefined) return undefined
     if (links === maxLinks) {
       return yield* new StorageUnavailable({ path, reason: `it leads through more than ${maxLinks} links` })
     }
-    reached = WindowsPaths.followed(current, target)
+    const next = WindowsPaths.followed(current, target)
+    if (next._tag === "Refused") return yield* new StorageUnavailable({ path, reason: next.reason })
+    reached = next.path
   }
 })
 
@@ -2113,12 +2131,16 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
  * one folder.
  */
 const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(parent: string, folder: string) {
-  const { read, user } = yield* Effect.all({ read: AccessList.readEntry(parent), user: AccessList.user }).pipe(
-    Effect.mapError(fromAccessList)
-  )
+  const read = yield* AccessList.readEntry(parent).pipe(Effect.mapError(fromAccessList))
   if (read === undefined) {
     return yield* new StorageUnavailable({ path: folder, reason: `the folder it is in, ${parent}, is not there` })
   }
+  return yield* judgeParent(parent, folder, read)
+})
+
+/** Refuses `folder` when `parent`, the folder it is in, read as `read`, lets another account change what it holds or is owned by one (`refuseSharedParent`). */
+const judgeParent = Effect.fn("Storage.judgeParent")(function*(parent: string, folder: string, read: AccessList.Read) {
+  const user = yield* AccessList.user.pipe(Effect.mapError(fromAccessList))
   const problem = AccessList.parentListProblem(read.list, user)
   if (problem !== undefined) {
     return yield* new StorageUnavailable({
@@ -2135,6 +2157,40 @@ const refuseSharedParent = Effect.fn("Storage.refuseSharedParent")(function*(par
       + `its place: choose a folder within one this user, the system or the administrators own, as one under this `
       + `user's profile`
   })
+})
+
+/**
+ * On Windows, refuses `path`, a state directory or a browser directory as
+ * given, before anything resolves it, where the folder that holds it, or,
+ * where that is not there yet, the nearest folder above it that is, lets
+ * another account add, rename or delete what it holds, or is owned by one,
+ * by its owner and access list read from one handle (`judgeParent`): such an
+ * account could put a link or a junction to a pipe of its own at the path,
+ * or at a part of it, between the read of the path and the resolve, which
+ * opens the path by its name again. The path itself is held to how Windows
+ * reads it and Node opens it first (`refusedByReading`), so that a pipe's
+ * name is refused as one. No folder above that one is read, as
+ * `openStateDirectory` says. Elsewhere nothing is refused here.
+ */
+const refuseSharedHolder = Effect.fn("Storage.refuseSharedHolder")(function*(path: string) {
+  if (!onWindows) return undefined
+  const windows = yield* windowsReading(path)
+  yield* refusedByReading(path, windows)
+  // A drive's or a share's root, which no folder holds, has none to read.
+  const named = yield* Effect.try({
+    try: () => folderNameOf(path, windows),
+    catch: (cause) =>
+      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+  })
+  if (named._tag === "Open" && named.name.replace(/\\$/u, "") === named.root.replace(/\\$/u, "")) return undefined
+  let holder = win32.dirname(path)
+  for (;;) {
+    const read = yield* AccessList.readEntry(holder).pipe(Effect.mapError(fromAccessList))
+    if (read !== undefined) return yield* judgeParent(holder, path, read)
+    const above = win32.dirname(holder)
+    if (above === holder) return yield* new StorageUnavailable({ path, reason: `no folder above it is there` })
+    holder = above
+  }
 })
 
 /**
@@ -2192,6 +2248,7 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
+  yield* refuseSharedHolder(directory)
   for (;;) {
     // Refused for a `..` among the parts still missing.
     const { missing, resolved: reached } = yield* existingPart(directory)
@@ -2350,6 +2407,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   directory: string,
   options: StateDirectoryOptions = {}
 ) {
+  yield* refuseSharedHolder(directory)
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return Option.none<string>()
   yield* refuseAnotherName(resolved)
@@ -2379,6 +2437,7 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
   directory: string,
   options: StateDirectoryOptions = {}
 ) {
+  yield* refuseSharedHolder(directory)
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return undefined
   yield* refuseAnotherName(resolved)

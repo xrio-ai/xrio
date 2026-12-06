@@ -17,9 +17,51 @@ import { join, win32 } from "node:path"
 import { listOf, machineAdministrator } from "xrio-contract/test/Lists"
 import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
-import { keepsOwnerOut, problemOf } from "xrio-contract/windows"
+import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
 import { icacls } from "./Icacls.ts"
+
+/**
+ * The table of the folder that holds a state directory or a browser
+ * directory, `ParentAccess.cases.json` in the contract's tests: each folder's
+ * list as Windows keeps its entries, and its owner, with the user it is
+ * judged for and the Engine's verdict, its list's words before its owner's.
+ * The file is plain data, so that the Python SDK's tests hold the Python
+ * client's own rule on that folder to the same cases.
+ */
+const ParentAccessCases = Schema.Struct({
+  description: Schema.String,
+  user: Schema.String,
+  cases: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    entries: Schema.NullOr(Schema.Array(Schema.Struct({
+      type: Schema.Int,
+      flags: Schema.Int,
+      rights: Schema.Int,
+      account: Schema.NullOr(Schema.String)
+    }))),
+    owner: Schema.String,
+    problem: Schema.NullOr(Schema.String)
+  }))
+})
+
+describe("AccessList.parentListProblem and ownerProblemOf, of a folder that holds one, by the table the Python client reads too", () => {
+  it("judges each list and owner in the table as the table says, in its exact words, the list's first", () => {
+    const table = Schema.decodeUnknownSync(ParentAccessCases, { onExcessProperty: "error" })(
+      JSON.parse(readFileSync(new URL("../../contract/test/ParentAccess.cases.json", import.meta.url), "utf8"))
+    )
+    // More than 20, so that a table that moved or lost its cases fails here rather than checking none.
+    assert.isAbove(table.cases.length, 20)
+    for (const { name, entries, owner, problem } of table.cases) {
+      const list = fromWindows({
+        protected: true,
+        entries: entries?.map((entry) => ({ ...entry, account: entry.account ?? undefined }))
+      })
+      const found = AccessList.parentListProblem(list, table.user) ?? AccessList.ownerProblemOf(owner, table.user)
+      assert.strictEqual(found ?? null, problem, name)
+    }
+  })
+})
 
 /** The built-in Administrator of another domain than this user's: an account ending in 500. */
 const foreignAdministrator = "S-1-5-21-1111111111-2222222222-3333333333-500"

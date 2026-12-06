@@ -22,8 +22,10 @@ from xrio._errors import KeyFileError
 from xrio._windows_access import (
     Calls,
     Reading,
+    parent_problem_of,
     problem_of,
     profile_folder,
+    read_entry,
     read_file,
     windows_calls,
     windows_reading,
@@ -295,10 +297,12 @@ def _windows_refusal(path: str, reading: Reading) -> str | None:
     contract's rule for a folder (``_folder_named``), which the Engine holds
     its state directory to: opening a pipe's name connects to whatever process
     serves it. The client resolves the state directory with
-    ``os.path.realpath``, which opens ``ntpath.normpath``'s reading of it, and
-    from Python 3.12 that reads a ``.`` or ``..`` part, a ``/`` and a doubled
-    separator by the text in the extended form too, where Windows opens a path
-    as written. So that reading must name the drive or the share Windows reads
+    ``os.path.realpath``, which opens ``ntpath.normpath``'s reading of it.
+    On a hosted runner, Python 3.15's reads a ``..`` part by the text in the
+    extended form too, where Windows opens a path as written, so that
+    ``\\?\C:\Windows\..\Windows\System32`` opened another entry than Windows
+    reads, while 3.10's leaves that form as written; which a Python does is read
+    as it runs, by its reading. So that reading must name the drive or the share Windows reads
     the path on, and a path in the extended form it reads otherwise, but for a
     separator at its end, is refused, since Windows would open another entry.
     """
@@ -329,17 +333,40 @@ _LINK_TAGS: Final = (0xA000000C, 0xA0000003)
 """The reparse tags of a symbolic link and of a junction, ``IO_REPARSE_TAG_SYMLINK`` and ``..._MOUNT_POINT``."""
 
 
-def _followed(link: str, target: str) -> str:
+class _Unfollowed(NamedTuple):
+    """Why a link's target is not followed."""
+
+    reason: str
+
+
+def _followed(link: str, target: str) -> str | _Unfollowed:
     r"""The path Windows follows the link at ``link`` to, whose target, as ``os.readlink`` gives it, is ``target``.
 
     One in the object manager's form, ``\??\`` before it, as a symbolic link to
     a device's or a pipe's name holds it, in the extended form, which names the
-    same; one in the extended form as written; and any other read from the
-    folder the link is in, as Windows reads a relative target, by the text in
-    place of the link's own name.
+    same; one in the extended form or fully qualified as written; and any
+    other with no separator at its start read from the folder the link is in,
+    as Windows reads a relative target, by the text in place of the link's own
+    name. Refused, failing closed: a target with one separator at its start,
+    which Windows follows as a path of its object manager, as
+    ``\Device\NamedPipe\<name>``, where the link is absolute, and from the root
+    of the link's drive where it is relative, and which the target as read
+    cannot tell apart, as a hosted runner showed of a link stored as
+    ``\Device\NamedPipe\<name>``, which ``os.readlink`` gave as it is and
+    ``os.path.realpath`` opened as the pipe; and a drive with no separator
+    after it, read from that drive's current folder, which names no one place.
     """
     named = _EXTENDED + target[4:] if target.startswith("\\??\\") else target
-    return named if named.startswith(_EXTENDED) else ntpath.normpath(ntpath.join(ntpath.dirname(link), named))
+    if re.match(r"[\\/]{2}|[A-Za-z]:[\\/]", named):
+        return named
+    if re.match(r"[\\/]|[A-Za-z]:", named):
+        return _Unfollowed(
+            f"the link at {link} has the target {target}, which is neither a full path nor one from the link's "
+            "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
+            "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
+            "apart: make the link's target a full path, or one from the link's folder"
+        )
+    return ntpath.normpath(ntpath.join(ntpath.dirname(link), named))
 
 
 def _link_target(path: str) -> str | None:
@@ -361,31 +388,88 @@ def _link_target(path: str) -> str | None:
     return os.readlink(path)  # noqa: PTH115 (the target as text: a Path would parse it)
 
 
-def _windows_door(path: str, reading: Reading) -> str | None:
+class _Windows(NamedTuple):
+    """Windows' own calls the client's door makes there: how Windows reads a path, and an entry's reads."""
+
+    reading: Reading
+    calls: Calls
+
+
+def _holder_refusal(path: str, windows: _Windows) -> str | None:
+    """Why ``path``, a state directory as given, is refused by the folder that holds it, or ``None`` where it is not.
+
+    The folder that holds it, or, where that is not there, the nearest folder
+    above it that is, must let no account but this user, the system and the
+    Administrators group add, rename or delete what it holds, and be owned by
+    one of them, as the Engine holds it (``parent_problem_of``), by its owner
+    and access list read from one handle (``read_entry``) before anything
+    resolves the path: such an account could put a link to a pipe of its own
+    at the path between the client's read of it and its resolve, which opens
+    the path by its name again. A drive's or a share's root, which no folder
+    holds, has none to read. No folder above that one is read: an account that
+    can change one of those can move the whole path, as the Engine says too.
+
+    Raises:
+        OSError: The folder or the account this process runs as could not be read.
+    """
+    named = _folder_named(path, windows.reading)
+    if isinstance(named, str) or named.name.rstrip("\\") == named.root.rstrip("\\"):
+        return None
+    holder = ntpath.dirname(path)
+    while True:
+        held = _folder_named(holder, windows.reading)
+        if isinstance(held, str):
+            return f"the folder it is in, {holder}, is not read: {held}"
+        entry = read_entry(windows.calls, held.name)
+        if entry is not None:
+            break
+        above = ntpath.dirname(holder)
+        if above == holder:
+            return "no folder above it is there"
+        holder = above
+    problem = parent_problem_of(entry.access_list, entry.owner, windows.calls.user())
+    if problem is None:
+        return None
+    return (
+        f"the folder it is in, {holder}: {problem}, so another account could put a link to a pipe of its own in its "
+        "place before the client resolves it: choose a folder within one only this user may change, as one under this "
+        "user's profile, or give the client its key"
+    )
+
+
+def _windows_door(path: str, windows: _Windows) -> str | None:
     """Why ``path``, a state directory, is refused on Windows before anything opens it, or ``None`` where it is taken.
 
     By the rule on Windows' reading and the client's (``_windows_refusal``),
-    for the path and, since ``os.path.realpath`` opens a link at the path as
-    what it leads to and a link to a pipe's name connects as the name itself
-    does, for each link the path leads through at its end, read without
-    following it (``_link_target``), as Windows follows it (``_followed``), up
-    to ``_MAX_LINKS`` of them. A link within the path, before its end, is opened
+    for the path; by the folder that holds it (``_holder_refusal``); and, since
+    ``os.path.realpath`` opens a link at the path as what it leads to and a link
+    to a pipe's name connects as the name itself does, by the same rule for
+    each link the path leads through at its end, read without following it
+    (``_link_target``), as Windows follows it (``_followed``), up to
+    ``_MAX_LINKS`` of them. A link within the path, before its end, is opened
     as a folder, which a pipe is not: no part of a path beyond it reaches one.
 
     Raises:
-        OSError: A link on the way could not be read.
+        OSError: The folder that holds the path, a link on the way, or the account this process runs as could not
+            be read.
     """
+    why = _windows_refusal(path, windows.reading) or _holder_refusal(path, windows)
+    if why is not None:
+        return why
     current = path
     for links in range(_MAX_LINKS + 1):
-        why = _windows_refusal(current, reading)
-        if why is not None:
-            return why if current == path else f"it leads by a link to {current}, which is refused: {why}"
         target = _link_target(current)
         if target is None:
             return None
         if links == _MAX_LINKS:
             break
-        current = _followed(current, target)
+        followed = _followed(current, target)
+        if isinstance(followed, _Unfollowed):
+            return followed.reason
+        current = followed
+        why = _windows_refusal(current, windows.reading)
+        if why is not None:
+            return f"it leads by a link to {current}, which is refused: {why}"
     return f"it leads through more than {_MAX_LINKS} links"
 
 
@@ -727,16 +811,16 @@ def _checked_name(written: str, platform: str) -> str:
     return anchored
 
 
-def _resolved(state_directory: str | os.PathLike[str], reading: Reading | None) -> str:
+def _resolved(state_directory: str | os.PathLike[str], windows: _Windows | None) -> str:
     """The state directory as the system reads it, as the Engine opens it: every symbolic link in it followed.
 
     So a ``..`` after a link goes up from where the link leads, and two
     spellings of one state directory find one key file. On Windows, where
-    ``reading`` is how Windows reads a path, the name, and each link it
-    leads through at its end, is first held to the rule the Engine holds its
-    state directory to (``_windows_door``), before anything opens it: the
-    resolve opens the name, and opening a pipe's name connects to whatever
-    process serves it.
+    ``windows`` gives Windows' own calls, the name, the folder that holds it
+    and each link it leads through at its end are first held to the rules the
+    Engine holds its state directory to (``_windows_door``), before anything
+    resolves it: the resolve opens the name, and opening a pipe's name
+    connects to whatever process serves it.
 
     Raises:
         KeyFileError: It is empty or holds a NUL character, U+FFFD, bytes that are not UTF-8 or an unpaired
@@ -752,7 +836,7 @@ def _resolved(state_directory: str | os.PathLike[str], reading: Reading | None) 
     written = str.__str__(os.fspath(state_directory))
     named = _checked_name(written, sys.platform)
     try:
-        why = None if reading is None else _windows_door(named, reading)
+        why = None if windows is None else _windows_door(named, windows)
     except OSError as error:
         message = f"No key was given, and the Engine's state directory {written!r} cannot be read: {error.strerror}"
         raise KeyFileError(message) from None
@@ -836,7 +920,7 @@ def read_key(state_directory: str | os.PathLike[str] | None) -> str:
                 "functions through ctypes, so the file's access list cannot be read. Give the client its key"
             )
             raise KeyFileError(message)
-        path = _key_file_of(state_directory, reading)
+        path = _key_file_of(state_directory, _Windows(reading, calls))
         content = _read_on_windows(calls, path)
     else:
         path = _key_file_of(state_directory, None)
@@ -854,13 +938,13 @@ def _missing(path: str) -> KeyFileError:
     return KeyFileError(message)
 
 
-def _key_file_of(state_directory: str | os.PathLike[str] | None, reading: Reading | None) -> str:
+def _key_file_of(state_directory: str | os.PathLike[str] | None, windows: _Windows | None) -> str:
     """The key file's path in ``state_directory``, or in the default one for ``None``, read as the Engine opens it.
 
-    On Windows, ``reading`` is how Windows reads a path (``_resolved``).
+    On Windows, ``windows`` gives Windows' own calls (``_resolved``).
     """
     named = default_state_directory() if state_directory is None else state_directory
-    return os.path.join(_resolved(named, reading), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
+    return os.path.join(_resolved(named, windows), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
 
 
 def _read_on_windows(calls: Calls, path: str) -> bytes:

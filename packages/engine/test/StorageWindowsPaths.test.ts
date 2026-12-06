@@ -19,6 +19,8 @@ import {
 import * as Storage from "../src/Storage.ts"
 import * as WindowsPaths from "../src/WindowsPaths.ts"
 import * as WindowsSecurity from "../src/WindowsSecurity.ts"
+import { icacls } from "./Icacls.ts"
+import { absoluteLink } from "./ReparseLinks.ts"
 import { servedPipe } from "./ServedPipe.ts"
 
 /**
@@ -65,6 +67,20 @@ const refusedAtEachWayIn = (given: string, reasonAt: (wayIn: string) => string |
       assert.strictEqual(refused.reason, reason, `${name}: ${given}`)
     }
   })
+
+/** Words of the refusals the look makes before it resolves a path: of Windows' reading, Node's, a link's and the holding folder's. */
+const doorWords = [
+  "it is not fully qualified",
+  "names no drive and no share",
+  "is in the share",
+  "Windows could not read it as a path",
+  "reading the full path Windows reads it as failed",
+  "Node, which opens it",
+  "it leads by a link to",
+  "which is neither a full path nor one from the link's folder",
+  "the folder it is in",
+  "no folder above it is there"
+]
 
 /**
  * What Node's own calls give for `path`, as the look makes them: `lstat`,
@@ -172,6 +188,57 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
+      "refuses a folder whose holding folder another account may change, before anything resolves it, at each way in that opens a folder, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const pipe = `xrio-storage-holder-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          // A folder Users may change, holding a link to the pipe at the folder's path, which a resolve would open as
+          // the pipe: such an account could put that link there between the read of the path and the resolve.
+          const holder = join(yield* folder, "shared")
+          mkdirSync(holder)
+          icacls(holder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+          const given = join(holder, "state")
+          symlinkSync(`\\\\.\\pipe\\${pipe}`, given, "file")
+          for (
+            const [name, wayIn] of Object.entries({
+              findStateDirectory: waysIn.findStateDirectory,
+              findOwnFolder: waysIn.findOwnFolder,
+              openStateDirectory: waysIn.openStateDirectory
+            })
+          ) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.strictEqual(refused.path, given, name)
+            assert.include(
+              refused.reason,
+              `the folder it is in, ${holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what `,
+              name
+            )
+          }
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a link stored as the pipe's path in Windows' object manager, at each way in, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const pipe = `xrio-storage-nt-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          // Stored as Windows keeps an absolute link, which `readlink` gives as it is, with one separator at its start.
+          const link = join(yield* folder, "nt-link")
+          const target = `\\Device\\NamedPipe\\${pipe}`
+          absoluteLink(link, target)
+          const followed = WindowsPaths.followed(link, target)
+          assert.strictEqual(followed._tag, "Refused")
+          if (followed._tag === "Refused") yield* refusedAtEachWayIn(link, () => followed.reason)
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
       "refuses a missing folder under a name Windows reads as the null device, naming that part, before it is opened",
       () =>
         Effect.gen(function*() {
@@ -201,23 +268,42 @@ describe.runIf(onWindows)(
           const entries = entriesAt(place)
           for (const made of entries.folders) mkdirSync(win32.toNamespacedPath(made))
           for (const [file, text] of entries.files) writeFileSync(win32.toNamespacedPath(file), text)
-          const reading = yield* WindowsSecurity.reading(place.base)
           const spellings = spellingsAt(place)
           assert.strictEqual(spellings.length, 80)
+          // Named here, not asked of the rule: the spellings in the extended form that Node reads otherwise than as
+          // written, and the drive's root in the extended and the device form, which Node reads as the volume.
+          const { base, drive } = place
+          const byNode = new Set([
+            `\\\\?\\${base}\\x\\..\\y`,
+            `\\\\?\\${base}\\\\y`,
+            `\\\\?\\${base}\\.\\y`,
+            `\\\\?\\${drive}\\`,
+            `\\\\.\\${drive}\\`
+          ])
+          // Through a share this machine does not serve, whose folder the look cannot read before it resolves the path.
+          const unserved = new Set([`\\\\localhost\\pipe.\\${pipe}`, `\\\\localhost\\pipe \\${pipe}`])
           // A device's name is read as each release reads it, so its rows hold only on the release they were recorded on.
           const recordedHere = release() === recordedRelease
           for (const spelling of spellings) {
             const { given } = spelling
             if (spelling.byRelease === true && !recordedHere) continue
-            const problem = WindowsPaths.problemOf(given, reading)
-            if (refusedAsFolder(spelling)) assert.strictEqual(problem, reasonOf(spelling), given)
             const found = yield* Effect.result(Storage.findStateDirectory(given))
-            if (problem !== undefined) {
-              assert.isTrue(Result.isFailure(found), given)
-              if (Result.isFailure(found)) {
-                assert.strictEqual(found.failure.path, given, given)
-                assert.strictEqual(found.failure.reason, problem, given)
-              }
+            const refusal = Result.isFailure(found) ? found.failure : undefined
+            if (refusedAsFolder(spelling)) {
+              assert.deepStrictEqual([refusal?.path, refusal?.reason], [given, reasonOf(spelling)], given)
+              continue
+            }
+            if (byNode.has(given)) {
+              assert.strictEqual(refusal?.path, given, given)
+              assert.include(
+                refusal?.reason,
+                `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`,
+                given
+              )
+              continue
+            }
+            if (unserved.has(given)) {
+              assert.strictEqual(refusal?.path, given, given)
               continue
             }
             // Taken: the look reaches what Node's own lstat and realpath reach. A folder found is given, or refused by its
@@ -225,15 +311,15 @@ describe.runIf(onWindows)(
             const reached = yield* resolvedByNode(given)
             if ("resolved" in reached) {
               if (Result.isSuccess(found)) assert.strictEqual(found.success, reached.resolved, given)
-              else assert.strictEqual(found.failure.path, reached.resolved, `${given}: ${found.failure.reason}`)
+              else assert.strictEqual(refusal?.path, reached.resolved, `${given}: ${refusal?.reason}`)
+              // Where the path resolved is the path given, its refusal is not one of those that come before the resolve.
+              if (refusal !== undefined && reached.resolved === given) {
+                for (const words of doorWords) assert.notInclude(refusal.reason, words, given)
+              }
             } else if (reached.code === "ENOENT") {
               assert.isTrue(Result.isSuccess(found) && found.success === undefined, given)
             } else {
-              assert.isTrue(Result.isFailure(found), given)
-              if (Result.isFailure(found)) {
-                assert.strictEqual(found.failure.path, given, given)
-                assert.strictEqual(found.failure.reason, reached.message, given)
-              }
+              assert.deepStrictEqual([refusal?.path, refusal?.reason], [given, reached.message], given)
             }
           }
           yield* connectionTime
