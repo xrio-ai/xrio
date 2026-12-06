@@ -857,6 +857,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           yield* Page.navigate(page, `${origin}/lifecycle`, { until: "load", maxWait })
           yield* Effect.sleep("300 millis")
         }))
+        // Waits for the page's unload report, which the whole integration
+        // project's load on a Mac delayed to 473 ms after the close,
+        // for at most `maxWait`: one that never comes fails the case below,
+        // by name. Then a moment more for its freeze report, which the page
+        // sends before the unload one but as a request of its own.
+        const reported = (when: string) => lifecycleReports(received).some((report) => report.when === when)
+        yield* Effect.ignore(eventually(() => reported("pagehide"), maxWait))
         yield* Effect.sleep("300 millis")
         const events = lifecycleReports(received).map((report) => report.when).filter((when) => when !== "beat")
         assert.include(events, "pagehide", session.os)
