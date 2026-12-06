@@ -256,9 +256,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           left_out=(
-            # A folder named as the key file, which Windows refuses to open
-            # rather than open as no regular file.
-            tests/test_key_file.py::test_refuses_a_directory
             # A child Python's output, which Windows writes with \r\n.
             tests/test_stand_in.py::test_refuses_a_long_field_that_is_not_server_sent_events_in_time_of_its_length
           )

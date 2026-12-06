@@ -7,6 +7,7 @@ them against a real Engine.
 
 import base64
 import contextlib
+import functools
 import json
 import os
 import platform
@@ -51,7 +52,27 @@ def write_key(state_directory: Path, content: str) -> Path:
     # In UTF-8, as the Engine writes and reads the file, whatever locale the tests run in.
     path.write_text(content, encoding="utf-8")
     path.chmod(0o600)
+    if sys.platform == "win32":
+        # Windows keeps no modes: the file is made private by its access list, as the Engine makes its key file's,
+        # taking nothing from its folder: this user and the system with every right, OWNER RIGHTS reading the list.
+        icacls(path, "/inheritance:r", "/grant:r", "*S-1-3-4:(RC)", "*S-1-5-18:(F)", f"*{windows_user()}:(F)")
     return path
+
+
+def icacls(path: Path, *arguments: str) -> None:
+    """Windows' ``icacls`` on ``path``, which changes its access list by security identifiers, in any language."""
+    subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
+
+
+@functools.cache
+def windows_user() -> str:
+    """The security identifier of the account the tests run as, as Windows' own ``whoami`` gives it.
+
+    Read apart from the client's own read of its token, so that the key file a
+    test makes private is private to the account Windows names.
+    """
+    given = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True, text=True)
+    return given.stdout.strip().rsplit(",", 1)[1].strip('"')
 
 
 def path_named(base: Path, name: bytes) -> str:
@@ -81,6 +102,38 @@ def test_refuses_a_file_other_users_may_read_or_change_as_the_engine_does(tmp_pa
     write_key(tmp_path, KEY).chmod(mode)
     with pytest.raises(KeyFileError, match="has a mode that gives the group or other users rights to it"):
         read_key(tmp_path)
+
+
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps who may read a file in its access list")
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_file_whose_access_list_lets_users_read_it_as_the_engine_does(tmp_path: Path) -> None:
+    icacls(write_key(tmp_path, KEY), "/grant", "*S-1-5-32-545:(R)")
+    refusal = "is one the Engine refuses: other users may read it (its access list lets S-1-5-32-545 (Users) read it)"
+    with pytest.raises(KeyFileError, match=re.escape(refusal) + "$"):
+        read_key(tmp_path)
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_file_whose_access_list_keeps_no_other_owner_out(tmp_path: Path) -> None:
+    # Without its OWNER RIGHTS entry, an owner other than this user could change the list and give itself any right.
+    icacls(write_key(tmp_path, KEY), "/remove:g", "*S-1-3-4")
+    refusal = "its owner may change its access list, since no OWNER RIGHTS entry keeps it out"
+    with pytest.raises(KeyFileError, match=re.escape(refusal) + "$"):
+        read_key(tmp_path)
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_junction_at_the_key_files_name_without_reading_where_it_leads(tmp_path: Path) -> None:
+    write_key(tmp_path / "elsewhere", KEY)
+    junction = tmp_path / "state" / FILE_NAME
+    junction.parent.mkdir()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(tmp_path / "elsewhere")], check=True, capture_output=True
+    )
+    with pytest.raises(KeyFileError, match=re.escape("cannot be read: it is a symbolic link or a junction") + "$"):
+        read_key(tmp_path / "state")
 
 
 @pytest.mark.skipif(
@@ -133,7 +186,6 @@ def test_refuses_a_file_that_holds_no_key_without_saying_what_it_holds(tmp_path:
     assert not content.strip() or content.strip() not in str(raised.value)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not open with O_NOFOLLOW")
 def test_refuses_a_symbolic_link_without_following_it(tmp_path: Path) -> None:
     target = write_key(tmp_path / "elsewhere", KEY)
     (tmp_path / FILE_NAME).symlink_to(target)
@@ -423,22 +475,35 @@ def test_refuses_a_state_directory_that_follows_more_links_than_the_c_library_ta
         read_key(str(tmp_path) + "/here" * 50)
 
 
-def test_imports_and_reads_a_key_in_a_python_without_ctypes(tmp_path: Path) -> None:
-    # A Python built without libffi cannot import ctypes; the SDK still imports there, finds no C library to call,
-    # and reads the key by Python's own realpath, the stated limit.
+def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_check_the_file(tmp_path: Path) -> None:
+    # A Python built without libffi cannot import ctypes; the SDK still imports there and finds no C library to
+    # call. Off Windows it reads the key by Python's own realpath, the stated limit, and checks the file by its owner
+    # and mode; on Windows, where who may read the file is its access list, which only Windows' own calls read, it
+    # refuses the file and says to give the client its key.
     write_key(tmp_path, KEY)
     script = (
         "import sys\n"
         "sys.modules['ctypes'] = None\n"
-        "import xrio\n"
-        "from xrio._key_file import read_key\n"
-        "from xrio._key_file import _c_library\n"
+        "from xrio import KeyFileError\n"
+        "from xrio._key_file import _c_library, read_key\n"
+        "from xrio._windows_access import windows_calls\n"
         "assert _c_library() is None\n"
-        "print(read_key(sys.argv[1]))\n"
+        "assert windows_calls() is None\n"
+        "try:\n"
+        "    print(read_key(sys.argv[1]))\n"
+        "except KeyFileError as refused:\n"
+        "    print(refused)\n"
     )
     done = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, check=False)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    assert done.stdout.decode().strip() == KEY
+    if sys.platform == "win32":
+        refusal = (
+            "cannot be checked: this Python cannot call Windows' own functions through ctypes, so who may read the "
+            "file cannot be read. Give the client its key"
+        )
+        assert done.stdout.decode().strip().endswith(refusal)
+    else:
+        assert done.stdout.decode().strip() == KEY
 
 
 @pytest.mark.parametrize(

@@ -9,14 +9,14 @@ list and its bytes all come from that one handle (``read_file``), so that the
 list judged is the list of the file whose bytes are used and no entry put at
 the name between two opens is read. The list's entries are read from the
 bytes Windows keeps them in, each one's type, flags, rights and account, with
-no text parsed (``entries_of``), and judged as the Engine judges a private
-file's (``problem_of``). No program is started.
+no text parsed (``entries_of``), and judged as the Engine judges the access
+list of its key file (``problem_of``). No program is started.
 """
 
 import functools
 import sys
 from collections.abc import Callable
-from typing import Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 
 class ListEntry(NamedTuple):
@@ -51,8 +51,8 @@ class Calls(NamedTuple):
     """Windows' own calls ``read_file`` makes, each failing with ``OSError`` and Windows' error, as ``WinError``."""
 
     open: Callable[[str, bool], int]
-    """A handle on the entry at an extended path, opened as itself, to read its list and data, or with backup semantics
-    to read its list alone, which only opens a folder for this user."""
+    """A handle on the entry at an extended path, opened as itself, to read its list and its data, or, with backup
+    semantics, its list alone, which is how a folder opens."""
     attributes: Callable[[int], int]
     """The entry's attributes, read through its handle (``GetFileInformationByHandle``)."""
     access_list: Callable[[int], bytes | None]
@@ -61,8 +61,8 @@ class Calls(NamedTuple):
     """Up to so many of the entry's bytes, read through its handle from where it stands (``ReadFile``)."""
     close: Callable[[int], None]
     """Closes a handle."""
-    user: Callable[[], bytes]
-    """The security identifier of the account this process runs as, read from its token."""
+    user: Callable[[], str]
+    """The account this process runs as, read from its token, as Windows writes a security identifier."""
 
 
 FILE_ATTRIBUTE_DIRECTORY: Final = 0x10
@@ -70,7 +70,7 @@ FILE_ATTRIBUTE_REPARSE_POINT: Final = 0x400
 
 
 def _extended(path: str) -> str:
-    """``path``, absolute, in its extended form, ``\\\\?\\`` before it, which Windows does not normalize.
+    r"""``path``, absolute and resolved, in its extended form, ``\\?\`` before it, which Windows does not normalize.
 
     So that a name that ends in a period or a space is opened as named, as the
     Engine opens it.
@@ -92,7 +92,7 @@ def _not_a_file(attributes: int) -> Found | None:
 
 
 def read_file(calls: Calls, path: str, limit: int) -> Found | None:
-    """What is at ``path``, absolute, read through ``calls`` from one handle on the entry itself, or ``None``.
+    """What is at ``path``, absolute and resolved, read through ``calls`` from one handle on the entry itself.
 
     The entry is opened as any account opens it, so that a deny of reading it
     holds against this user, with no link or junction at ``path`` followed. A
@@ -109,7 +109,8 @@ def read_file(calls: Calls, path: str, limit: int) -> Found | None:
 
     Raises:
         OSError: An open failed for another reason than that nothing is there, or
-            a read through the handle failed, with Windows' error.
+            a read through the handle failed, with Windows' error, or the list
+            read is not one whole.
     """
     name = _extended(path)
     try:
@@ -117,17 +118,7 @@ def read_file(calls: Calls, path: str, limit: int) -> Found | None:
     except FileNotFoundError:
         return None
     except OSError as refused:
-        try:
-            handle = calls.open(name, True)  # noqa: FBT003 (the backup flag, positional as Windows' own)
-        except OSError:
-            raise refused from None
-        try:
-            found = _not_a_file(calls.attributes(handle))
-        finally:
-            calls.close(handle)
-        if found is None:
-            raise refused from None
-        return found
+        return _opened_with_backup(calls, name, refused)
     try:
         found = _not_a_file(calls.attributes(handle))
         if found is not None:
@@ -135,34 +126,63 @@ def read_file(calls: Calls, path: str, limit: int) -> Found | None:
         access_list = calls.access_list(handle)
         entries = None if access_list is None else entries_of(access_list)
         if access_list is not None and entries is None:
-            message = "its access list could not be read whole"
-            raise OSError(message)
-        chunks: list[bytes] = []
-        total = 0
-        while total <= limit:
-            chunk = calls.read(handle, limit + 1 - total)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-        return Found("File", entries, b"".join(chunks))
+            raise OSError(None, "its access list could not be read whole")
+        return Found("File", entries, _contents(calls, handle, limit))
     finally:
         calls.close(handle)
+
+
+def _opened_with_backup(calls: Calls, name: str, refused: OSError) -> Found:
+    """What is at ``name`` where the plain open was ``refused``: a folder, or a link, opened with backup semantics.
+
+    Raises:
+        OSError: ``refused``, where that open fails too or finds a regular file.
+    """
+    try:
+        handle = calls.open(name, True)  # noqa: FBT003 (the backup flag, positional as Windows' own)
+    except OSError:
+        raise refused from None
+    try:
+        found = _not_a_file(calls.attributes(handle))
+    finally:
+        calls.close(handle)
+    if found is None:
+        raise refused from None
+    return found
+
+
+def _contents(calls: Calls, handle: int, limit: int) -> bytes:
+    """The bytes of the file open as ``handle``, from where it stands, up to one past ``limit``."""
+    chunks: list[bytes] = []
+    total = 0
+    while total <= limit:
+        chunk = calls.read(handle, limit + 1 - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+_SID_HEADER_SIZE: Final = 8
+_SID_MOST_PARTS: Final = 15
 
 
 def sid_text(sid: bytes) -> str | None:
     """A security identifier's bytes written as Windows writes it, as ``S-1-5-21-...``, or ``None`` for none.
 
-    Its revision, its authority, in hex past 32 bits, and its parts.
+    Its revision, its authority, in hex past 32 bits, and its parts; bytes
+    past its last part are not read.
     """
-    if len(sid) < 8 or sid[0] != 1:  # noqa: PLR2004 (a SID's revision, and its header's size)
+    if len(sid) < _SID_HEADER_SIZE or sid[0] != 1:
         return None
     parts = sid[1]
-    if parts > 15 or len(sid) < 8 + 4 * parts:  # noqa: PLR2004 (the most parts a SID has)
+    if parts > _SID_MOST_PARTS or len(sid) < _SID_HEADER_SIZE + 4 * parts:
         return None
-    authority = int.from_bytes(sid[2:8], "big")
+    authority = int.from_bytes(sid[2:_SID_HEADER_SIZE], "big")
     written = str(authority) if authority < 2**32 else f"0x{authority:012X}"
-    numbers = (str(int.from_bytes(sid[8 + 4 * index : 12 + 4 * index], "little")) for index in range(parts))
+    at = _SID_HEADER_SIZE
+    numbers = (str(int.from_bytes(sid[at + 4 * index : at + 4 * index + 4], "little")) for index in range(parts))
     return "-".join(("S-1", written, *numbers))
 
 
@@ -209,12 +229,13 @@ def entries_of(acl: bytes) -> tuple[ListEntry, ...] | None:
 _INHERIT_ONLY: Final = 0x08
 _READ_CONTROL: Final = 0x00020000
 _GENERIC_ALL: Final = 0x10000000
+_GENERIC_WRITE: Final = 0x40000000
 _GENERIC_READ: Final = 0x80000000
 _READ_RIGHTS: Final = 0x00000001 | 0x00000008 | _GENERIC_READ | _GENERIC_ALL
 """Reading a file's data or its extended attributes, or every right."""
 _CHANGE_RIGHTS: Final = (
     0x00000002 | 0x00000004 | 0x00000010 | 0x00000040 | 0x00000100 | 0x00010000 | 0x00040000 | 0x00080000
-) | 0x40000000 | _GENERIC_ALL
+) | (_GENERIC_WRITE | _GENERIC_ALL)
 """Writing or adding to a file, its extended attributes or attributes, removing it, changing its list or its owner,
 or every right."""
 
@@ -245,24 +266,16 @@ def _named(account: str) -> str:
     return account if name is None else f"{account} ({name})"
 
 
-def problem_of(access_list: AccessList, user: str) -> str | None:
-    """Why a file with ``access_list`` is not private to ``user``, a security identifier, or ``None`` when it is.
+def _others(entries: tuple[ListEntry, ...], user: str) -> tuple[list[str], list[str]]:
+    """Whom ``entries`` let change, and whom they let read but not change, of all but ``user``, each named once.
 
-    As the Engine judges the access list of its key file: a grant lets anyone
-    but the user, the system and the Administrators group read or change it;
-    an OWNER RIGHTS grant gives the owner more than reading the list, or none
-    that holds for the file keeps the owner out; there is no list at all; or
-    it holds an entry of another type than a plain grant or deny, which is
-    named after any grant to another, so that such a grant beside it is
-    named. A grant passed on alone counts as if it held for the file, but a
-    CREATOR OWNER grant passed on alone gives nothing. A deny is no reason to
-    refuse, since it only takes rights away.
+    The system and the Administrators group are not others, nor a CREATOR
+    OWNER grant passed on alone, which gives nothing on the file. An OWNER
+    RIGHTS grant of more than reading the list lets its owner change it.
     """
-    if access_list is None:
-        return "it has no access list, so anyone may read or change it"
-    readers: dict[str, None] = {}
     changers: dict[str, None] = {}
-    for entry in access_list:
+    readers: dict[str, None] = {}
+    for entry in entries:
         if entry.type != _ACCESS_ALLOWED or entry.account in (user, _SYSTEM, _ADMINISTRATORS):
             continue
         if entry.account == _CREATOR_OWNER and entry.flags & _INHERIT_ONLY:
@@ -274,6 +287,25 @@ def problem_of(access_list: AccessList, user: str) -> str | None:
             changers[_named(str(entry.account))] = None
         elif entry.rights & _READ_RIGHTS:
             readers[_named(str(entry.account))] = None
+    return list(changers), list(readers)
+
+
+def problem_of(access_list: AccessList, user: str) -> str | None:
+    """Why a file with ``access_list`` is not private to ``user``, a security identifier, or ``None`` when it is.
+
+    As the Engine judges the access list of its key file: a grant lets anyone
+    but the user, the system and the Administrators group change it, or read
+    it (``_others``); there is no list at all; it holds an entry of another
+    type than a plain grant or deny, which is named after any grant to
+    another, so that such a grant beside it is named; or no OWNER RIGHTS grant
+    that holds for the file keeps its owner from changing its list. A grant
+    passed on alone counts as if it held for the file, since the Engine
+    judges it so. A deny is no reason to refuse, since it only takes rights
+    away.
+    """
+    if access_list is None:
+        return "it has no access list, so anyone may read or change it"
+    changers, readers = _others(access_list, user)
     if changers:
         return f"others may change it (its access list lets {', '.join(changers)} change it)"
     if readers:
@@ -292,64 +324,54 @@ def problem_of(access_list: AccessList, user: str) -> str | None:
     return None
 
 
-@functools.cache
-def windows_calls() -> Calls | None:
-    """Windows' own calls through ``ctypes``, or ``None`` where Python cannot make them.
+_CTYPES = False
+"""Whether ``ctypes`` imports, on Windows: a Python built without libffi has none, and the SDK still imports there."""
 
-    ``ctypes`` is imported here and not as the module is, so that a Python
-    built without libffi, which has none, still imports the SDK; a client
-    there cannot check the key file, and refuses it.
-    """
-    if sys.platform != "win32":
-        return None
+if sys.platform == "win32":
     try:
-        import ctypes  # noqa: PLC0415 (a Python built without libffi has none, and the SDK still imports there)
-        from ctypes import wintypes  # noqa: PLC0415 (as ctypes)
+        import ctypes
+        from ctypes import wintypes
     except ImportError:
-        return None
-    try:
+        pass
+    else:
+        _CTYPES = True
+
+    _INVALID_HANDLE: Final = ctypes.c_void_p(-1).value if _CTYPES else None
+    _TOKEN_USER_SIZE: Final = 128
+    """Room for a TOKEN_USER record: its pointer and attributes, and the longest security identifier after them."""
+    _TOKEN_USER_FIELDS: Final = 16
+    """The size of a TOKEN_USER record's own fields, before the identifier Windows writes after them."""
+
+    def _libraries() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
+        """``kernel32`` and ``advapi32``, with the signatures of the functions read here, keeping each one's error."""
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         security = ctypes.WinDLL("advapi32", use_last_error=True)
-    except OSError:
-        return None
-    handle_type = wintypes.HANDLE
-    pointer = ctypes.c_void_p
-    signatures = [
-        (
-            kernel.CreateFileW,
-            [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, pointer, wintypes.DWORD, wintypes.DWORD, handle_type],
-            handle_type,
-        ),
-        (kernel.GetFileInformationByHandle, [handle_type, pointer], wintypes.BOOL),
-        (kernel.ReadFile, [handle_type, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer], wintypes.BOOL),
-        (kernel.CloseHandle, [handle_type], wintypes.BOOL),
-        (kernel.LocalFree, [pointer], pointer),
-        (kernel.GetCurrentProcess, [], handle_type),
-        (
-            security.GetSecurityInfo,
-            [handle_type, ctypes.c_int, wintypes.DWORD, *[ctypes.POINTER(pointer)] * 5],
-            wintypes.DWORD,
-        ),
-        (security.OpenProcessToken, [handle_type, wintypes.DWORD, ctypes.POINTER(handle_type)], wintypes.BOOL),
-        (
-            security.GetTokenInformation,
-            [handle_type, ctypes.c_int, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)],
-            wintypes.BOOL,
-        ),
-        (security.GetLengthSid, [pointer], wintypes.DWORD),
-    ]
-    for function, arguments, result in signatures:
-        function.argtypes = arguments
-        function.restype = result
-    invalid = pointer(-1).value
+        handle, pointer, dword = wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD
+        dword_pointer = ctypes.POINTER(dword)
+        signatures: list[tuple[Any, list[Any], Any]] = [
+            (kernel.CreateFileW, [wintypes.LPCWSTR, dword, dword, pointer, dword, dword, handle], handle),
+            (kernel.GetFileInformationByHandle, [handle, pointer], wintypes.BOOL),
+            (kernel.ReadFile, [handle, pointer, dword, dword_pointer, pointer], wintypes.BOOL),
+            (kernel.CloseHandle, [handle], wintypes.BOOL),
+            (kernel.LocalFree, [pointer], pointer),
+            (kernel.GetCurrentProcess, [], handle),
+            (security.GetSecurityInfo, [handle, ctypes.c_int, dword, *[ctypes.POINTER(pointer)] * 5], dword),
+            (security.OpenProcessToken, [handle, dword, ctypes.POINTER(handle)], wintypes.BOOL),
+            (security.GetTokenInformation, [handle, ctypes.c_int, pointer, dword, dword_pointer], wintypes.BOOL),
+        ]
+        for function, arguments, result in signatures:
+            function.argtypes = arguments
+            function.restype = result
+        return kernel, security
 
-    def failed() -> OSError:
-        # This thread's last error, kept by use_last_error as each call returned.
+    def _failed() -> OSError:
+        """This thread's last error, which ``use_last_error`` kept as the call that failed returned."""
         return ctypes.WinError(ctypes.get_last_error())
 
-    def open_entry(name: str, backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
-        read_control, read_attributes, read_data = 0x00020000, 0x80, 0x1
-        share_all, open_existing = 0x7, 3
+    def _open(kernel: ctypes.WinDLL, name: str, backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
+        """``CreateFileW`` on the entry itself, for its security, attributes and, but with ``backup``, its data."""
+        read_data, read_attributes, read_control = 0x1, 0x80, 0x00020000
+        share_all, open_existing = 0x1 | 0x2 | 0x4, 3
         open_reparse_point, backup_semantics = 0x00200000, 0x02000000
         handle = kernel.CreateFileW(
             name,
@@ -360,20 +382,21 @@ def windows_calls() -> Calls | None:
             open_reparse_point | (backup_semantics if backup else 0),
             None,
         )
-        if handle is None or handle == invalid:
-            raise failed()
+        if handle is None or handle == _INVALID_HANDLE:
+            raise _failed()
         return int(handle)
 
-    def attributes(handle: int) -> int:
-        # BY_HANDLE_FILE_INFORMATION, whose first field is the attributes.
+    def _attributes(kernel: ctypes.WinDLL, handle: int) -> int:
+        """The first field of the entry's BY_HANDLE_FILE_INFORMATION, its attributes."""
         information = ctypes.create_string_buffer(52)
         if not kernel.GetFileInformationByHandle(handle, information):
-            raise failed()
+            raise _failed()
         return int.from_bytes(information.raw[:4], "little")
 
-    def access_list(handle: int) -> bytes | None:
+    def _access_list(kernel: ctypes.WinDLL, security: ctypes.WinDLL, handle: int) -> bytes | None:
+        """The bytes of the entry's access list, through ``GetSecurityInfo``, which gives its error as its result."""
         file_object, dacl_information = 1, 0x4
-        dacl, descriptor = pointer(), pointer()
+        dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
         status = security.GetSecurityInfo(
             handle, file_object, dacl_information, None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor)
         )
@@ -388,29 +411,66 @@ def windows_calls() -> Calls | None:
         finally:
             kernel.LocalFree(descriptor)
 
-    def read(handle: int, size: int) -> bytes:
+    def _read(kernel: ctypes.WinDLL, handle: int, size: int) -> bytes:
+        """Up to ``size`` of the file's bytes, through ``ReadFile``, into a buffer of this call's own."""
         chunk = ctypes.create_string_buffer(size)
         count = wintypes.DWORD()
         if not kernel.ReadFile(handle, chunk, size, ctypes.byref(count), None):
-            raise failed()
+            raise _failed()
         return chunk.raw[: count.value]
 
-    def close(handle: int) -> None:
+    def _close(kernel: ctypes.WinDLL, handle: int) -> None:
         kernel.CloseHandle(handle)
 
-    def user() -> bytes:
+    def _user(kernel: ctypes.WinDLL, security: ctypes.WinDLL) -> str:
+        """The account of this process's token, from its TOKEN_USER record.
+
+        The record holds a pointer to the account's identifier, which Windows
+        writes in the same record after its own fields: it is read there, and
+        a pointer that leads elsewhere is refused, so that no memory but the
+        record's is read.
+        """
         token_query, token_user = 0x0008, 1
-        token = handle_type()
+        token = wintypes.HANDLE()
         if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_query, ctypes.byref(token)):
-            raise failed()
+            raise _failed()
         try:
-            # TOKEN_USER: a pointer to the account's identifier, which Windows writes in the same record after it.
-            record = ctypes.create_string_buffer(256)
+            record = ctypes.create_string_buffer(_TOKEN_USER_SIZE)
             if not security.GetTokenInformation(token, token_user, record, len(record), ctypes.byref(wintypes.DWORD())):
-                raise failed()
-            sid = pointer.from_buffer(record).value
-            return ctypes.string_at(sid, security.GetLengthSid(sid))
+                raise _failed()
         finally:
             kernel.CloseHandle(token)
+        at = (ctypes.c_void_p.from_buffer(record).value or 0) - ctypes.addressof(record)
+        account = sid_text(record.raw[at:]) if _TOKEN_USER_FIELDS <= at < len(record) else None
+        if account is None:
+            raise OSError(None, "its token's record holds no valid account identifier")
+        return account
 
-    return Calls(open_entry, attributes, access_list, read, close, user)
+    @functools.cache
+    def windows_calls() -> Calls | None:
+        """Windows' own calls through ``ctypes``, or ``None`` where Python cannot make them.
+
+        ``None`` on a Python built without libffi, which has no ``ctypes`` and
+        still imports the SDK, or where Windows' libraries cannot be loaded: a
+        client there cannot check the key file, and refuses it.
+        """
+        if not _CTYPES:
+            return None
+        try:
+            kernel, security = _libraries()
+        except (OSError, AttributeError):
+            return None
+        return Calls(
+            functools.partial(_open, kernel),
+            functools.partial(_attributes, kernel),
+            functools.partial(_access_list, kernel, security),
+            functools.partial(_read, kernel),
+            functools.partial(_close, kernel),
+            functools.partial(_user, kernel, security),
+        )
+
+else:
+
+    def windows_calls() -> Calls | None:
+        """None: off Windows, the key file is checked by its owner and its mode, and no call of Windows' is made."""
+        return None

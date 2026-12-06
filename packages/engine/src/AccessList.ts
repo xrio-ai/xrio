@@ -87,7 +87,7 @@ const INHERIT_ONLY = 0x08
 const INHERITED = 0x10
 
 /** `list`, as Windows keeps it (`EntrySecurity.List`), in this module's terms. */
-const fromWindows = (list: EntrySecurity.List): AccessList => ({
+export const fromWindows = (list: EntrySecurity.List): AccessList => ({
   protected: list.protected,
   entries: list.entries?.map((entry) => ({
     type: entry.type === 0 ? "Allow" : entry.type === 1 ? "Deny" : "Other",

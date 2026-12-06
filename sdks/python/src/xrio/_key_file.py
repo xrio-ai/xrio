@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
+from xrio._windows_access import problem_of, read_file, windows_calls
 
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
@@ -614,12 +615,18 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
     """The key in the key file of ``state_directory``, read as the Engine reads it.
 
     The state directory is read as the system reads it, every link in it
-    followed, as the Engine opens it. The file is opened without following a symbolic link and without waiting,
-    so that one put in its place cannot name another file, and a named pipe
-    there cannot hold the read. It must be a regular file, and, where the
-    system has users, this user's and open to no other, as the Engine
-    requires. It is read as UTF-8, and whitespace and a byte-order mark
-    around the key are taken, as the Engine takes them.
+    followed, as the Engine opens it. The file is then opened once, with no
+    link at its name followed, and what it is, who may read it and its bytes
+    are all read through that one open, so that what is judged is the file
+    whose key is used. It must be a regular file, and private as the Engine
+    requires: on Windows, by its access list, which only this user, the system
+    and the Administrators group may read or change by, with an OWNER RIGHTS
+    entry that keeps another owner from changing it (``_read_on_windows``); on
+    any other system, this user's and with no right for the group or other
+    users by its mode, opened without waiting, so that a named pipe there
+    cannot hold the read (``_read_elsewhere``). It is read as UTF-8, and
+    whitespace and a byte-order mark around the key are taken, as the Engine
+    takes them.
 
     Args:
         state_directory: The Engine's state directory.
@@ -634,19 +641,16 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
             directory that cannot be found, or whose name holds U+FFFD or
             bytes that are not UTF-8; or it does not exist or cannot be read,
             or resolves to a name that is not UTF-8; or the file is missing or
-            cannot be read, holds no key, or is one the Engine would refuse.
-            Its message names the state directory or the file, never what the
-            file holds.
+            cannot be read, holds no key, or is one the Engine would refuse;
+            or, on Windows, Python here cannot call Windows' own functions, so
+            that who may read the file cannot be checked. Its message names
+            the state directory or the file, never what the file holds.
     """
     path = os.path.join(_resolved(state_directory), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
-    descriptor = _opened(path)
-    refusal = _refusal(os.fstat(descriptor))
-    if refusal is not None:
-        os.close(descriptor)
-        message = f"No key was given, and the Engine's key file {path} {refusal}"
-        raise KeyFileError(message)
-    with os.fdopen(descriptor, "rb") as file:
-        content = file.read(_MAX_BYTES + 1)
+    if sys.platform == "win32":
+        content = _read_on_windows(path)
+    else:
+        content = _read_elsewhere(path)
     key = _AROUND.sub("", content.decode("utf-8", errors="replace")) if len(content) <= _MAX_BYTES else ""
     if not is_engine_key(key):
         message = f"No key was given, and the Engine's key file {path} holds no key, which is {KEY_FORM}"
@@ -654,33 +658,86 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
     return key
 
 
-def _opened(path: str) -> int:
-    """``path`` opened for reading, with no symbolic link followed and without waiting."""
-    # Where no file can be opened without following a link, as on Windows, the link is looked for first.
-    if not hasattr(os, "O_NOFOLLOW") and Path(path).is_symlink():
-        message = f"No key was given, and the Engine's key file {path} cannot be read: it is a symbolic link"
+def _missing(path: str) -> KeyFileError:
+    """The refusal of a key file that is not there."""
+    message = f"No key was given, and the Engine's key file {path} does not exist: start the Engine with xrio serve"
+    return KeyFileError(message)
+
+
+def _read_on_windows(path: str) -> bytes:
+    """The bytes of the key file at ``path``, up to one past the most it holds, once its access list is judged.
+
+    Read through one handle on the entry at ``path`` itself, by Windows' own
+    calls (``_windows_access.read_file``): a symbolic link or a junction
+    there is refused and never followed, a folder is no regular file, and the
+    list judged (``_windows_access.problem_of``) is that of the file whose
+    bytes are given. Where Python cannot make those calls, as one built
+    without libffi, the file is refused rather than read unchecked.
+    """
+    calls = windows_calls()
+    if calls is None:
+        message = (
+            f"No key was given, and the Engine's key file {path} cannot be checked: this Python cannot call "
+            "Windows' own functions through ctypes, so who may read the file cannot be read. Give the client its key"
+        )
         raise KeyFileError(message)
     try:
-        return os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        message = f"No key was given, and the Engine's key file {path} does not exist: start the Engine with xrio serve"
-        raise KeyFileError(message) from None
+        found = read_file(calls, path, _MAX_BYTES)
+        user = calls.user()
     except OSError as error:
-        # O_NOFOLLOW refuses a symbolic link with ELOOP.
-        reason = "it is a symbolic link" if error.errno == errno.ELOOP else error.strerror
-        message = f"No key was given, and the Engine's key file {path} cannot be read: {reason}"
+        message = f"No key was given, and the Engine's key file {path} cannot be read: {error.strerror}"
         raise KeyFileError(message) from None
+    if found is None:
+        raise _missing(path)
+    if found.kind == "Link":
+        message = (
+            f"No key was given, and the Engine's key file {path} cannot be read: it is a symbolic link or a junction"
+        )
+        raise KeyFileError(message)
+    if found.kind == "Folder":
+        message = f"No key was given, and the Engine's key file {path} is not a regular file"
+        raise KeyFileError(message)
+    problem = problem_of(found.access_list, user)
+    if problem is not None:
+        message = f"No key was given, and the Engine's key file {path} is one the Engine refuses: {problem}"
+        raise KeyFileError(message)
+    return found.contents
 
 
-def _refusal(status: os.stat_result) -> str | None:
-    """Why the Engine would refuse a key file of ``status``, in words after its path, or ``None``."""
-    if not stat.S_ISREG(status.st_mode):
-        return "is not a regular file"
-    if not hasattr(os, "geteuid"):
-        # A system with no uids, as Windows, where the Engine checks none either.
+if sys.platform != "win32":
+
+    def _read_elsewhere(path: str) -> bytes:
+        """The key file's bytes at ``path``, up to one past the most it holds, once its owner and mode are judged."""
+        descriptor = _opened(path)
+        refusal = _refusal(os.fstat(descriptor))
+        if refusal is not None:
+            os.close(descriptor)
+            message = f"No key was given, and the Engine's key file {path} {refusal}"
+            raise KeyFileError(message)
+        with os.fdopen(descriptor, "rb") as file:
+            return file.read(_MAX_BYTES + 1)
+
+    def _opened(path: str) -> int:
+        """``path`` opened for reading, with no symbolic link followed and without waiting."""
+        try:
+            return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            raise _missing(path) from None
+        except OSError as error:
+            # O_NOFOLLOW refuses a symbolic link with ELOOP.
+            reason = "it is a symbolic link" if error.errno == errno.ELOOP else error.strerror
+            message = f"No key was given, and the Engine's key file {path} cannot be read: {reason}"
+            raise KeyFileError(message) from None
+
+    def _refusal(status: os.stat_result) -> str | None:
+        """Why the Engine would refuse a key file of ``status``, in words after its path, or ``None``.
+
+        Off Windows, where a file's owner and mode say who may read it.
+        """
+        if not stat.S_ISREG(status.st_mode):
+            return "is not a regular file"
+        if status.st_uid != os.geteuid():
+            return "belongs to another user, and the Engine refuses it"
+        if status.st_mode & 0o077:
+            return "has a mode that gives the group or other users rights to it, and the Engine refuses it"
         return None
-    if status.st_uid != os.geteuid():
-        return "belongs to another user, and the Engine refuses it"
-    if status.st_mode & 0o077:
-        return "has a mode that gives the group or other users rights to it, and the Engine refuses it"
-    return None
