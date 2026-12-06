@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, PlatformError, Schema } from "effect"
-import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
 import type { Dirent } from "node:fs"
-import { readdir, rmdir } from "node:fs/promises"
+import { readdir } from "node:fs/promises"
 import { win32 } from "node:path"
-import { createInterface } from "node:readline"
 import * as EntrySecurity from "./EntrySecurity.ts"
+import * as SecurityCalls from "./SecurityCalls.ts"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
@@ -15,7 +13,9 @@ import * as EntrySecurity from "./EntrySecurity.ts"
  * `0666` for each regular file and folder, whatever its list. This
  * module reads access lists through `node:ffi`, from a handle on each entry,
  * as the entries Windows keeps (`EntrySecurity`), and judges them as Linux's
- * checks judge mode bits.
+ * checks judge mode bits; it makes a private folder through `node:ffi` too,
+ * and reads this user from the process's token (`SecurityCalls`), starting
+ * no program.
  *
  * `xrio` never changes the list of a folder that was already there, since
  * another account may already have reached it or what it holds, and its
@@ -519,62 +519,8 @@ export const refusalOf = (list: AccessList, user: string): string | undefined =>
   return problem === undefined ? undefined : `${problem}, and ${waysOn}`
 }
 
-/** Windows' own folder, where its programs are. */
-const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
-
-/**
- * Runs `name`, a program of Windows' own, with `args`, and gives what it
- * printed, its lines trimmed and the empty ones left out; where it exits with
- * another status than 0, all it wrote, its errors first, is its failure. It
- * is run from Windows' system folder, since by name `PATH` could find another
- * first, as Git for Windows puts its own `whoami` before Windows'; and with
- * Windows' folder alone as its environment, with `environment` beside it,
- * which holds none of the Engine's settings, such as a proxy's credentials,
- * for a record of a crash to keep. Interrupted, it ends the program, so that
- * none is left running.
- */
-const runProgram = (
-  path: string,
-  name: string,
-  args: ReadonlyArray<string>,
-  environment: { readonly [Name in string]: string } = {}
-) =>
-  Effect.callback<ReadonlyArray<string>, AccessListUnavailable>((resume) => {
-    const child = spawn(win32.join(systemRoot(), "System32", name), [...args], {
-      windowsHide: true,
-      env: { ...environment, SystemRoot: systemRoot() },
-      stdio: ["ignore", "pipe", "pipe"]
-    })
-    let ended = false
-    const lines: Array<string> = []
-    let errors = ""
-    const end = (effect: Effect.Effect<ReadonlyArray<string>, AccessListUnavailable>) => {
-      if (!ended) {
-        ended = true
-        resume(effect)
-      }
-    }
-    createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (text) => {
-      if (text.trim() !== "") lines.push(text.trim())
-    })
-    child.stderr.setEncoding("latin1").on("data", (text: string) => (errors = `${errors}${text}`))
-    child.on("error", (cause) => end(Effect.fail(new AccessListUnavailable({ path, reason: cause.message }))))
-    child.on("close", (code) => {
-      const failure = `${errors}${lines.join("\n")}`.trim()
-      end(
-        code === 0
-          ? Effect.succeed(lines)
-          : Effect.fail(new AccessListUnavailable({ path, reason: failure || `${name} exited with ${code}` }))
-      )
-    })
-    return Effect.sync(() => {
-      ended = true
-      child.kill()
-    })
-  })
-
-/** `error`, an entry's security not read, as this module's failure, with the entry's path. */
-const unreadable = (error: EntrySecurity.EntryUnreadable) =>
+/** `error`, an entry's security not read, or a call that makes a folder or reads this user failed, as this module's. */
+const unreadable = (error: EntrySecurity.EntryUnreadable | SecurityCalls.SecurityCallFailed) =>
   new AccessListUnavailable({ path: error.path, reason: error.reason })
 
 /** What the entry at a path is, read from one handle on it (`readEntry`). */
@@ -633,19 +579,15 @@ export const read = Effect.fn("AccessList.read")(function*(path: string) {
 /** The security identifier of the account this process runs as, read once. */
 let currentUser: string | undefined
 
-/** The security identifier of the account this process runs as, as `whoami /user` gives it. */
-export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() => {
-  if (currentUser !== undefined) return Effect.succeed(currentUser)
-  return runProgram("whoami", "whoami.exe", ["/user", "/fo", "csv", "/nh"]).pipe(
-    Effect.flatMap((lines) => {
-      const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(lines.join(""))?.[1]
-      return identifier === undefined
-        ? Effect.fail(new AccessListUnavailable({ path: "whoami", reason: "it gave no security identifier" }))
-        : Effect.succeed(identifier)
-    }),
-    Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
-  )
-}).pipe(Effect.withSpan("AccessList.user"))
+/** The security identifier of the account this process runs as, read from its token (`SecurityCalls.user`). */
+export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() =>
+  currentUser === undefined
+    ? SecurityCalls.user().pipe(
+      Effect.mapError(unreadable),
+      Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
+    )
+    : Effect.succeed(currentUser)
+).pipe(Effect.withSpan("AccessList.user"))
 
 /**
  * Why `entry`, a `readdir` entry within a folder at `path`, is not one a
@@ -835,80 +777,20 @@ export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(funct
 export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
 
 /**
- * What Windows PowerShell runs to make a folder private in the one call that
- * makes it, under a name no one can guess, and move it into place, printing
- * `made`, or `there` when an entry of the folder's name was already there,
- * which it leaves as it is. The paths and the list come from the
- * environment, never as part of this text, so that nothing in a path is
- * ever read as PowerShell. The list is set again once the folder is made,
- * private already, since the call that makes it keeps the list without the
- * mark that its entries are passed on as inherited: what the folder holds
- * would take them as entries of its own. It calls .NET alone and no cmdlet:
- * a cmdlet loads its module first, which with no more environment than
- * Windows' folder took 13 s or more on a hosted runner, where this takes
- * about 0.2 s.
- */
-const makeFolderScript = [
-  "$ErrorActionPreference = 'Stop'",
-  "$security = [System.Security.AccessControl.DirectorySecurity]::new()",
-  "$security.SetSecurityDescriptorSddlForm($env:XRIO_FOLDER_LIST)",
-  "[void][System.IO.Directory]::CreateDirectory($env:XRIO_STAGED, $security)",
-  "[System.IO.Directory]::SetAccessControl($env:XRIO_STAGED, $security)",
-  "try {",
-  "  [System.IO.Directory]::Move($env:XRIO_STAGED, $env:XRIO_FOLDER)",
-  "} catch [System.IO.IOException] {",
-  "  [System.IO.Directory]::Delete($env:XRIO_STAGED)",
-  "  if ([System.IO.Directory]::Exists($env:XRIO_FOLDER) -or [System.IO.File]::Exists($env:XRIO_FOLDER)) {",
-  "    'there'",
-  "    exit 0",
-  "  }",
-  "  throw",
-  "}",
-  "'made'"
-].join("\n")
-
-/**
- * Makes the folder `folder`, which is missing, private to this account in
- * the one call that makes it, with `privateList`'s list: a folder made first
- * and given its list after takes what its parent passes on meanwhile, and
- * under a parent that lets other accounts add to what it holds, as a
- * drive's root does, another account could put an entry in it, such as a
- * key file, before its list is set. `CreateDirectory` with a security
- * descriptor, which .NET gives Windows PowerShell on every Windows, makes
- * it so. Since that call gives back a folder already there as it is, the
- * folder is made under a name no one can guess beside `folder`, and moved
- * into place by `Directory.Move`, which refuses onto any entry already of
- * that name, a file's as a folder's, where a rename would put the folder in
- * a file's place. Gives `true` once it is in place, or `false` when an
- * entry of that name appeared meanwhile, which it leaves as it is and the
- * caller takes as one that was there before.
+ * Makes the folder `folder`, which is missing and whose parent is there,
+ * private to this account in the one call that makes it, with
+ * `privateList`'s list (`SecurityCalls.makeFolder`): a folder made first and
+ * given its list after takes what its parent passes on meanwhile, and under
+ * a parent that lets other accounts add to what it holds, as a drive's root
+ * does, another account could put an entry in it, such as a key file, before
+ * its list is set. The call never takes an entry already of that name, a
+ * folder's or a file's, and leaves it as it is. Gives `true` once the folder
+ * is made, or `false` when an entry of that name appeared meanwhile, which
+ * the caller takes as one that was there before. No program is started.
  */
 export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
   const identifier = yield* user
-  const staged = win32.join(win32.dirname(folder), `.xrio-${randomBytes(16).toString("hex")}`)
-  let printed: string | undefined
-  yield* runProgram(
-    folder,
-    win32.join("WindowsPowerShell", "v1.0", "powershell.exe"),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-NoLogo",
-      "-EncodedCommand",
-      Buffer.from(makeFolderScript, "utf16le").toString("base64")
-    ],
-    { XRIO_STAGED: staged, XRIO_FOLDER: folder, XRIO_FOLDER_LIST: privateList(identifier) }
-  ).pipe(
-    Effect.tap((lines) => Effect.sync(() => (printed = lines.at(-1)))),
-    // Where the script ended before its move, as when it was interrupted, the folder it made is removed.
-    Effect.onExit(() => printed === "made" ? Effect.void : Effect.promise(() => rmdir(staged).catch(() => undefined)))
-  )
-  if (printed === "made") return true
-  if (printed === "there") return false
-  return yield* new AccessListUnavailable({
-    path: folder,
-    reason: `Windows PowerShell printed ${JSON.stringify(printed)}`
-  })
+  return yield* SecurityCalls.makeFolder(folder, privateList(identifier)).pipe(Effect.mapError(unreadable))
 })
 
 /** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */

@@ -844,7 +844,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       Effect.gen(function*() {
         // A parent that lets other users add to what it holds, as a drive's root does.
         icacls(parent, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
-        // A space, a quote, a dollar sign and a backtick, each of which PowerShell would read in a command's text.
+        // A space, a quote, a dollar sign and a backtick, each made into the folder's name as it is.
         const name = "it's $HOME `x"
         const folder = join(parent, name)
         assert.isTrue(yield* AccessList.makePrivateFolder(folder))
