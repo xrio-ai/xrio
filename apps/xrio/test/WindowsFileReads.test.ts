@@ -58,8 +58,19 @@ describe("WindowsFileReads.throughWorker", () => {
       assert.strictEqual(next?.contents?.toString("utf8"), "again")
     }))
 
+  it.live("fails only the reads of a worker that throws, not one asked of the next worker before the first one's exit", () =>
+    Effect.gen(function*() {
+      const read = WindowsFileReads.throughWorker(standIn)
+      // Node gives the worker's error, which fails this read, and then its exit; the read asked at once in between
+      // goes to the next worker.
+      const failed = yield* Effect.flip(read("throw", 1_024))
+      assert.include(failed.reason, "the worker that reads it failed: a stand-in's uncaught error")
+      const next = yield* read("again", 1_024)
+      assert.strictEqual(next?.contents?.toString("utf8"), "again")
+    }))
+
   it.live(
-    "lets its process end once no read waits, a read given up on while the worker holds it among them",
+    "lets its process end once no read waits, a read given up on while the worker waits in a call Node cuts short among them",
     () =>
       Effect.gen(function*() {
         const begun = Date.now()

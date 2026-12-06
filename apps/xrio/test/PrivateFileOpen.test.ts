@@ -150,9 +150,10 @@ const throughWorker = WindowsFileReads.throughWorker(fileReaderWorkerScript)
  * made to wait as the mock's open waits, then read through the worker, the
  * one handle it opens counted as given and, once `opens.closeHold` lets it,
  * closed. A read given up on goes on to its end, as an open given up on
- * does. Every case below is given it; off Windows nothing reads through it.
+ * does. The cases of an interrupted read and of a file system slow to open
+ * below are given it; off Windows nothing reads through it.
  */
-const heldReads: WindowsFileReads.ReadFile = (path, limit) =>
+const heldReads: WindowsFileReads.ReadThroughOneHandle = (path, limit) =>
   Effect.callback((resume) => {
     let abandoned = false
     void (async () => {

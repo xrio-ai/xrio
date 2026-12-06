@@ -7,6 +7,8 @@
 //   that nothing is there;
 // - `fail`: answers that the read failed;
 // - `exit`: ends the worker with status 3, answering nothing;
+// - `throw`: throws, uncaught, which ends the worker with an error and then
+//   an exit;
 // - any other: answers a file whose bytes are the path's text, with an empty
 //   access list.
 import { parentPort } from "node:worker_threads"
@@ -23,6 +25,8 @@ parentPort?.on("message", ({ id, path }: Request) => {
     answer({ id, failure: { path, reason: "a stand-in's failure" } })
   } else if (path === "exit") {
     process.exit(3)
+  } else if (path === "throw") {
+    throw new Error("a stand-in's uncaught error")
   } else {
     answer({
       id,
