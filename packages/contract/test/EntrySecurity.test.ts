@@ -250,6 +250,11 @@ const device = (last: string) =>
   } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
   + "this read opens reads as a file: name it otherwise"
 
+/** Why a path that ends in a separator, and is no root, is refused. */
+const endsInSeparator =
+  "it ends in a separator, which Windows reads as asking for a folder and the form this read opens "
+  + "drops, so a file there would be read in its place: name it without that end"
+
 /** Why a path through `share`, a share of pipes and mailslots, is refused. */
 const pipeShare = (share: string) =>
   `it is in the share ${
@@ -517,6 +522,13 @@ describe("EntrySecurity.entryWith", () => {
     Effect.gen(function*() {
       for (
         const [given, reason] of [
+          // A separator at the end, which Windows reads as asking for a folder, in every form and either kind.
+          ["C:\\state\\engine.key\\", endsInSeparator],
+          ["C:\\state\\engine.key/", endsInSeparator],
+          ["C:\\state\\\\", endsInSeparator],
+          ["\\\\.\\C:\\state\\", endsInSeparator],
+          ["\\\\?\\C:\\state\\", endsInSeparator],
+          ["\\\\server\\share\\state\\", endsInSeparator],
           // The path module drops a . or .. part, turns / into \ and joins doubled separators; Windows does not.
           ["\\\\?\\C:\\new\\..\\state", rewritten("\\\\?\\C:\\state")],
           ["\\\\?\\C:\\new\\.\\state", rewritten("\\\\?\\C:\\new\\state")],
@@ -552,6 +564,7 @@ describe("EntrySecurity.entryWith", () => {
           ["C:\\xrio\\lpt\u00B9", device("lpt\u00B9")],
           ["C:\\xrio\\AUX .json", device("AUX .json")],
           ["\\\\?\\C:\\xrio\\CONOUT$", device("CONOUT$")],
+          ["C:\\xrio\\AUX  .json", device("AUX  .json")],
           ["\\\\server\\share\\prn", device("prn")]
         ] as const
       ) {
@@ -576,6 +589,10 @@ describe("EntrySecurity.entryWith", () => {
           ["\\\\server\\share\\xrio\\engine.key", "\\\\?\\UNC\\server\\share\\xrio\\engine.key"],
           ["\\\\?\\UNC\\server\\share\\engine.key", "\\\\?\\UNC\\server\\share\\engine.key"],
           ["C:\\", "\\\\?\\C:\\"],
+          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
+          // A name whose part before the period ends in a space other than the ASCII one is no device's.
+          ["C:\\xrio\\AUX\u00A0.json", "\\\\?\\C:\\xrio\\AUX\u00A0.json"],
+          ["C:\\xrio\\NUL\u3000", "\\\\?\\C:\\xrio\\NUL\u3000"],
           // A device's name is one only as the last part, and only whole.
           ["C:\\NUL\\engine.key", "\\\\?\\C:\\NUL\\engine.key"],
           ["C:\\xrio\\COM10", "\\\\?\\C:\\xrio\\COM10"],

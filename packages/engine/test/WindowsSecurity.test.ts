@@ -155,6 +155,35 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
       )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect("refuses a file's name given with a separator after it, which Windows reads as a folder's, opening nothing", () =>
+    Effect.gen(function*() {
+      const folder = mkdtempSync(join(tmpdir(), "entry-security-"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(folder, { recursive: true, force: true })))
+      const file = join(folder, "engine.key")
+      writeFileSync(file, "a key")
+      const functions = (yield* WindowsSecurity.functionsOf(file, NodeFfi.load(), process.versions.node)).read
+      // Windows' own functions, each open counted.
+      let opens = 0
+      const counted: EntryFunctions = {
+        ...functions,
+        kernel: {
+          ...functions.kernel,
+          CreateFileW: (...args) => {
+            opens++
+            return functions.kernel.CreateFileW(...args)
+          }
+        }
+      }
+      for (const given of [`${file}\\`, `${file}/`]) {
+        const refused = yield* Effect.flip(entryWith(counted, given, 64))
+        assert.strictEqual(refused.path, given)
+        assert.include(refused.reason, "it ends in a separator, which Windows reads as asking for a folder")
+      }
+      assert.strictEqual(opens, 0)
+      // The file by its own name is read.
+      assert.strictEqual((yield* entryWith(counted, file, 64))?.contents?.toString("utf8"), "a key")
+    }).pipe(Effect.scoped))
+
   it.effect("reads as a link, with no bytes, a name made a link to the very same file just before its one open", () =>
     Effect.gen(function*() {
       const folder = mkdtempSync(join(tmpdir(), "entry-security-"))

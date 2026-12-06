@@ -410,8 +410,8 @@ const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
 /**
  * The shares through which a server gives its named pipes and mailslots, and
  * the one SMB serves them through, rather than files: a path through
- * `\\\\server\\pipe\\` opens a pipe of that server, this machine's among them, and
- * so connects to whatever process serves it.
+ * `\\server\pipe\` opens a pipe of that server, this machine's among them,
+ * and so connects to whatever process serves it.
  */
 const pipeShare = /^(?:pipe|mailslot|ipc\$)$/iu
 
@@ -429,7 +429,7 @@ export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
  * devices: the console and its two sides, the printer, the auxiliary
  * device, the null device, and each serial and parallel port, in any case;
  * `pathProblem` reads a name up to its first period, without the spaces
- * before it. On a hosted `windows-2025` runner, `<folder>\NUL` opened the
+ * before it, the ASCII space alone, as Windows' rule names it. On a hosted `windows-2025` runner, `<folder>\NUL` opened the
  * null device, and `\\?\<folder>\NUL` a file of that name.
  */
 const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])$/iu
@@ -441,6 +441,9 @@ const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00
  * where it reads an ordinary path by rules of its own; so a path is opened
  * only where the two name the same entry, and that entry is on a drive or a
  * share. Refused, before anything is opened:
+ * - a path that ends in a separator, `\` or `/`, but a root, which Windows
+ *   reads as asking for a folder and the path module drops, so that a file
+ *   of that name would be read in its place;
  * - a path given in the extended form that the path module would open as
  *   another, as it drops a `.` or `..` part, turns `/` into `\` and joins
  *   doubled separators, where Windows would read each as written;
@@ -456,6 +459,10 @@ const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00
  *   extended form as a file of that name.
  */
 export const pathProblem = (path: string): string | undefined => {
+  if (/[\\/]$/u.test(path) && win32.parse(path).root !== path) {
+    return "it ends in a separator, which Windows reads as asking for a folder and the form this read opens drops, so a "
+      + "file there would be read in its place: name it without that end"
+  }
   const opened = win32.toNamespacedPath(path)
   if (path.startsWith("\\\\?\\") && opened !== path) {
     return `it is in Windows' extended form, which Windows reads as written, and would be opened as ${opened}, `
@@ -481,7 +488,7 @@ export const pathProblem = (path: string): string | undefined => {
       + "this read opens keeps, so the two name different entries: name it without that end"
   }
   const last = parts.at(-1) ?? ""
-  return deviceName.test(last.split(".")[0]?.trimEnd() ?? "")
+  return deviceName.test(last.split(".")[0]?.replace(/ +$/u, "") ?? "")
     ? `its last part ${
       JSON.stringify(last)
     } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
@@ -525,13 +532,14 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * open asks that whatever serves what it reaches may act for this process
  * only as an anonymous account (`SECURITY_ANONYMOUS`), so that a pipe's
  * server reached by a spelling the path's rule does not know can neither act
- * as this user nor learn who it is: with no such request, a pipe's server
- * cannot act as a client that wrote nothing, which this read never writes;
- * with one for identification alone, it learns the client's account at once,
- * as a hosted runner showed. A file or a folder on a disk opens as before,
- * through a share too. Its
- * owner and its list come from one
- * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
+ * as this user nor read its account by acting as it, though a local pipe's
+ * server can still read the client's process and session from its own
+ * handle. With no such request, a pipe's server cannot act as a client that
+ * wrote nothing, which this read never writes; with one for identification
+ * alone, it learns the client's account at once, as a hosted runner showed.
+ * A file or a folder on a disk opens as before, through a share too. Its
+ * owner and its list come from one `GetSecurityInfo` on that handle, so
+ * that they are one entry's. A file is
  * opened as any account opens one, so that a deny of reading its list holds
  * against this user; a folder can only be opened with backup semantics,
  * which for an account whose backup privilege is enabled, as an
