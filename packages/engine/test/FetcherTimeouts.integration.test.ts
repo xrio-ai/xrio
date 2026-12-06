@@ -311,7 +311,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const page = `${origin}/long`
             const overrunMessages = [
               `${page} did not answer in time`,
-              `${page} answered, but its body did not come in time`,
+              `${page} answered, but its page did not come in time`,
               `No time was left to load ${page} after preparing its Session`,
               `The Session to load ${page} was not prepared in the page's time`
             ]

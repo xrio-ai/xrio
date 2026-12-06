@@ -2247,10 +2247,9 @@ const countSent = (sent: Map<string, number>, page: Page, params: Network.Reques
  * request was sent before the one the response answers (`sentBefore`), which
  * names the response among its request's: a response as the network received
  * it, by its status, headers and the URL it answered (`Network`); a redirect
- * the browser followed that the network did not receive for the request, by
- * its status and the URL it answered (`Redirected`), as one the browser made
- * itself to upgrade a request to HTTPS, or took from its cache, which the
- * site sent nothing for; or the response the page got (`Page`).
+ * of the site's the browser followed, by its status and the URL it answered,
+ * as the browser sends the request again, when the network had not reported
+ * its headers by then (`Redirected`); or the response the page got (`Page`).
  */
 export type DocumentResponse =
   | {
@@ -2276,21 +2275,15 @@ export type DocumentResponse =
   }
 
 /**
- * Whether a response to one of the page's documents, as
- * {@link observeDocumentResponses} reports it, is a redirect Chrome follows:
- * one it followed without the network receiving it (`Redirected`), or one
- * the network received, by the rule the hold follows: a 301, 302, 303, 307
- * or 308 that names where it leads. A 300 is not one, nor a redirect status
- * with no `Location`: Chrome shows either as the page. The response the page
- * gets never is one.
+ * Whether a redirect the browser reports as it sends a request again is one
+ * it made itself, which no site sent: Chromium marks each so, with the status
+ * text "Internal Redirect", as to send a request again with a client hint it
+ * was asked for or to keep to a site's HSTS rule, or with a
+ * `Non-Authoritative-Reason` header, as to upgrade a request to HTTPS.
  */
-export const isRedirect = (response: DocumentResponse): boolean =>
-  response._tag === "Redirected" ||
-  (response._tag === "Network" &&
-    followsAsRedirect(
-      response.status,
-      Object.entries(response.headers).flatMap(([name, value]) => typeof value === "string" ? [{ name, value }] : [])
-    ))
+const madeByBrowser = (response: Network.Response): boolean =>
+  response.statusText === "Internal Redirect" ||
+  Object.keys(response.headers).some((name) => name.toLowerCase() === "non-authoritative-reason")
 
 /**
  * What the browser reports of the responses to the page's documents, from now
@@ -2307,10 +2300,12 @@ export const isRedirect = (response: DocumentResponse): boolean =>
  * response, before or after the page's response. Chrome 156 reports no
  * headers of the response to a request it sent again for a client hint.
  *
- * A redirect whose headers the browser says it will not report comes as
- * `Redirected`, as the browser sends the request again: the network did not
- * receive it for the request, since the browser reports the headers of every
- * response the network receives.
+ * A redirect of the site's whose headers the network has not reported when
+ * the browser sends the request again comes then too, as `Redirected`, from
+ * the browser's report of the redirect: one taken from the browser's cache,
+ * whose headers never come, and one whose headers come later, as `Network`,
+ * so that a redirect followed is never missed while they are awaited. A
+ * redirect the browser made itself is not reported: no site sent it.
  *
  * The response the page gets comes as `Page`: a text one only once the
  * browser has sniffed its first 1,024 bytes, or its end, so that one whose
@@ -2356,22 +2351,19 @@ export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses
           })
           return Result.failVoid
         }
-        // The redirect, unless its headers were reported already: owed by the network, or never received by it.
         const redirect = { url: request.url, sentBefore: before ?? 0 }
-        const reported = request.reported
+        const unreported = !request.reported
+        if (params.redirectHasExtraInfo && unreported) request.owed.push(redirect)
         request.url = params.request.url
         request.reported = false
-        if (reported) return Result.failVoid
-        if (params.redirectHasExtraInfo) {
-          request.owed.push(redirect)
-          return Result.failVoid
-        }
-        return Result.succeed({
-          _tag: "Redirected",
-          loaderId: request.loaderId,
-          ...redirect,
-          status: params.redirectResponse.status
-        })
+        return unreported && !madeByBrowser(params.redirectResponse)
+          ? Result.succeed({
+            _tag: "Redirected",
+            loaderId: request.loaderId,
+            ...redirect,
+            status: params.redirectResponse.status
+          })
+          : Result.failVoid
       }
       if (report.method === "Network.responseReceivedExtraInfo") {
         const { params } = report

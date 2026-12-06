@@ -1481,6 +1481,8 @@ const requestSent = (
     readonly frameId?: string
     readonly redirectedFrom?: number
     readonly headersReported?: boolean
+    /** The redirect's status text and headers, as the browser reports the redirect it followed. */
+    readonly redirect?: { readonly statusText: string; readonly headers: Record<string, string> }
   } = {}
 ) =>
   browser.emit("Network.requestWillBeSent", {
@@ -1496,7 +1498,14 @@ const requestSent = (
     redirectHasExtraInfo: options.headersReported ?? true,
     ...(options.redirectedFrom === undefined
       ? {}
-      : { redirectResponse: { url: request.url, status: options.redirectedFrom, headers: {} } })
+      : {
+        redirectResponse: {
+          url: request.url,
+          status: options.redirectedFrom,
+          statusText: options.redirect?.statusText ?? "Found",
+          headers: options.redirect?.headers ?? {}
+        }
+      })
   }, "S1")
 
 /** Reports the headers of a response to the request `requestId` as the network received them. */
@@ -1560,7 +1569,10 @@ describe("Page.observeDocumentResponses", () => {
         yield* headersReceived(browser, "L1", 302, { location: "/page" })
         yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
         yield* headersReceived(browser, "L1", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" })
-        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 307 })
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, {
+          redirectedFrom: 307,
+          redirect: { statusText: "Internal Redirect", headers: { Location: "https://a.test/page" } }
+        })
         yield* responded("https://a.test/page", 429)
         // The page's next document, whose request the page's own script started.
         yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/next" })
@@ -1580,21 +1592,23 @@ describe("Page.observeDocumentResponses", () => {
       Effect.gen(function*() {
         const { browser, page, responded } = yield* openPage()
         const responses = yield* Page.observeDocumentResponses(page)
-        const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 5)))
+        const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 6)))
         // The request sent again after a 302 whose headers come only after it, then a 503's.
         yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/hop" })
         yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
         yield* headersReceived(browser, "L1", 302, { location: "/page" })
         yield* headersReceived(browser, "L1", 503)
         yield* responded("https://a.test/page", 503)
-        // A request sent again whose redirected response's headers the browser says it reports none of.
+        // A request sent again whose redirected response's headers the browser says it reports none of, as for one from its cache.
         yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/one" })
         yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/two" }, {
           redirectedFrom: 302,
           headersReported: false
         })
         yield* headersReceived(browser, "L2", 200)
+        // Each redirect comes as the request is sent again, the first's headers too once they come.
         assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+          ["Redirected", "L1", 0, "https://a.test/hop", 302],
           ["Network", "L1", 0, "https://a.test/hop", 302, { location: "/page" }],
           ["Network", "L1", 1, "https://a.test/page", 503, {}],
           ["Page", "L1", 1, 503],
@@ -1604,40 +1618,46 @@ describe("Page.observeDocumentResponses", () => {
       })
   )
 
-  it.effect(
-    "gives a redirect whose headers the browser says it will not report as Redirected, as it sends the request again, and a redirect whose headers came no second time",
-    () =>
-      Effect.gen(function*() {
-        const { browser, page, responded } = yield* openPage()
-        const responses = yield* Page.observeDocumentResponses(page)
-        const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 5)))
-        // Two redirects the network did not receive, as an upgrade to HTTPS and one from the cache, then the page's.
-        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "http://a.test/" })
-        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" }, {
-          redirectedFrom: 307,
-          headersReported: false
-        })
-        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/home" }, {
-          redirectedFrom: 301,
-          headersReported: false
-        })
-        // A redirect whose headers came before the report that its request was sent again, which says it has none.
-        yield* headersReceived(browser, "L1", 302, { location: "/page" })
-        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, {
-          redirectedFrom: 302,
-          headersReported: false
-        })
-        yield* headersReceived(browser, "L1", 200)
-        yield* responded("https://a.test/page", 200)
-        assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
-          ["Redirected", "L1", 0, "http://a.test/", 307],
-          ["Redirected", "L1", 1, "https://a.test/", 301],
-          ["Network", "L1", 2, "https://a.test/home", 302, { location: "/page" }],
-          ["Network", "L1", 3, "https://a.test/page", 200, {}],
-          ["Page", "L1", 3, 200]
-        ])
+  it.effect("reports no redirect the browser made itself, by Chromium's marks, and one of the site's however it is marked", () =>
+    Effect.gen(function*() {
+      const { browser, page, responded } = yield* openPage()
+      const responses = yield* Page.observeDocumentResponses(page)
+      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 3)))
+      // An upgrade to HTTPS, then an HSTS rule's redirect, as Chromium makes them, neither with headers to report.
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "http://a.test/" })
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" }, {
+        redirectedFrom: 307,
+        headersReported: false,
+        redirect: {
+          statusText: "Temporary Redirect",
+          headers: { Location: "https://a.test/", "Non-Authoritative-Reason": "HttpsUpgrades" }
+        }
       })
-  )
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://b.test/" }, {
+        redirectedFrom: 307,
+        headersReported: false,
+        redirect: { statusText: "Internal Redirect", headers: { Location: "https://b.test/" } }
+      })
+      // A redirect of the site's, from the browser's cache.
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://b.test/home" }, {
+        redirectedFrom: 301,
+        headersReported: false,
+        redirect: { statusText: "Moved Permanently", headers: { location: "/home" } }
+      })
+      // A request sent again with a client hint a 403 asked for, back to the first URL, as Chromium restarts it.
+      yield* headersReceived(browser, "L1", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" })
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "http://a.test/" }, {
+        redirectedFrom: 307,
+        headersReported: false,
+        redirect: { statusText: "Internal Redirect", headers: { Location: "http://a.test/" } }
+      })
+      yield* responded("http://a.test/", 200)
+      assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+        ["Redirected", "L1", 2, "https://b.test/", 301],
+        ["Network", "L1", 3, "https://b.test/home", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" }],
+        ["Page", "L1", 4, 200]
+      ])
+    }))
 
   it.effect("gives the headers of a response thrown away that come after the page's response as that response's", () =>
     Effect.gen(function*() {
@@ -1647,7 +1667,10 @@ describe("Page.observeDocumentResponses", () => {
       // A critical-hint resend reported before the headers of the 429 it threw away, which come only after the
       // page's response; then a header report of no response owed, the page's own.
       yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" })
-      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 307 })
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, {
+        redirectedFrom: 307,
+        redirect: { statusText: "Internal Redirect", headers: { Location: "https://a.test/page" } }
+      })
       yield* responded("https://a.test/page", 200)
       yield* headersReceived(browser, "L1", 429, { "retry-after": "600" })
       yield* headersReceived(browser, "L1", 200)
@@ -3106,57 +3129,6 @@ describe("Page.redirectTarget", () => {
       ]
       assert.strictEqual(Page.redirectTarget("https://a.test/dir/page", headers), target, locations.join(" "))
     }
-  })
-})
-
-/** A response to a page's document as the network reports it, to `https://a.test/dir/page`. */
-const networkResponse = (status: number, headers: Readonly<Record<string, unknown>>): Page.DocumentResponse => ({
-  _tag: "Network",
-  loaderId: "L1",
-  sentBefore: 0,
-  url: "https://a.test/dir/page",
-  status,
-  headers
-})
-
-describe("Page.isRedirect", () => {
-  it("is a redirect Chrome follows: one the network did not receive, or one of its five statuses with a Location that is not empty, as the network reports it", () => {
-    const cases: ReadonlyArray<readonly [Page.DocumentResponse, boolean, string]> = [
-      ...[301, 302, 303, 307, 308].map((status) =>
-        [networkResponse(status, { Location: "next" }), true, `${status} with a Location`] as const
-      ),
-      [networkResponse(302, {}), false, "302 with no Location"],
-      [networkResponse(302, { location: "" }), false, "302 with an empty Location"],
-      [networkResponse(300, { location: "/choices" }), false, "300 with a Location"],
-      [networkResponse(304, { location: "/next" }), false, "304 with a Location"],
-      [
-        { _tag: "Redirected", loaderId: "L1", sentBefore: 0, url: "http://a.test/", status: 307 },
-        true,
-        "a redirect the network did not receive"
-      ],
-      [
-        {
-          _tag: "Page",
-          loaderId: "L1",
-          sentBefore: 0,
-          response: {
-            url: "https://a.test/",
-            status: 302,
-            statusText: "Found",
-            headers: { location: "/next" },
-            mimeType: "text/html",
-            charset: "utf-8",
-            connectionReused: false,
-            connectionId: 1,
-            encodedDataLength: 0,
-            securityState: "neutral"
-          }
-        },
-        false,
-        "the response the page got"
-      ]
-    ]
-    for (const [response, redirect, name] of cases) assert.strictEqual(Page.isRedirect(response), redirect, name)
   })
 })
 

@@ -134,8 +134,8 @@ export const blockedDescription =
   "attempts the network or the browser failed may come between the two, and one that is itself the last attempt " +
   "leaves the Fetch ending with its own failure. Attempts, and the meta beside the error, count to the last " +
   "attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
-  "response came, or one that got only redirects the browser made itself or took from its cache, does not count " +
-  "as answered; one that got a response of the site's, a redirect's included, does, however it ended. A Search " +
+  "response came, or one that got only redirects the browser made itself, as to upgrade a request to HTTPS, does not " +
+  "count as answered; one that got a response of the site's, a redirect's included, does, however it ended. A Search " +
   "whose results page, fetched twice, did not answer its query ends with blocked too: its status is the second " +
   "page's, and its attempts those of both"
 
