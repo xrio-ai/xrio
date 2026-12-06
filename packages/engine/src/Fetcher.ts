@@ -3761,8 +3761,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * with. A last attempt that the site had not answered when its time ran
    * out (`siteAnswer` says `unanswered`, which its `NoAnswer` fixed then,
    * whatever `plan`'s `responseCame` tells after) gives way to the latest
-   * attempt the site answered with a response (`answered`, or one came),
-   * when that one read the page as a block: the request ends with that
+   * attempt the site answered with a response (`answered`, as read at its
+   * end), when that one read the page as a block: the request ends with that
    * block, since the time cut the retries after it off before they learned
    * anything of the page.
    * An attempt that tells nothing of the page (`unknown`, with no response),

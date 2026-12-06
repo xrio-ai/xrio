@@ -2247,11 +2247,11 @@ const countSent = (sent: Map<string, number>, page: Page, params: Network.Reques
  * request was sent before the one the response answers (`sentBefore`), which
  * names the response among its request's: a response as the network received
  * it, by its status, headers and the URL it answered (`Network`); a redirect
- * the network received that the browser followed, by its status and the URL
- * it answered, as the browser sends the request again, when the network had
- * not reported its headers by then (`Redirected`), its status the browser's
- * own where it sends the request again for a client hint the site asked for;
- * or the response the page got (`Page`).
+ * the network received that the browser followed, or the browser's resend
+ * for a client hint after a response the network received, its status then
+ * the browser's 307, by its status and the URL it answered, as the browser
+ * sends the request again, when the network had not reported the headers
+ * before it by then (`Redirected`); or the response the page got (`Page`).
  */
 export type DocumentResponse =
   | {

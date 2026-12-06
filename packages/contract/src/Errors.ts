@@ -133,11 +133,10 @@ export const blockedDescription =
   "ran out or the attempt after it did not begin, with no Session prepared or no time or turn left among the " +
   "Site's requests; attempts the network or the browser failed may come between the two, and one that is itself " +
   "the last attempt leaves the Fetch ending with its own failure. Attempts, and the meta beside the error, count to " +
-  "the last attempt that began. An attempt that got no response over the network in that attempt does not count as " +
-  "answered: one the network or the browser failed before any response came, and one that got only redirects the " +
-  "network did not receive in it, as one the browser made itself to upgrade a request to HTTPS, or took from its " +
-  "cache. One that got a response over the network in that attempt, a redirect's included, does, however it ended. " +
-  "A Search whose results page, fetched twice, did not answer its query ends with blocked too: its status is the " +
+  "the last attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before " +
+  "any response came, does not count as answered; one that got a response, a redirect's included, does, however it " +
+  "ended. A redirect counts only when the network received it in that attempt: one the browser made itself, as to " +
+  "upgrade a request to HTTPS, or took from its cache, does not. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its status is the " +
   "second page's, and its attempts those of both"
 
 /**
