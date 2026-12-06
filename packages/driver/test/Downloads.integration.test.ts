@@ -70,8 +70,8 @@ const holdsDownload = (descriptor: number) => {
   return readSync(descriptor, bytes, 0, bytes.length, 0) === bytes.length && bytes.toString() === payload
 }
 
-/** What `TemporaryFilesWorker.ts` posts for a file it found: its descriptor where it could still open it. */
-const FoundFile = Schema.Struct({ path: Schema.String, descriptor: Schema.optional(Schema.Number) })
+/** What `TemporaryFilesWorker.ts` posts for a file it found and opened. */
+const FoundFile = Schema.Struct({ path: Schema.String, descriptor: Schema.Number })
 
 /**
  * Watches `directories`, not those under them, until the scope closes, with
@@ -84,9 +84,21 @@ const FoundFile = Schema.Struct({ path: Schema.String, descriptor: Schema.option
  */
 const watchFirstFiles = Effect.fn("Downloads.watchFirstFiles")(function*(directories: ReadonlyArray<string>) {
   const found: Array<typeof FoundFile.Type> = []
+  // Added before the worker, so it runs once the worker has ended and posts
+  // nothing more. The worker does not track what it opens, so each descriptor
+  // is closed here and only here: a worker that tracked them would close them
+  // again at its end, and with them any file that took the same number since.
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const { descriptor } of found) closeSync(descriptor)
+    })
+  )
   yield* Effect.acquireRelease(
     Effect.callback<Worker>((resume) => {
-      const worker = new Worker(new URL("TemporaryFilesWorker.ts", import.meta.url), { workerData: directories })
+      const worker = new Worker(new URL("TemporaryFilesWorker.ts", import.meta.url), {
+        workerData: directories,
+        trackUnmanagedFds: false
+      })
       worker.on("message", (message: unknown) => {
         if (message === "listed") resume(Effect.succeed(worker))
         else if (Schema.is(FoundFile)(message)) found.push(message)
@@ -95,17 +107,7 @@ const watchFirstFiles = Effect.fn("Downloads.watchFirstFiles")(function*(directo
     }),
     (worker) => Effect.promise(() => worker.terminate())
   )
-  // Added after the worker, so it runs before the worker ends, which closes what the worker opened.
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      for (const { descriptor } of found) {
-        if (descriptor !== undefined) closeSync(descriptor)
-      }
-    })
-  )
-  const held = Effect.sync(() =>
-    found.filter(({ descriptor }) => descriptor !== undefined && holdsDownload(descriptor))
-  ).pipe(
+  const held = Effect.sync(() => found.filter(({ descriptor }) => holdsDownload(descriptor))).pipe(
     Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (files) => files.length > 0 }),
     Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed([]) }),
     Effect.map((files) => files.map(({ path }) => path))
@@ -144,6 +146,22 @@ const downloadUntilFirstFileHeld = Effect.fn("Downloads.downloadUntilFirstFileHe
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
+  // The watcher's own case, with no browser. Its finalizer closes each
+  // descriptor after the worker has ended, so a worker that also closed them
+  // at its end would make that close fail with EBADF, and the case with it.
+  it.effect("closes each file the watcher held once, itself, after its worker has ended", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-first-files-" })
+      const file = join(directory, ".org.chromium.Chromium.a1B2c3")
+      const held = yield* Effect.scoped(Effect.gen(function*() {
+        const firstFiles = yield* watchFirstFiles([directory])
+        yield* fileSystem.writeFileString(file, payload)
+        return yield* firstFiles.held
+      }))
+      assert.deepStrictEqual(held, [file])
+    }))
+
   it.effect.skipIf(executablePath === undefined)(
     "keeps download destinations inside the browser's directory",
     (test) =>
@@ -272,11 +290,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
         const directory = `${browser.userDataDir}/Xrio Sessions/${context.id}`
         yield* Page.navigate(page, server.origin, { maxWait: "10 seconds" })
         assert.isTrue(yield* fileSystem.exists(directory))
-        const firstFiles = yield* watchFirstFiles([directory])
         // The native delegate chooses the initial file before the save prompt,
         // which cancels the download in headless Mode. Observing its creation
         // here checks the real Session preference.
-        yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+        yield* Effect.scoped(Effect.gen(function*() {
+          const firstFiles = yield* watchFirstFiles([directory])
+          yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+        }))
         // Chrome's off-the-record save prompt cancels in headless Mode. Allow
         // this test download at the native destination checked above, so its
         // completed file exercises the Session's existing cleanup too.

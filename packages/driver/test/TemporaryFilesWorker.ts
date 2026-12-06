@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * A worker of `Downloads.integration.test.ts`' `watchFirstFiles`: lists each
- * directory `workerData.directories` names, over and over until the worker is
- * ended, and opens each new file whose name is Chromium's for a temporary
- * file, posting its path and descriptor, or its path alone where it was gone
- * between the listing and the open. Descriptors are the process's, so the
- * test's thread reads what was opened here. It posts `"listed"` once every
- * directory has been listed, before which a file is not looked for.
+ * directory `workerData` names, over and over until the worker is ended, and
+ * opens each new file whose name is Chromium's for a temporary file, posting
+ * its path and descriptor. A file gone between the listing and the open is
+ * not posted. Descriptors are the process's, so the test's thread reads what
+ * was opened here, and it closes them: the worker is started without tracking
+ * them, so its end closes none. It posts `"listed"` once every directory has
+ * been listed, which the test's first download waits for; files found during
+ * that first listing are posted as they are opened.
  *
  * A loop of its own, and not the system's events for the directories: a
  * download's first file lives for milliseconds, and on a busy Mac the event
@@ -43,7 +45,7 @@ for (;;) {
       try {
         post({ path, descriptor: openSync(path, "r") })
       } catch {
-        post({ path })
+        // Gone before it could be opened: nothing of it can be read.
       }
     }
   }
