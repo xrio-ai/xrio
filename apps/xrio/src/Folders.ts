@@ -108,7 +108,8 @@ const localAppData = (home: string): Effect.Effect<string, UnusableFolder | Conf
  * on Linux, and on any other system until it has its own, `xrio` in
  * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or relative,
  * which the XDG Base Directory Specification says to ignore. The location
- * database's default and the browser directory's are in it.
+ * database's default is in it, and on Linux and macOS the browser
+ * directory's.
  */
 const cacheFolder = (
   platform: NodeJS.Platform,
@@ -145,24 +146,32 @@ export const defaultLocationDatabase = (
 
 /**
  * Where `xrio browser update` installs builds of Xrio Browser by default,
- * `browsers` beside the location database in `xrio`'s folder for caches
- * (`cacheFolder`), as a download that can be made again is: `xrio/browsers`
- * in `~/Library/Caches` on macOS; `xrio\Cache\browsers` in `LOCALAPPDATA`
- * on Windows; on Linux, and on any other system until it has its own, in
- * `XDG_CACHE_HOME`, or in `~/.cache` when that is unset, empty or
- * relative. Nothing keeps a state directory from holding it, as where
- * `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one folder, or where a state
- * directory is named in the folder for caches. Removing the Engine's state
- * deletes `engine.db`, its `-wal` and `-shm` files and `cache`, and nothing
- * else, so it keeps a browser directory unless that is `cache` or inside
- * it. Joined as written, as the location database is. Refused as the
- * location database's default is (`UnusableFolder`).
+ * as a download that can be made again is: `browsers` beside the location
+ * database in `xrio`'s folder for caches (`cacheFolder`), `xrio/browsers`
+ * in `~/Library/Caches` on macOS, and on Linux, and on any other system
+ * until it has its own, in `XDG_CACHE_HOME`, or in `~/.cache` when that is
+ * unset, empty or relative; on Windows `xrio\Browsers` in `LOCALAPPDATA`,
+ * beside the folder for caches, `xrio\Cache`, and not in it: there a folder
+ * `xrio` opens private may hold nothing with an access list of its own, and
+ * the browser directory and the location database's folder are each opened
+ * so, so neither may hold the other. On Linux and macOS nothing keeps a
+ * state directory from holding it, as where `XDG_CACHE_HOME` and
+ * `XDG_DATA_HOME` are one folder, or where a state directory is named in
+ * the folder for caches; on Windows a state directory that holds it is
+ * refused at its next open, since the browser directory has an access list
+ * of its own. Removing the Engine's state deletes `engine.db`, its `-wal`
+ * and `-shm` files and `cache`, and nothing else, so it keeps a browser
+ * directory unless that is `cache` or inside it. Joined as written, as the
+ * location database is. Refused as the location database's default is
+ * (`UnusableFolder`).
  */
 export const defaultBrowserDirectory = (
   platform: NodeJS.Platform,
   home: string
 ): Effect.Effect<string, UnusableFolder | Config.ConfigError> =>
-  cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "browsers")))
+  platform === "win32"
+    ? Effect.map(localAppData(home), (folder) => joinedAsWrittenOn(platform, folder, "xrio", "Browsers"))
+    : cacheFolder(platform, home).pipe(Effect.map((cache) => joinedAsWrittenOn(platform, cache, "browsers")))
 
 /**
  * Where the Engine keeps its state by default, in the system's folder for an

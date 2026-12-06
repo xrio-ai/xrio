@@ -327,6 +327,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.isTrue(Option.isNone(own))
     }).pipe(Effect.scoped))
 
+  it.effect("reads again, and follows, a link whose target is made between the read that found it missing and the next", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const gone = path.join(folder, "gone")
+      const link = path.join(folder, "link")
+      symlinkSync(gone, link, process.platform === "win32" ? "junction" : "dir")
+      // The target is made as the link is read, after `realpath` found nothing there.
+      let made = false
+      const appearing: FileSystem.FileSystem = {
+        ...fileSystem,
+        readLink: (at) =>
+          Effect.suspend(() => {
+            if (at === link && !made) {
+              made = true
+              mkdirSync(gone)
+            }
+            return fileSystem.readLink(at)
+          })
+      }
+      const resolved = yield* Storage.systemPath(path.join(link, "new")).pipe(
+        Effect.provideService(FileSystem.FileSystem, appearing)
+      )
+      assert.isTrue(made)
+      assert.strictEqual(resolved, path.join(yield* systemPath(gone), "new"))
+    }).pipe(Effect.scoped))
+
   it.effect("reads a .. in a link's own target where the system reads it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
@@ -365,6 +393,76 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.include(refused.reason, "other users may write in it")
       assert.strictEqual((yield* fileSystem.stat(own)).mode & 0o777, 0o770)
     }).pipe(Effect.scoped))
+
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a folder another process makes open to others between the look and its making, leaving it as it is",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = path.join(folder, "browsers")
+        // Missing at the look; just before it is made, another process of this user makes it, open to others, so the
+        // making, of every missing part, makes nothing.
+        const racing = FileSystem.make({
+          ...fileSystem,
+          makeDirectory: (made, options) =>
+            Effect.andThen(
+              Effect.andThen(fileSystem.makeDirectory(made), fileSystem.chmod(made, 0o777)),
+              fileSystem.makeDirectory(made, options)
+            )
+        })
+        const refused = yield* Effect.flip(
+          Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
+            Effect.provideService(FileSystem.FileSystem, racing)
+          )
+        )
+        assert.include(refused.reason, "other users may write in it")
+        assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o777)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "reads a name that begins as Windows' extended form, holding a . or a .., as an ordinary name off Windows",
+    () =>
+      Effect.gen(function*() {
+        const path = yield* Path.Path
+        const here = yield* Effect.promise(() => realpath(process.cwd()))
+        // Relative, as such a text is here, and missing: read, and nothing made.
+        assert.strictEqual(yield* Storage.systemPath("\\\\?\\x/./y"), path.join(here, "\\\\?\\x", "y"))
+        const up = yield* Effect.flip(Storage.systemPath("\\\\?\\x/../y"))
+        assert.include(up.reason, "it goes up from")
+        assert.notInclude(up.reason, "extended form")
+      })
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "follows a link whose folder appears between the look and its reading, and judges that folder as any other",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const target = path.join(folder, "target")
+        const link = path.join(folder, "link")
+        symlinkSync(target, link)
+        // The link leads to nothing at the look; just before it is read, the folder it names is made, open to others.
+        const appearing = FileSystem.make({
+          ...fileSystem,
+          readLink: (read) =>
+            Effect.andThen(
+              Effect.andThen(fileSystem.makeDirectory(target), fileSystem.chmod(target, 0o777)),
+              fileSystem.readLink(read)
+            )
+        })
+        const resolved = yield* Storage.systemPath(link).pipe(Effect.provideService(FileSystem.FileSystem, appearing))
+        assert.strictEqual(resolved, target)
+        // Judged as any folder that was there: open to others, it is refused for builds, and left as it is.
+        const refused = yield* Effect.flip(Storage.openStateDirectory(resolved, { refuseShared: true }))
+        assert.include(refused.reason, "other users may write in it")
+        assert.strictEqual((yield* fileSystem.stat(target)).mode & 0o777, 0o777)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("refuses a path that goes up from a folder still missing, creating nothing, as one that would lead into another user's folder", () =>
     Effect.gen(function*() {

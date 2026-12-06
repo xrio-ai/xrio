@@ -93,4 +93,41 @@ describe("the Node release xrio starts on", () => {
         assert.strictEqual(ran.stderr, "")
       }
     }))
+
+  it.effect("ends every command on Windows on a Node without node:ffi, naming the release it needs, whatever XRIO_SKIP_NODE_CHECK says", () =>
+    Effect.gen(function*() {
+      const withoutFfi = { windows: true, load: () => undefined }
+      // A release inside the range, and one outside it, whose own refusal would offer a way on that ends here.
+      for (const release of ["24.22.1", "24.22.0"]) {
+        for (const args of [["--version"], ["status"], ["serve"]]) {
+          for (const env of [{}, { [skipVariable]: "true" }]) {
+            const ran = yield* xrio(args, { nodeVersion: release, ffiHost: withoutFfi, env })
+            assert.strictEqual(ran.code, unsupportedNode, `${release} ${args.join(" ")}`)
+            assert.strictEqual(ran.stdout, "")
+            assert.strictEqual(
+              ran.stderr,
+              `xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node ${release}: it reads the access `
+                + "lists of the state directory, the browser directory and all they hold, and who owns them and the "
+                + "folders they are in, through Node's node:ffi, which this Node does not have.\n"
+            )
+          }
+        }
+      }
+      // A module with no dlopen, or with no toBuffer, is no node:ffi the reads of entries can use.
+      for (const module of [{}, { dlopen: () => ({ functions: {} }) }]) {
+        const partial = yield* xrio(["--version"], { ffiHost: { windows: true, load: () => module } })
+        assert.strictEqual(partial.code, unsupportedNode, Object.keys(module).join())
+      }
+    }))
+
+  it.effect("runs the command on Windows on a Node with node:ffi, and elsewhere on one without it", () =>
+    Effect.gen(function*() {
+      const ffi = { dlopen: () => ({ functions: {} }), toBuffer: () => Buffer.alloc(0) }
+      for (const ffiHost of [{ windows: true, load: () => ffi }, { windows: false, load: () => undefined }]) {
+        const ran = yield* xrio(["--version"], { nodeVersion: "24.22.1", ffiHost })
+        assert.strictEqual(ran.code, 0, JSON.stringify(ffiHost.windows))
+        assert.include(ran.stdout, version)
+        assert.strictEqual(ran.stderr, "")
+      }
+    }))
 })

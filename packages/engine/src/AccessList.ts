@@ -1,0 +1,922 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { Effect, PlatformError, Schema } from "effect"
+import { spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import type { Dirent } from "node:fs"
+import { readdir, rmdir } from "node:fs/promises"
+import { win32 } from "node:path"
+import { createInterface } from "node:readline"
+import * as EntrySecurity from "./EntrySecurity.ts"
+
+/**
+ * Windows keeps no mode bits: who may read or change a folder or a file is
+ * its access list, which `0700` and `0600` do not touch, and Node reports a
+ * mode there that its list does not decide: on a hosted Windows runner,
+ * `0666` for each regular file and folder, whatever its list. This
+ * module reads access lists through `node:ffi`, from a handle on each entry,
+ * as the entries Windows keeps (`EntrySecurity`), and judges them as Linux's
+ * checks judge mode bits.
+ *
+ * `xrio` never changes the list of a folder that was already there, since
+ * another account may already have reached it or what it holds, and its
+ * owner may have changed what it holds and put it back. It uses such a
+ * folder only when it is already private in the one form a folder it makes
+ * is given (`folderListProblem`), with each entry within holding exactly the
+ * list the folder passes on to it (`entryProblem`), and otherwise refuses
+ * it, saying in words what is not private and what a private folder's list
+ * is, for the user to name another folder or make this one private once they
+ * have checked what it holds (`refusalOf`). An owner may read and change its
+ * entry's list whatever the list says, so the owner of a state directory or
+ * a browser directory, and of the folder it is in, is read too, from the
+ * same handle as its list (`readEntry`), and must be this user, the system
+ * or the administrators (`ownerProblemOf`). The private list gives any other
+ * owner of what the folder holds nothing but reading the list (OWNER
+ * RIGHTS). A folder's list does not keep other accounts from what it holds
+ * as a `0700` folder does on Linux: Windows lets any account open a file by
+ * its full path through folders it may not list, so each entry within is
+ * judged too.
+ */
+
+/** An access list cannot be read or set: why, with the entry it is about. */
+export class AccessListUnavailable extends Schema.TaggedError<AccessListUnavailable>()("AccessListUnavailable", {
+  path: Schema.String,
+  reason: Schema.String
+}) {}
+
+/** One entry of an access list, as Windows keeps it. */
+export interface Entry {
+  /**
+   * A plain grant (`Allow`), a plain deny (`Deny`), or any other (`Other`):
+   * one with a condition, one for an object, or one of a type this module
+   * does not know, whose account is not read and which no private form holds.
+   */
+  readonly type: "Allow" | "Deny" | "Other"
+  /** Whether it is only passed on to what is made in a folder, and gives nothing on the folder itself. */
+  readonly inheritOnly: boolean
+  /** Whether it was taken from the folder above its entry, not given to the entry itself. */
+  readonly inherited: boolean
+  /** Whether a folder passes it on to the files made in it. */
+  readonly objectInherit: boolean
+  /** Whether a folder passes it on to the folders made in it. */
+  readonly containerInherit: boolean
+  /** Whether what it is passed on to passes it on no further. */
+  readonly noPropagate: boolean
+  /** The rights it gives or takes, as a mask. */
+  readonly rights: number
+  /** Whom it is about, a security identifier as Windows writes one, as `S-1-5-18`; for an `Other`, none (empty). */
+  readonly trustee: string
+}
+
+/**
+ * An access list as read: `undefined` entries for an entry that has no list
+ * at all, which lets anyone do anything with it.
+ */
+export interface AccessList {
+  readonly entries: ReadonlyArray<Entry> | undefined
+  /**
+   * Whether it takes nothing from the folder above its entry, so that a
+   * grant made there later reaches neither the entry nor, for a folder, what
+   * it holds.
+   */
+  readonly protected: boolean
+}
+
+// An entry's flags, as Windows keeps them (`winnt.h`).
+const OBJECT_INHERIT = 0x01
+const CONTAINER_INHERIT = 0x02
+const NO_PROPAGATE_INHERIT = 0x04
+const INHERIT_ONLY = 0x08
+const INHERITED = 0x10
+
+/** `list`, as Windows keeps it (`EntrySecurity.List`), in this module's terms. */
+const fromWindows = (list: EntrySecurity.List): AccessList => ({
+  protected: list.protected,
+  entries: list.entries?.map((entry) => ({
+    type: entry.type === 0 ? "Allow" : entry.type === 1 ? "Deny" : "Other",
+    inheritOnly: (entry.flags & INHERIT_ONLY) !== 0,
+    inherited: (entry.flags & INHERITED) !== 0,
+    objectInherit: (entry.flags & OBJECT_INHERIT) !== 0,
+    containerInherit: (entry.flags & CONTAINER_INHERIT) !== 0,
+    noPropagate: (entry.flags & NO_PROPAGATE_INHERIT) !== 0,
+    rights: entry.rights,
+    trustee: entry.account ?? ""
+  }))
+})
+
+// The standard and generic rights a mask may hold, by the names Windows gives them.
+const readControl = 0x00020000
+const deleteRight = 0x00010000
+const writeDac = 0x00040000
+const writeOwner = 0x00080000
+const genericAll = 0x10000000
+const genericRead = 0x80000000
+const genericWrite = 0x40000000
+const genericExecute = 0x20000000
+
+/** The generic rights, which an entry that holds for a file or folder has in place of the rights they stand for. */
+const genericRights = (genericAll | genericRead | genericWrite | genericExecute) >>> 0
+
+/** Reading a file's data or a folder's names, or its extended attributes, or every right. */
+const readRights = 0x00000001 | 0x00000008 | genericRead | genericAll
+
+/**
+ * Writing or adding to a file, adding to a folder, writing its extended
+ * attributes or attributes, removing it or what it holds, changing its list
+ * or its owner, or every right.
+ */
+const changeRights = 0x00000002 | 0x00000004 | 0x00000010 | 0x00000040 | 0x00000100 | deleteRight | writeDac
+  | writeOwner | genericWrite | genericAll
+
+/** LocalSystem, the account Windows' own services run as. */
+const system = "S-1-5-18"
+
+/** OWNER RIGHTS: an entry for it takes the place of what an owner may otherwise always do with an entry. */
+const ownerRights = "S-1-3-4"
+
+/**
+ * CREATOR OWNER: a placeholder passed on as the account that makes an
+ * entry in a folder, which may write there and so is one this module
+ * already allows. CREATOR GROUP is not such a one: it is passed on as that
+ * account's primary group, which holds other accounts.
+ */
+const creatorOwner = "S-1-3-0"
+
+/** Words for the groups whose security identifiers a refusal names, so that a reader knows who they are. */
+const groupNames: { readonly [Identifier in string]?: string } = {
+  "S-1-1-0": "Everyone",
+  "S-1-5-11": "Authenticated Users",
+  "S-1-5-4": "Interactive",
+  "S-1-5-32-545": "Users",
+  "S-1-5-32-546": "Guests",
+  "S-1-5-7": "Anonymous Logon",
+  "S-1-15-2-1": "All Application Packages"
+}
+
+/** The Administrators group, the one owner of an entry besides this user and the system that a private folder may have. */
+const administratorsGroup = "S-1-5-32-544"
+
+/**
+ * Whether `identifier` is the administrators': the Administrators group of
+ * this machine, and no account by the last number of its identifier, since
+ * an account ending in `-500`, the built-in Administrator of its own domain,
+ * may be of another domain than this machine's. An administrator may take
+ * any entry's ownership, and so its list, so a grant to the group opens
+ * nothing to anyone who could not reach it already, as on Linux a mode does
+ * not keep root out.
+ */
+const isAdministrator = (identifier: string) => identifier === administratorsGroup
+
+/** `identifier`, a security identifier, as a refusal names it: with its group's name where it is a well-known one. */
+const named = (identifier: string) =>
+  groupNames[identifier] === undefined ? identifier : `${identifier} (${groupNames[identifier]})`
+
+/**
+ * Whether a private folder's list may name `trustee`, a security
+ * identifier, when it is private to `user`: as this user, the system, the
+ * administrators or OWNER RIGHTS.
+ */
+const mayBeNamed = (trustee: string, user: string) =>
+  trustee === user || trustee === system || trustee === ownerRights || isAdministrator(trustee)
+
+/**
+ * Whether a folder passes `entry` on to every file and folder made within
+ * it, at any depth: it is passed on to files (`OI`) and to folders (`CI`),
+ * and not to their entries alone (`NP`).
+ */
+const passedOnWhole = (entry: Entry) => entry.objectInherit && entry.containerInherit && !entry.noPropagate
+
+/**
+ * Why a list that holds an entry of another type than a plain grant or deny
+ * is refused: one with a condition, one for an object, or one of a type this
+ * module does not know, whose account is not read, nor what it allows read.
+ */
+const otherEntry = "its access list holds an entry with a condition, or of another kind than a plain grant or deny, "
+  + "which a private folder's list does not hold"
+
+/** How `problemOf` judges a list. */
+export interface JudgeOptions {
+  /** Whether others may read the entry, as long as none may change it. */
+  readonly othersMayRead?: boolean
+}
+
+/**
+ * Why an entry with `list` is not private to `user`, a security
+ * identifier, or `undefined` when it is: an entry allows anyone but the
+ * user, the system and the administrators to read or change it, or, unless
+ * `othersMayRead`, to read it; an OWNER RIGHTS entry gives the owner more
+ * than reading the list, or none keeps the owner out (`keepsOwnerOut`); or
+ * there is no list at all; or it holds an entry of another type than a
+ * plain grant or deny (`otherEntry`), which is given after any grant to
+ * another, so that such a grant beside it is named. A list's entry passed on
+ * to what is made in a folder counts as if it gave its rights on the folder:
+ * what the folder will hold is only as private as what it hands on. Entries
+ * that deny are no reason to refuse, since they only take rights away. Each
+ * grant to another is named by its security identifier, with a group's name
+ * where it is a well-known one.
+ */
+export const problemOf = (list: AccessList, user: string, options: JudgeOptions = {}): string | undefined => {
+  if (list.entries === undefined) return "it has no access list, so anyone may read or change it"
+  const readers = new Set<string>()
+  const changers = new Set<string>()
+  for (const entry of list.entries) {
+    if (entry.type !== "Allow") continue
+    const identifier = entry.trustee
+    if (identifier === user || identifier === system || isAdministrator(identifier)) continue
+    if (identifier === creatorOwner && entry.inheritOnly) continue
+    if (identifier === ownerRights) {
+      if ((entry.rights & ~readControl) !== 0) changers.add("its owner")
+      continue
+    }
+    if ((entry.rights & changeRights) !== 0) changers.add(named(identifier))
+    else if ((entry.rights & readRights) !== 0) readers.add(named(identifier))
+  }
+  if (changers.size > 0) return `others may change it (its access list lets ${[...changers].join(", ")} change it)`
+  if (readers.size > 0 && options.othersMayRead !== true) {
+    return `other users may read it (its access list lets ${[...readers].join(", ")} read it)`
+  }
+  if (list.entries.some((entry) => entry.type === "Other")) return otherEntry
+  if (!keepsOwnerOut(list)) {
+    return "its owner may change its access list, since no OWNER RIGHTS entry keeps it out"
+  }
+  return undefined
+}
+
+/**
+ * Whether `list` gives the owner of its entry nothing but reading the list,
+ * by an OWNER RIGHTS entry that holds for the entry itself, as
+ * `privateList` does and passes on: without one, an owner other than this
+ * user could always read and change the list, and so give itself any right.
+ */
+export const keepsOwnerOut = (list: AccessList): boolean =>
+  list.entries?.some((entry) => entry.type === "Allow" && !entry.inheritOnly && entry.trustee === ownerRights)
+    ?? false
+
+/** Every right a file or folder has, as `FA` writes them. */
+const allFileRights = 0x001f01ff
+
+/** Whether `entry` gives every right: each a file has, or the generic right that stands for them all. */
+const givesAll = (entry: Entry) => (entry.rights & genericAll) !== 0 || (entry.rights & allFileRights) === allFileRights
+
+/**
+ * Why a folder with `list`, private to `user` itself (`problemOf`), would
+ * not make what is made in it so, or `undefined` when it would. It must pass
+ * on to every file and folder made within it, at any depth, both a grant of
+ * every right to `user`, so that the Engine can open again what it made
+ * there, and an OWNER RIGHTS entry, so that what it makes there does not
+ * leave its owner its rights and get refused as it is read.
+ */
+export const passOnProblem = (list: AccessList, user: string): string | undefined => {
+  const passedOn = (list.entries ?? []).filter((entry) => entry.type === "Allow" && passedOnWhole(entry))
+  if (!passedOn.some((entry) => entry.trustee === user && givesAll(entry))) {
+    return "this user could not open again what is made in it, since it passes on no grant of every right to this "
+      + "user to all it holds"
+  }
+  if (!passedOn.some((entry) => entry.trustee === ownerRights)) {
+    return "what is made in it would leave its owner its rights, since it passes on no OWNER RIGHTS entry to all it holds"
+  }
+  return undefined
+}
+
+/**
+ * Why `list`, a folder's own, is not in the one form in which a folder
+ * `xrio` opens is private to `user`, a security identifier, or `undefined`
+ * when it is. The first reason found is given, and a right another account
+ * has, which `problemOf` names, comes first. The form:
+ *
+ * - private to this user itself (`problemOf`);
+ * - protected, so that a grant made later on the folder above reaches
+ *   neither the folder nor what it holds;
+ * - holding no entry that denies, whoever it names: which groups this user
+ *   is in is not read, so a deny of any of them might keep this user from
+ *   what the Engine makes in the folder;
+ * - granting to no one but this user, the system, the administrators and
+ *   OWNER RIGHTS;
+ * - making what is made in it private (`passOnProblem`).
+ *
+ * Each entry within it is judged as well (`entryProblem`).
+ */
+export const folderListProblem = (list: AccessList, user: string): string | undefined => {
+  const own = problemOf(list, user)
+  if (own !== undefined || list.entries === undefined) return own
+  if (!list.protected) {
+    return "it takes entries from the folder above it, so a grant made there later would reach it and all it holds"
+  }
+  if (list.entries.some((entry) => entry.type === "Deny")) {
+    return "its access list holds an entry that denies, which may keep this user from what is made in it"
+  }
+  const others = new Set(
+    list.entries.map((entry) => entry.trustee).filter((trustee) => !mayBeNamed(trustee, user))
+  )
+  if (others.size > 0) {
+    return `its access list names ${[...others].map(named).join(", ")}, where a private folder's names only this `
+      + "user, the system, the administrators and OWNER RIGHTS"
+  }
+  if (
+    !list.entries.some((entry) =>
+      entry.type === "Allow" && !entry.inheritOnly && entry.trustee === user && givesAll(entry)
+    )
+  ) {
+    return "this user could not make anything in it, since its access list gives this user every right only on what "
+      + "it holds, not on the folder itself"
+  }
+  return passOnProblem(list, user)
+}
+
+/** What an entry within a folder is, for what the folder passes on to it. */
+export type EntryKind = "File" | "Folder"
+
+/**
+ * The rights a file or folder takes for `rights`, which an entry passed on
+ * to it holds for it: each generic right as the rights of a file or folder
+ * it stands for, which Windows maps alike for both.
+ */
+const asFileRights = (rights: number) =>
+  [
+    [genericRead, 0x00120089],
+    [genericWrite, 0x00120116],
+    [genericExecute, 0x001200a0],
+    [genericAll, allFileRights]
+  ].reduce(
+    (mask, [generic = 0, specific = 0]) => ((rights & generic) === 0 ? mask : (mask | specific) >>> 0),
+    (rights & ~genericRights) >>> 0
+  )
+
+/**
+ * The entries Windows gives a file or a folder, by `kind`, made in a folder
+ * whose entries are `entries`, as each is passed on: to a file, each passed
+ * on to files (`OI`), holding for it, its generic rights as the rights they
+ * stand for; to a folder, each passed on to folders (`CI`), holding for it
+ * and, unless it is passed on no further (`NP`), passed on again as it was,
+ * which Windows gives as two entries where its rights are generic, one
+ * holding for the folder with the rights they stand for and one passing on
+ * the generic rights alone; and each passed on to files alone, unless no
+ * further, through the folder to what it will hold, holding nothing for the
+ * folder itself. A file and a folder take different entries from the same
+ * folder, so each is held to its own. Each is inherited (`ID`).
+ */
+export const passedOn = (entries: ReadonlyArray<Entry>, kind: EntryKind): ReadonlyArray<Entry> =>
+  entries.flatMap((entry): ReadonlyArray<Entry> => {
+    const holding: Entry = {
+      type: entry.type,
+      trustee: entry.trustee,
+      inherited: true,
+      rights: asFileRights(entry.rights),
+      inheritOnly: false,
+      objectInherit: false,
+      containerInherit: false,
+      noPropagate: false
+    }
+    if (kind === "File") return entry.objectInherit ? [holding] : []
+    if (!entry.containerInherit) {
+      return entry.objectInherit && !entry.noPropagate
+        ? [{ ...holding, rights: entry.rights, inheritOnly: true, objectInherit: true }]
+        : []
+    }
+    if (entry.noPropagate) return [holding]
+    const onward: Entry = {
+      ...holding,
+      rights: entry.rights,
+      objectInherit: entry.objectInherit,
+      containerInherit: true
+    }
+    return (entry.rights & genericRights) === 0 ? [onward] : [holding, { ...onward, inheritOnly: true }]
+  })
+
+/** `entry` as one compared with another: its type, its flags, its rights and whom it is about. */
+const entryKey = (entry: Entry) =>
+  [
+    entry.type,
+    entry.inheritOnly,
+    entry.inherited,
+    entry.objectInherit,
+    entry.containerInherit,
+    entry.noPropagate,
+    entry.rights,
+    entry.trustee
+  ].join(";")
+
+/**
+ * Why an entry within a private folder, whose list is `list`, is not private
+ * to `user`, a security identifier, as all a private folder holds must be,
+ * or `undefined` when it is: private to this user (`problemOf`), and with
+ * exactly the entries `passed`, which the folder passes on to it
+ * (`passedOn`): the same accounts with the same rights, each a plain grant
+ * and inherited, nothing more and nothing less. An entry marked inherited is
+ * not therefore the folder's: a file moved in from another folder of the
+ * same volume keeps the entries it took there, a deny of this user's reading
+ * among them, so that the Engine could not use what it accepted; and an
+ * entry of its own may have been given by an account that could change the
+ * list before the folder was private.
+ */
+export const entryProblem = (list: AccessList, passed: ReadonlyArray<Entry>, user: string): string | undefined => {
+  const problem = problemOf(list, user)
+  if (problem !== undefined || list.entries === undefined) return problem
+  const ending = "where all a private folder holds takes its access list from the folder alone"
+  if (list.protected) return `it takes nothing from the folder it is in, ${ending}`
+  if (list.entries.some((entry) => !entry.inherited)) return `its access list holds an entry of its own, ${ending}`
+  const left = new Map<string, number>()
+  for (const entry of passed) left.set(entryKey(entry), (left.get(entryKey(entry)) ?? 0) + 1)
+  const extra: Array<Entry> = []
+  for (const entry of list.entries) {
+    const count = left.get(entryKey(entry)) ?? 0
+    if (count > 0) left.set(entryKey(entry), count - 1)
+    else extra.push(entry)
+  }
+  const missing = passed.filter((entry) => {
+    const count = left.get(entryKey(entry)) ?? 0
+    if (count > 0) left.set(entryKey(entry), count - 1)
+    return count > 0
+  })
+  if (extra.length === 0 && missing.length === 0) return undefined
+  const accounts = (entries: ReadonlyArray<Entry>) =>
+    [...new Set(entries.map((entry) => named(entry.trustee)))].join(", ")
+  const differences = [
+    ...(extra.some((entry) => entry.type === "Deny")
+      ? ["holds an entry that denies, which the folder passes on to nothing"]
+      : []),
+    ...(extra.length === 0 ? [] : [`holds entries the folder does not pass on to it, for ${accounts(extra)}`]),
+    ...(missing.length === 0 ? [] : [`lacks the entries the folder passes on to it for ${accounts(missing)}`])
+  ]
+  return `its access list ${differences.join(", and ")}, ${ending}`
+}
+
+/**
+ * Adding a file or a folder to a folder, or removing what it holds; or
+ * changing the folder's list or its owner, by which an account could give
+ * itself either; or every right.
+ */
+const holdingRights = 0x00000002 | 0x00000004 | 0x00000040 | writeDac | writeOwner | genericWrite | genericAll
+
+/**
+ * Why a folder with `list` lets an account but `user`, a security
+ * identifier, the system and the administrators add, rename or delete an
+ * entry in it, by an entry of its list that holds for the folder itself,
+ * what it takes from above included, or `undefined` when it lets none. Such
+ * an account could make a folder in it before `xrio` does, or put one of its
+ * own in the place of one it holds, so a state directory or a browser
+ * directory is opened only in a folder that lets none.
+ */
+export const parentListProblem = (list: AccessList, user: string): string | undefined => {
+  if (list.entries === undefined) return "it has no access list, so any account may add, rename or delete what it holds"
+  if (list.entries.some((entry) => entry.type === "Other" && !entry.inheritOnly)) {
+    return "its access list holds an entry with a condition, or of another kind than a plain grant or deny, which may "
+      + "let another account add, rename or delete what it holds"
+  }
+  const others = new Set(
+    list.entries.filter((entry) => entry.type === "Allow" && !entry.inheritOnly && (entry.rights & holdingRights) !== 0)
+      .map((entry) => entry.trustee).filter((trustee) =>
+        trustee !== user && trustee !== system && !isAdministrator(trustee)
+      )
+  )
+  return others.size === 0
+    ? undefined
+    : `its access list lets ${[...others].map(named).join(", ")} add, rename or delete what it holds`
+}
+
+/**
+ * Why an entry owned by `owner`, a security identifier, is not this user's
+ * to keep private, `user` being this user's, or `undefined` when it is: its
+ * owner must be this user, the system or the Administrators group, since an
+ * owner may change the entry's list whatever the list says, and so give
+ * itself any right, or put another entry in the place of one the folder
+ * holds. An administrator may take any entry's ownership anyway.
+ */
+export const ownerProblemOf = (owner: string, user: string): string | undefined =>
+  owner === user || owner === system || owner === administratorsGroup
+    ? undefined
+    : `it is owned by ${named(owner)}, another account, which may change its access list whatever the list says`
+
+/**
+ * The one private form of a folder's access list, as a refusal says it in
+ * words (`folderListProblem`).
+ */
+const privateForm = "a private folder's access list gives this user every right, on the folder and passed on to all it "
+  + "holds; holds an OWNER RIGHTS entry that allows reading the list alone, for the folder itself and passed on to "
+  + "all it holds; may give the system "
+  + "and the administrators any right; names no other account; holds no entry that denies; and takes nothing from the "
+  + "folder above it"
+
+/**
+ * What a refusal of a folder that was already there says to do, since
+ * `xrio` changes none: name a folder that does not exist yet, which `xrio`
+ * makes private from the call that makes it, or make this one private, by
+ * the form in words (`privateForm`), and run again. It gives no commands:
+ * steps that are right for any list a folder may hold, in an order that
+ * never gives another account a right on the way, quoted for any name, serve
+ * only a folder a user made by hand, which they know better.
+ */
+const waysOn = "xrio changes no folder that was already there: name a folder that does not exist yet, and xrio "
+  + `makes it private, or check what this one holds, make it private and run again, where ${privateForm}`
+
+/**
+ * Why `xrio` does not use a folder whose own list is `list` as one private
+ * to `user`, a security identifier, or `undefined` when it may: what in its
+ * list is not the one private form (`folderListProblem`), and the ways on
+ * (`waysOn`).
+ */
+export const refusalOf = (list: AccessList, user: string): string | undefined => {
+  const problem = folderListProblem(list, user)
+  return problem === undefined ? undefined : `${problem}, and ${waysOn}`
+}
+
+/** Windows' own folder, where its programs are. */
+const systemRoot = () => process.env["SystemRoot"] ?? "C:\\Windows"
+
+/**
+ * Runs `name`, a program of Windows' own, with `args`, and gives what it
+ * printed, its lines trimmed and the empty ones left out; where it exits with
+ * another status than 0, all it wrote, its errors first, is its failure. It
+ * is run from Windows' system folder, since by name `PATH` could find another
+ * first, as Git for Windows puts its own `whoami` before Windows'; and with
+ * Windows' folder alone as its environment, with `environment` beside it,
+ * which holds none of the Engine's settings, such as a proxy's credentials,
+ * for a record of a crash to keep. Interrupted, it ends the program, so that
+ * none is left running.
+ */
+const runProgram = (
+  path: string,
+  name: string,
+  args: ReadonlyArray<string>,
+  environment: { readonly [Name in string]: string } = {}
+) =>
+  Effect.callback<ReadonlyArray<string>, AccessListUnavailable>((resume) => {
+    const child = spawn(win32.join(systemRoot(), "System32", name), [...args], {
+      windowsHide: true,
+      env: { ...environment, SystemRoot: systemRoot() },
+      stdio: ["ignore", "pipe", "pipe"]
+    })
+    let ended = false
+    const lines: Array<string> = []
+    let errors = ""
+    const end = (effect: Effect.Effect<ReadonlyArray<string>, AccessListUnavailable>) => {
+      if (!ended) {
+        ended = true
+        resume(effect)
+      }
+    }
+    createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (text) => {
+      if (text.trim() !== "") lines.push(text.trim())
+    })
+    child.stderr.setEncoding("latin1").on("data", (text: string) => (errors = `${errors}${text}`))
+    child.on("error", (cause) => end(Effect.fail(new AccessListUnavailable({ path, reason: cause.message }))))
+    child.on("close", (code) => {
+      const failure = `${errors}${lines.join("\n")}`.trim()
+      end(
+        code === 0
+          ? Effect.succeed(lines)
+          : Effect.fail(new AccessListUnavailable({ path, reason: failure || `${name} exited with ${code}` }))
+      )
+    })
+    return Effect.sync(() => {
+      ended = true
+      child.kill()
+    })
+  })
+
+/** `error`, an entry's security not read, as this module's failure, with the entry's path. */
+const unreadable = (error: EntrySecurity.EntryUnreadable) =>
+  new AccessListUnavailable({ path: error.path, reason: error.reason })
+
+/** What the entry at a path is, read from one handle on it (`readEntry`). */
+export interface Read {
+  /** A file or a folder. */
+  readonly kind: "File" | "Folder"
+  /** Whether it is a link or a junction, read as itself. */
+  readonly reparsePoint: boolean
+  /** How many names the file has. */
+  readonly links: number
+  /** Its owner, a security identifier. */
+  readonly owner: string
+  /** Its access list. */
+  readonly list: AccessList
+}
+
+/**
+ * What the entry at `path` is, its kind, its names, its owner and its access
+ * list, read through `node:ffi` from one handle on the entry itself
+ * (`EntrySecurity.entryOf`), so that a judgment of its owner and its list is
+ * of one entry, and a link or a junction at `path` is read as itself, not
+ * followed; `undefined` where nothing is there.
+ */
+export const readEntry = Effect.fn("AccessList.readEntry")(function*(path: string) {
+  const found = yield* EntrySecurity.entryOf(path).pipe(Effect.mapError(unreadable))
+  return found === undefined ? undefined : { ...found, list: fromWindows(found.list) } satisfies Read
+})
+
+/** What the file at `path` is, as `readEntry` gives it, with its bytes, read from the same handle. */
+export interface ReadFile extends Read {
+  /** Its bytes, up to one past the limit asked for; none where it is no regular file, or a link or a junction. */
+  readonly contents: Buffer | undefined
+}
+
+/**
+ * What the entry at `path` is, as `readEntry` gives it, and, where it is a
+ * regular file that is no link or junction, its bytes up to one past
+ * `limit`, all from one handle on the entry itself (`EntrySecurity.entryOf`),
+ * so that the list judged is the list of the file whose bytes are used, and
+ * nothing at `path` is ever followed; `undefined` where nothing is there.
+ */
+export const readFile = Effect.fn("AccessList.readFile")(function*(path: string, limit: number) {
+  const found = yield* EntrySecurity.entryOf(path, limit).pipe(Effect.mapError(unreadable))
+  if (found === undefined) return undefined
+  const { contents, ...entry } = found
+  return { ...entry, list: fromWindows(found.list), contents } satisfies ReadFile
+})
+
+/** The access list of the file or folder at `path` (`readEntry`), or a failure where nothing is there. */
+export const read = Effect.fn("AccessList.read")(function*(path: string) {
+  const found = yield* readEntry(path)
+  if (found === undefined) return yield* new AccessListUnavailable({ path, reason: "there is no file or folder there" })
+  return found.list
+})
+
+/** The security identifier of the account this process runs as, read once. */
+let currentUser: string | undefined
+
+/** The security identifier of the account this process runs as, as `whoami /user` gives it. */
+export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() => {
+  if (currentUser !== undefined) return Effect.succeed(currentUser)
+  return runProgram("whoami", "whoami.exe", ["/user", "/fo", "csv", "/nh"]).pipe(
+    Effect.flatMap((lines) => {
+      const identifier = /"(S-1-[0-9-]+)"\s*$/u.exec(lines.join(""))?.[1]
+      return identifier === undefined
+        ? Effect.fail(new AccessListUnavailable({ path: "whoami", reason: "it gave no security identifier" }))
+        : Effect.succeed(identifier)
+    }),
+    Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
+  )
+}).pipe(Effect.withSpan("AccessList.user"))
+
+/**
+ * Why `entry`, a `readdir` entry within a folder at `path`, is not one a
+ * private folder may hold, by its name and kind alone, before anything of it
+ * is read, or `undefined` when it may be: a name that holds U+FFFD, which
+ * `readdir` gives in place of what it could not read whole, as an unpaired
+ * surrogate of UTF-16, so that the name may not be the entry's own, and the
+ * entry would be asked for by a name it does not have and found missing; a
+ * name that ends in a period or a space, which Windows reads by an ordinary
+ * path as the name without it, so that a read by that path would find
+ * another entry; or a link or a junction, which may lead outside the folder.
+ */
+const nameOrLinkProblem = (entry: Dirent, path: string) =>
+  entry.name.includes("\uFFFD")
+    ? `${path} within it has a name that holds U+FFFD, which stands for what could not be read whole, so its own name `
+      + "is not known: rename it"
+    : readAsAnotherName(entry.name)
+    ? `${path} within it has a name that ends in a period or a space, which Windows reads by an ordinary path as `
+      + `another name: remove it by its extended path, ${win32.toNamespacedPath(path)}`
+    : entry.isSymbolicLink()
+    ? `${path} within it is a link or a junction, which may lead outside it: remove it`
+    : undefined
+
+/**
+ * Whether `name`, one part of a path, ends in a period or a space, which
+ * Windows drops from a name it reads by an ordinary path, so that the path
+ * names another entry, or none.
+ */
+export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
+
+/**
+ * The entries a folder whose own entries are `entries` passes on to a file
+ * or folder, by `kind`, `depth` folders down within it, one at the top: what
+ * it passes on to a folder, passed on again down to the entry's (`passedOn`).
+ */
+const passedAtDepth = (entries: ReadonlyArray<Entry>) => (depth: number, kind: EntryKind) => {
+  let above = entries
+  for (let level = 1; level < depth; level++) above = passedOn(above, "Folder")
+  return passedOn(above, kind)
+}
+
+/**
+ * Why the entry at `path`, `depth` folders down within a private folder
+ * whose entries pass on `passing`, is not one that folder may hold, or
+ * `undefined` when it is, or when it is gone meanwhile, as a running Engine
+ * removes what it caches: its kind, its names and its list read from one
+ * handle on it (`EntrySecurity.entryOf`); a link or a junction, which may
+ * lead outside the folder; a file with another name, a hard link, whose
+ * names share one list, so that an account that may change the list of a
+ * name outside the folder changes this one's; a list with an entry this
+ * module does not read; or a list that is not exactly what the folder passes
+ * on to an entry of its kind (`entryProblem`). Each names the entry. An entry
+ * whose security cannot be read, still there, refuses the folder too.
+ */
+const heldProblem = Effect.fn("AccessList.heldProblem")(function*(
+  path: string,
+  depth: number,
+  passing: (depth: number, kind: EntryKind) => ReadonlyArray<Entry>,
+  identifier: string
+) {
+  const found = yield* readEntry(path).pipe(
+    Effect.map((entry) => ({ entry })),
+    Effect.catch((error) => Effect.succeed({ failure: `${path} within it: ${error.reason}` }))
+  )
+  if ("failure" in found) return found.failure
+  return found.entry === undefined
+    ? undefined
+    : entryJudgment(path, found.entry, passing(depth, found.entry.kind), identifier)
+})
+
+/**
+ * Why `entry`, what was read of the entry at `path`, within a private folder
+ * that passes it `passed`, is not one that folder may hold, or `undefined`
+ * when it is (`heldProblem`).
+ */
+const entryJudgment = (path: string, entry: Read, passed: ReadonlyArray<Entry>, identifier: string) => {
+  const within = `${path} within it`
+  if (entry.reparsePoint) return `${within} is a link or a junction, which may lead outside it: remove it`
+  if (entry.kind === "File" && entry.links > 1) {
+    return `${within} is also a file of another name, a hard link, whose access list the other name shares: remove `
+      + "one of its names"
+  }
+  const problem = entryProblem(entry.list, passed, identifier)
+  return problem === undefined ? undefined : `${within}: ${problem}: check what it holds, then remove it, or let it `
+    + "take its access list from the folder alone, and run again"
+}
+
+/**
+ * Why an entry within the folder at `folder`, at any depth, is not one a
+ * private folder may hold, or `undefined` when none is: the first one found,
+ * named by its path, with what to do. The folder is listed once, through its
+ * extended path, which keeps a name's last period or space; each entry is
+ * first judged by its name and kind, with nothing of it read
+ * (`nameOrLinkProblem`); then each is read through one handle on it, and held
+ * to exactly the list the folder's own passes on to it at its depth
+ * (`heldProblem`, `passedOn`), the folder's own list read once, or given as
+ * `own` where the caller read it with the folder's owner. An entry made after
+ * the listing is not read; one gone meanwhile is passed over.
+ */
+export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(folder: string, own?: AccessList) {
+  const extended = win32.toNamespacedPath(folder)
+  const entries = yield* Effect.tryPromise({
+    try: () => readdir(extended, { recursive: true, withFileTypes: true }),
+    catch: (cause) => new AccessListUnavailable({ path: folder, reason: reasonOf(cause) })
+  })
+  const paths = entries.map((entry) => {
+    const within = entry.parentPath.slice(extended.length)
+    return {
+      entry,
+      path: win32.join(folder, within, entry.name),
+      depth: within.split(win32.sep).filter((part) => part !== "").length + 1
+    }
+  })
+  for (const { entry, path } of paths) {
+    const problem = nameOrLinkProblem(entry, path)
+    if (problem !== undefined) return problem
+  }
+  if (paths.length === 0) return undefined
+  const identifier = yield* user
+  const passing = passedAtDepth((own ?? (yield* read(folder))).entries ?? [])
+  for (const { path, depth } of paths) {
+    const problem = yield* heldProblem(path, depth, passing, identifier)
+    if (problem !== undefined) return problem
+  }
+  return undefined
+})
+
+const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+
+/**
+ * Fails, changing nothing, unless the folder at `folder`, which was already
+ * there, is private to this account with all it holds: its own list in the
+ * one private form, or the failure says what in it is not, and the ways on
+ * (`refusalOf`); then each entry within as a private folder may hold it
+ * (`problemWithin`). As `chmod 0700` would make such a folder private on
+ * Linux, but Windows lets any account open a file by its full path through
+ * a folder it cannot list, so what a folder not yet private holds may
+ * already have been read or changed; and changing a list passes it on to
+ * what the folder holds, a hard link's other name and an entry another
+ * account owns among it. `own` is the folder's own list where the caller
+ * read it with the folder's owner, from one handle (`readEntry`).
+ */
+export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(folder: string, own?: AccessList) {
+  const list = own ?? (yield* read(folder))
+  const problem = refusalOf(list, yield* user) ?? (yield* problemWithin(folder, list))
+  return problem === undefined ? undefined : yield* new AccessListUnavailable({ path: folder, reason: problem })
+})
+
+/**
+ * The entries the folder that holds `path`, a private folder, passes on to
+ * what it holds at each depth (`passedAtDepth`), its own list read once.
+ */
+const passingAbove = Effect.fn("AccessList.passingAbove")(function*(path: string) {
+  return passedAtDepth((yield* read(win32.dirname(path))).entries ?? [])
+})
+
+/**
+ * Why `entry`, what was read of the entry at `path`, as the browser
+ * directory's default file with its bytes (`readFile`), is not one the
+ * private folder it is in may hold, or `undefined` when it is: judged as the
+ * walk judges an entry within it, one folder down: no link or junction, one
+ * name, and a list exactly what the folder passes on to an entry of its
+ * kind. What is judged is the entry given, not the name read again.
+ */
+export const heldEntryJudgment = Effect.fn("AccessList.heldEntryJudgment")(function*(path: string, entry: Read) {
+  const passing = yield* passingAbove(path)
+  return entryJudgment(path, entry, passing(1, entry.kind), yield* user)
+})
+
+/**
+ * Why the folder at `folder`, held in a private folder, as a build's folder
+ * in the browser directory, is not private as all such a folder holds must
+ * be, or `undefined` when it is: read as an entry within the folder it is
+ * in, one folder down (`heldProblem`), and then what it holds
+ * (`problemWithin`).
+ */
+export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
+  return (yield* heldProblem(folder, 1, yield* passingAbove(folder), yield* user)) ?? (yield* problemWithin(folder))
+})
+
+/**
+ * The list `makePrivateFolder` gives a folder for the user whose security
+ * identifier is `identifier`: the user and the system may do anything with
+ * it and what it holds, an owner may only read the list, whoever it is,
+ * and nothing above the folder is passed on to it.
+ */
+export const privateList = (identifier: string) => `D:PAI(A;OICI;FA;;;${identifier})(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)`
+
+/**
+ * What Windows PowerShell runs to make a folder private in the one call that
+ * makes it, under a name no one can guess, and move it into place, printing
+ * `made`, or `there` when an entry of the folder's name was already there,
+ * which it leaves as it is. The paths and the list come from the
+ * environment, never as part of this text, so that nothing in a path is
+ * ever read as PowerShell. The list is set again once the folder is made,
+ * private already, since the call that makes it keeps the list without the
+ * mark that its entries are passed on as inherited: what the folder holds
+ * would take them as entries of its own. It calls .NET alone and no cmdlet:
+ * a cmdlet loads its module first, which with no more environment than
+ * Windows' folder took 13 s or more on a hosted runner, where this takes
+ * about 0.2 s.
+ */
+const makeFolderScript = [
+  "$ErrorActionPreference = 'Stop'",
+  "$security = [System.Security.AccessControl.DirectorySecurity]::new()",
+  "$security.SetSecurityDescriptorSddlForm($env:XRIO_FOLDER_LIST)",
+  "[void][System.IO.Directory]::CreateDirectory($env:XRIO_STAGED, $security)",
+  "[System.IO.Directory]::SetAccessControl($env:XRIO_STAGED, $security)",
+  "try {",
+  "  [System.IO.Directory]::Move($env:XRIO_STAGED, $env:XRIO_FOLDER)",
+  "} catch [System.IO.IOException] {",
+  "  [System.IO.Directory]::Delete($env:XRIO_STAGED)",
+  "  if ([System.IO.Directory]::Exists($env:XRIO_FOLDER) -or [System.IO.File]::Exists($env:XRIO_FOLDER)) {",
+  "    'there'",
+  "    exit 0",
+  "  }",
+  "  throw",
+  "}",
+  "'made'"
+].join("\n")
+
+/**
+ * Makes the folder `folder`, which is missing, private to this account in
+ * the one call that makes it, with `privateList`'s list: a folder made first
+ * and given its list after takes what its parent passes on meanwhile, and
+ * under a parent that lets other accounts add to what it holds, as a
+ * drive's root does, another account could put an entry in it, such as a
+ * key file, before its list is set. `CreateDirectory` with a security
+ * descriptor, which .NET gives Windows PowerShell on every Windows, makes
+ * it so. Since that call gives back a folder already there as it is, the
+ * folder is made under a name no one can guess beside `folder`, and moved
+ * into place by `Directory.Move`, which refuses onto any entry already of
+ * that name, a file's as a folder's, where a rename would put the folder in
+ * a file's place. Gives `true` once it is in place, or `false` when an
+ * entry of that name appeared meanwhile, which it leaves as it is and the
+ * caller takes as one that was there before.
+ */
+export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
+  const identifier = yield* user
+  const staged = win32.join(win32.dirname(folder), `.xrio-${randomBytes(16).toString("hex")}`)
+  let printed: string | undefined
+  yield* runProgram(
+    folder,
+    win32.join("WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-NoLogo",
+      "-EncodedCommand",
+      Buffer.from(makeFolderScript, "utf16le").toString("base64")
+    ],
+    { XRIO_STAGED: staged, XRIO_FOLDER: folder, XRIO_FOLDER_LIST: privateList(identifier) }
+  ).pipe(
+    Effect.tap((lines) => Effect.sync(() => (printed = lines.at(-1)))),
+    // Where the script ended before its move, as when it was interrupted, the folder it made is removed.
+    Effect.onExit(() => printed === "made" ? Effect.void : Effect.promise(() => rmdir(staged).catch(() => undefined)))
+  )
+  if (printed === "made") return true
+  if (printed === "there") return false
+  return yield* new AccessListUnavailable({
+    path: folder,
+    reason: `Windows PowerShell printed ${JSON.stringify(printed)}`
+  })
+})
+
+/** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */
+export const asPlatformError = (module: string, method: string) => (error: AccessListUnavailable) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module,
+    method,
+    pathOrDescriptor: error.path,
+    description: error.reason
+  })

@@ -750,9 +750,9 @@ const flaggedSettings = {
       metavar: "string",
       schema: Path,
       anchor: anchoredPath,
-      description: "Where xrio browser update installs builds of Xrio Browser, private to this user on Linux and "
-        + "macOS; the one it installed for this release runs when no setting names a browser: by default "
-        + "xrio/browsers in ~/Library/Caches on macOS, xrio\\Cache\\browsers in LOCALAPPDATA, or in AppData\\Local "
+      description: "Where xrio browser update installs builds of Xrio Browser, private to this user; the one it "
+        + "installed for this release runs when no setting names a browser: by default "
+        + "xrio/browsers in ~/Library/Caches on macOS, xrio\\Browsers in LOCALAPPDATA, or in AppData\\Local "
         + "in the profile's folder, on Windows, and xrio/browsers in XDG_CACHE_HOME or ~/.cache on Linux"
         + relativePathClause
     }
@@ -1770,7 +1770,10 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * own file; or else its default. With `options.resolveDefault` false, a browser
  * no setting names is none, rather than the build installed for this
  * release: for `xrio browser install`, which replaces a default that cannot
- * be run, as one whose executable is gone, and so must not fail on it.
+ * be run, as one whose executable is gone, and so must not fail on it; and
+ * for the commands that start no browser, `xrio status`, `xrio stop` and
+ * `xrio browser apparmor-profile`, which a default build that is refused, as
+ * one whose folder is not this user's alone, must not stop.
  */
 export const readSettings = Effect.fn("Settings.read")(
   function*(config: Option.Option<string>, flags: SettingsFlags, options: { readonly resolveDefault?: boolean } = {}) {

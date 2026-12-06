@@ -26,10 +26,12 @@ const stopWait = Duration.seconds(60)
 
 /**
  * The state directory the settings name, as they name it: `lookWithin`
- * resolves it, without creating or changing it.
+ * resolves it, without creating or changing it. The default build is not
+ * resolved, as `status` and `stop` start no browser, so one that is refused
+ * stops no look for a running Engine.
  */
 const stateDirectoryOf = Effect.fnUntraced(function*(input: EngineInput) {
-  const { reads } = yield* readSettings(input.config, input.settings).pipe(
+  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: false }).pipe(
     Effect.catch((problem) => endWith(problem.message, usageError))
   )
   return valuesOf(reads).stateDirectory

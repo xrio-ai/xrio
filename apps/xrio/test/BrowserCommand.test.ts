@@ -15,14 +15,17 @@ import { execFileSync, spawnSync } from "node:child_process"
 import {
   chmodSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync
 } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, win32 } from "node:path"
 import { gzipSync } from "node:zlib"
 import { ErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
@@ -648,7 +651,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const fileSystem = yield* FileSystem.FileSystem
       const { contents, currentFile, directory, update } = yield* setUp
       // As an update installed `older` before, in a folder of this user's alone.
-      yield* fileSystem.makeDirectory(`${directory}/${older}`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${directory}/${older}`, { recursive: true, mode: 0o700 })
       yield* fileSystem.chmod(directory, 0o700)
       yield* fileSystem.writeFileString(`${directory}/${older}/chrome`, browserScript(older), { mode: 0o755 })
       libraryIn(`${directory}/${older}`, older)
@@ -861,7 +864,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
       const { browser, contents, currentFile, directory, update } = yield* setUp
       // As another `xrio browser update` installs the same build while this one downloads.
       const meanwhile = () => {
-        mkdirSync(`${directory}/${library}`)
+        mkdirSync(`${directory}/${library}`, { mode: 0o700 })
         writeFileSync(`${directory}/${library}/chrome`, browserScript(library), { mode: 0o755 })
         libraryIn(`${directory}/${library}`, library)
         writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
@@ -1785,7 +1788,7 @@ describe.skipIf(process.platform === "win32")("xrio browser update's location da
       assert.deepStrictEqual(databaseAsks(first.asked), [])
       // A default build whose identifier is not known, as one installed before identifiers were recorded.
       const unknown = yield* databaseSetUp
-      yield* fileSystem.makeDirectory(`${unknown.directory}/${library}`, { recursive: true })
+      yield* fileSystem.makeDirectory(`${unknown.directory}/${library}`, { recursive: true, mode: 0o700 })
       yield* fileSystem.chmod(unknown.directory, 0o700)
       yield* fileSystem.writeFileString(`${unknown.directory}/${library}/chrome`, browserScript(library), {
         mode: 0o755
@@ -2109,6 +2112,12 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       const ran = yield* xrio(args, { connection, env })
       assert.strictEqual(ran.code, 0, ran.stderr)
       assert.strictEqual(attachmentOf(ran.stdout), builds)
+      // Its folder opened to its group, which a command that starts the browser refuses: no browser is started here,
+      // so the profile is still written.
+      chmodSync(`${directory}/${library}`, 0o770)
+      const shared = yield* xrio(args, { connection, env })
+      assert.strictEqual(shared.code, 0, shared.stderr)
+      assert.strictEqual(attachmentOf(shared.stdout), builds)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("judges the build this release runs by its resolved browser, both ways, and names no other build", () =>
@@ -2727,12 +2736,80 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
         assert.strictEqual(
           ran.stdout,
           `Installed Xrio Browser ${library}, the build this release pins, at ${realpathSync(directory)}/${folder}/`
-            + `chrome${named ? ", in place of a copy of it in a folder other users may enter" : ""}; xrio runs it `
-            + "from the next Engine that starts\n"
+            + "chrome; xrio runs it from the next Engine that starts\n"
         )
         assert.strictEqual(statSync(`${directory}/${folder}`).mode & 0o777, 0o700)
         assert.deepStrictEqual(yield* contents(), [library, folder, defaultFile].toSorted())
         close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("takes a default build as an install makes it, and refuses it by name, to a lookup and to the browser's resolution, once other users may enter it", () =>
+    Effect.gen(function*() {
+      const archive = yield* archiveOf(library)
+      const identity = { build: pinnedBuild, sha256: sha256(archive) }
+      const pin = yield* pinOf(library, { [platform]: identity })
+      const { directory } = yield* setUp
+      const { close, list } = yield* releases([{ version: library, archive, build: pinnedBuild }])
+      assert.strictEqual((yield* install(directory, list, pin)).code, 0)
+      const folder = `${realpathSync(directory)}/${library}`
+      // As the install made it, this user's and mode 0700: taken.
+      assert.strictEqual(statSync(folder).mode & 0o777, 0o700)
+      const taken = yield* BrowserBuilds.current(directory, releaseRuns)
+      assert.strictEqual(Option.getOrUndefined(taken)?.executablePath, `${folder}/chrome`)
+      // Opened to its group, so that another user may change what it holds: refused, naming it.
+      chmodSync(folder, 0o770)
+      const named = `${folder}, the build's folder, is not this user's alone: other users may read, enter or change it`
+      assert.include((yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))).message, named)
+      // The resolution of the browser no setting names, as every command that starts one makes it.
+      const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.notStrictEqual(shown.code, 0, shown.stdout)
+      assert.include(shown.stderr, named)
+      close()
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a default build whose folder is not there, or no folder, at its look, using nothing put there after it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      for (const before of ["nothing", "a file"] as const) {
+        const { directory } = yield* setUp
+        mkdirSync(directory, { recursive: true, mode: 0o700 })
+        writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
+        const folder = `${realpathSync(directory)}/${library}`
+        if (before === "a file") writeFileSync(folder, "x")
+        // Read as it is at the look; just after it, a folder open to its group, with its executable and its library,
+        // put in its place, as by a restore at once.
+        let made = false
+        const appearing = FileSystem.make({
+          ...fileSystem,
+          stat: (path) =>
+            path === folder && !made
+              ? Effect.ensuring(
+                fileSystem.stat(path),
+                Effect.sync(() => {
+                  made = true
+                  rmSync(folder, { force: true })
+                  mkdirSync(folder, { mode: 0o770 })
+                  chmodSync(folder, 0o770)
+                  writeFileSync(`${folder}/chrome`, browserScript(library), { mode: 0o755 })
+                  libraryIn(folder, library)
+                })
+              )
+              : fileSystem.stat(path)
+        })
+        const refused = yield* Effect.flip(
+          BrowserBuilds.current(directory, releaseRuns).pipe(Effect.provideService(FileSystem.FileSystem, appearing))
+        )
+        assert.isTrue(made, before)
+        assert.include(
+          refused.message,
+          before === "nothing"
+            ? `names a build that cannot be run, as its folder ${folder} is not there`
+            : `names a build that cannot be run, as ${folder} is not a folder`,
+          before
+        )
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
@@ -2792,8 +2869,7 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       assert.strictEqual(
         ran.stdout,
         `Made Xrio Browser ${library}, the build this release pins, installed already at ${realpathSync(directory)}/`
-          + `${library}/chrome, the default, in place of a copy of it in a folder other users may enter; xrio runs it `
-          + "from the next Engine that starts\n"
+          + `${library}/chrome, the default; xrio runs it from the next Engine that starts\n`
       )
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
       assert.deepStrictEqual(JSON.parse(yield* currentFile()), { version: library, ...identity, executable: "chrome" })
@@ -3612,6 +3688,116 @@ const skipLines: {
       + "meanwhile, in place of the build this update installed\n"
   }
 }
+
+/** Runs Windows' own `icacls` with `args`, as a user would, to give an entry a list `xrio` did not set. */
+const icacls = (...args: Array<string>) =>
+  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
+    windowsHide: true,
+    stdio: "ignore"
+  })
+
+describe.runIf(process.platform === "win32")("the browser directory's own files on Windows", () => {
+  it.effect("refuses a default file that is a link, to a file outside or to the very file that was there, or has a list of its own", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = win32.join(parent, "browsers")
+      yield* Storage.openStateDirectory(directory, { refuseShared: true })
+      const file = win32.join(directory, defaultFile)
+      const asLink = `${file} cannot be read: it is a link`
+      // A file outside the browser directory, which is no default file: read, it would be refused as naming no build.
+      const outside = win32.join(parent, "outside.json")
+      writeFileSync(outside, "not a default file")
+      symlinkSync(outside, file, "file")
+      const linked = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
+      assert.include(linked.message, asLink)
+      assert.notInclude(linked.message, "does not name a build")
+      assert.strictEqual((yield* Effect.flip(OwnFiles.readOwn(file))).message, "it is a link")
+      rmSync(file)
+      // The very default file that was there, made in place, moved aside within the folder, and a link to it at its
+      // name: the same file, reached through a link, is refused as one.
+      writeFileSync(file, JSON.stringify({ version: library, executable: "chrome" }))
+      const aside = win32.join(directory, "aside.json")
+      renameSync(file, aside)
+      symlinkSync(aside, file, "file")
+      assert.include((yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))).message, asLink)
+      rmSync(file)
+      rmSync(aside)
+      // A default file of its own name, which Users may read by a grant of its own, judged by the list read with it.
+      writeFileSync(file, JSON.stringify({ version: library, executable: "chrome" }))
+      icacls(file, "/grant", "*S-1-5-32-545:(R)")
+      const granted = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
+      assert.include(granted.message, `${file} within it: other users may read it`)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a default build that holds a file with a grant of its own, by name, to a lookup and to the browser's resolution", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const directory = win32.join(parent, "browsers")
+      yield* Storage.openStateDirectory(directory, { refuseShared: true })
+      // A build made in the private browser directory, which takes its list, named by a default file that does too;
+      // one file within it lets Users read it by a grant of its own.
+      const buildFolder = win32.join(directory, library)
+      mkdirSync(buildFolder)
+      writeFileSync(win32.join(buildFolder, "chrome.exe"), "x")
+      const loose = win32.join(buildFolder, "notes.txt")
+      writeFileSync(loose, "x")
+      icacls(loose, "/grant", "*S-1-5-32-545:(R)")
+      writeFileSync(win32.join(directory, defaultFile), JSON.stringify({ version: library, executable: "chrome.exe" }))
+      const named = `${loose} within it: other users may read it`
+      const refused = yield* Effect.flip(BrowserBuilds.current(directory, releaseRuns))
+      assert.include(refused.message, named)
+      // The resolution of the browser no setting names, as every command that starts one makes it.
+      const shown = yield* xrio(["config", "show", "--browser-directory", directory], {
+        env: { XRIO_BROWSER_PATH: undefined }
+      })
+      assert.notStrictEqual(shown.code, 0, shown.stdout)
+      // A message is written on one line, each backslash doubled (`printableLine`).
+      assert.include(shown.stderr, named.replaceAll("\\", "\\\\"))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a link at a build's record's name through the reader every such file goes through", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      const buildFolder = win32.join(parent, "browsers", library)
+      mkdirSync(buildFolder, { recursive: true })
+      const outside = win32.join(parent, "outside.json")
+      writeFileSync(outside, "{}")
+      const record = win32.join(buildFolder, ".xrio-installed.json")
+      symlinkSync(outside, record, "file")
+      const read = yield* Effect.flip(OwnFiles.readOwn(record))
+      assert.strictEqual(read.message, "it is a link")
+      // A junction at the name, which Node reads as a link too.
+      rmSync(record)
+      symlinkSync(parent, record, "junction")
+      assert.strictEqual((yield* Effect.flip(OwnFiles.readOwn(record))).message, "it is a link")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe.runIf(process.platform === "win32")("the browser directory's setting on Windows", () => {
+  it.effect("keeps a . or a .. in a path given in its extended form as written, for the open to refuse, making nothing", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+      // Written with either separator, as the path module splits on both.
+      for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
+        const directory = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}browsers`
+        // The setting's resolution, refused, gives the path as written, not one with the part read away, which the
+        // browser directory's open then refuses by that part.
+        const shown = yield* xrio(["config", "show", "--browser-directory", directory])
+        assert.strictEqual(shown.code, 0, shown.stderr)
+        assert.include(shown.stdout, JSON.stringify(directory), part)
+        const refused = yield* Effect.flip(Storage.openStateDirectory(directory, { refuseShared: true }))
+        assert.include(
+          refused.reason,
+          `its part ${JSON.stringify(part)} is not read in a path given in its extended form`
+        )
+        assert.deepStrictEqual(readdirSync(parent), [], part)
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
 
 describe("sayDatabaseStep", () => {
   it.effect("says why the step fetched nothing on standard error, nothing for the user's own file, and goes on", () =>

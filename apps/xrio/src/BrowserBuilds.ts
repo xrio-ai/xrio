@@ -13,7 +13,7 @@
  * changing each other's default.
  */
 import { Browser } from "@xrio-dev/driver"
-import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
+import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { DateTime, Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
@@ -166,20 +166,67 @@ export interface Installed {
   readonly sha256: string | undefined
 }
 
+/** What the folder of a build is, as `buildFolder` judges it. */
+type BuildFolder =
+  | { readonly _tag: "Alone" }
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "NotFolder" }
+  | { readonly _tag: "Shared"; readonly why: string }
+  | { readonly _tag: "Unread"; readonly why: string }
+
 /**
- * Whether `folder` is this user's alone: a folder this user owns, where the
- * system gives owners, that no other user may enter, as an install makes
- * each build's. Its permissions are read now: while they hold, no other
- * account can put or change anything in it, so a build there is trusted as
- * this user left it. What was done to it while they did not hold, as when
- * its user opened it to others and closed it again, is not known.
+ * Whether the build folder `build` is this user's alone, as an install
+ * leaves each build's, read now, or why not: not there; no folder; shared,
+ * with why, naming the folder or the entry that is not and what to do; or
+ * not read, with why. On Windows, which keeps no mode, it and each entry
+ * within it must hold exactly the access list the browser directory passes
+ * on to it, as a folder an install makes there does
+ * (`AccessList.heldFolderProblem`): there any account may open a file by its
+ * full path through a folder it cannot list, so each of the build's files is
+ * only as private as its own list. Elsewhere it must be a folder this user
+ * owns that no other user may read, enter or change, mode `0700`: a browser
+ * directory others may enter would let them change what a folder open to
+ * them holds. While that holds, no other account can put or change anything
+ * in it, so a build there is trusted as this user left it. What was done to
+ * it while it did not hold, as when its user opened it to others and closed
+ * it again, is not known.
  */
-const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(function*(folder: string) {
+const buildFolder = Effect.fn("BrowserBuilds.buildFolder")(function*(build: string) {
   const fileSystem = yield* FileSystem.FileSystem
-  const info = yield* Effect.option(fileSystem.stat(folder))
-  if (Option.isNone(info) || info.value.type !== "Directory" || (info.value.mode & 0o077) !== 0) return false
+  const found = yield* fileSystem.stat(build).pipe(
+    Effect.map((info): BuildFolder | FileSystem.File.Info => info),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed<BuildFolder>({ _tag: "Missing" })),
+    Effect.catch((error) =>
+      Effect.succeed<BuildFolder>({ _tag: "Unread", why: `${build} cannot be read: ${error.message}` })
+    )
+  )
+  if ("_tag" in found) return found
+  if (found.type !== "Directory") return { _tag: "NotFolder" } satisfies BuildFolder
+  if (process.platform === "win32") {
+    const held = yield* AccessList.heldFolderProblem(build).pipe(
+      Effect.map((why): BuildFolder => why === undefined ? { _tag: "Alone" } : { _tag: "Shared", why }),
+      Effect.catch((error) => Effect.succeed<BuildFolder>({ _tag: "Unread", why: `${error.path}: ${error.reason}` }))
+    )
+    return held
+  }
   const user = process.geteuid?.()
-  return user === undefined || Option.isNone(info.value.uid) || info.value.uid.value === user
+  const owner = Option.getOrUndefined(found.uid)
+  const others = user !== undefined && owner !== undefined && owner !== user
+    ? "another user owns it"
+    : (found.mode & 0o077) === 0
+    ? undefined
+    : "other users may read, enter or change it"
+  return others === undefined ? { _tag: "Alone" } satisfies BuildFolder : {
+    _tag: "Shared",
+    why: `${build}, the build's folder, is not this user's alone: ${others}, so what it holds may not be this user's: `
+      + "make it this user's, readable, writable and searchable by this user alone (mode 0700), or remove it, and run "
+      + "again"
+  } satisfies BuildFolder
+})
+
+/** Whether the build folder `folder` is this user's alone now (`buildFolder`). */
+const isOwnPrivateFolder = Effect.fn("BrowserBuilds.isOwnPrivateFolder")(function*(folder: string) {
+  return (yield* buildFolder(folder))._tag === "Alone"
 })
 
 /**
@@ -216,20 +263,24 @@ const libraryUsable = Effect.fn("BrowserBuilds.libraryUsable")(function*(executa
  * The build installed in `directory` that this release, which runs the
  * builds `runnable` says, runs by default on `platform` (`currentName`),
  * this one by default, if any: what tells it apart (`Installed`), its
- * executable's path, as the system resolves it, the path of the default
- * file that names it, in the directory as the system resolves it, whether
- * its folder is this user's alone (`isOwnPrivateFolder`), and when
+ * executable's path, as the system resolves it, the path of the default file
+ * that names it, in the directory as the system resolves it, and when
  * `autoUpdate` made it the default, where it did. Its build's identifier and
  * its archive's SHA-256 are known only where its folder's record says the
  * same build as the default file, so that a default file naming one build
  * and the folder of another is never taken for either. None when the folder
- * is missing or names no build for this release, and, where Sessions
- * present Personas, when it names one whose Persona library this release
- * cannot use (`SessionPool.buildLibrary`): releases of one major version
- * share the default file, and another of them may have installed a build
- * only it can run, which this release's update then replaces as it would a
- * missing one. Refused when the folder is not this user's own, or when what
- * it names cannot be used, with what to do.
+ * is missing or names no build for this release, and, where Sessions present
+ * Personas, when it names one whose Persona library this release cannot use
+ * (`SessionPool.buildLibrary`): releases of one major version share the
+ * default file, and another of them may have installed a build only it can
+ * run, which this release's update then replaces as it would a missing one.
+ * Refused, with what to do, when the browser directory is not this user's
+ * own; when the build's folder is not this user's alone, or not there, or no
+ * folder, at its look, before anything of it is resolved or run
+ * (`buildFolder`); or when what it names cannot be used; on Windows, also
+ * when the default file is not one the private folder may hold, judged by
+ * the list read with its text, from one handle, before anything of the text
+ * is used (`OwnFiles.readOwnFile`, `AccessList.heldEntryJudgment`).
  */
 export const current = Effect.fn("BrowserBuilds.current")(function*(
   directory: string,
@@ -242,19 +293,39 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
   if (Option.isNone(folder)) return Option.none()
   const file = joinedAsWritten(folder.value, name)
   const repair = "remove it, or name the browser xrio runs with --browser, XRIO_BROWSER_PATH or browser in xrio.yaml"
-  const text = yield* OwnFiles.readOwn(file).pipe(
+  const own = yield* OwnFiles.readOwnFile(file).pipe(
     Effect.mapError((error) => problem(`${file} cannot be read: ${error.message}; ${repair}`))
   )
-  if (Option.isNone(text)) return Option.none()
-  const found = yield* decodeCurrent(text.value).pipe(
+  if (Option.isNone(own)) return Option.none()
+  const entry = own.value.entry
+  if (entry !== undefined) {
+    // On Windows, the list that came with the text, judged as the walk judges an entry within the private browser
+    // directory, before anything of the text is used.
+    const held = yield* AccessList.heldEntryJudgment(file, entry).pipe(
+      Effect.mapError((error) => problem(`${file} cannot be read: ${error.reason}; ${repair}`))
+    )
+    if (held !== undefined) return yield* problem(`The browser directory ${folder.value} cannot be used: ${held}`)
+  }
+  const found = yield* decodeCurrent(own.value.text).pipe(
     Effect.mapError(() => problem(`${file} does not name a build xrio installed: ${repair}`))
   )
   const build = joinedAsWritten(folder.value, found.folder ?? found.version)
+  // Refused, on every system, unless it is this user's alone, before anything of it is resolved or run; one not there,
+  // or no folder, at this look is refused too, so that nothing put there after it is used.
+  const judged = yield* buildFolder(build)
+  if (judged._tag === "Missing") {
+    return yield* problem(`${file} names a build that cannot be run, as its folder ${build} is not there: ${repair}`)
+  }
+  if (judged._tag === "NotFolder") {
+    return yield* problem(`${file} names a build that cannot be run, as ${build} is not a folder: ${repair}`)
+  }
+  if (judged._tag !== "Alone") {
+    return yield* problem(`The browser directory ${folder.value} cannot be used: ${judged.why}`)
+  }
   const executablePath = yield* runnableIn(build, found.executable).pipe(
     Effect.mapError((error) => problem(`${file} names a build that cannot be run, as ${error.message}: ${repair}`))
   )
   if (!(yield* libraryUsable(executablePath, found.version))) return Option.none()
-  const alone = yield* isOwnPrivateFolder(build)
   const record = yield* readRecord(build)
   const recorded = Option.isSome(record) && record.value.version === found.version
     && record.value.build === found.build && record.value.sha256 === found.sha256
@@ -265,7 +336,6 @@ export const current = Effect.fn("BrowserBuilds.current")(function*(
     sha256: recorded ? found.sha256 : undefined,
     executablePath,
     defaultFile: file,
-    alone,
     madeDefaultByAutoUpdate: found.madeDefaultBy === "autoUpdate" ? found.madeDefaultAt : undefined
   })
 })
@@ -280,8 +350,6 @@ export interface Default extends Installed {
    * that one's.
    */
   readonly defaultFile: string
-  /** Whether its folder is this user's alone (`isOwnPrivateFolder`), so that it may be trusted as installed. */
-  readonly alone: boolean
   /** When `autoUpdate` made it the default, where the default file says it did. */
   readonly madeDefaultByAutoUpdate: DateTime.Utc | undefined
 }
@@ -596,9 +664,11 @@ export interface InstallOptions {
  * (`Storage.openStateDirectory`): refused when it exists and is not this
  * user's own, or other users may write in it, before its permissions are
  * changed, so that an install never makes what it holds private, and so
- * trusted; then made, with any folder above it that is missing, and made
- * private. Gives its resolved path. What opening it made or changed stays,
- * whatever the install does next: an empty folder, or one made private.
+ * trusted; then made, with any folder above it that is missing, and, on
+ * Linux and macOS, made private. On Windows a folder that was there is
+ * never changed, and is refused unless it is private already. Gives its
+ * resolved path. What opening it made or changed stays, whatever the
+ * install does next: an empty folder, or one made private.
  */
 const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directory: string) {
   return yield* Storage.openStateDirectory(directory, { refuseShared: true }).pipe(
@@ -610,8 +680,10 @@ const openForBuilds = Effect.fn("BrowserBuilds.openForBuilds")(function*(directo
  * The build this release runs by default in `resolved`, read again while an
  * install holds the lock, where `keeps` keeps it in place of the install's
  * own build, as another install may have made it current meanwhile: what
- * `select` and `install` then give. A default that cannot be read is
- * replaced.
+ * `select` and `install` then give. A default that cannot be read, or that
+ * `current` refuses, is replaced; on Windows one whose folder is not private
+ * never reaches here, as the browser directory's open, which walks all it
+ * holds, refuses it first.
  */
 const keptDefault = Effect.fn("BrowserBuilds.keptDefault")(function*(
   resolved: string,
@@ -785,7 +857,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
   if (defaultFile === undefined) {
     return yield* problem(`Xrio Browser ${version} was not installed: this release of xrio is made for no version`)
   }
-  // Resolved once: refused if others may write in it, before it is made private.
+  // Resolved once: refused if others may write in it, before it is made private, or on Windows unless it is.
   const resolved = yield* openForBuilds(directory)
   const archive = joinedAsWritten(resolved, OwnFiles.scratchName("download"))
   const unpacked = joinedAsWritten(resolved, OwnFiles.scratchName("installing"))

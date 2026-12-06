@@ -3,7 +3,8 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { systemPath } from "@xrio-dev/engine/test/Paths"
+import { Storage } from "@xrio-dev/engine"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
 import { execFile } from "node:child_process"
 import { writeFileSync } from "node:fs"
@@ -18,11 +19,8 @@ import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { lateClock } from "./LateClock.ts"
 import { withVariable } from "./ProcessVariable.ts"
 
-/** A state directory of the test's own, resolved as Storage resolves one. */
-const stateDirectory = Effect.flatMap(
-  Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped()),
-  systemPath
-)
+/** A state directory of the test's own, opened as an Engine opens it, and resolved as Storage resolves one. */
+const stateDirectory = Effect.flatMap(newStateDirectory, (directory) => Storage.openStateDirectory(directory))
 
 /** Runs a process to its end, giving its output. */
 const run = promisify(execFile)

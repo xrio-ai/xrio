@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Deferred, Duration, Effect, Exit, Fiber, FileSystem } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, FileSystem, Option } from "effect"
 import { vi } from "vitest"
 import { joinedAsWritten } from "../src/Folders.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
@@ -111,6 +111,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("OwnFiles", (it) => {
       yield* Deferred.await(stopped)
       assert.strictEqual(yield* fileSystem.readFileString(file), "held\n")
     }))
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "reads a file on Windows through one handle that also gives its list, and refuses a folder or a long file from it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const file = joinedAsWritten(folder, "current.json")
+        assert.deepStrictEqual(yield* OwnFiles.readOwnFile(file), Option.none())
+        yield* fileSystem.writeFileString(file, "{}")
+        const own = yield* OwnFiles.readOwnFile(file)
+        assert.strictEqual(Option.getOrUndefined(own)?.text, "{}")
+        assert.strictEqual(Option.getOrUndefined(own)?.entry?.kind, "File")
+        assert.isDefined(Option.getOrUndefined(own)?.entry?.list.entries)
+        const inside = joinedAsWritten(folder, "inside")
+        yield* fileSystem.makeDirectory(inside)
+        assert.strictEqual((yield* Effect.flip(OwnFiles.readOwnFile(inside))).message, "it is not a regular file")
+        const long = joinedAsWritten(folder, "long.json")
+        yield* fileSystem.writeFileString(long, "x".repeat(64 * 1024 + 1))
+        assert.strictEqual(
+          (yield* Effect.flip(OwnFiles.readOwnFile(long))).message,
+          `it is longer than ${64 * 1024} bytes`
+        )
+      })
+  )
 
   it.effect("takes no lock whose file cannot be closed: it fails, runs nothing, and leaves no lock behind", () =>
     Effect.gen(function*() {

@@ -459,9 +459,6 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`This release of xrio pins Xrio Browser ${version}, which it is not made to run`)
   }
   const isPinned = (installed: BrowserBuilds.Installed) => PinnedBuild.isPinned(installed, version, pinned)
-  // A default of the pinned build counts only where its folder is this user's alone now, so that no other account
-  // can change it while that holds.
-  const isPinnedDefault = (installed: BrowserBuilds.Default) => installed.alone && isPinned(installed)
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
   /**
@@ -495,9 +492,11 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     const list = yield* readNewerList(address, reads.stateDirectory.value, unavailable)
     return { list, listUrl: new URL(address) }
   })
-  // A default that cannot be run is replaced, and its folder kept.
+  // A default that cannot be run, or, on Linux and macOS, whose folder is not this user's alone, which `current`
+  // refuses, is replaced, and its folder kept. On Windows a build that is not private refuses the install itself: the
+  // browser directory's open walks all it holds and refuses it while that build is there.
   const installed = yield* BrowserBuilds.current(directory, runnable).pipe(Effect.orElseSucceed(() => Option.none()))
-  if (Option.isSome(installed) && isPinnedDefault(installed.value)) {
+  if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
       `Xrio Browser ${version}, the build this release pins, is installed already, at `
         + `${printableLine(installed.value.executablePath)}${wins}`,
@@ -506,20 +505,13 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   }
   const replacing = Option.match(installed, {
     onNone: () => "",
-    onSome: (other) =>
-      `, in place of ${
-        isPinned(other)
-          ? "a copy of it in a folder other users may enter"
-          : other.version === version
-          ? "another build of it"
-          : other.version
-      }`
+    onSome: (other) => `, in place of ${other.version === version ? "another build of it" : other.version}`
   })
   const onDisk = yield* BrowserBuilds.findInstalled(directory, isPinned).pipe(
     Effect.orElseSucceed(() => Option.none())
   )
   if (Option.isSome(onDisk)) {
-    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinnedDefault }).pipe(
+    const made = yield* BrowserBuilds.select(directory, onDisk.value, runnable, { keeps: isPinned }).pipe(
       Effect.catch((error) => notDone(error.message))
     )
     return yield* thenDatabase(
@@ -539,7 +531,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
   }
   const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
-    keeps: isPinnedDefault
+    keeps: isPinned
   }).pipe(Effect.catch((error) => notDone(error.message)))
   return yield* thenDatabase(
     done.madeCurrentByAnother
@@ -661,7 +653,9 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
     const text = AppArmorProfile.instructions(attachment, installed)
     return text === undefined ? refuse(AppArmorProfile.unreadablePath(attachment)) : writeOutput(text)
   }
-  const { reads } = yield* readSettings(input.config, input.settings).pipe(
+  // Only whether a setting names a browser is asked, so the default build is not resolved: one refused stops no
+  // profile of the browser directory.
+  const { reads } = yield* readSettings(input.config, input.settings, { resolveDefault: false }).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
   // An installed build stands for no setting: its profile is the browser directory's, which covers the next build too.
@@ -675,8 +669,9 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
-  // The build this release runs, as `readSettings` found it, which it had refused already where it cannot be used;
-  // no other build is judged, as another release installed it and checks it with its own command.
+  // The build this release runs, looked up here alone, since the settings were read without it: one that is refused,
+  // or cannot be read, is left out of the profile's note, and the profile is the browser directory's all the same; no
+  // other build is judged, as another release installed it and checks it with its own command.
   const installed = yield* SessionPool.runnableBuilds().pipe(
     Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable)),
     Effect.map(Option.getOrUndefined),

@@ -27,6 +27,7 @@ import { maxSiteBytes } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import * as WebhookOutbox from "../src/WebhookOutbox.ts"
 import { assertRefusedForNewer, migrateAsNewer, readAsNewer } from "./NewerEngine.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { floorFor, setRoom } from "./SmallDisk.ts"
 
 /** A secret in the Standard Webhooks form, of 32 bytes. */
@@ -608,7 +609,7 @@ describe("WebhookOutbox, between Engines", () => {
 
   it.effect("keeps, gives out and settles nothing once a newer Engine has migrated the database, leaving a delivery given out to its lease", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const outbox = yield* outboxOn(storage)
       const job = yield* addJob(storage, "c")
@@ -636,7 +637,7 @@ describe("WebhookOutbox, between Engines", () => {
   it.effect("starts a lease once the claim holds the write lock, however long another connection held it", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const one = yield* outboxOn(storage, { lease: "1 second" })
       const another = yield* outboxOn(storage, { lease: "1 second" })
@@ -809,7 +810,7 @@ describe("WebhookOutbox, between Engines", () => {
   it.effect("begins no try once its lease has run out, however long it waited for the write lock", () =>
     Effect.gen(function*() {
       const path = yield* Path.Path
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const one = yield* outboxOn(storage, { lease: "1 second" })
       const another = yield* outboxOn(storage, { lease: "1 second" })
@@ -858,7 +859,7 @@ describe("WebhookOutbox, between Engines", () => {
 
   it.effect("gives out again what was not taken once its state directory is opened again, with the same id", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const open = Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const job = JobId.make("c")
       const before = yield* Effect.scoped(Effect.gen(function*() {
@@ -948,7 +949,7 @@ describe("WebhookOutbox, a job's removal", () => {
 
   it.effect("removes a Crawl's webhook as its job's removal begins, so that its secret is in none of the database's files", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const outbox = yield* outboxOn(storage)
       const job = yield* addJob(storage, "c")

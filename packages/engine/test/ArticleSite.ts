@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Browser } from "@xrio-dev/driver"
-import { Context, Effect, FileSystem, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { createServer, type ServerResponse } from "node:http"
 import type { Socket } from "node:net"
 import { HttpUrl } from "xrio-contract"
@@ -11,6 +11,7 @@ import * as Engine from "../src/Engine.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import { page as html } from "./BlockSite.ts"
 import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { newStateDirectory } from "./Paths.ts"
 import { listen } from "./Servers.ts"
 
 const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
@@ -179,7 +180,7 @@ export const engineLayer = (
           environment: Browser.environmentFrom(process.env)
         },
         locationDatabase: yield* temporaryFile(maxMindDb([])),
-        stateDirectory: options.stateDirectory ?? (yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()),
+        stateDirectory: options.stateDirectory ?? (yield* newStateDirectory),
         echoEndpoint: site.url("127.0.0.1", "/trace"),
         allow: ["127.0.0.1", "localhost"],
         siteLimits: options.siteLimits ?? unlimited,

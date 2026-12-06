@@ -3,19 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
+import { SessionPool, Storage } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { listen } from "@xrio-dev/engine/test/Servers"
-import { Effect, FileSystem, Redacted, Schema } from "effect"
+import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { EngineOutdated, EngineProofRequest, EngineStopRequest, toErrorBody } from "xrio-contract"
+import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
@@ -791,6 +792,35 @@ describe("xrio status and xrio stop", () => {
         // Node wrote its debugging lines, and none of them holds the key.
         assert.include(status.stderr, "NET")
         assert.notInclude(status.stderr, key)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.live.skipIf(process.platform === "win32")(
+    "name and stop an Engine whose default build's folder is opened to others while it runs, resolving no browser",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // A browser directory with a default build as an install leaves it, this user's and mode 0700.
+        const releaseRuns = yield* SessionPool.runnableBuilds()
+        const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+        const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+        // The browser directory in a temporary folder of its own, apart from the state directory, as by default.
+        const browsers = join(yield* stateDirectory, "browsers")
+        mkdirSync(join(browsers, library), { recursive: true, mode: 0o700 })
+        writeFileSync(join(browsers, library, "chrome"), "#!/bin/sh\n", { mode: 0o700 })
+        writeFileSync(join(browsers, defaultFile), JSON.stringify({ version: library, executable: "chrome" }))
+        const { holder } = yield* standIn(directory, engineAnswer)
+        // Opened to its group while the Engine runs: a command that starts the browser refuses it, and neither of
+        // these starts one.
+        chmodSync(join(browsers, library), 0o770)
+        const env = { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_DIRECTORY: browsers, XRIO_BROWSER_PATH: undefined }
+        const status = yield* xrio(["status"], { env })
+        assert.strictEqual(status.code, 0, status.stderr)
+        assert.include(status.stdout, `An Engine runs on ${directory}: process ${holder.child.pid}`)
+        const stop = yield* xrio(["stop"], { env })
+        assert.strictEqual(stop.code, 0, stop.stderr)
+        assert.include(stop.stdout, `its process ${holder.child.pid} has ended`)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
   )

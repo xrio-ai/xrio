@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Option, Predicate, Result } from "effect"
 import { readFileSync } from "node:fs"
+import { win32 } from "node:path"
 import {
   defaultBrowserDirectory,
   defaultLocationDatabase,
@@ -124,13 +125,13 @@ describe("on Windows", () => {
   const home = "C:\\Users\\u"
   const local = "C:\\Users\\u\\AppData\\Local"
 
-  it.effect("the state directory is xrio\\State and the caches are in xrio\\Cache, both in LOCALAPPDATA", () =>
+  it.effect("the state directory is xrio\\State, the builds xrio\\Browsers and the caches xrio\\Cache, all in LOCALAPPDATA", () =>
     Effect.gen(function*() {
       const env = { LOCALAPPDATA: "D:\\Local", XDG_DATA_HOME: "E:\\data", XDG_CACHE_HOME: "E:\\cache" }
       assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), "D:\\Local\\xrio\\State")
       assert.strictEqual(
         yield* readWith(defaultBrowserDirectory("win32", home), env),
-        "D:\\Local\\xrio\\Cache\\browsers"
+        "D:\\Local\\xrio\\Browsers"
       )
       assert.strictEqual(
         yield* readWith(defaultLocationDatabase("win32", home), env),
@@ -149,7 +150,7 @@ describe("on Windows", () => {
         assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), `${local}\\xrio\\State`, name)
         assert.strictEqual(
           yield* readWith(defaultBrowserDirectory("win32", home), env),
-          `${local}\\xrio\\Cache\\browsers`,
+          `${local}\\xrio\\Browsers`,
           name
         )
         assert.strictEqual(
@@ -182,7 +183,7 @@ describe("on Windows", () => {
       assert.strictEqual(yield* readWith(defaultStateDirectory("win32", home), env), "D:\\Local\\xrio\\State")
       assert.strictEqual(
         yield* readWith(defaultBrowserDirectory("win32", home), env),
-        "D:\\Local\\xrio\\Cache\\browsers"
+        "D:\\Local\\xrio\\Browsers"
       )
       assert.strictEqual(
         yield* readWith(defaultStateDirectory("win32", home), { localappdata: "E:\\Other", LOCALAPPDATA: "D:\\Local" }),
@@ -201,6 +202,16 @@ describe("on Windows", () => {
       const state = (yield* readWith(defaultStateDirectory("win32", home), {})).toLowerCase()
       const browsers = (yield* readWith(defaultBrowserDirectory("win32", home), {})).toLowerCase()
       assert.isFalse(browsers.startsWith(`${state}\\`))
+    }))
+
+  it.effect("the builds and the location database's folder are beside each other, neither within the other", () =>
+    Effect.gen(function*() {
+      // Each is opened private, and a private folder there holds nothing with an access list of its own.
+      const browsers = (yield* readWith(defaultBrowserDirectory("win32", home), {})).toLowerCase()
+      const database = (yield* readWith(defaultLocationDatabase("win32", home), {})).toLowerCase()
+      const cache = win32.dirname(database)
+      assert.strictEqual(win32.dirname(browsers), win32.dirname(cache))
+      assert.notStrictEqual(browsers, cache)
     }))
 })
 

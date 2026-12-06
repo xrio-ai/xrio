@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Engine } from "@xrio-dev/engine"
 import { migrateAsNewer, readAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
-import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger, Redacted, Result, Schema } from "effect"
+import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { Context, Deferred, Effect, Fiber, Layer, Logger, Redacted, Result, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { Socket } from "node:net"
@@ -485,7 +486,7 @@ describe("Server.layer, on a database a newer Engine migrated", () => {
     "answers every request with engine_outdated, but those that stop the Engine, once it finds the newer version",
     () =>
       Effect.gen(function*() {
-        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const directory = yield* newStateDirectory
         const built = yield* Layer.build(
           // Keep-alive comments a tenth of a second apart, so that a follower's stream shows it has begun.
           Server.layer({
@@ -592,7 +593,7 @@ describe("Server.layer, on a database a newer Engine migrated", () => {
 describe("Server.layer, on a database a newer Engine migrated, a submission", () => {
   it.live("writes no job, refused on the REST API, the MCP server and the CLI alike", () =>
     Effect.gen(function*() {
-      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+      const directory = yield* newStateDirectory
       const built = yield* Layer.build(
         Server.layer({ host: "127.0.0.1", port: 0, key: Redacted.make(key) }).pipe(
           Layer.provide(idleEngineWith({ stateDirectory: directory }))
@@ -653,7 +654,7 @@ const decodeSubmitted = Schema.decodeUnknownSync(
  */
 const submittedAsItFinds = <A>(submit: (origin: string) => Effect.Effect<A>) =>
   Effect.gen(function*() {
-    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const directory = yield* newStateDirectory
     const engine = yield* Layer.build(idleEngineWith({ stateDirectory: directory })).pipe(Effect.orDie)
     const own = Context.get(engine, Engine.Outdated)
     const jobIds = () => decodeJobIds(readAsNewer(directory, "SELECT id FROM jobs")).map(({ id }) => id)
