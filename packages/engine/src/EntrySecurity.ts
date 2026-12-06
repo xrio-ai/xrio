@@ -3,7 +3,6 @@ import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
 import { win32 } from "node:path"
 import * as NodeFfi from "./NodeFfi.ts"
-import { sidText, tokenAccount, type TokenFunctions, tokenSignatures, tokenUserSize } from "./SocketCalls.ts"
 import * as SystemErrors from "./SystemErrors.ts"
 
 // On Windows, through `node:ffi`, with no program started:
@@ -17,8 +16,9 @@ import * as SystemErrors from "./SystemErrors.ts"
 // - a folder made with an access list in the one call that makes it:
 //   `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `NtCreateFile`
 //   and `SetSecurityInfo`;
-// - the account this process runs as, read from its token
-//   (`SocketCalls.tokenAccount`).
+// - the account a process runs as, read from its token (`tokenAccount`),
+//   for this process here and for another in `SocketCalls`; and a security
+//   identifier written as Windows writes it (`sidText`).
 // Every call is synchronous: it holds the event loop while it runs.
 
 /** A call into Windows' security functions failed: why, with the path or the account it was about. */
@@ -68,6 +68,11 @@ export interface Found {
 
 // What `node:ffi` takes for the functions below, in their C order, by the library that holds them. A handle or a
 // pointer Windows gives is a bigint; a pointer passed as none is the number 0.
+/** What `node:ffi` takes for the functions of `advapi32.dll` that read a process's token, in their C order. */
+export const tokenSignatures = {
+  OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
+  GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
+} as const
 const ntSignatures = {
   NtCreateFile: {
     arguments: [
@@ -112,6 +117,18 @@ const securitySignatures = {
   },
   ...tokenSignatures
 } as const
+
+/** The functions of `advapi32.dll` that read the account a process runs as, as `node:ffi` calls them by `tokenSignatures`. */
+export interface TokenFunctions {
+  readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
+  readonly GetTokenInformation: (
+    token: bigint,
+    informationClass: number,
+    information: Buffer,
+    size: number,
+    returned: Buffer
+  ) => number
+}
 
 /**
  * The Windows functions the calls here make, as `node:ffi` opens them,
@@ -213,18 +230,21 @@ export interface EntryFunctions {
   readonly lstat: Functions["lstat"]
 }
 
-/** What `makeFolderWith` calls of the functions, to make a folder, and `userWith`, to read the account it is for. */
+/** What `makeFolderWith` calls of the functions, to make a folder. */
 export interface FolderFunctions {
   readonly nt: Functions["nt"]
-  readonly kernel: Pick<Functions["kernel"], "GetCurrentProcess" | "CloseHandle" | "LocalFree">
+  readonly kernel: Pick<Functions["kernel"], "CloseHandle" | "LocalFree">
   readonly security: Pick<
     Functions["security"],
-    | "ConvertStringSecurityDescriptorToSecurityDescriptorW"
-    | "GetSecurityDescriptorDacl"
-    | "SetSecurityInfo"
-    | "OpenProcessToken"
-    | "GetTokenInformation"
+    "ConvertStringSecurityDescriptorToSecurityDescriptorW" | "GetSecurityDescriptorDacl" | "SetSecurityInfo"
   >
+  readonly getRawPointer: Functions["getRawPointer"]
+}
+
+/** What `userWith` calls of the functions, to read this process's account. */
+export interface UserFunctions {
+  readonly kernel: Pick<Functions["kernel"], "GetCurrentProcess" | "CloseHandle">
+  readonly security: TokenFunctions
   readonly getRawPointer: Functions["getRawPointer"]
 }
 
@@ -266,6 +286,10 @@ const SE_FILE_OBJECT = 1
 const OWNER_SECURITY_INFORMATION = 0x1
 const DACL_SECURITY_INFORMATION = 0x4
 const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+const TOKEN_QUERY = 0x0008
+const TOKEN_USER = 1
+/** The room a TOKEN_USER record needs: its own 16 bytes, then an identifier of at most 68. */
+export const tokenUserSize = 128
 const SE_DACL_PRESENT = 0x0004
 const SE_DACL_PROTECTED = 0x1000
 const ACCESS_ALLOWED_ACE_TYPE = 0
@@ -297,6 +321,77 @@ const ACE_FIXED_SIZE = 8
 
 /** Whether `handle`, as `CreateFileW` gave it, is one: neither none nor `INVALID_HANDLE_VALUE`. */
 const valid = (handle: bigint) => handle !== 0n && BigInt.asUintN(64, handle) !== INVALID_HANDLE_VALUE
+
+/**
+ * A security identifier's bytes written as Windows writes it, as
+ * `S-1-5-21-...`: its revision, its authority, in hex past 32 bits, and its
+ * parts; undefined for bytes that hold none.
+ */
+export const sidText = (sid: Uint8Array): string | undefined => {
+  const parts = sid[1] ?? 0
+  if (sid[0] !== 1 || parts > 15 || sid.byteLength < 8 + 4 * parts) return undefined
+  const view = new DataView(sid.buffer, sid.byteOffset, sid.byteLength)
+  const authority = (BigInt(view.getUint16(2)) << 32n) | BigInt(view.getUint32(4))
+  return [
+    "S-1",
+    authority < 2n ** 32n ? authority.toString() : `0x${authority.toString(16).toUpperCase().padStart(12, "0")}`,
+    ...Array.from({ length: parts }, (_, index) => view.getUint32(8 + 4 * index, true).toString())
+  ].join("-")
+}
+
+/**
+ * The account a TOKEN_USER record names, as `GetTokenInformation` writes it
+ * at `address`: a pointer to the account's identifier, which it writes in
+ * the same record, after its own fields. Undefined when the pointer leads
+ * outside the record.
+ */
+export const tokenUserAccount = (record: Uint8Array, address: bigint): string | undefined => {
+  if (record.byteLength < 16) return undefined
+  // An address past the record's start, counted as the machine counts them, modulo 2 to the 64.
+  const at = BigInt.asUintN(
+    64,
+    new DataView(record.buffer, record.byteOffset, record.byteLength).getBigUint64(0, true) - address
+  )
+  return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
+}
+
+/** What a read of a process's token gives: the account it runs as, or why it was not read. */
+export type TokenRead =
+  | { readonly _tag: "Read"; readonly account: string }
+  | { readonly _tag: "Failed"; readonly reason: string }
+
+/**
+ * The account the token of `process`, a handle on a process, runs as, read
+ * through `kernel` and `security` into `record`, whose address is `address`
+ * (`tokenUserAccount`), with the token it opens closed; or which step
+ * failed: the token not opened, not read, or its record holding no account
+ * identifier where its pointer leads. `node:ffi` leaves Windows' own error
+ * unread, so the step is all a failure can name.
+ */
+export const tokenAccount = (
+  kernel: Pick<Functions["kernel"], "CloseHandle">,
+  security: TokenFunctions,
+  process: bigint,
+  record: Buffer,
+  address: bigint
+): TokenRead => {
+  const handle = Buffer.alloc(8)
+  if (security.OpenProcessToken(process, TOKEN_QUERY, handle) === 0) {
+    return { _tag: "Failed", reason: "its token could not be opened" }
+  }
+  const token = handle.readBigUInt64LE(0)
+  try {
+    if (security.GetTokenInformation(token, TOKEN_USER, record, record.byteLength, Buffer.alloc(4)) === 0) {
+      return { _tag: "Failed", reason: "its token's account could not be read" }
+    }
+    const account = tokenUserAccount(record, address)
+    return account === undefined
+      ? { _tag: "Failed", reason: "its token's record holds no valid account identifier" }
+      : { _tag: "Read", account }
+  } finally {
+    kernel.CloseHandle(token)
+  }
+}
 
 /**
  * The entries of the access list `acl` holds, the bytes of Windows' `ACL`, or
@@ -656,10 +751,10 @@ export const makeFolderWith = Effect.fn("EntrySecurity.makeFolderWith")(function
 /**
  * The security identifier of the account this process runs as, as Windows
  * writes one, `S-1-5-21-...`, read through `functions` from its token
- * (`SocketCalls.tokenAccount`), or the failure that names the step of the
+ * (`tokenAccount`), or the failure that names the step of the
  * read that failed.
  */
-export const userWith = Effect.fn("EntrySecurity.userWith")(function*(functions: FolderFunctions) {
+export const userWith = Effect.fn("EntrySecurity.userWith")(function*(functions: UserFunctions) {
   const { kernel, security, getRawPointer } = functions
   const read = yield* Effect.try({
     try: () => {

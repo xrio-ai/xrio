@@ -507,6 +507,88 @@ describe("EntrySecurity.entryWith, for every list", () => {
   )
 })
 
+const octet = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))
+const uint32 = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff_ffff }))
+const uint64 = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 64n - 1n }))
+
+/** A security identifier's bytes: revision 1, a 48-bit authority in network order, and its parts. */
+const identifierBytes = (authority: bigint, parts: ReadonlyArray<number>) => {
+  const sid = new Uint8Array(8 + 4 * parts.length)
+  const view = new DataView(sid.buffer)
+  sid[0] = 1
+  sid[1] = parts.length
+  view.setUint16(2, Number(authority >> 32n))
+  view.setUint32(4, Number(authority & 0xffff_ffffn))
+  parts.forEach((part, index) => view.setUint32(8 + 4 * index, part, true))
+  return sid
+}
+
+const authorityOf = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 48n - 1n }))
+const sidParts = Schema.Array(uint32).check(Schema.isMaxLength(15))
+
+describe("EntrySecurity.sidText", () => {
+  it("writes identifiers as Windows writes them", () => {
+    assert.strictEqual(EntrySecurity.sidText(identifierBytes(5n, [18])), "S-1-5-18")
+    assert.strictEqual(
+      EntrySecurity.sidText(identifierBytes(5n, [21, 1_004_336_348, 1_177_238_915, 682_003_330, 1001])),
+      "S-1-5-21-1004336348-1177238915-682003330-1001"
+    )
+    // An authority past 32 bits is written in hex, in twelve digits.
+    assert.strictEqual(EntrySecurity.sidText(identifierBytes(0x1_0000_0000n, [7])), "S-1-0x000100000000-7")
+  })
+
+  it.prop(
+    "reads back any identifier's authority and parts, and nothing from bytes cut short or of another revision",
+    [authorityOf, sidParts, octet],
+    ([authority, parts, revision]) => {
+      const sid = identifierBytes(authority, parts)
+      const text = EntrySecurity.sidText(sid)
+      const [, one, written, ...rest] = (text ?? "").split("-")
+      assert.strictEqual(one, "1")
+      assert.strictEqual(
+        written,
+        authority < 2n ** 32n ? authority.toString() : `0x${authority.toString(16).toUpperCase().padStart(12, "0")}`
+      )
+      assert.deepStrictEqual(rest.map(Number), parts)
+      assert.isUndefined(EntrySecurity.sidText(sid.subarray(0, sid.length - 1)))
+      if (revision !== 1) assert.isUndefined(EntrySecurity.sidText(Uint8Array.of(revision, ...sid.subarray(1))))
+    }
+  )
+})
+
+describe("EntrySecurity.tokenUserAccount", () => {
+  it.prop(
+    "reads any bytes without failing, and from a view at any offset",
+    [
+      Schema.Array(octet).check(Schema.isMaxLength(4 * 192)),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 }))
+    ],
+    ([bytes, offset]) => {
+      const record = Uint8Array.from(bytes).subarray(Math.min(offset, bytes.length))
+      EntrySecurity.sidText(record)
+      EntrySecurity.tokenUserAccount(record, 0n)
+    }
+  )
+
+  it.prop(
+    "reads the identifier the record points to inside itself, and nothing for a pointer outside it",
+    [authorityOf, sidParts, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 32 })), uint64],
+    ([authority, parts, gap, address]) => {
+      const sid = identifierBytes(authority, parts)
+      const record = new Uint8Array(16 + gap + sid.length)
+      record.set(sid, 16 + gap)
+      const view = new DataView(record.buffer)
+      const at = (offset: bigint) => view.setBigUint64(0, BigInt.asUintN(64, address + offset), true)
+      at(16n + BigInt(gap))
+      assert.strictEqual(EntrySecurity.tokenUserAccount(record, address), EntrySecurity.sidText(sid))
+      for (const outside of [8n, BigInt(record.length), -1n]) {
+        at(outside)
+        assert.isUndefined(EntrySecurity.tokenUserAccount(record, address))
+      }
+    }
+  )
+})
+
 describe("EntrySecurity.functionsOf", () => {
   it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>
     Effect.gen(function*() {
@@ -726,8 +808,6 @@ interface FolderCalls {
     readonly options: number
   }>
   set: Array<{ readonly handle: bigint; readonly information: number; readonly dacl: bigint; readonly rest: bigint }>
-  tokens: Array<{ readonly process: bigint; readonly access: number }>
-  read: Array<{ readonly token: bigint; readonly informationClass: number }>
   closed: Array<bigint>
   freed: Array<bigint>
 }
@@ -737,11 +817,18 @@ const newFolderCalls = (): FolderCalls => ({
   daclOf: [],
   made: [],
   set: [],
-  tokens: [],
-  read: [],
   closed: [],
   freed: []
 })
+
+/** What a stand-in for the functions that read this process's account was asked to do. */
+interface UserCalls {
+  tokens: Array<{ readonly process: bigint; readonly access: number }>
+  read: Array<{ readonly token: bigint; readonly informationClass: number }>
+  closed: Array<bigint>
+}
+
+const newUserCalls = (): UserCalls => ({ tokens: [], read: [], closed: [] })
 
 /** Where a stand-in says the descriptor's access list is. */
 const daclAt = 0x7100n
@@ -750,14 +837,24 @@ const folderHandle = 0x99n
 const currentProcess = 0xffffffffffffffffn
 const token = 0x88n
 
+/** `node:ffi`'s `getRawPointer` for a stand-in: each buffer's address is one it is given the first time it is asked for. */
+const addressBook = () => {
+  const buffers = new Map<bigint, Buffer>()
+  return (buffer: Buffer) => {
+    for (const [address, known] of buffers) if (known === buffer) return address
+    const address = 0x10000n + BigInt(buffers.size) * 0x1000n
+    buffers.set(address, buffer)
+    return address
+  }
+}
+
 /**
- * Stand-ins for Windows' functions, each step replaceable: whether the
- * descriptor is made from its text and gives a list, the status of the
- * making, what setting the list again gives, whether the token is opened and
- * read, and where the record's pointer to its account leads. A buffer's
- * address is one it is given the first time it is asked for. The making
- * reads what its structure points to only inside the very buffer it is
- * given, which is all the call keeps alive, and fails the case otherwise.
+ * Stand-ins for Windows' functions that make a folder, each step
+ * replaceable: whether the descriptor is made from its text and gives a
+ * list, the status of the making, and what setting the list again gives.
+ * The making reads what its structure points to only inside the very buffer
+ * it is given, which is all the call keeps alive, and fails the case
+ * otherwise.
  */
 const folderStandIns = (
   calls: FolderCalls,
@@ -768,18 +865,9 @@ const folderStandIns = (
     readonly made?: number
     readonly setStatus?: number
     readonly makeThrows?: boolean
-    readonly opened?: boolean
-    readonly read?: boolean
-    readonly accountAt?: number
   } = {}
 ): EntrySecurity.FolderFunctions => {
-  const buffers = new Map<bigint, Buffer>()
-  const addressOf = (buffer: Buffer) => {
-    for (const [address, known] of buffers) if (known === buffer) return address
-    const address = 0x10000n + BigInt(buffers.size) * 0x1000n
-    buffers.set(address, buffer)
-    return address
-  }
+  const addressOf = addressBook()
   /** The part of `buffer`, given to a call, that `address` points to, `length` bytes; the case fails if it is outside. */
   const within = (buffer: Buffer, address: bigint, length: number) => {
     const offset = Number(address - addressOf(buffer))
@@ -825,7 +913,6 @@ const folderStandIns = (
       }
     },
     kernel: {
-      GetCurrentProcess: () => currentProcess,
       CloseHandle: (closed) => {
         calls.closed.push(closed)
         return 1
@@ -854,7 +941,31 @@ const folderStandIns = (
         assert.strictEqual(objectType, 1)
         calls.set.push({ handle: marked, information, dacl, rest: owner | group | sacl })
         return steps.setStatus ?? 0
-      },
+      }
+    },
+    getRawPointer: addressOf
+  }
+}
+
+/**
+ * Stand-ins for Windows' functions that read this process's account, each
+ * step replaceable: whether the token is opened and read, and where the
+ * record's pointer to its account leads, counted from the record's address.
+ */
+const userStandIns = (
+  calls: UserCalls,
+  steps: { readonly opened?: boolean; readonly read?: boolean; readonly accountAt?: number } = {}
+): EntrySecurity.UserFunctions => {
+  const addressOf = addressBook()
+  return {
+    kernel: {
+      GetCurrentProcess: () => currentProcess,
+      CloseHandle: (closed) => {
+        calls.closed.push(closed)
+        return 1
+      }
+    },
+    security: {
       OpenProcessToken: (process, access, out) => {
         calls.tokens.push({ process, access })
         if (steps.opened === false) return 0
@@ -996,8 +1107,8 @@ const failedRead = (step: string) => `the account it runs as could not be read: 
 describe("EntrySecurity.userWith", () => {
   it.effect("reads the account of this process's token, and closes the token", () =>
     Effect.gen(function*() {
-      const calls = newFolderCalls()
-      assert.strictEqual(yield* EntrySecurity.userWith(folderStandIns(calls)), user)
+      const calls = newUserCalls()
+      assert.strictEqual(yield* EntrySecurity.userWith(userStandIns(calls)), user)
       // TOKEN_QUERY, of this process's own handle; TOKEN_USER, of the token opened.
       assert.deepStrictEqual(calls.tokens, [{ process: currentProcess, access: 0x8 }])
       assert.deepStrictEqual(calls.read, [{ token, informationClass: 1 }])
@@ -1006,8 +1117,8 @@ describe("EntrySecurity.userWith", () => {
 
   it.effect("fails, naming it, where the token cannot be opened, and closes nothing", () =>
     Effect.gen(function*() {
-      const calls = newFolderCalls()
-      const failed = yield* Effect.flip(EntrySecurity.userWith(folderStandIns(calls, { opened: false })))
+      const calls = newUserCalls()
+      const failed = yield* Effect.flip(EntrySecurity.userWith(userStandIns(calls, { opened: false })))
       assert.strictEqual(failed.reason, failedRead("its token could not be opened"))
       assert.deepStrictEqual(calls.read, [])
       assert.deepStrictEqual(calls.closed, [])
@@ -1015,8 +1126,8 @@ describe("EntrySecurity.userWith", () => {
 
   it.effect("fails, naming it, where the token's account cannot be read, and closes the token", () =>
     Effect.gen(function*() {
-      const calls = newFolderCalls()
-      const failed = yield* Effect.flip(EntrySecurity.userWith(folderStandIns(calls, { read: false })))
+      const calls = newUserCalls()
+      const failed = yield* Effect.flip(EntrySecurity.userWith(userStandIns(calls, { read: false })))
       assert.strictEqual(failed.reason, failedRead("its token's account could not be read"))
       assert.deepStrictEqual(calls.closed, [token])
     }))
@@ -1024,8 +1135,8 @@ describe("EntrySecurity.userWith", () => {
   it.effect("fails, naming it, where the record's pointer to the account leads outside it or into its own fields, and closes the token", () =>
     Effect.gen(function*() {
       for (const accountAt of [4_096, 0]) {
-        const calls = newFolderCalls()
-        const failed = yield* Effect.flip(EntrySecurity.userWith(folderStandIns(calls, { accountAt })))
+        const calls = newUserCalls()
+        const failed = yield* Effect.flip(EntrySecurity.userWith(userStandIns(calls, { accountAt })))
         assert.strictEqual(failed.reason, failedRead("its token's record holds no valid account identifier"))
         assert.deepStrictEqual(calls.closed, [token])
       }

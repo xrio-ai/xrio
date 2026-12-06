@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
 import { addressOfBytes, type Endpoint } from "./Address.ts"
+import { tokenAccount, type TokenFunctions, tokenSignatures, tokenUserSize } from "./EntrySecurity.ts"
 import * as NodeFfi from "./NodeFfi.ts"
 
 // The calls into the operating system that tell which processes hold a
@@ -8,9 +9,8 @@ import * as NodeFfi from "./NodeFfi.ts"
 // They are made through Node's own foreign function interface, `node:ffi`,
 // which Node 26.1 added, so nothing compiled ships with the Engine. Every
 // call is synchronous: it holds the event loop while it runs. On Windows,
-// the read of the account a process's token names, and a security
-// identifier written as text, also serve `EntrySecurity`'s read of this
-// process's account and of an entry's owner and list.
+// the account a process runs as is read from its token as `EntrySecurity`
+// reads this process's own (`EntrySecurity.tokenAccount`).
 
 /**
  * A TCP socket as a process holds it: its two ends, each address written as
@@ -212,11 +212,6 @@ const kernelSignatures = {
   GetCurrentProcess: { arguments: [], return: "pointer" },
   GetProcessTimes: { arguments: ["pointer", "buffer", "buffer", "buffer", "buffer"], return: "int32" }
 } as const
-/** What `node:ffi` takes for the functions of `advapi32.dll` that read a process's token, in their C order. */
-export const tokenSignatures = {
-  OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
-  GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
-} as const
 
 // The Windows functions, as `node:ffi` calls them by the signatures above.
 
@@ -237,17 +232,6 @@ interface KernelFunctions {
   readonly CloseHandle: (handle: bigint) => number
   readonly GetCurrentProcess: () => bigint
   readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
-}
-/** The functions of `advapi32.dll` that read the account a process runs as, as `node:ffi` calls them. */
-export interface TokenFunctions {
-  readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
-  readonly GetTokenInformation: (
-    token: bigint,
-    informationClass: number,
-    information: Buffer,
-    size: number,
-    returned: Buffer
-  ) => number
 }
 
 /**
@@ -447,10 +431,6 @@ const TCP_TABLE_OWNER_MODULE_CONNECTIONS = 7
 const NO_ERROR = 0
 const ERROR_INSUFFICIENT_BUFFER = 122
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-const TOKEN_QUERY = 0x0008
-const TOKEN_USER = 1
-/** The room a TOKEN_USER record needs: its own 16 bytes, then an identifier of at most 68. */
-export const tokenUserSize = 128
 // A table is a count of rows, then the rows, from the eighth byte, since a
 // row holds eight-byte fields. An IPv4 row, a MIB_TCPROW_OWNER_MODULE, holds
 // its state at 0, this end's address at 4 and port at 8,
@@ -491,74 +471,6 @@ export const parseConnections = (table: Uint8Array, family: "IPv4" | "IPv6"): Re
       made: view.getBigUint64(row + layout.made, true)
     }
   })
-}
-
-/**
- * A security identifier's bytes written as Windows writes it, as
- * `S-1-5-21-...`: its revision, its authority, in hex past 32 bits, and its
- * parts; undefined for bytes that hold none.
- */
-export const sidText = (sid: Uint8Array): string | undefined => {
-  const parts = sid[1] ?? 0
-  if (sid[0] !== 1 || parts > 15 || sid.byteLength < 8 + 4 * parts) return undefined
-  const view = viewOf(sid)
-  const authority = (BigInt(view.getUint16(2)) << 32n) | BigInt(view.getUint32(4))
-  return [
-    "S-1",
-    authority < 2n ** 32n ? authority.toString() : `0x${authority.toString(16).toUpperCase().padStart(12, "0")}`,
-    ...Array.from({ length: parts }, (_, index) => view.getUint32(8 + 4 * index, true).toString())
-  ].join("-")
-}
-
-/**
- * The account a TOKEN_USER record names, as `GetTokenInformation` writes it
- * at `address`: a pointer to the account's identifier, which it writes in
- * the same record, after its own fields. Undefined when the pointer leads
- * outside the record.
- */
-export const tokenUserAccount = (record: Uint8Array, address: bigint): string | undefined => {
-  if (record.byteLength < 16) return undefined
-  // An address past the record's start, counted as the machine counts them, modulo 2 to the 64.
-  const at = BigInt.asUintN(64, viewOf(record).getBigUint64(0, true) - address)
-  return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
-}
-
-/** What a read of a process's token gives: the account it runs as, or why it was not read. */
-export type TokenRead =
-  | { readonly _tag: "Read"; readonly account: string }
-  | { readonly _tag: "Failed"; readonly reason: string }
-
-/**
- * The account the token of `process`, a handle on a process, runs as, read
- * through `kernel` and `security` into `record`, whose address is `address`
- * (`tokenUserAccount`), with the token it opens closed; or which step
- * failed: the token not opened, not read, or its record holding no account
- * identifier where its pointer leads. `node:ffi` leaves Windows' own error
- * unread, so the step is all a failure can name.
- */
-export const tokenAccount = (
-  kernel: Pick<KernelFunctions, "CloseHandle">,
-  security: TokenFunctions,
-  process: bigint,
-  record: Buffer,
-  address: bigint
-): TokenRead => {
-  const handle = Buffer.alloc(8)
-  if (security.OpenProcessToken(process, TOKEN_QUERY, handle) === 0) {
-    return { _tag: "Failed", reason: "its token could not be opened" }
-  }
-  const token = handle.readBigUInt64LE(0)
-  try {
-    if (security.GetTokenInformation(token, TOKEN_USER, record, record.byteLength, Buffer.alloc(4)) === 0) {
-      return { _tag: "Failed", reason: "its token's account could not be read" }
-    }
-    const account = tokenUserAccount(record, address)
-    return account === undefined
-      ? { _tag: "Failed", reason: "its token's record holds no valid account identifier" }
-      : { _tag: "Read", account }
-  } finally {
-    kernel.CloseHandle(token)
-  }
 }
 
 /**
