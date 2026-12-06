@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { key, standIn } from "./StandIn.ts"
+import { makePrivate, onWindows } from "./WindowsFolders.ts"
 
 const child = fileURLToPath(new URL("NodeModules.ts", import.meta.url))
 
@@ -48,7 +49,7 @@ const nodeModulesFor = (options: Record<string, string>) =>
 // the default limit when the machine is busy.
 describe("A client", () => {
   it.effect(
-    "of either entry, given its key, loads none of Node's modules, and given none, the key file's alone",
+    "of either entry, given its key, loads none of Node's modules, and given none, the key file's alone, with its Windows read's there",
     () =>
       Effect.gen(function*() {
         const url = yield* healthy
@@ -57,15 +58,21 @@ describe("A client", () => {
         const stateDirectory = yield* Effect.acquireRelease(
           Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-sdk-modules-"))),
           (made) => Effect.promise(() => rm(made, { recursive: true, force: true }))
-        )
+        ).pipe(Effect.tap(makePrivate))
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
         const loaded = yield* nodeModulesFor({ url, stateDirectory })
+        // On Windows, the key file is read through node:ffi, by the contract's read, which only Windows loads.
+        const windowsRead = join("contract", "src", "EntrySecurity.ts")
         assert.sameMembers([...new Set(loaded.map(({ module }) => module))], [
           "node:fs",
           "node:fs/promises",
-          "node:os"
+          "node:os",
+          ...(onWindows ? ["node:ffi", "node:path"] : [])
         ])
-        assert.isTrue(loaded.every(({ by }) => by.endsWith(join("src", "KeyFile.ts"))), JSON.stringify(loaded))
+        assert.isTrue(
+          loaded.every(({ by }) => by.endsWith(join("src", "KeyFile.ts")) || (onWindows && by.endsWith(windowsRead))),
+          JSON.stringify(loaded)
+        )
       }).pipe(Effect.scoped),
     { timeout: 30_000 }
   )

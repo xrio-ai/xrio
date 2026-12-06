@@ -2,21 +2,27 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { readFileSync, symlinkSync } from "node:fs"
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inspect } from "node:util"
-import { engineKeyForm } from "xrio-contract"
+import { dataVariableOf, engineKeyForm } from "xrio-contract"
+import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { key } from "./StandIn.ts"
+import { icacls, makePrivate, onWindows, users } from "./WindowsFolders.ts"
 
-/** A new directory of the test's own, removed when the test's scope closes. */
+/**
+ * A new directory of the test's own, removed when the test's scope closes:
+ * on Windows made private as the Engine makes a state directory, so that a
+ * key file written in it is one the Engine takes.
+ */
 const directory = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(tmpdir(), "xrio-sdk-key-"))),
   (made) => Effect.promise(() => rm(made, { recursive: true, force: true }))
-)
+).pipe(Effect.tap(makePrivate))
 
 /** What reading the key file of `stateDirectory` gives: the key, or why there is none. */
 const readIn = (stateDirectory: string) =>
@@ -24,6 +30,10 @@ const readIn = (stateDirectory: string) =>
     Effect.map(Redacted.value),
     Effect.catchTag("KeyUnavailable", (refused) => Effect.succeed(refused))
   )
+
+/** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
+const refusedIn = (stateDirectory: string) =>
+  Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
 
 /** What reading a key file of `mode`, in a state directory of the test's own, gives: the key, or why there is none. */
 const readWith = (mode: number) =>
@@ -262,19 +272,23 @@ describe("KeyFile.read", () => {
     return root
   })
 
-  it.effect("reads the key file through a state directory whose .. follows a link, as the Engine opens it", () =>
-    Effect.gen(function*() {
-      const root = yield* throughLink
-      const given = yield* KeyFile.read(`${root}/link/../xrio`)
-      assert.strictEqual(Redacted.value(given), key)
-      const named = yield* KeyFile.read(undefined).pipe(
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: `${root}/link/../xrio` } })
+  // Windows reads a `..` by the path's text, so there it goes up from the link itself.
+  it.effect.skipIf(onWindows)(
+    "reads the key file through a state directory whose .. follows a link, as the Engine opens it",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* throughLink
+        const given = yield* KeyFile.read(`${root}/link/../xrio`)
+        assert.strictEqual(Redacted.value(given), key)
+        const named = yield* KeyFile.read(undefined).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { XRIO_STATE_DIRECTORY: `${root}/link/../xrio` } })
+          )
         )
-      )
-      assert.strictEqual(Redacted.value(named), key)
-    }).pipe(Effect.scoped))
+        assert.strictEqual(Redacted.value(named), key)
+      }).pipe(Effect.scoped)
+  )
 
   // XDG_DATA_HOME is read where the default state directory is in it, which is not macOS's.
   it.effect.skipIf(process.platform !== "linux")(
@@ -349,7 +363,7 @@ describe("KeyFile.read", () => {
         KeyFile.read(undefined).pipe(Effect.provideService(ConfigProvider.ConfigProvider, failing))
       )
       assert.instanceOf(read, InvalidOptions)
-      assert.include(read.message, "XRIO_STATE_DIRECTORY and XDG_DATA_HOME cannot be read")
+      assert.include(read.message, `XRIO_STATE_DIRECTORY and ${dataVariableOf(process.platform)} cannot be read`)
     }))
 
   it.effect("refuses a file that holds no key, or more than a key file holds, without saying what it holds", () =>
@@ -420,7 +434,7 @@ describe("KeyFile.read", () => {
           assert.strictEqual(
             read instanceof KeyUnavailable ? read.reason : "",
             "the user this program runs as cannot be read, so whose the file is cannot be checked: "
-              + "allow the program to read it (in Deno, --allow-sys=uid), or give the client its key",
+              + "allow the program to read which user it runs as (in Deno, --allow-sys=uid), or give the client its key",
             name
           )
         }
@@ -428,37 +442,105 @@ describe("KeyFile.read", () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect("refuses what is not a file, without following a link or waiting on a pipe", () =>
+  // Windows has no named pipe in a folder; its links are its own case below.
+  it.effect.skipIf(onWindows)(
+    "refuses what is not a file, without following a link or waiting on a pipe",
+    () =>
+      Effect.gen(function*() {
+        const missing = yield* directory
+        const holdsDirectory = yield* directory
+        yield* Effect.promise(() => mkdir(join(holdsDirectory, "engine.key")))
+        const linked = yield* directory
+        const elsewhere = join(yield* directory, "key")
+        yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
+        yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
+        // A pipe no process writes to: a read that waited on it would never end.
+        const piped = yield* directory
+        execFileSync("mkfifo", [join(piped, "engine.key")])
+        const underFile = yield* directory
+        yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
+        for (
+          const [stateDirectory, reason] of [
+            [missing, "there is no such file; xrio serve writes it as it starts"],
+            [holdsDirectory, "it is not a file"],
+            [linked, "it is a symbolic link, which is not followed"],
+            [piped, "it is not a file"],
+            // A state directory that is a file, whose key file the system cannot open: its code, not its message.
+            [join(underFile, "state"), "it cannot be read (ENOTDIR)"]
+          ] as const
+        ) {
+          const read = yield* readIn(stateDirectory)
+          assert.instanceOf(read, KeyUnavailable, reason)
+          assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
+          assert.strictEqual(
+            read instanceof KeyUnavailable ? read.message : "",
+            `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
+          )
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("refuses to read the key file on Windows where the runtime has no node:ffi, naming the Node release that has it", () =>
     Effect.gen(function*() {
-      const missing = yield* directory
-      const holdsDirectory = yield* directory
-      yield* Effect.promise(() => mkdir(join(holdsDirectory, "engine.key")))
-      const linked = yield* directory
-      const elsewhere = join(yield* directory, "key")
-      yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
-      yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
-      // A pipe no process writes to: a read that waited on it would never end.
-      const piped = yield* directory
-      execFileSync("mkfifo", [join(piped, "engine.key")])
-      const underFile = yield* directory
-      yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
-      for (
-        const [stateDirectory, reason] of [
-          [missing, "there is no such file; xrio serve writes it as it starts"],
-          [holdsDirectory, "it is not a file"],
-          [linked, "it is a symbolic link, which is not followed"],
-          [piped, "it is not a file"],
-          // A state directory that is a file, whose key file the system cannot open: its code, not its message.
-          [join(underFile, "state"), "it cannot be read (ENOTDIR)"]
-        ] as const
-      ) {
-        const read = yield* readIn(stateDirectory)
-        assert.instanceOf(read, KeyUnavailable, reason)
-        assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
+      // None, as on Node 24, and one that lacks a function the read calls.
+      for (const module of [undefined, { dlopen: () => undefined, toBuffer: () => undefined }]) {
+        const read = yield* readIn(stateDirectory).pipe(
+          Effect.provideService(KeyFile.FfiHost, { windows: true, load: () => Promise.resolve(module) })
+        )
+        assert.instanceOf(read, KeyUnavailable, JSON.stringify(module))
         assert.strictEqual(
-          read instanceof KeyUnavailable ? read.message : "",
-          `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
+          read instanceof KeyUnavailable ? read.reason : "",
+          `on Windows, who may read it is read through Node's node:ffi, which Node ${firstFfiRelease} and later have `
+            + "and this runtime has not: run the client on such a Node, or give the client its key"
         )
       }
     }).pipe(Effect.scoped))
+
+  it.effect.runIf(onWindows)(
+    "reads a key file only this user may read on Windows, and refuses one whose access list lets other users read it",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        const file = join(stateDirectory, "engine.key")
+        yield* Effect.promise(() => writeFile(file, key))
+        assert.strictEqual(yield* readIn(stateDirectory), key)
+        icacls(file, "/grant", `*${users}:(R)`)
+        const read = yield* readIn(stateDirectory)
+        assert.instanceOf(read, KeyUnavailable)
+        assert.strictEqual(
+          read instanceof KeyUnavailable ? read.reason : "",
+          `other users may read it (its access list lets ${users} (Users) read it), and the Engine refuses such a key file`
+        )
+        assert.notInclude(read instanceof KeyUnavailable ? read.message : "", key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a symbolic link, a junction and a folder at the key file's name, each to a private key, unfollowed",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        const file = join(stateDirectory, "engine.key")
+        // The key moved aside, private as the folder passes its list on, and a link to it put at its name.
+        const kept = join(stateDirectory, "kept.key")
+        yield* Effect.promise(() => writeFile(kept, key))
+        symlinkSync(kept, file, "file")
+        const link = "it is a symbolic link or a junction, which is not followed"
+        assert.strictEqual(yield* refusedIn(stateDirectory), link)
+        yield* Effect.promise(() => rm(file))
+        // A junction at its name, to a private folder that holds a key file.
+        const inner = join(stateDirectory, "inner")
+        yield* Effect.promise(() => mkdir(inner))
+        yield* Effect.promise(() => writeFile(join(inner, "engine.key"), key))
+        symlinkSync(inner, file, "junction")
+        assert.strictEqual(yield* refusedIn(stateDirectory), link)
+        yield* Effect.promise(() => rm(file))
+        // The folder itself at its name.
+        yield* Effect.promise(() => rename(inner, file))
+        assert.strictEqual(yield* refusedIn(stateDirectory), "it is not a file")
+        assert.strictEqual(readFileSync(kept, "utf8"), key)
+      }).pipe(Effect.scoped)
+  )
 })

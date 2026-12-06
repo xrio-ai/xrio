@@ -197,6 +197,14 @@ export const hasFfi = (module: object | undefined): module is Ffi =>
   module !== undefined
   && ["dlopen", "toBuffer", "getRawPointer"].every((name) => typeof Reflect.get(module, name) === "function")
 
+/**
+ * The first Node release the packages take whose `node:ffi` holds what the
+ * reads use (`hasFfi`), as its users write it: the release a refusal names
+ * where a runtime has no such module, the same in the Engine and in a
+ * client.
+ */
+export const firstFfiRelease = "26.12.1"
+
 // From the Windows SDK's `winnt.h`, `fileapi.h` and `accctrl.h`.
 const READ_CONTROL = 0x00020000
 const FILE_READ_DATA = 0x1

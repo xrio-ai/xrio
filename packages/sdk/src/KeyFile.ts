@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { Effect, Redacted, Result, Schema } from "effect"
+import { Context, Effect, Redacted, Result, Schema } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -26,6 +26,7 @@ import {
   maxKeyFileBytes,
   stateDirectoryVariable
 } from "xrio-contract"
+import type { SecurityCallFailed } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "./ClientError.ts"
 
 /** The key file's name in the state directory, as the Engine writes it: the contract's `keyFileName`. */
@@ -191,56 +192,59 @@ export interface ReadOptions {
   /**
    * The user, by uid, the key file must belong to: this process's effective
    * user unless given, as a test gives another to see its own file taken for
-   * another user's. On Windows, where no owner is checked, it is not read.
+   * another user's. On Windows, where the file's access list is judged for
+   * the account this process runs as instead, it is not read.
    */
   readonly owner?: number
 }
 
 /**
+ * Whether the key file is read as on Windows, and how `node:ffi` is loaded
+ * there (`loadFfi`), which gives nothing where the runtime has none; a test
+ * gives others, as a runtime without it.
+ */
+export const FfiHost = Context.Reference<
+  { readonly windows: boolean; readonly load: () => Promise<object | undefined> }
+>(
+  "xrio-sdk/KeyFile/FfiHost",
+  { defaultValue: () => ({ windows: process.platform === "win32", load: loadFfi }) }
+)
+
+/**
+ * `node:ffi`, as this runtime's `import` loads it, or nothing where it has
+ * none, as Node 24 has none. Node prints its warning that the module is
+ * experimental as it first loads it, once a process.
+ */
+const loadFfi = (): Promise<object | undefined> => import("node:ffi").then((module) => module, () => undefined)
+
+/**
  * Reads the key in the key file of `stateDirectory`, or of the default state
- * directory when it is not given (`pathOf`). The file is
- * opened without following a symbolic link and without waiting on a named
- * pipe, where the system has those flags, which Windows has not, and only
- * a regular file of at most `maxKeyFileBytes` that holds a
- * key, with space around it, is taken, so that a read never waits on
- * another process and nothing but a key is sent to the Engine. Except on
- * Windows, where a file's mode says nothing of who may read it, the file
- * must also be one the Engine takes as its own: this user's, and one whose
- * mode gives the group and other users no right to it (`ownershipProblem`),
- * read from the handle its bytes are read through and judged before any of
- * them is read, since a key that another user may have read is one that
- * user may send. Where the runtime will not say which user this process
- * runs as (`effectiveUser`), the file's owner cannot be checked, and it is
- * refused. The key comes back redacted, so that logging it, or the client
- * that holds it, shows no key.
+ * directory when it is not given (`pathOf`). Only a regular file of at most
+ * `maxKeyFileBytes` that holds a key, with space around it, is taken, never
+ * through a symbolic link, so that a read never waits on another process and
+ * nothing but a key is sent to the Engine; and only one the Engine takes as
+ * its own, since a key that another user may have read is one that user may
+ * send. The key comes back redacted, so that logging it, or the client that
+ * holds it, shows no key.
+ *
+ * On Linux and macOS the file is opened without following a symbolic link
+ * and without waiting on a named pipe, and it must be this user's, with a
+ * mode that gives the group and other users no right to it
+ * (`ownershipProblem`), read from the handle its bytes are read through and
+ * judged before any of them is read. Where the runtime will not say which
+ * user this process runs as (`effectiveUser`), the file's owner cannot be
+ * checked, and it is refused.
+ *
+ * On Windows, which has neither flag and keeps no mode that says who may read
+ * a file, it is read as the Engine reads it (`readOnWindows`).
  */
 export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string | undefined, options: ReadOptions = {}) {
   const path = yield* pathOf(stateDirectory)
   const unavailable = (reason: string) => new KeyUnavailable({ path, reason })
-  const system = <A>(use: () => Promise<A>) =>
-    Effect.tryPromise({ try: use, catch: (cause) => unavailable(systemReason(cause)) })
-  const text = yield* Effect.acquireUseRelease(
-    // Windows has neither flag: there, a link is followed.
-    system(() => open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))),
-    (handle) =>
-      Effect.gen(function*() {
-        const status = yield* system(() => handle.stat())
-        if (!status.isFile()) return yield* unavailable("it is not a file")
-        if (process.platform !== "win32") {
-          const problem = ownershipProblem(status, options.owner ?? (yield* effectiveUser))
-          if (problem !== undefined) return yield* unavailable(problem)
-        }
-        const bytes = Buffer.alloc(maxKeyFileBytes + 1)
-        let length = 0
-        while (length < bytes.length) {
-          const { bytesRead } = yield* system(() => handle.read(bytes, length, bytes.length - length, length))
-          if (bytesRead === 0) break
-          length += bytesRead
-        }
-        return length > maxKeyFileBytes ? "" : bytes.subarray(0, length).toString("utf8").trim()
-      }),
-    (handle) => Effect.promise(() => handle.close())
-  )
+  const bytes = (yield* FfiHost).windows
+    ? yield* readOnWindows(path, unavailable)
+    : yield* readOpened(path, unavailable, options)
+  const text = bytes.byteLength > maxKeyFileBytes ? "" : bytes.toString("utf8").trim()
   if (!isKey(text)) {
     return yield* unavailable(`it holds no key in the form of an Engine's key, which is ${engineKeyForm}`)
   }
@@ -248,13 +252,90 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
 })
 
 /**
+ * The bytes of the key file at `path` on Linux and macOS, up to one past
+ * `maxKeyFileBytes`, read as `read` says, or why they cannot be taken.
+ */
+const readOpened = (
+  path: string,
+  unavailable: (reason: string) => KeyUnavailable,
+  options: ReadOptions
+): Effect.Effect<Buffer, KeyUnavailable> => {
+  const system = <A>(use: () => Promise<A>) =>
+    Effect.tryPromise({ try: use, catch: (cause) => unavailable(systemReason(cause)) })
+  return Effect.acquireUseRelease(
+    system(() => open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)),
+    (handle) =>
+      Effect.gen(function*() {
+        const status = yield* system(() => handle.stat())
+        if (!status.isFile()) return yield* unavailable("it is not a file")
+        const problem = ownershipProblem(status, options.owner ?? (yield* effectiveUser))
+        if (problem !== undefined) return yield* unavailable(problem)
+        const bytes = Buffer.alloc(maxKeyFileBytes + 1)
+        let length = 0
+        while (length < bytes.length) {
+          const { bytesRead } = yield* system(() => handle.read(bytes, length, bytes.length - length, length))
+          if (bytesRead === 0) break
+          length += bytesRead
+        }
+        return bytes.subarray(0, length)
+      }),
+    (handle) => Effect.promise(() => handle.close())
+  )
+}
+
+/**
+ * The bytes of the key file at `path` on Windows, up to one past
+ * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads
+ * its own: through `node:ffi`, by the contract's Windows read
+ * (`xrio-contract/windows`), loaded only here, from one handle on the entry
+ * at `path`, opened as itself, which gives its kind, its access list and its
+ * bytes (`entryWith`), so that the list judged is that of the file whose
+ * bytes are used, and no entry put at the name between two reads of it can
+ * be. A symbolic link or a junction there is refused and never followed; so
+ * is anything else but a regular file. The list must keep the file private
+ * to the account this process runs as (`userWith`), as the Engine's
+ * judge holds it (`problemOf`), and is judged before any of the bytes is
+ * used. Where the runtime has no `node:ffi`, or one without what the read
+ * calls, nothing of the file can be checked, and it is refused, naming the
+ * Node release that has it (`firstFfiRelease`). The calls are synchronous:
+ * the program waits on the open, which a client given its key never makes.
+ */
+const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
+  path: string,
+  unavailable: (reason: string) => KeyUnavailable
+) {
+  const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
+  const refused = Effect.mapError((failure: SecurityCallFailed) => unavailable(failure.reason))
+  const withoutFfi =
+    `on Windows, who may read it is read through Node's node:ffi, which Node ${Windows.firstFfiRelease} `
+    + "and later have and this runtime has not: run the client on such a Node, or give the client its key"
+  const functions = yield* Windows.functionsOf(path, yield* Effect.promise((yield* FfiHost).load), withoutFfi).pipe(
+    refused
+  )
+  const user = yield* Windows.userWith(functions).pipe(
+    Effect.mapError((failure) =>
+      unavailable(
+        `who may read it cannot be checked, since the account this program runs as cannot be read from Windows `
+          + `(${failure.reason}): give the client its key`
+      )
+    )
+  )
+  const entry = yield* Windows.entryWith(functions, path, maxKeyFileBytes).pipe(refused)
+  if (entry === undefined) return yield* unavailable(noSuchFile)
+  if (entry.reparsePoint) return yield* unavailable("it is a symbolic link or a junction, which is not followed")
+  // A regular file that is no link always comes with its bytes; anything else is not one this reads.
+  if (entry.contents === undefined) return yield* unavailable("it is not a file")
+  const problem = Windows.problemOf(Windows.fromWindows(entry.list), user)
+  if (problem !== undefined) return yield* unavailable(`${problem}, and the Engine refuses such a key file`)
+  return entry.contents
+})
+
+/**
  * This process's effective user, by uid, or nothing where the runtime will
  * not give it: Deno gives it only to a program allowed to read it
  * (`--allow-sys=uid`), and otherwise throws.
  */
-const effectiveUser = Effect.try({ try: () => process.geteuid?.(), catch: () => undefined }).pipe(
-  Effect.orElseSucceed(() => undefined)
-)
+const effectiveUser = Effect.try(() => process.geteuid?.()).pipe(Effect.orElseSucceed(() => undefined))
 
 /**
  * Why the Engine would not take a key file with `status` as its own, in words
@@ -267,7 +348,7 @@ const effectiveUser = Effect.try({ try: () => process.geteuid?.(), catch: () => 
 const ownershipProblem = (status: { readonly uid: number; readonly mode: number }, owner: number | undefined) => {
   if (owner === undefined) {
     return "the user this program runs as cannot be read, so whose the file is cannot be checked: "
-      + "allow the program to read it (in Deno, --allow-sys=uid), or give the client its key"
+      + "allow the program to read which user it runs as (in Deno, --allow-sys=uid), or give the client its key"
   }
   if (status.uid !== owner) {
     return `it belongs to another user (uid ${status.uid}), and the Engine refuses such a key file`
@@ -278,6 +359,9 @@ const ownershipProblem = (status: { readonly uid: number; readonly mode: number 
   return `the group or other users have rights to it (mode ${mode}), and the Engine refuses such a key file`
 }
 
+/** Why there is no key file to read, where nothing is at its name. */
+const noSuchFile = "there is no such file; xrio serve writes it as it starts"
+
 /**
  * Why the system refused to open or read the key file, in words, with the
  * system's error code, and never the runtime's message.
@@ -286,7 +370,7 @@ const systemReason = (cause: unknown): string => {
   const code = cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : undefined
   switch (code) {
     case "ENOENT":
-      return "there is no such file; xrio serve writes it as it starts"
+      return noSuchFile
     case "ELOOP":
       return "it is a symbolic link, which is not followed"
     case "EACCES":
