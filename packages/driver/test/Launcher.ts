@@ -145,7 +145,7 @@ export type Started = typeof Launched.Type & {
  * once its process has gone, and would then list itself: it is not taken for
  * that process.
  */
-export const processField = (processId: number, field: "ppid" | "command" | "stat") => {
+export const processField = (processId: number, field: "ppid" | "command") => {
   const ran = spawnSync("ps", ["-ww", "-o", `${field}=`, "-p", String(processId)], { encoding: "utf8" })
   return ran.status === 0 && ran.pid !== processId ? ran.stdout.trim() : undefined
 }
