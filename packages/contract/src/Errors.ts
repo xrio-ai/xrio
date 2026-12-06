@@ -120,17 +120,19 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited"
 
 /**
  * What the document says of `blocked` (`Blocked`): which attempt a Fetch's
- * Verdict, status and page are of, when a later attempt that the site sent
- * no response to ended the Fetch, as `Blocked` says; and what a Search's
- * own `blocked` gives.
+ * Verdict, status and page are of, when the Fetch ends with a later attempt
+ * the site sent no response to, as `Blocked` says; and what a Search's own
+ * `blocked` gives.
  */
 export const blockedDescription =
   "The site refused the page. Of a Fetch, the page of a Fetch of several URLs or a Batch, or a page a Search, a Map " +
   "or a Crawl fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
   "Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' verdict " +
-  "and status, and the page asked for with blockedPage, are that attempt's, also when a later attempt the site sent " +
-  "no response to ended the Fetch, its time running out during that attempt, or the attempt after it getting no time " +
-  "or turn among the Site's requests; attempts, and the meta beside the error, count to the last " +
+  "and status, and the page asked for with blockedPage, are that attempt's, also when the attempt the Fetch ends with " +
+  "is a later one the site sent no response to before its page's time ran out, whether that time ran out or the " +
+  "attempt after it did not begin, with no Session prepared or no time or turn left among the Site's requests; " +
+  "attempts the network or the browser failed may come between the two, and one that is itself the attempt the " +
+  "Fetch ends with leaves it ending with its own failure. Attempts, and the meta beside the error, count to the last " +
   "attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
   "response came, or one that got only redirects the browser made itself or took from its cache, does not count " +
   "as answered; one that got a response of the site's, a redirect's included, does, however it ended. A Search " +
@@ -141,12 +143,13 @@ export const blockedDescription =
  * The site refused the page: the last attempt the site sent a response to
  * ended blocked, challenged or on a CAPTCHA, and the Retry Rules had nothing
  * left to take, or no time or turn among the Site's requests for it. That
- * attempt is the last, unless a later attempt the site sent no response to
- * ended the Fetch: the request's time ran out during it, or the attempt
- * after it got no time or turn among the Site's requests. Such an attempt
+ * attempt is the last, unless the attempt the Fetch ends with is a later one
+ * the site sent no response to before its page's time ran out, whether that
+ * time ran out or the attempt after it did not begin. Such an attempt
  * learned nothing of the page, so the refusal stands as that earlier
- * attempt read it, whatever attempts that hold no response came between
- * (`blockedDescription`). A Search also ends with it when its results page
+ * attempt read it; attempts the network or the browser failed may come
+ * between the two, and one that is itself the attempt the Fetch ends with
+ * leaves it ending with its own failure (`blockedDescription`). A Search also ends with it when its results page
  * did not answer its query, as `blockedDescription` says.
  */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
