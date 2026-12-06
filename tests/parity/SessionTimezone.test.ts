@@ -160,8 +160,10 @@ const assertNewYork = (report: typeof Report.Type) => {
     assert.strictEqual(reading.timezone, "America/New_York", scope)
     assert.deepStrictEqual(reading.offsets, [300, 240, 300, 240, 240, 240], scope)
     assert.strictEqual(reading.midnight, "2025-01-01T05:00:00.000Z", scope)
-    assert.include(reading.strings[0]!, "GMT-0500 (Eastern Standard Time)", scope)
-    assert.include(reading.strings[1]!, "GMT-0400 (Eastern Daylight Time)", scope)
+    // Date's own string names the zone in the page's language, so it is held
+    // by its offset alone, and the zone's names by the en-US formatter.
+    assert.include(reading.strings[0]!, "GMT-0500", scope)
+    assert.include(reading.strings[1]!, "GMT-0400", scope)
     assert.include(reading.formatted[0]!, "Eastern Standard Time", scope)
     assert.include(reading.formatted[1]!, "Eastern Daylight Time", scope)
     assert.strictEqual(reading.explicitUtc, "12", scope)
@@ -202,10 +204,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
         yield* close(nativeConnection)
       }
     }).pipe(Effect.scoped))
-
-  // Keep the native Date name controls in the language they assert: the form
-  // with a Persona assigns it, and a Session without one keeps the browser's.
-  const english = { languages: ["en-US", "en"] }
 
   for (const form of sessionForms) {
     for (const lazy of [false, true]) {
@@ -269,7 +267,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
         test.skip(form.skip !== undefined, form.skip)
         const connection = yield* launch()
         const peer = yield* form.make(connection)
-        const persona = yield* form.persona(connection)
+        const persona = yield* form.personaParameters(connection)
         for (const timezone of ["", "Nowhere/Missing", "GMT+02:00", "Etc/Unknown", "Pacific Standard Time"]) {
           const error = yield* connection.send("Xrio.createSessionContext", { ...persona, timezone }).pipe(
             Effect.flip
@@ -286,10 +284,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
         test.skip(form.skip !== undefined, form.skip)
         const connection = yield* launch([], undefined, { TZ: "UTC" })
         const site = yield* serve()
-        const alias = yield* form.make(connection, { ...english, timezone: "US/Eastern" })
+        const alias = yield* form.make(connection, { timezone: "US/Eastern" })
         assertNewYork(yield* readContext(alias, site))
         for (const zone of fixedZones) {
-          const context = yield* form.make(connection, { ...english, timezone: zone.timezone })
+          const context = yield* form.make(connection, { timezone: zone.timezone })
           assertFixedZone(yield* readContext(context, site), zone)
         }
         yield* close(connection)
@@ -302,9 +300,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
         const site = yield* serve()
         const regular = yield* openRegularPage(connection, site.url)
         const regularBefore = yield* readPage(regular)
-        const berlin = yield* form.make(connection, { ...english, timezone: "Europe/Berlin" })
-        const newYork = yield* form.make(connection, { ...english, timezone: "America/New_York" })
-        const unassigned = yield* form.make(connection)
+        const berlin = yield* form.make(connection, { timezone: "Europe/Berlin" })
+        const newYork = yield* form.make(connection, { timezone: "America/New_York" })
+        const unassigned = yield* form.make(connection, { personaAlone: true })
         const native = yield* BrowserContext.make(connection)
         const [berlinReport, newYorkReport, unassignedReport, nativeReport] = yield* Effect.all([
           readContext(berlin, site),

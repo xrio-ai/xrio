@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Schedule, Schema } from "effect"
-import { launch } from "./Launch.ts"
+import { browserEventBound, launch, type Launched } from "./Launch.ts"
 import { onMac, skipAllUnless, withoutSeatbelt } from "./Skips.ts"
 
 class MacSandboxTestError extends Schema.TaggedError<MacSandboxTestError>()("MacSandboxTestError", {
@@ -22,30 +22,67 @@ const isFfi = (module: object | undefined): module is Ffi =>
   module !== undefined && typeof Reflect.get(module, "dlopen") === "function"
 
 /**
- * Whether the process `pid` runs in macOS's sandbox, as the system answers:
+ * Reads whether a process runs in macOS's sandbox, as the system answers:
  * `sandbox_check(pid, NULL, SANDBOX_FILTER_NONE)` gives 1 for a process in
  * one, the reading Chromium's `Seatbelt::IsSandboxed` makes of its own
  * process. The function takes further arguments only with a filter, so it is
- * called with its three named ones. Node warns once, as `node:ffi` loads,
- * that the module is experimental.
+ * called with its three named ones. The library is opened once, for every
+ * reading the case makes. Node warns once, as `node:ffi` loads, that the
+ * module is experimental.
  */
-const sandboxed = Effect.fn("MacSandbox.sandboxed")(function*(pid: number) {
+const sandboxReader = Effect.fn("MacSandbox.sandboxReader")(function*() {
   const module = process.getBuiltinModule("node:ffi")
   if (!isFfi(module)) {
     return yield* new MacSandboxTestError({
       message: `Node ${process.version} has no node:ffi to read the sandbox with`
     })
   }
-  const { sandbox_check } = module.dlopen("/usr/lib/system/libsystem_sandbox.dylib", signatures).functions
-  const answer = sandbox_check(pid, 0n, 0)
-  if (answer !== 0 && answer !== 1) {
-    return yield* new MacSandboxTestError({ message: `sandbox_check(${pid}) gave ${answer}` })
-  }
-  return answer === 1
+  const { sandbox_check } = yield* Effect.try({
+    try: () => module.dlopen("/usr/lib/system/libsystem_sandbox.dylib", signatures).functions,
+    catch: (cause) => new MacSandboxTestError({ message: `libsystem_sandbox could not be opened: ${String(cause)}` })
+  })
+  return Effect.fn("MacSandbox.sandboxed")(function*(pid: number) {
+    const answer = yield* Effect.try({
+      try: () => sandbox_check(pid, 0n, 0),
+      catch: (cause) => new MacSandboxTestError({ message: `sandbox_check(${pid}) failed: ${String(cause)}` })
+    })
+    if (answer !== 0 && answer !== 1) {
+      return yield* new MacSandboxTestError({ message: `sandbox_check(${pid}) gave ${answer}` })
+    }
+    return answer === 1
+  })
 })
 
 /** The types of process `SystemInfo.getProcessInfo` names that each run in the sandbox. */
 const sandboxedTypes = ["renderer", "GPU", "network.mojom.NetworkService"]
+
+/**
+ * The browser's processes once it lists one of each of `sandboxedTypes`,
+ * asked again every 100 ms for as long as the parity harness waits for an
+ * event that should come; past that, fails naming the types it never listed.
+ */
+const untilListed = Effect.fn("MacSandbox.untilListed")(function*(connection: Launched) {
+  let listed: ReadonlyArray<{ readonly type: string; readonly id: number }> = []
+  const missing = () => sandboxedTypes.filter((type) => !listed.some((info) => info.type === type))
+  return yield* connection.send("SystemInfo.getProcessInfo", {}).pipe(
+    Effect.map(({ processInfo }) => {
+      listed = processInfo
+      return processInfo
+    }),
+    Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: () => missing().length === 0 }),
+    Effect.timeoutOrElse({
+      duration: browserEventBound,
+      orElse: () =>
+        Effect.fail(
+          new MacSandboxTestError({
+            message: `The browser listed no ${missing().join(", ")} process: ${
+              JSON.stringify(listed.map((info) => [info.type, info.id]))
+            }`
+          })
+        )
+    })
+  )
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("MacSandbox", (it) => {
   skipAllUnless(onMac, withoutSeatbelt)
@@ -56,15 +93,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("MacSandbox", (it) => {
   // test's, which run in none, show that the reading can say so.
   it.effect("each renderer, the GPU process and the network service run in macOS's sandbox, and the browser's own process does not", () =>
     Effect.gen(function*() {
+      const sandboxed = yield* sandboxReader()
       const connection = yield* launch()
       yield* connection.send("Target.createTarget", { url: "about:blank" })
-      const processes = yield* connection.send("SystemInfo.getProcessInfo", {}).pipe(
-        Effect.map(({ processInfo }) => processInfo),
-        Effect.filterOrFail((processInfo) =>
-          sandboxedTypes.every((type) => processInfo.some((info) => info.type === type))
-        ),
-        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 50 })
-      )
+      const processes = yield* untilListed(connection)
       const listed = JSON.stringify(processes.map((info) => [info.type, info.id]))
       const browserProcess = processes.find((info) => info.type === "browser")
       assert.isDefined(browserProcess, listed)

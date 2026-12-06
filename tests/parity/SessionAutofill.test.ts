@@ -235,7 +235,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session autofill", (it
   it.effect("a regular profile's saved address, card and typed values reach no Session page, even through input", () =>
     Effect.gen(function*() {
       const site = yield* secureForms()
-      const connection = yield* launchWithPreferences({}, {}, [
+      const connection = yield* launchWithPreferences({}, [
         `--ignore-certificate-errors-spki-list=${publicKeyHash}`
       ])
       yield* seedAutofill(connection, site)

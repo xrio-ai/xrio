@@ -146,9 +146,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
     (test) =>
       Effect.gen(function*() {
         // The case gives the browser a home of its own and watches its
-        // Downloads folder. On macOS the browser asks Foundation for that
-        // folder, which answers from the user's account whatever HOME says,
-        // and on Windows the shell's known folders do the same.
+        // Downloads folder. Chromium's `GetUserDownloadsDirectory` asks
+        // Foundation for that folder on macOS, which answers from the user's
+        // account whatever HOME says, and the shell's known folder on Windows,
+        // which does the same.
         test.skip(
           process.platform !== "linux",
           "the browser takes its Downloads folder from HOME on Linux alone; elsewhere it takes the user account's, which no test changes"
@@ -194,16 +195,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
   // read-only; as root they could. Where this process's temporary directory
   // is too long for the launch's to take the browser's socket, the browser
   // keeps the inherited one, as `Browser.temporaryEnvironment` says, and the
-  // case has nothing to check. In Xrio Browser alone, which keeps a Session's
-  // storage, and its downloads, in a directory of the Session's own: Chrome
-  // keeps a Session's storage in memory and writes its downloads to the
-  // browser's Downloads directory.
-  it.effect.skipIf(
-    !xrioBrowser || process.getuid?.() === 0 || !launchTemporaryFits()
-  )(
+  // case has nothing to check. On Linux alone, where the launch gives the
+  // browser a temporary directory of its own. In Xrio Browser alone, which
+  // keeps a Session's storage, and its downloads, in a directory of the
+  // Session's own: Chrome keeps a Session's storage in memory and writes its
+  // downloads to the browser's Downloads directory.
+  it.effect.skipIf(!xrioBrowser || process.getuid?.() === 0)(
     "keeps a download's first file in the launch's directory when its Session's storage cannot take it",
-    () =>
+    (test) =>
       Effect.gen(function*() {
+        test.skip(
+          process.platform !== "linux",
+          "the launch gives the browser a temporary directory of its own on Linux alone"
+        )
+        test.skip(
+          !launchTemporaryFits(),
+          "this process's temporary directory is too long for the launch's to take the browser's socket"
+        )
         const fileSystem = yield* FileSystem.FileSystem
         // The temporary directory the launch inherits, where Chromium would
         // otherwise create the file.
