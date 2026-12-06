@@ -81,6 +81,12 @@ def windows_user() -> str:
     return given.stdout.strip().rsplit(",", 1)[1].strip('"')
 
 
+class OnWindows:
+    """``sys`` as the client reads it on Windows, so that its Windows branch runs on any system."""
+
+    platform = "win32"
+
+
 WINDOWS_MAY_NOT_LINK = 1314
 """Windows' error for an account without the right to make a symbolic link, as a standard one without Developer Mode."""
 

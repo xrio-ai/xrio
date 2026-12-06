@@ -19,7 +19,7 @@ from typing import Any, NoReturn
 
 import httpx
 import pytest
-from conftest import REPOSITORY, Engine, icacls, link_or_skip, write_key
+from conftest import REPOSITORY, Engine, OnWindows, icacls, link_or_skip, write_key
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -307,18 +307,12 @@ def test_refuses_a_default_state_directory_made_from_a_relative_home(
         default_state_directory()
 
 
-class _OnWindows:
-    """``sys`` as the client reads it on Windows: so that its reading of Windows' variables runs on any system."""
-
-    platform = "win32"
-
-
 def test_on_windows_the_state_directory_is_in_localappdata_and_else_in_the_profiles_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Windows' own variables alone: neither HOME, which Git's shell sets there and Node does not read, nor
     # XDG_DATA_HOME is read.
-    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.setattr(key_file_module, "sys", OnWindows)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.setenv("HOME", "C:\\Users\\other")
     monkeypatch.setenv("XDG_DATA_HOME", "D:\\data")
@@ -349,7 +343,7 @@ def test_on_windows_the_state_directory_is_in_localappdata_and_else_in_the_profi
 def test_on_windows_refuses_a_default_state_directory_made_from_a_profile_folder_not_fully_qualified(
     home: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.setattr(key_file_module, "sys", OnWindows)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv("HOME", "C:\\Users\\u")
@@ -364,7 +358,7 @@ def test_on_windows_refuses_a_default_state_directory_with_no_profile_folder_to_
     # With no USERPROFILE, Node asks Windows for the profile's folder, and so does the client, never reading
     # HOMEDRIVE and HOMEPATH, as Python's own lookup does. Off Windows the lookup finds none, as when Windows gives
     # none.
-    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    monkeypatch.setattr(key_file_module, "sys", OnWindows)
     monkeypatch.setattr(key_file_module, "profile_folder", lambda: None)
     monkeypatch.delenv("XRIO_STATE_DIRECTORY", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
@@ -533,8 +527,9 @@ def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_ch
     # A Python built without libffi cannot import ctypes; the SDK still imports there and finds no C library to
     # call. Off Windows it reads the key by Python's own realpath, the stated limit, and checks the file by its owner
     # and mode; on Windows, where who may read the file is its access list, which only Windows' own calls read, it
-    # refuses the file and says to give the client its key. In a folder whose name is outside ASCII.
-    state_directory = tmp_path / "Ren\u00e9"
+    # refuses the file and says to give the client its key. In a folder whose name is outside ASCII, made by its
+    # UTF-8 bytes on POSIX, so that any locale can make it, and by its text on Windows.
+    state_directory = Path(path_named(tmp_path, "Ren\u00e9".encode()))
     write_key(state_directory, KEY)
     script = (
         "import sys\n"

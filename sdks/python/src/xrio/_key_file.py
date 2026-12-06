@@ -607,8 +607,9 @@ def read_key(state_directory: str | os.PathLike[str] | None) -> str:
             or, on Windows, Python here cannot call Windows' own functions, or
             cannot read the account it runs as, so that the file cannot be
             checked; or no default state directory can be found or made.
-            Its message names
-            the state directory or the file, never what the file holds.
+            Its message names the state directory, the file, or the variable
+            the default is made from, where there is one, never what the file
+            holds.
     """
     if sys.platform == "win32":
         calls = windows_calls()

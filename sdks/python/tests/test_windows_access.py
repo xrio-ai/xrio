@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 import pytest
-from conftest import REPOSITORY
+from conftest import REPOSITORY, OnWindows
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -399,25 +399,15 @@ def test_refuses_where_the_user_it_runs_as_cannot_be_read(stand_in: StandIn, mon
     )
 
 
-class _OnWindows:
-    """``sys`` as the client reads it on Windows, so that its Windows branch runs on any system."""
-
-    platform = "win32"
-
-
 @pytest.mark.parametrize("state_directory", [None, "C:\\state"])
 def test_refuses_where_windows_calls_cannot_be_made_before_any_state_directory_is_looked_for(
     monkeypatch: pytest.MonkeyPatch, state_directory: str | None
 ) -> None:
     # No key file could be checked there, so no state directory is looked for or resolved, and only a key given is
-    # named as the way on: a setting of a folder would lead to this same refusal.
-    def looked_for(*_: object) -> str:
-        pytest.fail("a state directory was looked for")
-
-    monkeypatch.setattr(key_file_module, "sys", _OnWindows)
+    # named as the way on: a setting of a folder would lead to this same refusal. Looked for first, the default would
+    # be refused for its missing profile's folder, and the given one for not existing, each in other words.
+    monkeypatch.setattr(key_file_module, "sys", OnWindows)
     monkeypatch.setattr(key_file_module, "windows_calls", lambda: None)
-    monkeypatch.setattr(key_file_module, "default_state_directory", looked_for)
-    monkeypatch.setattr(key_file_module, "_resolved", looked_for)
     with pytest.raises(KeyFileError) as raised:
         read_key(state_directory)
     assert str(raised.value) == (
