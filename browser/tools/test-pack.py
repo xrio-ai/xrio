@@ -1368,6 +1368,12 @@ class WindowsTestsFixture(WindowsFixture):
         for name in TESTS_MADE:
             self.write(self.out / name, f"MZ {name}".encode())
         self.write(self.out / "unnamed.dll", b"MZ a file no dependency names")
+        # The folder Microsoft's toolchain is kept in: the runtime the build
+        # copies, under the toolchain's own folders, and an empty file.
+        self.toolchain = self.root / "toolchain"
+        self.write(self.toolchain / "vc/redist/x64/msvcp140.dll", b"MZ msvcp140.dll")
+        self.write(self.toolchain / "windows kits/10/debuggers/x64/triage/pooltag.txt", b"pool tags of the debugger")
+        self.write(self.toolchain / "empty.txt", b"")
         self.write_tests_deps()
 
     def git_given(self, given, *arguments):
@@ -1399,7 +1405,7 @@ class WindowsTestsFixture(WindowsFixture):
 
     def pack_tests(self, name="tests.tar.xz", variant="release"):
         bundle = self.root / name
-        sizes, left = pack.pack_tests(self.src, self.repo, self.out, bundle, variant)
+        sizes, left = pack.pack_tests(self.src, self.repo, self.out, bundle, self.toolchain, variant)
         return bundle, sizes, left
 
 
@@ -1592,10 +1598,16 @@ class WindowsTestsPackTest(unittest.TestCase):
         # folder elsewhere, which the system resolves from that folder, not
         # from x's own, here above the bundle's root; and a path through a
         # file.
+        # A step into nothing that a .. takes back, a file followed by a .,
+        # and an absolute target that, read as relative, names a file the
+        # bundle holds.
         for links, name in (
             ({f"{data}/one": "two", f"{data}/two": "one"}, f"{data}/one"),
             ({f"{data}/up": "../../..", f"{data}/escape": "up/../page.html"}, f"{data}/escape"),
             ({f"{data}/through_file": "page.html/inside"}, f"{data}/through_file"),
+            ({f"{data}/through_nothing": "missing/../page.html"}, f"{data}/through_nothing"),
+            ({f"{data}/file_dot": "page.html/."}, f"{data}/file_dot"),
+            ({f"{data}/absolute": f"/{data}/page.html"}, f"{data}/absolute"),
         ):
             with self.subTest(links=links):
                 self.commit_links(links)
@@ -1665,6 +1677,35 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.assertEqual(set(pack.check(bundle, modes, {}, pack.TESTS_REFUSALS)), set(modes))
         with self.assertRaisesRegex(pack.PackError, "holds binaries with a symbol table"):
             pack.check(bundle, modes, {})
+
+    def test_refuses_a_file_that_holds_a_toolchain_files_bytes_whatever_its_name_signed_or_not(self):
+        # The runtime under another name in a named folder of OUT, and the
+        # debugger's text file in the source tree; empty files on both sides
+        # are not compared.
+        Fixture.write(self.fixture.out / "gen/data/renamed.dll", b"MZ msvcp140.dll")
+        self.fixture.record()
+        self.refused(re.escape(
+            f"would take files that hold the same bytes as files of {self.fixture.toolchain}: "
+            f"['{TESTS_FOLDER}/gen/data/renamed.dll']"
+        ))
+        (self.fixture.out / "gen/data/renamed.dll").unlink()
+        Fixture.write(self.fixture.out / "gen/data/empty.js", b"")
+        object_name = self.fixture.git_given(b"pool tags of the debugger", "hash-object", "-w", "--stdin")
+        self.fixture.git("update-index", "--add", "--cacheinfo", f"100644,{object_name},content/test/data/pooltag.txt")
+        self.fixture.git("commit", "-q", "-m", "A copy of the debugger's file")
+        self.fixture.record()
+        with self.assertRaisesRegex(pack.PackError, re.escape("['content/test/data/pooltag.txt']")):
+            self.fixture.pack_tests()
+        self.fixture.git("rm", "-q", "--cached", "content/test/data/pooltag.txt")
+        self.fixture.git("commit", "-q", "-m", "No copy")
+        self.fixture.record()
+        self.assertIn(f"{TESTS_FOLDER}/gen/data/empty.js", files_of(self.fixture.pack_tests()[0]))
+
+    def test_refuses_a_toolchain_folder_that_holds_no_file(self):
+        empty = self.root / "empty-toolchain"
+        Fixture.write(empty / "only-empty.txt", b"")
+        self.fixture.toolchain = empty
+        self.refused(f"{re.escape(str(empty))} holds no file: name the folder Microsoft's toolchain is kept in")
 
     def test_reads_a_pe_files_signature_as_its_header_gives_it(self):
         for data, expected in (
@@ -1784,7 +1825,8 @@ class WindowsTestsPackTest(unittest.TestCase):
         printed, error = io.StringIO(), io.StringIO()
         bundle = self.root / "tests.tar.xz"
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
-            status = pack.main(["--tests", str(self.fixture.src), str(self.fixture.repo), str(self.fixture.out), str(bundle)])
+            status = pack.main(["--tests", "--toolchain", str(self.fixture.toolchain), str(self.fixture.src),
+                                str(self.fixture.repo), str(self.fixture.out), str(bundle)])
         self.assertEqual((status, error.getvalue()), (0, ""))
         lines = printed.getvalue().splitlines()
         self.assertEqual(lines[0], f"bundle {bundle}: {bundle.stat().st_size} bytes")
