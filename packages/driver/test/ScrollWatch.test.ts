@@ -18,6 +18,7 @@ interface Box {
   clientWidth: number
   namespaceURI?: string
   contentDocument?: FakeDocument
+  contentWindow?: object
   shadowRoot?: FakeRoot
 }
 
@@ -34,10 +35,12 @@ const html = "http://www.w3.org/1999/xhtml"
 interface Heard {
   readonly isTrusted: boolean
   readonly target: object | null
+  /** When the browser made it, for a wheel event. */
+  readonly timeStamp?: number
 }
 
 /** The fake page's window, through which its viewport scrolls. */
-interface FakeWindow {
+interface FakeWindow extends Listening {
   document: FakeDocument | null
   frameElement: object | null
   scrollY: number
@@ -120,6 +123,12 @@ function frameType() {
       return value ?? null
     }
   })
+  Object.defineProperty(prototype, "contentWindow", {
+    get(this: object) {
+      const value: unknown = Reflect.get(real.get(this) ?? this, "contentWindow")
+      return value ?? null
+    }
+  })
   return { prototype }
 }
 
@@ -154,6 +163,7 @@ const types = {
 }
 
 const makeWindow = (): FakeWindow => ({
+  ...makeListening(),
   document: null,
   frameElement: null,
   scrollY: 0,
@@ -178,9 +188,12 @@ const fire = (at: Listening, target: object, isTrusted = true) => {
   for (const listener of at.listeners) listener({ isTrusted, target })
 }
 
-/** Fires a notch's `wheel` event at `at`'s listeners, as the browser does when the page has the notch. */
-const wheel = (at: Listening, isTrusted = true) => {
-  for (const listener of at.wheelListeners) listener({ isTrusted, target: at })
+/**
+ * Fires a notch's `wheel` event, which the browser made at `made`, at the
+ * listeners of `at`, a window, as when the page has the notch.
+ */
+const wheel = (at: Listening, made: number, isTrusted = true) => {
+  for (const listener of at.wheelListeners) listener({ isTrusted, target: at, timeStamp: made })
 }
 
 /**
@@ -269,9 +282,10 @@ const addFrame = (page: FakeDocument, viewport: Box, localName: string) => {
  * that the half-second timer comes first. Its value. Each frame began a
  * millisecond after the clock's time as it is asked for, before `onFrame`
  * runs, and `drawn` counts them; a half second is up after 30 frames, and
- * no frame comes after it. With `notches` at `heard`, the page has each run's notch, its wheel
- * event fired at `page` on the clock's time, before the run begins; at
- * `unheard`, a case fires them itself. Its `idle` runs the world's other
+ * no frame comes after it. With `notches` at `heard`, the page has each
+ * run's notch before the run begins, its wheel event fired at `page`'s
+ * window, made half a millisecond after the clock's time and heard on it;
+ * at `unheard`, a case fires them itself. Its `idle` runs the world's other
  * timers that are still set, as when their time has come, and its `clock`
  * is the time the world reads, from 0: `now`, the page's own clock, and
  * `wall`, the system's, which can be set either way.
@@ -325,7 +339,8 @@ const makeWorld = (
   })
   const run = (expression: string) =>
     Effect.promise(() => {
-      if (notches === "heard") wheel(page)
+      // Made after the last read ended, and heard before the next frame began.
+      if (notches === "heard") wheel(page.defaultView, clock.now + 0.5)
       return Promise.resolve(runInContext(expression, context) as unknown)
     })
   const idle = () => {
@@ -573,13 +588,14 @@ describe("ScrollWatch", () => {
       const root = attachRoot(aside, [{ ...aside, parentNode: aside, scrollTop: 0 }])
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       assert.strictEqual(root.listeners.size, 1)
-      // For wheel events, in its documents alone: one leaves the shadow root, and would be heard twice.
+      // For wheel events, on the window alone, the first on an event's path, and not in the shadow root.
       assert.strictEqual(root.wheelListeners.size, 0)
-      assert.strictEqual(page.wheelListeners.size, 1)
+      assert.strictEqual(page.wheelListeners.size, 0)
+      assert.strictEqual(page.defaultView.wheelListeners.size, 1)
       inner.scrollTop = 240
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", true)), "go")
       assert.strictEqual(root.listeners.size, 0)
-      assert.strictEqual(page.wheelListeners.size, 0)
+      assert.strictEqual(page.defaultView.wheelListeners.size, 0)
     }))
 
   it.effect("reads no document of an element named for a frame of another namespace, as an SVG one", () =>
@@ -628,7 +644,7 @@ describe("ScrollWatch", () => {
       const run = makeWorld(page, "drawn")
       yield* run(ScrollWatch.watch("k", point))
       assert.strictEqual(framed.listeners.size, 1)
-      assert.strictEqual(framed.wheelListeners.size, 1)
+      assert.strictEqual(framed.defaultView.wheelListeners.size, 1)
       // The frame goes to another origin: its document can no longer be read, nor its window used.
       delete element.contentDocument
       const view = framed.defaultView
@@ -637,7 +653,6 @@ describe("ScrollWatch", () => {
       inner.scrollTop = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", true)), "go")
       assert.strictEqual(framed.listeners.size, 0)
-      assert.strictEqual(framed.wheelListeners.size, 0)
     }))
 
   it.effect("stops when the frame's viewport at the point shows another document, as after a refresh", () =>
@@ -764,11 +779,11 @@ describe("ScrollWatch", () => {
 
   it.effect("calls a box stopped only by a frame that began after the page had the notch, not one that began before", () =>
     Effect.gen(function*() {
-      const { page, inner } = makePage()
+      const { page, view, inner } = makePage()
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
-      wheel(page)
+      wheel(view, 0.5)
       inner.scrollTop = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       // The second notch's wheel event comes during a frame that began before it, whose callbacks run after it with
@@ -778,7 +793,7 @@ describe("ScrollWatch", () => {
         frame += 1
         if (frame === 1) {
           run.clock.now = 10
-          wheel(page)
+          wheel(view, 9)
         } else {
           inner.scrollTop = 240
         }
@@ -801,29 +816,32 @@ describe("ScrollWatch", () => {
       assert.strictEqual(run.drawn.count - before, 1)
     }))
 
-  it.effect("takes a move as its notch's at once, and does not take that notch's late wheel event for the next", () =>
+  it.effect("takes a move as its notch's at once, and that notch's late wheel event as no later notch's", () =>
     Effect.gen(function*() {
-      const { page, inner } = makePage()
+      const { page, view, inner } = makePage()
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
-      wheel(page)
+      wheel(view, 0.5)
       inner.scrollTop = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
-      // The second notch's scroll is drawn before the page has its wheel event: the move is enough, in one frame.
+      // The second notch's scroll is drawn before the page has its wheel event, made at 1.5: the move is enough, in
+      // one frame. The read ends at 2.
+      run.clock.now = 2
       inner.scrollTop = 240
       const before = run.drawn.count
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       assert.strictEqual(run.drawn.count - before, 1)
-      run.clock.now = 5
-      wheel(page)
-      // The third notch's frame began after that late event and before the third's own, and shows the box as it was.
+      // That event comes at 3, after the read; the third notch's frame begins after it, at 4, and before the third's
+      // own, which the browser made at 19 and the page has at 20; the frame after has its scroll.
+      run.clock.now = 3
+      wheel(view, 1.5)
       let frame = 0
       onFrame = () => {
         frame += 1
         if (frame === 1) {
           run.clock.now = 20
-          wheel(page)
+          wheel(view, 19)
         } else {
           inner.scrollTop = 360
         }
@@ -832,23 +850,53 @@ describe("ScrollWatch", () => {
       assert.strictEqual(frame, 2)
     }))
 
+  it.effect("takes the last notch's late wheel event along one axis as no notch's along the next", () =>
+    Effect.gen(function*() {
+      const { page, view, inner } = makePage()
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      // The one notch to the right moves the box, drawn before the page has its wheel event, made at 0.5.
+      inner.scrollWidth = 1_000
+      yield* run(ScrollWatch.watch("x", point))
+      inner.scrollLeft = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("x", point, "x", true)), "go")
+      // The watch down begins at 2; that event comes at 3, before the first notch down, whose frame begins at 4 and
+      // shows the box where it was, and whose own event the page has at 20; the frame after has its scroll.
+      run.clock.now = 2
+      yield* run(ScrollWatch.watch("y", point))
+      run.clock.now = 3
+      wheel(view, 0.5)
+      let frame = 0
+      onFrame = () => {
+        frame += 1
+        if (frame === 1) {
+          run.clock.now = 20
+          wheel(view, 19)
+        } else {
+          inner.scrollTop = 120
+        }
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("y", point, "y", false)), "go")
+      assert.strictEqual(frame, 2)
+    }))
+
   it.effect("counts no untrusted wheel event as the page having the notch", () =>
     Effect.gen(function*() {
-      const { page, inner } = makePage()
+      const { page, view, inner } = makePage()
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
-      wheel(page)
+      wheel(view, 0.5)
       inner.scrollTop = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       // The page's own script dispatches a wheel event before the notch's comes.
-      wheel(page, false)
+      wheel(view, 0.5, false)
       let frame = 0
       onFrame = () => {
         frame += 1
         if (frame === 1) {
           run.clock.now = 10
-          wheel(page)
+          wheel(view, 9)
         } else {
           inner.scrollTop = 240
         }
@@ -857,18 +905,70 @@ describe("ScrollWatch", () => {
       assert.strictEqual(frame, 2)
     }))
 
+  it.effect("waits for the notch over an object that shows an image itself, whose wheel events it hears", () =>
+    Effect.gen(function*() {
+      const { page, view, viewport } = makePage()
+      // An object element with no document of its own and no window: the wheel's events target it, in the page.
+      page.hit = { ...viewport, localName: "object", namespaceURI: html, parentNode: viewport, scrollHeight: 100 }
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      // The page scrolls, its viewport read through its window and its range through its scrolling element.
+      const scrollPage = (to: number) => {
+        view.scrollY = to
+        viewport.scrollTop = to
+      }
+      wheel(view, 0.5)
+      scrollPage(120)
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      let frame = 0
+      onFrame = () => {
+        frame += 1
+        if (frame === 1) {
+          run.clock.now = 10
+          wheel(view, 9)
+        } else {
+          scrollPage(240)
+        }
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      assert.strictEqual(frame, 2)
+    }))
+
   it.effect("answers unseen when the page does not have the notch within half a second, though it draws frames", () =>
     Effect.gen(function*() {
-      const { page, inner } = makePage()
+      const { page, view, inner } = makePage()
       const run = makeWorld(page, "drawn", unchanged, "unheard")
       yield* run(ScrollWatch.watch("k", point))
-      wheel(page)
+      wheel(view, 0.5)
       inner.scrollTop = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
       // No wheel event for the second notch, and no box moves, frame after frame: not a box that stopped.
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "unseen")
       assert.isFalse(yield* run(`globalThis.scrollWatches.has("k")`))
-      assert.strictEqual(page.wheelListeners.size, 0)
+      assert.strictEqual(view.wheelListeners.size, 0)
+    }))
+
+  it.effect("answers unseen when the page has the notch only after half a second, though its timer has not run", () =>
+    Effect.gen(function*() {
+      const { page, view, inner } = makePage()
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      wheel(view, 0.5)
+      inner.scrollTop = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      // The second notch's event comes 510 ms into the read; the frame after it, which begins at 511, is not taken.
+      let frame = 0
+      onFrame = () => {
+        frame += 1
+        if (frame === 1) {
+          run.clock.now = 510
+          wheel(view, 505)
+        }
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "unseen")
+      assert.strictEqual(frame, 2)
     }))
 
   it.effect("reads the frame that came over a frame it cannot read, where it hears no wheel event", () =>
@@ -877,6 +977,7 @@ describe("ScrollWatch", () => {
       const { element } = addFrame(page, viewport, "iframe")
       // A frame of another site: its document cannot be read, and the notches go into it.
       delete element.contentDocument
+      element.contentWindow = {}
       const run = makeWorld(page, "drawn", unchanged, "unheard")
       yield* run(ScrollWatch.watch("k", point))
       // The frame's own box takes the notches, which the world cannot see: one frame each, and the wheel turns on.

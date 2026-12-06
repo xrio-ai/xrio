@@ -124,6 +124,7 @@ const shared = (point: Point) =>
   const iframeDocument = getter(HTMLIFrameElement, "contentDocument")
   const frameDocument = getter(HTMLFrameElement, "contentDocument")
   const objectDocument = getter(HTMLObjectElement, "contentDocument")
+  const objectWindow = getter(HTMLObjectElement, "contentWindow")
   const scrollingElement = getter(Document, "scrollingElement")
   const defaultView = getter(Document, "defaultView")
   const documentQuery = method(Document, "querySelectorAll")
@@ -178,11 +179,15 @@ const shared = (point: Point) =>
   // Whether the element at the point is a frame the world can read, inside which it cannot tell the boxes under
   // the point from the others.
   const overFrame = (hit) => hit !== null && contentOf(hit) !== null
-  // Whether the element at the point is a frame whose document the world cannot read, as one of another site, or
-  // an \`embed\`: the wheel's events go into that document, where the world does not hear them.
-  const deafAt = (hit) =>
-    hit !== null && namespaceURI(hit) === "http://www.w3.org/1999/xhtml" &&
-    ["iframe", "frame", "object", "embed", "fencedframe"].includes(localName(hit)) && contentOf(hit) === null
+  // Whether the element at the point may hold a document the world cannot read, into which the wheel's events go,
+  // where the world does not hear them: a frame of another site, or sandboxed; an \`object\` that holds one, unlike
+  // one that shows an image itself; and an \`embed\`, of which the DOM does not say whether it holds one.
+  const deafAt = (hit) => {
+    if (hit === null || namespaceURI(hit) !== "http://www.w3.org/1999/xhtml" || contentOf(hit) !== null) return false
+    const name = localName(hit)
+    if (name === "object") return objectWindow(hit) !== null
+    return name === "iframe" || name === "frame" || name === "fencedframe" || name === "embed"
+  }
   // The element at the point in the page's document, into its open shadow roots; a frame there is the element.
   const hitAt = () => {
     let element = documentHit(document, x, y)
@@ -234,8 +239,8 @@ const shared = (point: Point) =>
   }
   // Has \`kept.scrolled\` gather each box the browser fires \`scroll\` at, a viewport as its window, in the
   // documents of the viewports and in the shadow roots met so far that it does not yet listen in; and has
-  // \`kept.notched\` gather the time each trusted wheel event came, in those documents alone, since a wheel event
-  // leaves a shadow root and would come twice.
+  // \`kept.notched\` gather each trusted wheel event the viewports' windows hear, first on the event's path, with
+  // the time the browser made it and the time it came.
   const listen = (kept) => {
     if (kept.heard === undefined) {
       kept.heard = (event) => {
@@ -244,16 +249,23 @@ const shared = (point: Point) =>
       }
       kept.notched = []
       kept.wheeled = (event) => {
-        if (event.isTrusted) kept.notched.push(performance.now())
+        if (event.isTrusted) kept.notched.push([event.timeStamp, performance.now()])
       }
       kept.listening = new Set()
+      kept.hearing = new Set()
       kept.stop = () => {
         for (const each of kept.listening) {
           try {
             each.removeEventListener("scroll", kept.heard, { capture: true })
-            each.removeEventListener("wheel", kept.wheeled, { capture: true })
           } catch {
             // Gone with a document the world can no longer use, and its listener with it.
+          }
+        }
+        for (const each of kept.hearing) {
+          try {
+            each.removeEventListener("wheel", kept.wheeled, { capture: true })
+          } catch {
+            // A window gone to another origin, whose listener went with the document it showed.
           }
         }
       }
@@ -262,7 +274,11 @@ const shared = (point: Point) =>
       if (kept.listening.has(each)) continue
       kept.listening.add(each)
       each.addEventListener("scroll", kept.heard, { capture: true, passive: true })
-      if (!roots.has(each)) each.addEventListener("wheel", kept.wheeled, { capture: true, passive: true })
+    }
+    for (const each of viewports) {
+      if (kept.hearing.has(each)) continue
+      kept.hearing.add(each)
+      each.addEventListener("wheel", kept.wheeled, { capture: true, passive: true })
     }
   }
   // The world's watches, by key: a watch the driver left, as one whose notch failed, ends with the next.
@@ -275,9 +291,12 @@ const shared = (point: Point) =>
     kept.stop()
   }
   // Ends the watch \`name\` should no read come for it within ${idleMs / 1_000} seconds, as when a notch failed.
+  // The wheel events heard so far are each of a notch sent before this read ended, as is any heard later that the
+  // browser made before then.
   const expire = (kept, name) => {
     clearTimeout(kept.idle)
     kept.readAt = performance.now()
+    kept.notched = []
     kept.idle = setTimeout(() => forget(name), ${idleMs})
   }`
 
@@ -299,7 +318,6 @@ export const watch = (key: string, point: Point) =>
     deaf: deafAt(hit),
     box: undefined,
     first: true,
-    sent: 0,
     scrolled: new Set()
   }
   listen(kept)
@@ -367,11 +385,16 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   ${shared(point)}
   const name = ${JSON.stringify(key)}
   const vertical = ${String(axis === "y")}
-  // Half a second for all of the read's frames together; a frame, with the time it began, or false once that is up.
+  // Half a second for all of the read's frames together, on the page's clock: a frame, with the time it began, or
+  // false once that is up, or when the frame began after it, though its timer has not run yet.
+  const started = performance.now()
   let timer
   const bound = new Promise((done) => { timer = setTimeout(() => done(false), 500) })
-  const frame = () => Promise.race([new Promise((done) => requestAnimationFrame((at) => done(at))), bound])
-  let drawn = await frame()
+  const frame = () =>
+    Promise.race([new Promise((done) => requestAnimationFrame((began) => done(began))), bound]).then((began) =>
+      began !== false && began - started <= 500 ? began : false
+    )
+  let began = await frame()
   const kept = watches.get(name)
   if (kept === undefined) {
     clearTimeout(timer)
@@ -384,36 +407,44 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
     forget(name)
     return "lost"
   }
-  // The notches the world can hear, this one among them unless it went into a frame the world cannot read.
-  if (!kept.deaf) kept.sent += 1
-  let hit, now, known, replaced, held, moved
-  for (;;) {
-    if (drawn === false) {
-      forget(name)
-      return "unseen"
-    }
-    // The element at the point, and where each box is, both read once the frame has come.
-    hit = hitAt()
-    now = scrollBoxes()
-    known = new Map(kept.watched.map(([box, top, left, shows]) => [box, [top, left, shows]]))
-    // A viewport whose frame has gone to another document since: where its notch went is unknown.
-    replaced = new Set(now.filter(([box, , , shows]) => known.has(box) && known.get(box)[2] !== shows).map(([box]) => box))
-    held = new Set(kept.holding)
-    moved = now.filter(([box, top, left]) => {
+  const known = new Map(kept.watched.map(([box, top, left, shows]) => [box, [top, left, shows]]))
+  const held = new Set(kept.holding)
+  // The element at the point and where each box is, read once a frame has come; the viewports whose frames have
+  // gone to another document since, where a notch went is unknown; and the boxes that count as moved.
+  const seen = () => {
+    const hit = hitAt()
+    const now = scrollBoxes()
+    const replaced = new Set(
+      now.filter(([box, , , shows]) => known.has(box) && known.get(box)[2] !== shows).map(([box]) => box)
+    )
+    const moved = now.filter(([box, top, left]) => {
       const [wasTop, wasLeft] = replaced.has(box) ? [0, 0] : known.get(box) ?? [0, 0]
       const along = vertical ? top !== wasTop : left !== wasLeft
       // Fired at, whichever way it now stands: the page may have put it back, or put one offset back and moved
       // the other.
       return (along || kept.scrolled.has(box)) && (held.has(box) || relevant(box, hit))
     }).map(([box]) => box)
+    return { hit, now, replaced, moved }
+  }
+  let reading
+  for (;;) {
+    if (began === false) {
+      clearTimeout(timer)
+      forget(name)
+      return "unseen"
+    }
+    reading = seen()
     // The frame holds the notch's scroll once a box has moved with it, or once the frame began after the page had
-    // the notch's wheel event: a frame that began before has the boxes as they were, though its callbacks run after.
-    // Over a frame the world cannot read, where it hears no wheel event, the frame that came is all it has.
-    const had = kept.notched[kept.sent - 1]
-    if (kept.deaf || moved.length > 0 || (had !== undefined && drawn > had)) break
-    drawn = await frame()
+    // the notch's wheel event: the first the browser made after the last read ended, since the driver sends a notch
+    // only then; one made before is a notch's before it, which came late. A frame that began before the page had
+    // the event has the boxes as they were, though its callbacks run after it. Over a frame the world cannot read,
+    // where it hears no wheel event, the frame that came is all it has.
+    const had = kept.notched.find(([made]) => made > kept.readAt)?.[1]
+    if (kept.deaf || reading.moved.length > 0 || (had !== undefined && began > had)) break
+    began = await frame()
   }
   clearTimeout(timer)
+  const { hit, now, replaced, moved } = reading
   const box = kept.first && moved.length === 1 ? moved[0] : kept.box
   let going = box === undefined ? moved.length === 0 : moved.length === 1 && moved[0] === box
   // A box that held the element at the point and has gone, as one the page replaced, leaves where its notch went
