@@ -155,22 +155,26 @@ const script = (body: string) => ({ status: 200, body: `${reading}${body}`, type
 
 // A page that reports its timezone, as `/lifecycle-report` requests, each
 // time it changes, checked every millisecond, every 10 milliseconds anyway,
-// and when the page is hidden, frozen and unloaded.
+// and when the page is hidden, frozen and unloaded; and in each report
+// whether it has been frozen, so that its unload report alone says so.
 const lifecyclePage = `<!DOCTYPE html><script>${reading}
-const report = (when) => navigator.sendBeacon("/lifecycle-report?" + new URLSearchParams({ when, zone: read()[0] }))
+let froze = false
+addEventListener("freeze", () => { froze = true }, { capture: true })
+const report = (when) =>
+  navigator.sendBeacon("/lifecycle-report?" + new URLSearchParams({ when, zone: read()[0], froze: String(froze) }))
 let reported = ""
 setInterval(() => { if (read()[0] !== reported) { reported = read()[0]; report("change") } }, 1)
 setInterval(() => report("beat"), 10)
 for (const type of ["visibilitychange", "freeze", "pagehide"]) addEventListener(type, () => report(type), { capture: true })
 </script>`
 
-/** What `/lifecycle` pages reported to the site, each as when and in which timezone. */
+/** What `/lifecycle` pages reported to the site, each as when, in which timezone and whether frozen by then. */
 const lifecycleReports = (received: ReadonlyArray<{ readonly line: string }>) =>
   received.flatMap(({ line }) => {
     const target = line.split(" ")[1] ?? ""
     if (!target.startsWith("/lifecycle-report?")) return []
     const report = new URLSearchParams(target.slice("/lifecycle-report?".length))
-    return [{ when: report.get("when"), zone: report.get("zone") }]
+    return [{ when: report.get("when"), zone: report.get("zone"), froze: report.get("froze") === "true" }]
   })
 
 // A local IP echo endpoint, and pages that show their timezone and hardware.
@@ -857,10 +861,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           yield* Page.navigate(page, `${origin}/lifecycle`, { until: "load", maxWait })
           yield* Effect.sleep("300 millis")
         }))
-        yield* Effect.sleep("300 millis")
-        const events = lifecycleReports(received).map((report) => report.when).filter((when) => when !== "beat")
-        assert.include(events, "pagehide", session.os)
-        assert.strictEqual(events.includes("freeze"), session.personaId === undefined, session.os)
+        // The page's unload report, which says whether it was frozen first.
+        // The whole integration project's load on a Mac delayed it to 473 ms
+        // after the close, so it is waited for, for at most `maxWait`, and only
+        // a report found by a reading made within that time counts. Each
+        // reading records when it was made, on a monotonic clock, against one
+        // deadline: a thread too busy to run the poll on time can run it after
+        // the deadline, and a report that reading finds came too late.
+        const deadline = performance.now() + Duration.toMillis(maxWait)
+        const { at, report } = yield* Effect.sync(() => ({
+          report: lifecycleReports(received).find(({ when }) => when === "pagehide"),
+          at: performance.now()
+        })).pipe(
+          Effect.repeat({
+            schedule: Schedule.spaced("10 millis"),
+            until: (looked) => looked.report !== undefined || looked.at > deadline
+          })
+        )
+        assert.isTrue(report !== undefined && at <= deadline, `${session.os}: no pagehide report within ${maxWait}`)
+        assert.strictEqual(report?.froze, session.personaId === undefined, session.os)
       })
   )
 

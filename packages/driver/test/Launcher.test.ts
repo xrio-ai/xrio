@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, FileSystem, Result } from "effect"
 import { spawnSync } from "node:child_process"
 import * as Launcher from "./Launcher.ts"
 import { endsWithin, idleProcess, startOf } from "./Processes.ts"
@@ -22,6 +22,29 @@ const launchOf = (
   ...processes,
   launcherStarted: starts.launcherStarted ?? startOf(processes.launcher),
   browserStarted: starts.browserStarted ?? startOf(processes.browser)
+})
+
+/**
+ * Gives a function that runs `read` with `PATH` naming only a folder of the
+ * test's own, removed with its scope, that holds a `ps` of `script`. `PATH` is
+ * set and put back in one synchronous step, so that nothing else of this
+ * process runs with it.
+ */
+const withPs = Effect.fn("Launcher.test.withPs")(function*(script: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const folder = yield* fileSystem.makeTempDirectoryScoped()
+  yield* fileSystem.writeFileString(`${folder}/ps`, script)
+  yield* fileSystem.chmod(`${folder}/ps`, 0o755)
+  return <A>(read: () => A): A => {
+    const path = process.env["PATH"]
+    process.env["PATH"] = folder
+    try {
+      return read()
+    } finally {
+      if (path === undefined) delete process.env["PATH"]
+      else process.env["PATH"] = path
+    }
+  }
 })
 
 /** The process group of process `processId`, as `ps` gives it. */
@@ -100,4 +123,31 @@ describe("the tests' launcher, as it signals", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     30_000
   )
+})
+
+describe("the tests' reading of a process", () => {
+  it.effect("reads a process's parent, and no process where ps ran and found none", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(Launcher.processField(process.pid, "ppid"), Result.succeed(String(process.ppid)))
+      // `ps` exits with 1 when it finds no such process.
+      const read = (yield* withPs("#!/bin/sh\nexit 1\n"))(() => Launcher.processField(process.pid, "ppid"))
+      assert.deepStrictEqual(read, Result.succeed(undefined))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("fails a reading whose ps did not run, was ended by a signal or exited otherwise, never reading it as none", () =>
+    Effect.gen(function*() {
+      for (
+        const [what, script, reason] of [
+          ["cannot run", "#!/nonexistent/interpreter\n", "ps did not start"],
+          ["a signal ends", "#!/bin/sh\nkill -KILL $$\n", "ps was ended by SIGKILL"],
+          ["exits with 2", "#!/bin/sh\nexit 2\n", "ps exited with 2"]
+        ] as const
+      ) {
+        const read = (yield* withPs(script))(() => Launcher.processField(process.pid, "ppid"))
+        assert.isTrue(
+          Result.isResult(read) && Result.isFailure(read) && read.failure.reason.startsWith(reason),
+          `a ps that ${what} was read as ${JSON.stringify(read)}`
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

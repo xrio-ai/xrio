@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Logger, Option, References, Schedule, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Option, References, Result, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { userInfo } from "node:os"
@@ -134,20 +134,54 @@ const userDataDirOfLaunch = Effect.fn("Browser.userDataDirOfLaunch")(function*(p
 const readingBudgetOnMac = 90_000
 
 /**
- * The core size limit of process `id`, soft then hard, or `unread: <why>`,
- * which fails the cases, when it cannot be read: when its command line is no
- * longer `commandLine`, as `listedOnMac` read it, or `deadline` has passed.
- * macOS gives another process's limits to a debugger alone, so `lldb`, as
- * root, attaches to the process and calls `getrlimit` in it, Darwin's
- * `RLIMIT_CORE` being 4. It attaches only when the command line read just
- * before is `commandLine`, and, attached, calls nothing unless it still is. It
- * cannot attach to a process that a signal has stopped. It ends by `deadline`,
- * and once that has passed starts no `lldb`.
+ * On macOS, what `ps` reads of process `id`, taken as the process whose
+ * command line is `commandLine`: `running`, or `stopped` when a signal has
+ * stopped it; `gone` when no process has that id, or one with another
+ * command line has it; or `unread` when `ps` itself failed, which is never
+ * taken for either. The `ps` run here can itself be given the id once the
+ * process has gone, and would then list itself: that reads as `gone`.
  */
-const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
-  const ended = "unread: its command line changed before its reading"
+const stateOnMac = (id: number, commandLine: string): "running" | "stopped" | "gone" | "unread" => {
+  const ran = spawnSync("ps", ["-ww", "-o", "stat=,command=", "-p", String(id)], { encoding: "utf8" })
+  if (ran.error !== undefined || ran.signal !== null || (ran.status !== 0 && ran.status !== 1)) return "unread"
+  const [, stat, command] = /^(\S+)\s+(.*)$/.exec(ran.stdout.trim()) ?? []
+  if (ran.status === 1 || ran.pid === id || command !== commandLine) return "gone"
+  return stat?.startsWith("T") === true ? "stopped" : "running"
+}
+
+/**
+ * The core size limit of process `id`, soft then hard, or `unread: <why>` when
+ * it cannot be read, which the caller keeps as `core` and which fails the
+ * cases: when the process is not running as `commandLine`, as `listedOnMac`
+ * read it (`stateOnMac`), or `deadline` has passed. macOS gives another
+ * process's limits to a debugger alone, so `lldb`, as root, attaches to the
+ * process and calls `getrlimit` in it, Darwin's `RLIMIT_CORE` being 4. It
+ * attaches only to a process read just before as running, and, attached, calls
+ * nothing unless its command line is still `commandLine`. It ends by
+ * `deadline`, and once that has passed starts no `lldb`, the deadline read
+ * again after the process's state, whose `ps` can itself take past it. A
+ * process a signal had stopped before is left as it is, read as unread.
+ * `attaching` is called right before `lldb` starts, so the caller knows of
+ * every process it may attach to, however the reading ends. An `lldb` that
+ * cannot be started, or that its time ends, reads as unread.
+ *
+ * Attaching sends the process SIGSTOP, which a thread waiting in the kernel
+ * takes only once it wakes, and that can be after `lldb` has let go: the
+ * process then stops by itself, later, as renderers did within 300 ms on a
+ * Mac, and as a crash handler does when its browser ends and wakes it, a
+ * handler then left stopped and never ending. So a process found running is
+ * sent SIGCONT once `lldb` has ended, while it is still the process read,
+ * which discards a stop still pending; one whose stop comes later anyway,
+ * as one renderer's did in three launches on a Mac, is the caller's to send
+ * on (`goOn`).
+ */
+const coreLimitOnMac = (id: number, commandLine: string, deadline: number, attaching: () => void) => {
   if (Date.now() >= deadline) return "unread: the reading's time ran out"
-  if (Launcher.processField(id, "command") !== commandLine) return ended
+  const before = stateOnMac(id, commandLine)
+  if (before !== "running") return `unread: it was ${before} before its reading`
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return "unread: the reading's time ran out"
+  attaching()
   const getrlimit =
     "expression -l c -- unsigned long long limit[2] = {0, 0}; ((int (*)(int, void *))getrlimit)(4, limit); limit"
   const read = spawnSync("sudo", [
@@ -164,10 +198,13 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
     `script line == ${JSON.stringify(commandLine)} and lldb.debugger.HandleCommand(${JSON.stringify(getrlimit)})`,
     "-o",
     "detach"
-  ], { encoding: "utf8", timeout: Math.max(1, deadline - Date.now()) })
+  ], { encoding: "utf8", timeout: remaining })
+  const after = stateOnMac(id, commandLine)
+  if (after === "running" || after === "stopped") process.kill(id, "SIGCONT")
+  if (read.error !== undefined) return `unread: lldb did not end: ${read.error.message}`
   const limit = /\(\[0\] = (\d+), \[1\] = (\d+)\)/.exec(read.stdout)
   if (limit !== null) return `${limit[1]} ${limit[2]}`
-  return Launcher.processField(id, "command") === commandLine ? `unread: ${read.stderr.trim()}` : ended
+  return after === "gone" ? "unread: it was gone after its reading" : `unread: ${read.stderr.trim()}`
 }
 
 /**
@@ -226,42 +263,124 @@ const listedOnMac = (executable: string, userDataDir: string) => {
   }))
 }
 
+/** A process of a launch on macOS as `listedOnMac` lists it. */
+type ListedOnMac = ReturnType<typeof listedOnMac>[number]
+
 /**
- * On macOS, what `listedOnMac` gives of the launch's processes, each with its
- * core size limit, soft then hard (`coreLimitOnMac`), and without its command
- * line. The reading attaches to each process as root, so no process's id may
- * pass to another process while it runs. All of it is one synchronous step,
- * in which this process, which started the browser, collects no child, so the
- * browser keeps its id. The browser is read first, then stopped while the
- * others are read, so that it collects none of its helpers, which keep their
- * ids whether they end or not; it goes on when the reading ends, however it
- * ends. Crashpad's handlers, whose parent is the system's, end only after the
- * browser does, or when another process signals one: one that ended before
- * its reading stays listed as unread, and, as each is read again just before
- * its reading, another process would have to take its id in that moment,
- * which macOS, giving ids in order up to 99,999 and then from 100 again, does
- * only after some 99,000 other processes have started: a stated limit.
+ * A process of a launch on macOS as `listedOnMac` lists it, with its core size
+ * limit, soft then hard, as `coreLimitOnMac` read it, and whether the reading
+ * found it running and so may have attached to it, which only such a process
+ * is sent on for (`goOn`).
  */
-const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string) {
-  return yield* Effect.try(() => {
+type ReadOnMac = ListedOnMac & { core: string; foundRunning: boolean }
+
+/** A process's state, as `stateOnMac` reads it of the process listed. */
+const stateOf = ({ commandLine, id }: ReadOnMac) => stateOnMac(id, commandLine)
+
+/**
+ * Sends SIGCONT to a process the reading found running and that is now
+ * stopped, a stop that is the reading's.
+ */
+const goOn = (found: ReadOnMac) => {
+  if (found.foundRunning && stateOf(found) === "stopped") process.kill(found.id, "SIGCONT")
+}
+
+/**
+ * On macOS, what `listedOnMac` gives of the launch's processes, each added to
+ * `into` before its reading, so that whoever waits for them has every process
+ * the reading may have attached to, however the reading ends, and then given
+ * its core size limit (`coreLimitOnMac`). The reading attaches to each process
+ * as root, so no process's id may pass to another process while it runs. All
+ * of it is one synchronous step, in which this process, which started the
+ * browser, collects no child, so the browser keeps its id. The browser is read
+ * first, then, found running, stopped while the others are read, so that it
+ * collects none of its helpers, which keep their ids whether they end or not;
+ * it goes on when the reading ends, however it ends. A browser a signal had
+ * stopped before is left as it is. Crashpad's handlers, whose parent is the
+ * system's, end only after the browser does, or when another process signals
+ * one: one that ended before its reading stays listed as unread, and, as each
+ * is read again just before its reading, another process would have to take
+ * its id in that moment, which macOS, giving ids in order up to 99,999 and
+ * then from 100 again, does only after some 99,000 other processes have
+ * started: a stated limit.
+ */
+const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string, into: Array<ReadOnMac>) {
+  yield* Effect.try(() => {
     const deadline = Date.now() + readingBudgetOnMac
     const executable = realpathSync(executablePath ?? "")
+    const readOne = (listed: ListedOnMac) => {
+      const found: ReadOnMac = { ...listed, core: "unread: its reading did not end", foundRunning: false }
+      into.push(found)
+      found.core = coreLimitOnMac(found.id, found.commandLine, deadline, () => {
+        found.foundRunning = true
+      })
+      return found
+    }
     const [browser] = listedOnMac(executable, userDataDir)
-    if (browser === undefined) return []
-    const browserCore = coreLimitOnMac(browser.id, browser.commandLine, deadline)
+    if (browser === undefined) return
+    const others = () =>
+      listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).forEach((listed) => readOne(listed))
+    if (!readOne(browser).foundRunning) return others()
     process.kill(browser.id, "SIGSTOP")
     try {
-      const others = listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).map((found) => ({
-        id: found.id,
-        type: found.type,
-        aperitif: found.aperitif,
-        core: coreLimitOnMac(found.id, found.commandLine, deadline)
-      }))
-      return [{ id: browser.id, type: browser.type, aperitif: browser.aperitif, core: browserCore }, ...others]
+      others()
     } finally {
       process.kill(browser.id, "SIGCONT")
     }
   })
+})
+
+/** A process as a case names it, by its type and id. */
+const named = ({ id, type }: { readonly id: number; readonly type: string }) => `${type} ${id}`
+
+/**
+ * On macOS, the processes of a launch of the browser at `path`, as
+ * `processesOnMac` reads them while the launch is open, checked for having
+ * been left as the reading found them. For a second after the reading, each
+ * one it left stopped goes on (`goOn`). Once the launch has closed, however
+ * the case ends, a reading that failed partway included, every process the
+ * reading listed is waited for at once, until one deadline 10 seconds after
+ * the close, going on as it waits should its browser's end wake it into a
+ * stop, as a crash handler's does. A process counts as gone only when it is
+ * read as gone by that deadline: the readings are synchronous, so one can
+ * come after it. When the reading itself has not failed, the case then
+ * fails, by each one's type and id, for one the reading found running that is
+ * still stopped, or not read, after that second, and for one not read as gone
+ * by the deadline; a reading that fails ends the case with its own failure,
+ * once the cleanup has waited, and names none of them.
+ */
+const checkedLaunchOnMac = Effect.fn("Browser.checkedLaunchOnMac")(function*(path: string) {
+  const read: Array<ReadOnMac> = []
+  const left: Array<string> = []
+  const stillStopped = yield* Effect.scoped(Effect.gen(function*() {
+    // Added before the launch, so that it runs once the launch has closed.
+    yield* Effect.addFinalizer(() =>
+      Effect.suspend(() => {
+        const deadline = Date.now() + 10_000
+        return Effect.forEach(read, (found) =>
+          Effect.sync(() => {
+            goOn(found)
+            return { state: stateOf(found), at: Date.now() }
+          }).pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced("50 millis"),
+              until: ({ at, state }) => state === "gone" || at > deadline
+            }),
+            Effect.map(({ at, state }) => {
+              if (state !== "gone" || at > deadline) left.push(named(found))
+            })
+          ), { concurrency: "unbounded", discard: true })
+      })
+    )
+    yield* processesOnMac(yield* userDataDirOfLaunch(path), read)
+    yield* Effect.sync(() => read.forEach(goOn)).pipe(
+      Effect.repeat({ schedule: Schedule.spaced("50 millis"), times: 20 })
+    )
+    return read.filter((found) => found.foundRunning && !["running", "gone"].includes(stateOf(found))).map(named)
+  }))
+  assert.deepStrictEqual(stillStopped, [], "stopped or not read a second after the reading, after SIGCONT")
+  assert.deepStrictEqual(left, [], "not read as gone 10 seconds after the launch closed")
+  return read
 })
 
 /**
@@ -269,13 +388,18 @@ const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir
  * when each started, then by id. Each says whether it is still the handler
  * listed, which a process the system gave its id to later never is: on Linux
  * by its start (`stillStarted`); on macOS by its command line, which names the
- * launch's crash database, and its parent, the system's. On macOS a start is
- * read to the second, and macOS gives ids in order up to 99,999 and then from
- * 100 again, so of two handlers started in one second, the earlier has the
- * lower id unless the ids wrapped between them: a stated limit.
+ * launch's crash database, and its parent, the system's, or, when `ps`
+ * cannot read them, fails with `ProcessUnread`. On macOS a start is read to
+ * the second, and macOS gives ids in order up to 99,999 and then from 100
+ * again, so of two handlers started in one second, the earlier has the lower
+ * id unless the ids wrapped between them: a stated limit.
  */
 const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(userDataDir: string) {
-  const handlers = process.platform === "darwin"
+  const handlers: ReadonlyArray<{
+    readonly id: number
+    readonly started: number
+    readonly isStill: () => Result.Result<boolean, Launcher.ProcessUnread>
+  }> = process.platform === "darwin"
     ? listedOnMac(realpathSync(executablePath ?? ""), userDataDir)
       .filter(({ type }) => type === "crashpad-handler")
       .map(({ commandLine, id }) => ({
@@ -287,21 +411,28 @@ const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(use
             env: { ...process.env, LC_ALL: "C" }
           }).stdout
         ).getTime(),
-        isStill: () => Launcher.processField(id, "ppid") === "1" && Launcher.processField(id, "command") === commandLine
+        isStill: () =>
+          Result.flatMap(
+            Launcher.processField(id, "ppid"),
+            (parent) =>
+              parent === "1"
+                ? Result.map(Launcher.processField(id, "command"), (command) => command === commandLine)
+                : Result.succeed(false)
+          )
       }))
     : (yield* processesOf(userDataDir))
       .filter(({ type }) => type === "crashpad-handler")
-      .map(({ id, started }) => ({ id, started, isStill: () => stillStarted(id, String(started)) }))
+      .map(({ id, started }) => ({ id, started, isStill: () => Result.succeed(stillStarted(id, String(started))) }))
   return handlers.toSorted((first, second) => first.started - second.started || first.id - second.id)
 })
 
 /**
  * Waits until `isStill`, which reads whether a process is still the one a
  * case found, says it no longer is, as once the process has ended. Fails
- * after 10 seconds.
+ * with what `isStill` fails with, and after 10 seconds.
  */
-const untilNoLonger = (isStill: () => boolean) =>
-  Effect.sync(isStill).pipe(
+const untilNoLonger = (isStill: () => Result.Result<boolean, Launcher.ProcessUnread>) =>
+  Effect.suspend(() => Effect.fromResult(isStill())).pipe(
     Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (still) => !still }),
     Effect.timeout("10 seconds")
   )
@@ -466,10 +597,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // may give its ID to another process. On macOS by SIGABRT: on Apple silicon a SIGSEGV sent by another process
         // reads as a hardware fault, so the handler's own signal handler returns to let the fault recur, and the
         // handler goes on.
-        const signalled = yield* Effect.try(() => {
-          if (!handler.isStill()) return false
-          process.kill(handler.id, process.platform === "darwin" ? "SIGABRT" : "SIGSEGV")
-          return true
+        const signalled = yield* Effect.suspend(() => {
+          const still = handler.isStill()
+          if (Result.isFailure(still)) return Effect.fail(still.failure)
+          if (still.success) process.kill(handler.id, process.platform === "darwin" ? "SIGABRT" : "SIGSEGV")
+          return Effect.succeed(still.success)
         })
         assert.isTrue(signalled, "Crashpad's handler is the one read")
         yield* Effect.forEach(crashpadHandlers, ({ id, isStill }) =>
@@ -529,15 +661,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // Every process of the launch ends with it, each read by its command
         // line, which no process that takes its id later has.
         yield* Effect.forEach(launched, ({ commandLine, id }) =>
-          untilNoLonger(() => Launcher.processField(id, "command") === commandLine))
+          untilNoLonger(() =>
+            Result.map(Launcher.processField(id, "command"), (command) => command === commandLine)
+          ))
 
         // A helper's executable is named after the app's, as "Chromium Helper"
         // is after "Chromium".
         const name = basename(executable)
         const reported = yield* reports.pipe(
-          Effect.map((names) =>
-            names.filter((report) => !before.has(report) && report.startsWith(name))
-          ),
+          Effect.map((names) => names.filter((report) => !before.has(report) && report.startsWith(name))),
           Effect.repeat({ schedule: Schedule.spaced("1 second"), times: 60, until: (found) => found.length > 0 })
         )
         assert.deepStrictEqual(reported, [])
@@ -558,10 +690,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
     (test) =>
       Effect.gen(function*() {
         test.skip(!limitsReadable, unattachable)
-        const userDataDir = yield* userDataDirOfLaunch(executablePath ?? "")
         const processes: ReadonlyArray<{ readonly type: string; readonly core: string }> = process.platform === "darwin"
-          ? yield* processesOnMac(userDataDir)
-          : yield* processesOf(userDataDir)
+          ? yield* checkedLaunchOnMac(executablePath ?? "")
+          : yield* processesOf(yield* userDataDirOfLaunch(executablePath ?? ""))
         assert.includeMembers(
           processes.map(({ type }) => type),
           process.platform === "darwin"
@@ -586,7 +717,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         const withAperitif = yield* browserScript(
           `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@" '--enable-features=${features}'`
         )
-        const processes = yield* processesOnMac(yield* userDataDirOfLaunch(withAperitif))
+        const processes = yield* checkedLaunchOnMac(withAperitif)
         const helpers = processes.filter(({ type }) => type !== "browser" && type !== "crashpad-handler")
         assert.includeMembers(helpers.map(({ type }) => type), ["gpu-process", "utility", "renderer"])
         assert.deepStrictEqual(helpers.filter(({ aperitif }) => !aperitif), [])
