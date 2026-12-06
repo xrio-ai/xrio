@@ -261,7 +261,16 @@ const shared = (point: Point) =>
       }
       kept.notched = []
       kept.wheeled = (event) => {
-        if (event.isTrusted) kept.notched.push([event.timeStamp, performance.now()])
+        if (!event.isTrusted) return
+        // An event's \`timeStamp\` is on the clock of the window it is fired at, a frame's own, which began when the
+        // frame's document did: it is moved onto this world's clock, the main frame's, by the two time origins.
+        let made = event.timeStamp
+        try {
+          made += event.currentTarget.performance.timeOrigin - performance.timeOrigin
+        } catch {
+          // A window gone to another origin since, whose events no longer come here.
+        }
+        kept.notched.push([made, performance.now()])
       }
       kept.scrollListened = new Set()
       kept.wheelListened = new Map()
@@ -460,8 +469,7 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
   }
   // When the page had the notch's wheel event: the first the browser made after the last read ended, since the
   // driver sends a notch only then; one made before is a notch's before it, which came late. Both times are on this
-  // world's clock, the main frame's: Chromium gives an event's \`timeStamp\` on the clock of the window whose script
-  // reads it, not of the frame it was fired in.
+  // world's clock, the main frame's, onto which the listener moves an event's time.
   const heardAt = () => kept.notched.find(([made]) => made > kept.readAt)?.[1]
   let reading
   // Whether the read leaves the notch unjudged: no move, and no wheel event heard, by its first frame.

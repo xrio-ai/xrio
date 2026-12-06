@@ -35,7 +35,8 @@ const html = "http://www.w3.org/1999/xhtml"
 interface Heard {
   readonly isTrusted: boolean
   readonly target: object | null
-  /** When the browser made it, for a wheel event. */
+  /** Where it was heard, and when the browser made it, on that window's clock, for a wheel event. */
+  readonly currentTarget?: object
   readonly timeStamp?: number
 }
 
@@ -45,6 +46,8 @@ interface FakeWindow extends Listening {
   frameElement: object | null
   scrollY: number
   scrollX: number
+  /** When its clock began, on the main frame's. */
+  performance: { timeOrigin: number }
 }
 
 /** What hears `scroll` and `wheel` events, each in a set of its own: a fake document or shadow root. */
@@ -167,7 +170,8 @@ const makeWindow = (): FakeWindow => ({
   document: null,
   frameElement: null,
   scrollY: 0,
-  scrollX: 0
+  scrollX: 0,
+  performance: { timeOrigin: 0 }
 })
 
 /** What a window of another origin does when the world reads or uses what it may not. */
@@ -189,11 +193,12 @@ const fire = (at: Listening, target: object, isTrusted = true) => {
 }
 
 /**
- * Fires a notch's `wheel` event, which the browser made at `made`, at the
- * listeners of `at`, a window, as when the page has the notch.
+ * Fires a notch's `wheel` event, which the browser made at `made`, on the
+ * clock of `at`, at the listeners of `at`, a window, as when the page has
+ * the notch.
  */
 const wheel = (at: Listening, made: number, isTrusted = true) => {
-  for (const listener of at.wheelListeners) listener({ isTrusted, target: at, timeStamp: made })
+  for (const listener of at.wheelListeners) listener({ isTrusted, target: at, currentTarget: at, timeStamp: made })
 }
 
 /**
@@ -304,7 +309,7 @@ const makeWorld = (
   const clock = { now: 0, wall: 0 }
   const context = createContext({
     Date: { now: () => clock.wall },
-    performance: { now: () => clock.now },
+    performance: { now: () => clock.now, timeOrigin: 0 },
     ...types,
     document: page,
     window: page.defaultView,
@@ -1150,6 +1155,37 @@ describe("ScrollWatch", () => {
       // At the frame's end, a notch reaches the page, and the wheel stops.
       view.scrollY = 120
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "stop")
+    }))
+
+  it.effect("hears a notch's wheel event in a frame of its own site, on the frame's clock, which began later", () =>
+    Effect.gen(function*() {
+      const { page, view, viewport, target } = makePage()
+      const { element, framed } = addFrame(page, viewport, "iframe")
+      // The frame's clock began 10 ms after the page's.
+      const frameView = framed.defaultView
+      frameView.performance = { timeOrigin: 10 }
+      page.hit = target
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      // The first notch scrolls the page, which brings the frame under the pointer.
+      wheel(view, 0.5)
+      view.scrollY = 120
+      viewport.scrollTop = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      page.hit = element
+      // The second notch goes into the frame and moves nothing; its event, made at 9 on the page's clock, -1 on the
+      // frame's, comes during a frame that began before it. The page has not moved by the frame after: it stopped.
+      let frame = 0
+      onFrame = () => {
+        frame += 1
+        if (frame === 1) {
+          run.clock.now = 10
+          wheel(frameView, -1)
+        }
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "stop")
+      assert.strictEqual(frame, 2)
     }))
 
   it.effect("waits out a wheel event it hears, though the last read's point was over a frame it cannot read", () =>
