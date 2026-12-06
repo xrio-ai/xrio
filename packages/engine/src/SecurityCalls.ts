@@ -216,7 +216,9 @@ const ntPath = (path: string) => {
  * pointed to by an address `getRawPointer` reads from that buffer. Passed
  * whole to the call, the buffer keeps all three alive until the call
  * returns: a buffer reached only by an address written into another is not
- * kept alive by it, and could be collected before Windows reads it.
+ * kept alive by it, and could be collected before Windows reads it. No test
+ * can make a collection fall between the two on cue; the stand-in case holds
+ * that every address the structure holds points inside the buffer passed.
  */
 const objectAttributes = (name: string, descriptor: bigint, getRawPointer: (buffer: Buffer) => bigint) => {
   const length = Buffer.byteLength(name, "utf16le")
