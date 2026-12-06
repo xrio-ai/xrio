@@ -27,10 +27,10 @@ export interface Point {
 /**
  * What the read after a notch answers: `go`, the next notch may turn;
  * `stop`, the scroll's box is at its end or another box moved, so the axis
- * ends; `unseen`, the page drew no frame within half a second, as a hidden
- * one, so where the notch went cannot be seen; `lost`, the world no longer
- * holds the watch, as one made again in a new document. Either of the last
- * two ends the scroll.
+ * ends; `unseen`, the page drew no frame that has the notch within half a
+ * second, as a hidden one, so where the notch went cannot be seen; `lost`,
+ * the world no longer holds the watch, as one made again in a new document.
+ * Either of the last two ends the scroll.
  */
 export type Answer = "go" | "stop" | "unseen" | "lost"
 
@@ -87,6 +87,15 @@ const idleMs = 30_000
  * other listeners, or scrolls or restyles a box as a notch comes can steer
  * the watch all the same, as the contract says: the world sees only what
  * the page shows it.
+ *
+ * `listen` also has the world hear each trusted `wheel` event in those
+ * documents, but not in shadow roots, which the event leaves, and note the
+ * time it came, so that a read can tell a frame that began after the page
+ * had its notch. The listener is passive, as the `scroll` one is, so it
+ * never holds a scroll back, and the page's script sees neither: the page's
+ * own listeners hear the same events as before, and nothing new is
+ * readable by the page. The browser hands each notch's wheel event to the
+ * page's main thread for it, as it does for a page's own listener.
  */
 const shared = (point: Point) =>
   `const { x, y } = ${JSON.stringify(point)}
@@ -301,8 +310,19 @@ export const watch = (key: string, point: Point) =>
 })()`
 
 /**
- * The read after each notch along `axis`, once the page's next frame has
- * its scroll. Only boxes `relevant` counts: one that has scrolled along the
+ * The read after each notch along `axis`, once a frame of the page's has
+ * the notch's scroll. The browser answers a wheel event before its scroll
+ * reaches the page, and the page's next frame may have begun before the
+ * page had the notch, its callbacks running after the notch's wheel event
+ * with the boxes still where they were. So the read takes the first frame
+ * in which a box `relevant` counts has moved, or that began after the page
+ * had the notch's wheel event, the one the world heard for this notch, in
+ * order, in a listener of its own; never one that began before. Over a frame
+ * the world cannot read, as one of another site, the notch's wheel event
+ * goes into that frame's document, where the world does not hear it, so the
+ * read takes the frame that came, which can have begun before the page had
+ * the notch: there a box can be called stopped a notch early. Only boxes
+ * `relevant` counts: one that has scrolled along the
  * scroll's axis, the only one a notch moves, since the last read, or one
  * that has come since and scrolled from 0, as one the page put under the
  * pointer and the notch scrolled; or one the browser fired `scroll` at,
@@ -331,8 +351,11 @@ export const watch = (key: string, point: Point) =>
  *   leaves where the notch went unknown. Over a frame the world can read,
  *   whose boxes all count, so that one coming under the pointer changes
  *   nothing it can see, it stops after that first notch.
- * - When the page drew no frame within half a second, the read answers
- *   `unseen`.
+ * - When the page drew no such frame within half a second, as a hidden one,
+ *   or did not have the notch within it, as one whose own listener keeps the
+ *   wheel event from the world's or whose element at the point is a frame
+ *   the world cannot read inside one it can, the read answers `unseen`, and
+ *   calls no box stopped.
  *
  * Each read starts the watch again from where the boxes are. It forgets the
  * watch, and its listener, when it ends the axis, and when `last`, the
