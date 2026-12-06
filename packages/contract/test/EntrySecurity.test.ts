@@ -634,6 +634,11 @@ describe("EntrySecurity.entryWith", () => {
           ["\\\\?\\UNC\\server\\share/file/", "names no drive and no share"],
           ["\\\\?\\UNC\\server/share\\x", "names no drive and no share"],
           ["\\\\?\\UNC\\server\\pipe/x", "names no drive and no share"],
+          // The Kelvin sign and the long s, which a folding of case takes for a K and an s, name no drive to Windows.
+          ["\\\\?\\\u212A:\\file", "names no drive and no share"],
+          ["\\\\?\\\u017F:\\file", "names no drive and no share"],
+          ["\\\\.\\\u212A:\\file", "names no drive and no share"],
+          ["\u017F:\\file", "it is not fully qualified"],
           // A server alone is no share's, and is not fully qualified.
           ["\\\\?\\UNC\\server", "it is not fully qualified"],
           ["\\\\server", "it is not fully qualified"]
@@ -648,7 +653,10 @@ describe("EntrySecurity.entryWith", () => {
         const [given, opened] of [
           ["\\\\server\\pipes\\engine.key", "\\\\?\\UNC\\server\\pipes\\engine.key"],
           ["\\\\server\\share\\pipe\\engine.key", "\\\\?\\UNC\\server\\share\\pipe\\engine.key"],
-          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"]
+          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
+          // `UNC` in any case, and a drive's letter in either, as Windows reads them.
+          ["\\\\?\\unc\\server\\share\\x", "\\\\?\\unc\\server\\share\\x"],
+          ["\\\\?\\c:\\x", "\\\\?\\c:\\x"]
         ] as const
       ) {
         const calls = newCalls()
@@ -660,6 +668,9 @@ describe("EntrySecurity.entryWith", () => {
 
 /** A name of one to four characters, each a letter, a period or a space. */
 const Name = Schema.Array(Schema.Literals(["a", ".", " "])).check(Schema.isMinLength(1), Schema.isMaxLength(4))
+
+/** A server's or a share's name of one to three characters, each a letter, a period or a `/`. */
+const ServerPart = Schema.Array(Schema.Literals(["a", ".", "/"])).check(Schema.isMinLength(1), Schema.isMaxLength(3))
 
 /** The start of an answer, each form of a drive and a share Windows may give or a caller write in the extended form. */
 const Root = Schema.Literals([
@@ -696,6 +707,21 @@ describe("EntrySecurity.nameOf, for every answer", () => {
       } else {
         assert.include(named.reason, "ends in a separator", answer)
       }
+    }
+  )
+
+  it.prop(
+    "refuses an extended answer whose server or share holds a /, which is part of a name there, and opens any other as written",
+    [ServerPart, ServerPart],
+    ([server, share]) => {
+      const [serverName, shareName] = [server.join(""), share.join("")]
+      const answer = `\\\\?\\UNC\\${serverName}\\${shareName}\\x`
+      const named = EntrySecurity.nameOf(answer, windowsAs())
+      const slashed = `${serverName}${shareName}`.includes("/")
+      assert.strictEqual(named._tag, slashed ? "Refused" : "Open", answer)
+      if (named._tag === "Open") assert.strictEqual(named.name, answer, answer)
+      // Refused as naming no drive or share, or, where a `/` stands for a whole part, as not fully qualified.
+      else assert.match(named.reason, /names no drive and no share|^it is not fully qualified/u, answer)
     }
   )
 

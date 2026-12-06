@@ -346,8 +346,9 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(directory: st
   // rule as a folder, and then its key file's name joined to it: so a volume given as the folder is refused, and an
   // ordinary path is the folder the Engine resolves, whatever ends its name. The key file is read by the folder's name
   // in the extended form, and named by Windows' reading, as a user would write it. `folderNameOf` asks Windows again,
-  // of that reading, and gets it back as it is, since Windows reads its own answer as itself, as each answer the
-  // read's 80 spellings record does; so the folder named and the folder read are one.
+  // of that reading, and gets it back as it is: `GetFullPathNameW` gives back unchanged a full path it has already
+  // normalized, as the contract's table of spellings shows in its rows whose spelling is its own answer. So the folder
+  // named and the folder read are one.
   const windows = Windows.windowsReadingOf(functions.kernel)
   const folder = yield* Effect.try({
     try: () => {

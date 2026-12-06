@@ -693,8 +693,9 @@ describe("KeyFile.read", () => {
     "refuses on Windows a volume's device given as the state directory by the folder's rule, opening nothing, and opens the key file at a drive's root",
     () =>
       Effect.gen(function*() {
-        // A node:ffi whose Windows functions read every path as Windows would read these, find nothing at any open,
-        // and record each name opened; the account is one of a stand-in's own.
+        // A node:ffi whose Windows functions read every path as Windows would read these, record each name opened, and
+        // give a handle that is a pipe's, so that the read refuses it before it would ask the host whether anything is
+        // at the name; the account is one of a stand-in's own.
         const opened: Array<string> = []
         const account = Buffer.alloc(8 + 4 * 5)
         account.writeUInt8(1, 0)
@@ -716,8 +717,10 @@ describe("KeyFile.read", () => {
                 CompareStringOrdinal: () => 1,
                 CreateFileW: (path: Buffer) => {
                   opened.push(wideText(path))
-                  return 0xffffffffffffffffn
-                }
+                  return 0x44n
+                },
+                // A pipe, as Windows' GetFileType numbers it.
+                GetFileType: () => 3
               }
               : {
                 OpenProcessToken: (_process: bigint, _access: number, token: Buffer) => {
@@ -746,8 +749,8 @@ describe("KeyFile.read", () => {
           assert.include(reason, "names no drive and no share", volume)
           assert.deepStrictEqual(opened, [], volume)
         }
-        // The drive's root, in each form, opens the key file there, plainly and then with backup semantics, and a
-        // refusal names it by Windows' reading: as written in the extended form, and the root itself for `Q:/` too.
+        // The drive's root, in each form, opens the key file there, and the refusal names it by Windows' reading: as
+        // written in the extended form, and the root itself for `Q:/` too.
         for (
           const [root, named] of [
             ["\\\\?\\Q:\\", "\\\\?\\Q:\\engine.key"],
@@ -758,8 +761,10 @@ describe("KeyFile.read", () => {
           opened.length = 0
           const read = yield* readIn(root).pipe(onWindowsWith)
           assert.instanceOf(read, KeyUnavailable, root)
-          assert.strictEqual(read instanceof KeyUnavailable ? read.path : "", named, root)
-          assert.deepStrictEqual(opened, ["\\\\?\\Q:\\engine.key", "\\\\?\\Q:\\engine.key"], root)
+          if (!(read instanceof KeyUnavailable)) continue
+          assert.strictEqual(read.path, named, root)
+          assert.strictEqual(read.reason, "it is no file or folder on a disk, as a pipe or another device is", root)
+          assert.deepStrictEqual(opened, ["\\\\?\\Q:\\engine.key"], root)
         }
       })
   )

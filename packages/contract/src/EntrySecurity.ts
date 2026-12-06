@@ -440,13 +440,16 @@ const unopened = (contents: boolean) =>
  * group, and the separator after the share where there is one. The server's and
  * the share's names hold no `/`, which the extended form reads as part of a
  * name, so that `\\?\UNC\server\share/file/` is not taken for the root of a
- * share named `share/file/`. Any other name in that form starts at a device by
- * its device's name, as a pipe, a console, the null device, a volume or a
- * drive's device itself (`\\?\C:`), whose handle Windows calls a disk's for a
- * volume; it is refused even where it leads to a file or a folder on a disk, as
- * a volume's own name does.
+ * share named `share/file/`. A drive's letter is one of ASCII's, and `UNC` is
+ * matched letter by letter, with no folding of case, which would take the
+ * Kelvin sign for a `K` and the long `ſ` for an `s`, where Windows names no
+ * drive so. Any other name in that form starts at a device by its device's
+ * name, as a pipe, a console, the null device, a volume or a drive's device
+ * itself (`\\?\C:`), whose handle Windows calls a disk's for a volume; it is
+ * refused even where it leads to a file or a folder on a disk, as a volume's
+ * own name does.
  */
-const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\/]+\\([^\\/]+)(?:\\|$))/iu
+const diskRoot = /^\\\\\?\\(?:[A-Za-z]:\\|[Uu][Nn][Cc]\\[^\\/]+\\([^\\/]+)(?:\\|$))/u
 
 /**
  * The shares through which a server gives its named pipes and mailslots, and
@@ -573,7 +576,7 @@ export const folderNameOf = (path: string, windows: WindowsReading): NameToOpen 
   if (!isFullyQualifiedOn("win32", path)) return refused(notFullyQualified)
   const answer = windows.fullPath(path)
   if (answer === undefined) return refused("Windows could not read it as a path")
-  const name = /^[a-z]:\\/iu.test(answer)
+  const name = /^[A-Za-z]:\\/u.test(answer)
     ? `\\\\?\\${answer}`
     : /^\\\\[?.]\\/u.test(answer)
     ? `\\\\?\\${answer.slice(4)}`
