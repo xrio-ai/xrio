@@ -99,8 +99,9 @@ export interface Browser {
    * own (`UserDataDir.make`), beside, on Linux and macOS, the browser's
    * temporary directory (`temporaryEnvironment`). Closing the browser's scope
    * removes the launch's directory, and should the process that launched the
-   * browser be killed first, on Linux and macOS a later launch does: see
-   * `launch`.
+   * browser be killed first, on Linux and macOS a later launch does, where the
+   * launch could bind its own socket in that directory: see `launch` and
+   * `UserDataDir.make`.
    */
   readonly userDataDir: string
 }
@@ -241,7 +242,9 @@ const temporaryVariables: Partial<Record<NodeJS.Platform, TemporaryVariable>> = 
  * the system's per-user temporary directory, so that what Chromium keeps in
  * its temporary directory goes with the launch's other files, by the
  * launch's scope or, should the launching process be killed, by a later
- * launch. Chromium writes a download's first file there when the download's
+ * launch, where the launch could bind its own socket in its directory
+ * (`UserDataDir.make`): on macOS, a `TMPDIR` of 69 bytes or fewer, which the
+ * per-user temporary directory is. Chromium writes a download's first file there when the download's
  * directory, a Session's storage, cannot take it, as when it cannot be
  * written to, and that file holds the response's first bytes until Chromium
  * deletes it. A browser killed in the meantime left it, with the page's

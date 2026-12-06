@@ -175,8 +175,9 @@ export const placesWithEngine = Effect.gen(function*() {
         }
       })
   }
-  // What each Engine the commands start writes, kept by `KeepEngineOutput.ts`, which `run` runs as `xrio`, and added
-  // to what a command wrote when the Engine it started exited before it was found, so that the failure says why.
+  // What each Engine the commands start writes, kept by `KeepEngineOutput.ts`, which `run` runs as `xrio`. When a
+  // command's Engine exited before it was found, what every Engine the test's commands started wrote, each under its
+  // process's id, is added to what that command wrote, so that the failure says why.
   const engineOutput = join(dirname(where.cacheFolder), "engine-output")
   mkdirSync(engineOutput, { recursive: true })
   const run = (
