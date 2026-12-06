@@ -45,8 +45,11 @@ printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$p
 installer=chrome/installer/linux/common/installer.py
 mkdir -p "$fixture_src/${installer%/*}"
 cp "$repo/browser/tools/fixtures/installer.py" "$fixture_src/$installer"
+# The release variant is optimized with profiles, which stand-ins for
+# Chromium's scripts fetch (browser/tools/fixtures/profiles.py).
+python3 "$repo/browser/tools/fixtures/profiles.py" "$fixture_src" "$work/repo/browser"
 git -C "$fixture_src" init -q --initial-branch=xrio
-git -C "$fixture_src" add chrome/VERSION "$installer"
+git -C "$fixture_src" add chrome/VERSION "$installer" .gitignore chrome/build tools v8
 # commit [REPOSITORY] MESSAGE commits in src, or in the repository given.
 commit() {
   local repo=$fixture_src
@@ -305,9 +308,10 @@ shutil.copytree(sys.argv[-2], sys.argv[-1], dirs_exist_ok=True)
 with Path(os.environ['XRIO_FIXTURE_SOURCE']).open('a') as source:
     source.write('\n// Concurrent source-only fixture change.\n')
 PY
-for tool in gn autoninja; do
-  printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/tools/$tool"
-done
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/tools/autoninja"
+# A stand-in gn, whose gen writes what the generated build reads of the
+# profiles (fixtures/profiles.py).
+python3 "$repo/browser/tools/fixtures/profiles.py" gn "$work/tools"
 chmod +x "$work/tools/rsync" "$work/tools/gn" "$work/tools/autoninja"
 (
   # shellcheck source-path=SCRIPTDIR/../..

@@ -75,6 +75,52 @@ class BrowserInputsTest(unittest.TestCase):
         self.assertEqual(self.hash().stdout, before)
         self.assertNotEqual(self.hash("release", "win").stdout, windows)
 
+    def test_a_variant_optimized_with_a_profile_adds_the_list_of_profiles_alone(self):
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.97\n")
+        release, dcheck = self.hash().stdout, self.hash("dcheck").stdout
+        (self.browser / "args/release.gn").write_text("dcheck_always_on = false\nchrome_pgo_phase = 2\n")
+        optimized = self.hash().stdout
+        self.assertRegex(optimized, r"^[0-9a-f]{16}\n$")
+        self.assertNotEqual(optimized, release)
+        self.assertEqual(optimized, self.expected_hash())
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.98\n")
+        self.assertNotEqual(self.hash().stdout, optimized)
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, dcheck)
+
+    def test_a_profile_set_in_the_common_settings_adds_the_list_to_every_variant_that_keeps_it(self):
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.97\n")
+        release = self.hash().stdout
+        (self.browser / "args/common.gn").write_text("is_debug = false\nchrome_pgo_phase = 2\n")
+        (self.browser / "args/dcheck.gn").write_text("dcheck_always_on = true\nchrome_pgo_phase = 0\n")
+        self.assertNotEqual(self.hash().stdout, release)
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, self.expected_hash("dcheck"))
+        (self.browser / "optimization_profiles.txt").write_text("version 154.0.8037.98\n")
+        self.assertEqual(self.hash().stdout, self.expected_hash())
+        self.assertEqual(self.hash("dcheck").stdout, self.expected_hash("dcheck"))
+
+    def profiles_taken(self, *files):
+        """What common.sh's profiles_taken prints for the args FILES, and its status."""
+        result = subprocess.run(["bash", "-c", 'source "$1"; shift; profiles_taken "$@"', "_",
+                                 str(self.browser / "tools/common.sh"), *files], capture_output=True, text=True)
+        return result.stdout.split(), result.returncode
+
+    def test_a_builders_own_profile_takes_neither_of_googles_whatever_its_path_holds(self):
+        (self.browser / "args/release.gn").write_text(
+            "chrome_pgo_phase = 2  # optimized\n"
+            'pgo_data_path = "//out/build#88/profile.profdata"\n'
+            "v8_enable_builtins_optimization = false\n")
+        self.assertEqual(self.profiles_taken("common.gn", "release.gn"), ([], 0))
+        (self.browser / "args/release.gn").write_text("chrome_pgo_phase = 2  # optimized\n")
+        self.assertEqual(self.profiles_taken("common.gn", "release.gn"), (["chromium", "v8"], 0))
+
+    def test_refuses_a_profile_setting_it_cannot_read_on_one_line(self):
+        (self.browser / "args/release.gn").write_text("dcheck_always_on = false\nchrome_pgo_phase =\n  2\n")
+        result = self.hash()
+        self.assert_refused(result)
+        self.assertIn("release.gn:2: write chrome_pgo_phase", result.stderr)
+
     def test_refuses_a_target_system_other_than_windows(self):
         result = self.hash("release", "mac")
         self.assertEqual(result.returncode, 2)
@@ -167,6 +213,9 @@ class BrowserInputsTest(unittest.TestCase):
         """The identity, computed apart from the shell: every input's checksum
         and path, in the order the inputs apply."""
         files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt"]
+        settings = "".join((self.browser / "args" / name).read_text() for name in ("common.gn", f"{variant}.gn"))
+        if "chrome_pgo_phase = 2\n" in settings.split("chrome_pgo_phase = 0\n")[-1]:
+            files.append("optimization_profiles.txt")
         def series(directory):
             lines = (self.browser / directory / "series").read_text().splitlines()
             return [f"{directory}/{line}" for line in lines if line and not line.startswith("#")]

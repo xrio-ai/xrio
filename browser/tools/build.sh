@@ -22,7 +22,10 @@
 # with patches on its own xrio branch. Our own code, browser/xrio, is copied
 # into the checkout first, so a build always compiles the code next to these
 # tools. A build of chrome or of the native tests also installs the fonts
-# Sessions present (fetch-fonts.sh), but for Windows.
+# Sessions present (fetch-fonts.sh), but for Windows. A variant optimized with
+# a profile, as release is, first fetches the profiles its settings take into
+# the checkout and refuses any that is not the one browser/optimization_profiles.txt
+# lists (fetch-profiles.sh).
 # --gen-only writes the settings and stops before compiling.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
@@ -156,12 +159,10 @@ if [[ -n $native_binaries ]]; then
   done <<<"$native_binaries"
 fi
 
-args=(common.gn "$variant.gn")
+args=()
+while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
 out="out/xrio-$variant"
-if [[ $target_os == win ]]; then
-  args+=(win.gn)
-  out="out/xrio-win-$variant"
-fi
+if [[ $target_os == win ]]; then out="out/xrio-win-$variant"; fi
 mkdir -p "$src/$out"
 {
   echo "# Written by browser/tools/build.sh from ${args[*]/#/browser/args/}:"
@@ -172,10 +173,51 @@ mkdir -p "$src/$out"
   done
 } >"$src/$out/args.gn"
 
+# The profiles the settings take, each fetched and checked against the list
+# before gn reads it (fetch-profiles.sh), which prints the paths it checked.
+taken=$(profiles_taken "${args[@]}") || die "the settings in browser/args cannot be read for the profiles they take"
+checked=
+if [[ -n $taken ]]; then
+  # shellcheck disable=SC2086 # one profile per word
+  checked=$("$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" $taken)
+fi
+
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
+# The profiles of Chromium's and V8's the generated build reads, by the
+# compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be
+# exactly those checked above. So a profile taken by a default the reader above
+# does not know, as Chromium's for any official build, is refused, and so is a
+# list that checked another file than the one V8 reads. A profile of the
+# builder's own, outside those two folders, is left to them. Only the ninja
+# files the build reads count, build.ninja and those it reaches by subninja or
+# include, since gn gen leaves the file of a target that no longer exists.
+read_profiles=$(cd "$src/$out" && awk '
+  BEGIN {
+    queue[1] = "build.ninja"; seen["build.ninja"] = 1; files = 1
+    for (i = 1; i <= files; i++) {
+      file = queue[i]
+      while ((status = (getline line < file)) > 0) {
+        if (line ~ /^(subninja|include) /) {
+          split(line, word, " ")
+          if (!(word[2] in seen)) { seen[word[2]] = 1; queue[++files] = word[2] }
+        } else if (match(line, /-fprofile-use=[^ ]+/)) {
+          print substr(line, RSTART + 14, RLENGTH - 14)
+        } else if (match(line, /--turbo-profiling-input [^ ]+/)) {
+          print substr(line, RSTART + 24, RLENGTH - 24)
+        }
+      }
+      if (status < 0) { print "cannot read " file > "/dev/stderr"; exit 1 }
+      close(file)
+    }
+  }') || die "the generated build files cannot be read for the profiles they take"
+read_profiles=$(sed -E 's#^(\.\./\.\./)##' <<<"$read_profiles" |
+  { grep -E '^(chrome/build/pgo_profiles|v8/tools/builtins-pgo/profiles)/' || true; } | LC_ALL=C sort -u)
+expected=$(if [[ -n $checked ]]; then LC_ALL=C sort -u <<<"$checked"; fi)
+[[ $read_profiles == "$expected" ]] ||
+  die "the build reads the profiles [${read_profiles//$'\n'/, }], and the settings took and checked [${expected//$'\n'/, }]: name each profile a build takes in browser/args, and list it"
 echo "Settings that differ from Chromium's defaults:"
 (cd "$src" && gn args "$out" --list --short --overrides-only)
 if $gen_only; then

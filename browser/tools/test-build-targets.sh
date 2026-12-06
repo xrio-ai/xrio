@@ -37,11 +37,14 @@ git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni
 git -C "$src" commit -q -m "Release fixture"
 git -C "$src" tag "$version"
 git -C "$src" switch -q -c xrio
+# The release variant is optimized with profiles, which stand-ins for
+# Chromium's scripts fetch, each run naming what it fetched.
+python3 "$browser_dir/tools/fixtures/profiles.py" "$src" "$work/browser"
+export XRIO_TEST_PROFILE_FETCHES=$work/profile-fetches.txt
 
-cat >"$work/bin/gn" <<'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
+# A stand-in gn, whose gen writes what the generated build reads of the
+# profiles (fixtures/profiles.py).
+python3 "$browser_dir/tools/fixtures/profiles.py" gn "$work/bin"
 # The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
 cat >"$work/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash
@@ -185,10 +188,19 @@ if command -v ionice >/dev/null && [[ $(ionice -p $$) == idle ]]; then
 fi
 priority $$ >"$work/priority-expected.txt"
 for variant in release dcheck; do
+  rm -f "$XRIO_TEST_PROFILE_FETCHES"
   "$work/browser/tools/build.sh" "$src" "$variant" >"$work/build.log" 2>&1 || {
     cat "$work/build.log" >&2
     exit 1
   }
+  # Only the release build is optimized with profiles: this system's and V8's.
+  if [[ $variant == release ]]; then
+    if building_for_mac; then system_profile=mac-arm; else system_profile=linux; fi
+    printf '%s\nv8\n' "$system_profile" | diff -u - "$XRIO_TEST_PROFILE_FETCHES" ||
+      die "the release build did not fetch its profiles"
+  else
+    [[ ! -e $XRIO_TEST_PROFILE_FETCHES ]] || die "the $variant build fetched profiles"
+  fi
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
   # On macOS, a build of chrome also builds its packaging folder.
   if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
@@ -203,14 +215,57 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
+# The build must read exactly the profiles the settings took and the list
+# checked. Refused: a build that reads a profile its settings do not take, as
+# Chromium's default would give any official variant, or V8's would; and a
+# release build whose list checked another V8 file than the one it reads.
+refused_build() {
+  local why=$1
+  shift
+  if "$@" >"$work/build.log" 2>&1; then die "$why passed"; fi
+  grep -qF "the build reads the profiles" "$work/build.log" || {
+    cat "$work/build.log" >&2
+    die "$why failed for another reason"
+  }
+}
+linux_profile=$(<"$src/chrome/build/linux.pgo.txt")
+XRIO_TEST_NINJA="cflags = -fprofile-use=../../chrome/build/pgo_profiles/$linux_profile" refused_build \
+  "a DCHECK build that reads Chromium's profile" "$work/browser/tools/build.sh" --gen-only "$src" dcheck
+XRIO_TEST_NINJA="args = --turbo-profiling-input ../../v8/tools/builtins-pgo/profiles/x64.profile" refused_build \
+  "a DCHECK build that reads V8's profile" "$work/browser/tools/build.sh" --gen-only "$src" dcheck
+cp "$work/browser/optimization_profiles.txt" "$work/profiles.saved"
+cp "$src/v8/tools/builtins-pgo/profiles/x64.profile" "$src/v8/tools/builtins-pgo/profiles/x86.profile"
+sed -i.old 's/^v8 x64\.profile /v8 x86.profile /' "$work/browser/optimization_profiles.txt"
+refused_build "a release build whose list checked another V8 file than it reads" \
+  "$work/browser/tools/build.sh" --gen-only "$src" release
+mv "$work/profiles.saved" "$work/browser/optimization_profiles.txt"
+rm "$src/v8/tools/builtins-pgo/profiles/x86.profile" "$work/browser/optimization_profiles.txt.old"
+"$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || {
+  cat "$work/build.log" >&2
+  die "a release build that reads the profiles it checked was refused"
+}
+# A ninja file an earlier build left, which build.ninja no longer reaches,
+# names a profile this build does not read, and does not count.
+printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earlier.profdata\n' \
+  >"$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+"$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
+  cat "$work/build.log" >&2
+  die "a ninja file the build no longer reads refused it"
+}
+rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+
 # What a build does on macOS, on every system: a stand-in uname says the build
-# runs there, and stand-ins for sha256sum and readlink cannot read a file or
-# link of the bundle or the packaging folder whose path ends as
+# runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot
+# read a file or link of the bundle or the packaging folder whose path ends as
 # XRIO_TEST_UNREADABLE says.
 mkdir "$work/macos"
 cat >"$work/macos/uname" <<EOF
 #!/usr/bin/env bash
-if [[ \$* == -s ]]; then echo Darwin; else exec "$(command -v uname)" "\$@"; fi
+case \$* in
+  -s) echo Darwin ;;
+  -m) echo arm64 ;;
+  *) exec "$(command -v uname)" "\$@" ;;
+esac
 EOF
 for tool in sha256sum readlink; do
   cat >"$work/macos/$tool" <<EOF

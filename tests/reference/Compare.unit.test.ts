@@ -388,6 +388,15 @@ describe("compare", () => {
     })
   })
 
+  it("compares how deeply a scope nests within 8 levels, and no other number of a scope", () => {
+    assert.isUndefined(differ("page.main.values.limits.array", 897, 889))
+    assert.isUndefined(differ("page.main.values.limits.structuredClone", 4_153, 4_158))
+    assert.isUndefined(differ("page.dedicatedWorker.values.limits.structuredClone", 2_118, 2_126))
+    assert.deepStrictEqual(differ("page.main.values.limits.array", 3_266, 897), { xrio: 3_266, reference: 897 })
+    assert.deepStrictEqual(differ("page.main.values.limits.unary", 2_144, 2_135), { xrio: 2_144, reference: 2_135 })
+    assert.deepStrictEqual(differ("page.main.values.limitsArray", 898, 897), { xrio: 898, reference: 897 })
+  })
+
   it("compares when a notification request is answered with the headless reference, as a headful window asks", () => {
     const comparison = compare({
       xrio: asking("after a delay"),

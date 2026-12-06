@@ -398,15 +398,66 @@ copy_xrio() {
   (( status == 0 )) || die "rsync could not copy browser/xrio into $src (exit status $status)"
 }
 
+# The browser/args files a build of a variant for a target system takes, in
+# the order build.sh writes them: common.gn, the variant's, then win.gn for a
+# Windows build.
+build_args() {
+  echo common.gn
+  echo "$1.gn"
+  if [[ ${2:-} == win ]]; then echo win.gn; fi
+}
+
+# The profiles for profile-guided optimization that the browser/args files
+# named take, one per line: chromium, Chromium's own, when chrome_pgo_phase is
+# 2 and no pgo_data_path names a profile the builder made; and v8, V8's for
+# its builtins, when chrome_pgo_phase is 2 and v8_enable_builtins_optimization
+# is not false, which is how v8/gni/v8.gni sets its default. A later file's
+# setting replaces an earlier one's, as in the args.gn build.sh writes. Each of
+# the three is read only as a line of its own, `name = value`, so a mention
+# of one in any other form fails: for args files without conditional blocks,
+# as these are, what it reads is then what gn reads. build.sh holds the
+# generated build to it besides.
+profiles_taken() (
+  local file paths=()
+  cd "$browser_dir" || exit
+  for file in "$@"; do paths+=("args/$file"); done
+  awk '
+    function fail(why) { printf "%s:%d: %s\n", FILENAME, FNR, why > "/dev/stderr"; failed = 1; exit 1 }
+    {
+      # A comment starts at a # outside a quoted string.
+      line = $0
+      if (match(line, /^([^"#]|"[^"]*")*/)) line = substr(line, 1, RLENGTH)
+      if (line !~ /(^|[^A-Za-z0-9_])(chrome_pgo_phase|pgo_data_path|v8_enable_builtins_optimization)([^A-Za-z0-9_]|$)/) next
+      if (!match(line, /^[ \t]*[a-z_0-9]+[ \t]*=[ \t]*("[^"]*"|[0-9]+|true|false)[ \t]*$/))
+        fail("write chrome_pgo_phase, pgo_data_path and v8_enable_builtins_optimization each as `name = value` on a line of its own")
+      split(line, part, "=")
+      name = part[1]; value = substr(line, index(line, "=") + 1)
+      gsub(/[ \t]/, "", name); gsub(/^[ \t]+|[ \t]+$/, "", value)
+      setting[name] = value
+    }
+    END {
+      if (failed) exit 1
+      if (setting["chrome_pgo_phase"] != "2") exit 0
+      if (setting["pgo_data_path"] == "" || setting["pgo_data_path"] == "\"\"") print "chromium"
+      if (setting["v8_enable_builtins_optimization"] != "false") print "v8"
+    }
+  ' "${paths[@]}"
+)
+
 # The shared input identity used by build records and CI. A variant changes
 # settings, but the release identity remains byte-for-byte compatible with CI.
 # A Windows build's identity also covers args/win.gn; a Linux build's is as it
-# was before builds had a target system.
+# was before builds had a target system. A build that takes a profile also
+# covers the list of the profiles it takes, which build.sh holds it to.
 browser_input_hash() (
   set -o pipefail
-  local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency
+  local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency taken
+  local args=()
   cd "$browser_dir" || exit
   local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
+  while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
+  taken=$(profiles_taken "${args[@]}") || exit
+  if [[ -n $taken ]]; then files+=(optimization_profiles.txt); fi
   if [[ $target_os == win ]]; then files+=(args/win.gn); fi
   # read cannot distinguish an I/O error from EOF. Finish reading the series
   # with a checked status before interpreting any of its entries.

@@ -82,8 +82,9 @@ blink::UserAgentMetadata UserAgentMetadata(
   const auto major = version_info::GetMajorVersionNumber();
   const auto full = std::string(version_info::GetVersionNumber());
   const int seed = version_info::GetMajorVersionNumberAsInt();
-  // Chromium omits the Chrome brand in nonofficial builds. Assigned Sessions
-  // use the headed Chrome target with its existing GREASE and shuffle.
+  // Chromium omits the Chrome brand in builds without Chrome's branding, as
+  // ours are, official or not. Assigned Sessions use the headed Chrome target
+  // with its existing GREASE and shuffle.
   metadata.brand_version_list = embedder_support::GenerateBrandVersionList(
       seed, "Google Chrome", major,
       blink::UserAgentBrandVersionType::kMajorVersion);

@@ -47,10 +47,6 @@ google_default_client_secret = ""
 # components/variations/service/variations_field_trial_creator.cc).
 disable_fieldtrial_testing_config = true
 
-# Profile-guided optimization stays off until its licensing question is
-# answered (whether the profile must be published with our source).
-chrome_pgo_phase = 0
-
 # Lists every bundled component's license at chrome://credits, which a
 # release must ship.
 generate_about_credits = true
