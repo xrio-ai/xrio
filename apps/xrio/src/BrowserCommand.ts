@@ -669,8 +669,9 @@ const runAppArmorProfile = Effect.fn("xrio.browser.apparmorProfile")(function*(i
   const directory = yield* browserDirectoryOf(reads.browserDirectory.value).pipe(
     Effect.catch((problem) => refuse(problem.message))
   )
-  // The build this release runs, as `readSettings` found it, which it had refused already where it cannot be used;
-  // no other build is judged, as another release installed it and checks it with its own command.
+  // The build this release runs, looked up here alone, since the settings were read without it: one that is refused,
+  // or cannot be read, is left out of the profile's note, and the profile is the browser directory's all the same; no
+  // other build is judged, as another release installed it and checks it with its own command.
   const installed = yield* SessionPool.runnableBuilds().pipe(
     Effect.flatMap((runnable) => BrowserBuilds.current(directory, runnable)),
     Effect.map(Option.getOrUndefined),

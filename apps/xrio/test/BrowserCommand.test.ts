@@ -2770,37 +2770,47 @@ describe.skipIf(process.platform === "win32")("xrio browser install", () => {
       close()
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("refuses a default build whose folder is not there at its look, using nothing put there after it", () =>
+  it.effect("refuses a default build whose folder is not there, or no folder, at its look, using nothing put there after it", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const { directory } = yield* setUp
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
-      writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
-      const folder = `${realpathSync(directory)}/${library}`
-      // Not there at the look; made just after it, open to its group, with its executable and its library, as by a
-      // restore at once.
-      let made = false
-      const appearing = FileSystem.make({
-        ...fileSystem,
-        stat: (path) =>
-          path === folder && !made
-            ? Effect.ensuring(
-              fileSystem.stat(path),
-              Effect.sync(() => {
-                made = true
-                mkdirSync(folder, { mode: 0o770 })
-                chmodSync(folder, 0o770)
-                writeFileSync(`${folder}/chrome`, browserScript(library), { mode: 0o755 })
-                libraryIn(folder, library)
-              })
-            )
-            : fileSystem.stat(path)
-      })
-      const refused = yield* Effect.flip(
-        BrowserBuilds.current(directory, releaseRuns).pipe(Effect.provideService(FileSystem.FileSystem, appearing))
-      )
-      assert.isTrue(made)
-      assert.include(refused.message, `names a build that cannot be run, as its folder ${folder} is not there`)
+      for (const before of ["nothing", "a file"] as const) {
+        const { directory } = yield* setUp
+        mkdirSync(directory, { recursive: true, mode: 0o700 })
+        writeFileSync(`${directory}/${defaultFile}`, JSON.stringify({ version: library, executable: "chrome" }))
+        const folder = `${realpathSync(directory)}/${library}`
+        if (before === "a file") writeFileSync(folder, "x")
+        // Read as it is at the look; just after it, a folder open to its group, with its executable and its library,
+        // put in its place, as by a restore at once.
+        let made = false
+        const appearing = FileSystem.make({
+          ...fileSystem,
+          stat: (path) =>
+            path === folder && !made
+              ? Effect.ensuring(
+                fileSystem.stat(path),
+                Effect.sync(() => {
+                  made = true
+                  rmSync(folder, { force: true })
+                  mkdirSync(folder, { mode: 0o770 })
+                  chmodSync(folder, 0o770)
+                  writeFileSync(`${folder}/chrome`, browserScript(library), { mode: 0o755 })
+                  libraryIn(folder, library)
+                })
+              )
+              : fileSystem.stat(path)
+        })
+        const refused = yield* Effect.flip(
+          BrowserBuilds.current(directory, releaseRuns).pipe(Effect.provideService(FileSystem.FileSystem, appearing))
+        )
+        assert.isTrue(made, before)
+        assert.include(
+          refused.message,
+          before === "nothing"
+            ? `names a build that cannot be run, as its folder ${folder} is not there`
+            : `names a build that cannot be run, as ${folder} is not a folder`,
+          before
+        )
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("reads a pipe, a link, a folder or a long file in place of a build's record as none, and replaces the default", () =>

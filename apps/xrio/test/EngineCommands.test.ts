@@ -805,6 +805,7 @@ describe("xrio status and xrio stop", () => {
         const releaseRuns = yield* SessionPool.runnableBuilds()
         const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
         const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+        // The browser directory in a temporary folder of its own, apart from the state directory, as by default.
         const browsers = join(yield* stateDirectory, "browsers")
         mkdirSync(join(browsers, library), { recursive: true, mode: 0o700 })
         writeFileSync(join(browsers, library, "chrome"), "#!/bin/sh\n", { mode: 0o700 })
