@@ -6,8 +6,9 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
 import { complete } from "../src/PersonaLibrary.ts"
-import { host, presentsPersonasOn } from "../src/SessionPool.ts"
+import { host } from "../src/SessionPool.ts"
 import { pinnedLibrary } from "./Library.ts"
+import { personasHere, withoutPersonas } from "./Presenting.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
@@ -23,9 +24,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the Persona library in
       Effect.gen(function*() {
         // Where the Engine presents the machine, its Sessions carry no Persona,
         // and Xrio Browser refuses one by name.
-        if (!presentsPersonasOn(process.platform)) {
-          test.skip("the Engine presents this machine, so its Sessions carry no Persona")
-        }
+        test.skip(!personasHere, withoutPersonas)
         const { entries } = yield* pinnedLibrary
         const { connection } = yield* Browser.launch({
           executablePath: executablePath ?? "",

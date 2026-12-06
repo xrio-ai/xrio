@@ -11,7 +11,7 @@ import { openSessionPage } from "../SessionPage.ts"
 import { closeBrowser, launchWithPreferences } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { callSettings } from "./SettingsPage.ts"
-import { onLinux, skipUnless, withoutTrustStore } from "./Skips.ts"
+import { onLinux, withoutTrustStore } from "./Skips.ts"
 import { click, clickAndType, type ListCounts, listCounts, type Offering, openList, press } from "./SuggestionLists.ts"
 import { trustDirectory } from "./Trust.ts"
 
@@ -229,7 +229,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session autofill", (it
 
   it.effect("a regular profile's saved address, card and typed values reach no Session page, even through input", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, onLinux, withoutTrustStore)
+      test.skip(!onLinux, withoutTrustStore)
       const site = yield* secureForms()
       const connection = yield* launchWithPreferences({}, { XDG_DATA_HOME: yield* trustDirectory() })
       yield* seedAutofill(connection, site)

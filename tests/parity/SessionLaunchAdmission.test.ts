@@ -7,7 +7,7 @@ import { windowsSession } from "../persona/Sessions.ts"
 import { serve } from "../persona/Site.ts"
 import { evaluate, makeWindowsSession } from "./GraphicsPages.ts"
 import { launch } from "./Launch.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { personasHere, skipAllUnless, withoutPersonas } from "./Skips.ts"
 
 // Launch controls that would change a value a Session's Persona sets, or
 // remove an API a page reads one through, are refused before allocation.
@@ -266,10 +266,10 @@ const readGpuStatus = Effect.fn("SessionLaunchAdmission.readGpuStatus")(function
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session launch admission", (it) => {
+  skipAllUnless(personasHere, withoutPersonas)
   for (const { name, controls, reason, check } of refusals) {
-    it.effect(`refuses a Persona under ${name}, which takes effect`, (test) =>
+    it.effect(`refuses a Persona under ${name}, which takes effect`, () =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
         const without = yield* launchWith(check.where === "ordinary" ? check.baseline ?? {} : {})
         const connection = yield* launchWith(controls)
         switch (check.where) {
@@ -349,9 +349,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session launch admissi
       }
     ]
   ) {
-    it.effect(`accepts a Persona under ${name}, whose values the Session keeps`, (test) =>
+    it.effect(`accepts a Persona under ${name}, whose values the Session keeps`, () =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
         const connection = yield* launchWith(controls)
         assert.deepStrictEqual(yield* readOrdinary(connection, expression), ordinary)
         const page = yield* openSitePage(yield* makeWindowsSession(connection))

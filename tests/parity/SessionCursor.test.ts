@@ -9,7 +9,7 @@ import { implemented } from "../persona/implemented.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 // Drawing 10,000 translucent rectangles keeps SVG setup within an instrumented
 // renderer's request timeout. Over 32 moves, the release control blocked for
@@ -106,7 +106,7 @@ const cursorSession = (version: string, name: "windows" | "macos"): BrowserConte
 layer(NodeServices.layer, { excludeTestServices: true })("Session cursors", (it) => {
   it.effect("Windows draws both sized and unsized SVG cursors", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const url = yield* serve()
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})

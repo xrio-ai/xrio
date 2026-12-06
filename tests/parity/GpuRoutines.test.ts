@@ -4,10 +4,11 @@ import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
 import { createServer } from "node:http"
+import { gpuAttributes } from "./GpuProcess.ts"
 import { browserEventBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { reportOf } from "./Report.ts"
 import { crossSite } from "./Server.ts"
-import { skipUnless, withoutSwiftShader } from "./Skips.ts"
+import { withoutSwiftShader } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 class GpuRoutinesTestError extends Schema.TaggedError<GpuRoutinesTestError>()("GpuRoutinesTestError", {
@@ -264,21 +265,26 @@ const inTrials = Effect.fn("GpuRoutines.inTrials")(
   }
 )
 
-/** What the GPU process reports of the GL it runs, in `SystemInfo.getInfo`. */
-const GlRenderer = Schema.Struct({ glRenderer: Schema.String })
+/** The answer of `onSwiftShader`, once it has been read for this file. */
+let readOnSwiftShader: boolean | undefined
 
 /**
  * Whether the browser's GPU process runs GL on SwiftShader, whose routines
- * these cases time, read from a browser started and closed for the question:
- * headless on Linux it does, and on macOS ANGLE runs on Metal.
+ * these cases time, read once for the file from a browser started and closed
+ * for the question: headless on Linux it does, and on macOS ANGLE runs on
+ * Metal.
  */
-const onSwiftShader = Effect.scoped(Effect.gen(function*() {
-  const connection = yield* launch()
-  const { gpu } = yield* connection.send("SystemInfo.getInfo", {})
-  const { glRenderer } = yield* Schema.decodeUnknownEffect(GlRenderer)(gpu.auxAttributes)
-  yield* closeBrowser(connection)
-  return glRenderer.includes("SwiftShader")
-}))
+const onSwiftShader = Effect.suspend(() =>
+  readOnSwiftShader !== undefined
+    ? Effect.succeed(readOnSwiftShader)
+    : Effect.scoped(Effect.gen(function*() {
+      const connection = yield* launch()
+      const { glRenderer } = yield* gpuAttributes(connection)
+      yield* closeBrowser(connection)
+      readOnSwiftShader = glRenderer.includes("SwiftShader")
+      return readOnSwiftShader
+    }))
+)
 
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>
@@ -311,7 +317,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
       `${work} another Session's live context used cost a Session what new ones do, and its renderers share them`,
       (test) =>
         Effect.gen(function*() {
-          skipUnless(test, yield* onSwiftShader, withoutSwiftShader)
+          test.skip(!(yield* onSwiftShader), withoutSwiftShader)
           const base = yield* serve()
           const results = yield* inTrials((connection, trial) =>
             Effect.gen(function*() {
@@ -366,7 +372,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("GPU routines", (it) =>
     "keeps a Session's routines between its pages, as Chrome keeps a profile's",
     (test) =>
       Effect.gen(function*() {
-        skipUnless(test, yield* onSwiftShader, withoutSwiftShader)
+        test.skip(!(yield* onSwiftShader), withoutSwiftShader)
         const [{ held, fresh }] = cases
         const base = yield* serve()
         const results = yield* inTrials((connection) =>

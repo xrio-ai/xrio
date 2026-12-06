@@ -8,7 +8,7 @@ import { openRegularPage } from "../RegularPage.ts"
 import { evaluate, makeWindowsSession, openPage, openWindowsSession } from "./GraphicsPages.ts"
 import { launch } from "./Launch.ts"
 import { crossSite, serveBlankPage } from "./Server.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 import { markProcesses, traceDuring } from "./Trace.ts"
 
 // A Session presents its Persona's GPU in WebGL while the work runs on the
@@ -451,7 +451,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a Linux Session on Intel's Gen9 offers ASTC's LDR profile alone, as Mesa gives its big cores", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
@@ -480,7 +480,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a Linux Session's shader translations are ANGLE's for its backend, kept from the last compile through a link and gone with the shader", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const [wayland] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
@@ -506,7 +506,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a Session presents its GPU while a regular page keeps the host's", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -527,7 +527,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a shader's translation is the one made when it last compiled", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const translations = yield* evaluate(yield* openWindowsSession(connection, url), readTranslations, Translations)
@@ -539,7 +539,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a link from source adds the Direct3D link step's HLSL, and a cached program adds none", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -555,7 +555,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a program linked in one renderer of a Session loads from the cache in another, and in no other Session", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* makeWindowsSession(connection)
@@ -578,7 +578,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a multisample renderbuffer reports its samples while it renders with the host's", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const session = yield* openWindowsSession(connection, url)
@@ -647,7 +647,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("parallel shader compile reports completion where the host lacks it", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       assert.deepStrictEqual(
@@ -658,7 +658,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("timer queries run, as Chrome approves them for every desktop GPU", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const timer = yield* evaluate(yield* openWindowsSession(connection, url), readTimer, Timer)
@@ -669,7 +669,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("state a page reads without drawing keeps the Persona's values", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       assert.deepStrictEqual(yield* evaluate(yield* openWindowsSession(connection, url), readState, State), {
@@ -684,7 +684,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("a canvas wider than the host allows gets the drawing buffer the regular profile gets", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const host = yield* evaluate(yield* openRegularPage(connection, url), readCanvas, Canvas)

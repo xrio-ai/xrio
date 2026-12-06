@@ -7,7 +7,7 @@ import { linuxSessionsFor, windowsSession } from "../persona/Sessions.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { crossSite, serveBlankPage } from "./Server.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 /**
  * Asks for WebAuthn's client capabilities from a page, as a page asks: a
@@ -95,7 +95,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "a Windows Session's first getClientCapabilities answers 2.2 seconds after it, one asked while it waits answers with it, and a later one at once",
     (test) =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch()
         const url = yield* serveBlankPage()
         const { product } = yield* connection.send("Browser.getVersion", {})
@@ -112,7 +112,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "a Linux Session answers getClientCapabilities once it is 25 seconds old, and then at once",
     (test) =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch()
         const url = yield* serveBlankPage()
         const { product } = yield* connection.send("Browser.getVersion", {})
@@ -133,7 +133,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "no create() or get() of a Windows Session settles before the page aborts it, as in Chrome on Windows",
     (test) =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch()
         const url = crossSite(yield* serveBlankPage())
         const { product } = yield* connection.send("Browser.getVersion", {})
@@ -164,7 +164,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     "a Session disposed while its capabilities answer waits, and a browser closed while another does, end cleanly",
     (test) =>
       Effect.gen(function*() {
-        skipUnless(test, personasHere, withoutPersonas)
+        test.skip(!personasHere, withoutPersonas)
         const connection = yield* launch()
         const url = yield* serveBlankPage()
         const { product } = yield* connection.send("Browser.getVersion", {})

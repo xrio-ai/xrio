@@ -11,7 +11,7 @@ import { unloadDenied } from "../persona/FieldTrials.ts"
 import { windowsSession } from "../persona/Sessions.ts"
 import { launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { personasHere, skipUnless, withoutPersonas } from "./Skips.ts"
+import { personasHere, withoutPersonas } from "./Skips.ts"
 
 /**
  * The parity tests for the field-trial state Chrome 156's stable
@@ -236,7 +236,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
   // puts it in. A context without a Persona keeps the default, every host.
   it.effect("each Session decides hosts off the list by its own bucket and rollout percent", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const url = yield* policySite()
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})

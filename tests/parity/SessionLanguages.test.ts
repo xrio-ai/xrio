@@ -13,7 +13,7 @@ import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { onLinux, personasHere, skipUnless, withoutLangLocale, withoutPersonas } from "./Skips.ts"
+import { onLinux, personasHere, withoutLangLocale, withoutPersonas } from "./Skips.ts"
 
 const certificate = readFileSync(new URL("./fixtures/loopback-test-only.pem", import.meta.url))
 const publicKeyHash = createHash("sha256")
@@ -378,7 +378,7 @@ const resourceFixture = Effect.fn("SessionLanguages.resourceFixture")(function*(
 layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (it) => {
   it.effect("each Session's native language and Intl locale reach every renderer scope", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona, site } = yield* englishBrowser()
       const german = yield* BrowserContext.make(connection, {
         session: { persona, languages: ["de-DE", "de", "en-US", "en"] }
@@ -417,7 +417,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("navigator preserves language preferences while Intl resolves locales and native headers expand and deduplicate", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona, site } = yield* englishBrowser()
       const cases = [
         { languages: ["de-DE", "en", "de-DE"], locale: "de-DE", number: "1.234,5", header: "de-DE,de;q=0.9,en;q=0.8" },
@@ -456,14 +456,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("native language packs localize ordinary contexts", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, onLinux, withoutLangLocale)
+      test.skip(!onLinux, withoutLangLocale)
       yield* nativeText("en_US.UTF-8", "Please fill out this field.")
       yield* nativeText("de_DE.UTF-8", "Fülle dieses Feld aus.")
     }).pipe(Effect.scoped))
 
   it.effect("each Session's native validation text matches its language pack", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const nativeGerman = yield* nativeText("de_DE.UTF-8", "Fülle dieses Feld aus.")
       const nativeEnglish = yield* nativeText("en_US.UTF-8", "Please fill out this field.")
       const { connection, persona, site } = yield* englishBrowser()
@@ -493,7 +493,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("Spanish regions and Unicode extensions retain their exact native default locale", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona, site } = yield* englishBrowser()
       const cases = [
         { languages: ["es-419", "es", "en"], locale: "es-419", number: "1,234.5" },
@@ -518,7 +518,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("clearing and detaching temporary overrides restore the Session locale", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona, site } = yield* englishBrowser()
       const context = yield* BrowserContext.make(connection, {
         session: { persona, languages: ["es-419", "es", "en"] }
@@ -548,7 +548,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("refuses empty lists and malformed language tags before allocating a context", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
@@ -577,7 +577,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("generated unsupported and malformed tags are refused without allocating contexts", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const { product } = yield* connection.send("Browser.getVersion", {})
       const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
@@ -618,7 +618,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("refuses languages that the configured native count would truncate", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch([], undefined, {}, limitedLanguageSettings)
       const { product } = yield* connection.send("Browser.getVersion", {})
       const persona = windowsSession(product.slice(product.indexOf("/") + 1)).persona
@@ -658,7 +658,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("refuses assigned languages that active native reduction would alter", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       for (const feature of ["ReduceAcceptLanguage", "ReduceAcceptLanguageHTTP"]) {
         const connection = yield* launch([], undefined, {}, reductionSettings(feature))
         const { product } = yield* connection.send("Browser.getVersion", {})
@@ -678,7 +678,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("refuses missing, malformed and binary locale packs before allocating a context", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const fileSystem = yield* FileSystem.FileSystem
       const fixture = yield* resourceFixture()
       const connection = yield* launch(
@@ -725,7 +725,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("the browser stays responsive while a Session's locale file is blocked", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const fileSystem = yield* FileSystem.FileSystem
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fixture = yield* resourceFixture()
@@ -773,7 +773,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("Session headers reach first and later navigations and every fetch scope", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona, site } = yield* englishBrowser()
       const german = yield* BrowserContext.make(connection, { session: { persona, languages: ["de-DE", "de", "en"] } })
       const english = yield* BrowserContext.make(connection, { session: { persona, languages: ["en-US", "en"] } })
@@ -817,7 +817,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session languages", (i
     }).pipe(Effect.scoped))
   it.effect("a Session's same-site and cross-site prefetches send its languages", (test) =>
     Effect.gen(function*() {
-      skipUnless(test, personasHere, withoutPersonas)
+      test.skip(!personasHere, withoutPersonas)
       const { connection, persona } = yield* englishBrowser([
         `--ignore-certificate-errors-spki-list=${publicKeyHash}`,
         "--host-resolver-rules=MAP *.test 127.0.0.1"
