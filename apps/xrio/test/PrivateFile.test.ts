@@ -51,7 +51,7 @@ describe("PrivateFile.ownershipProblem", () => {
     assert.strictEqual(PrivateFile.ownershipProblem(1_001, 0o600, { owner }), "it belongs to another user (uid 1001)")
     assert.strictEqual(
       PrivateFile.ownershipProblem(1_000, 0o644, { owner }),
-      "other users may read or change it (mode 0644)"
+      "the group or other users have rights to it (mode 0644)"
     )
     assert.isUndefined(PrivateFile.ownershipProblem(1_000, 0o644, { owner, othersMayRead: true }))
     assert.strictEqual(

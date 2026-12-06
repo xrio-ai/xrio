@@ -682,5 +682,5 @@ def _refusal(status: os.stat_result) -> str | None:
     if status.st_uid != os.geteuid():
         return "belongs to another user, and the Engine refuses it"
     if status.st_mode & 0o077:
-        return "can be read or changed by other users, and the Engine refuses it"
+        return "has a mode that gives the group or other users rights to it, and the Engine refuses it"
     return None

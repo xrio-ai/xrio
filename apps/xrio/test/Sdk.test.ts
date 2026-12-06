@@ -1111,6 +1111,10 @@ const statePathPattern = new RegExp(
 /** Whether xrio serve takes `path` as its state directory: one that is not empty and fits its pattern. */
 const takenAsPath = (path: string) => path.length > 0 && statePathPattern.test(path)
 
+/** Whether a read of a key file took it, whatever either reader says when it does not. */
+const takenBy = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  read.pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }))
+
 describe("A key the Engine makes", () => {
   // Each key served by an Engine of its own, on loopback, as `xrio serve` serves its key file's.
   it.effect("is one both of the SDK's clients send, given or read from a key file, and the Engine takes", () =>
@@ -6138,6 +6142,31 @@ describe("The SDK's clients", () => {
         )
       }
     }))
+
+  // Windows keeps no such mode, and gives every file the same uid; there the Engine judges an access list.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuse a key file for its owner or its mode exactly where the Engine refuses it",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+        const file = join(stateDirectory, KeyFile.fileName)
+        yield* fileSystem.writeFileString(file, `${key}\n`, { mode: 0o600 })
+        const uid = process.geteuid?.() ?? 0
+        // Every mode, read by this file's own user and as if by another, through each reader.
+        for (const owner of [uid, uid + 1]) {
+          for (let mode = 0; mode <= 0o777; mode++) {
+            yield* fileSystem.chmod(file, mode)
+            const engine = yield* takenBy(KeyFile.read(stateDirectory, { owner }))
+            const sdk = yield* takenBy(SdkKeyFile.read(stateDirectory, { owner }))
+            assert.strictEqual(sdk, engine, `owner ${owner}, mode ${mode.toString(8).padStart(4, "0")}`)
+          }
+        }
+        // And the two agree on taking one: a check that refused every file would agree too.
+        yield* fileSystem.chmod(file, 0o600)
+        assert.isTrue(yield* takenBy(SdkKeyFile.read(stateDirectory, { owner: uid })))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it("bound a key file and hold its key to the contract's one form, as the Engine does", () => {
     // The key file's bound and the form of a key are the contract's, for the SDK as for the Engine, so a file too long,
