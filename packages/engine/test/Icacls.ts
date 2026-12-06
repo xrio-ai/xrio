@@ -6,7 +6,7 @@ import { win32 } from "node:path"
  * Runs Windows' own `icacls` with `args`, from Windows' system folder, as a
  * user would, to give an entry an access list or an owner `xrio` did not
  * set; its output is not kept. For the tests of the Engine and `xrio` that
- * run on Windows; the MIT packages' tests, which import nothing of the
+ * run on Windows; the TypeScript SDK's tests, which import nothing of the
  * Engine's, keep their own.
  */
 export const icacls = (...args: Array<string>) =>

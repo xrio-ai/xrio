@@ -229,8 +229,8 @@ const loadFfi = (): Promise<object | undefined> =>
  * redacted, so that logging it, or the client that holds it, shows no key.
  *
  * On Linux and macOS the file is opened without following a symbolic link
- * and without waiting on a named pipe, so that a read never waits on another
- * process, and it must be one the Engine takes as its own: this user's, with a
+ * and without waiting on a named pipe, so that a read never waits for a
+ * pipe's writer, and it must be one the Engine takes as its own: this user's, with a
  * mode that gives the group and other users no right to it
  * (`ownershipProblem`), read from the handle its bytes are read through and
  * judged before any of them is read. Where the runtime will not say which
@@ -288,9 +288,10 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
 /**
  * The bytes of the key file at `path` on Windows, up to one past
  * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads
- * its own. A path given in its extended form with a `.` or `..` part is
- * refused first, by that part (`dotInExtended`), as `xrio serve` refuses
- * such a state directory. The file is read through `node:ffi`, by the contract's Windows read
+ * its own. A path in Windows' extended form, `\\?\`, which Windows reads as
+ * written, is refused first where Node's path module, through which the read
+ * opens it, would open another (`rewrittenByNode`). The file is read through
+ * `node:ffi`, by the contract's Windows read
  * (`xrio-contract/windows`), loaded only here, from one handle on the entry
  * at `path`, opened as itself, which gives its kind, its access list and its
  * bytes (`entryWith`), so that the list judged is that of the file whose
@@ -311,11 +312,11 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   path: string,
   unavailable: (reason: string) => KeyUnavailable
 ) {
-  const dot = dotInExtended(path)
-  if (dot !== undefined) {
+  const rewritten = yield* rewrittenByNode(path)
+  if (rewritten !== undefined) {
     return yield* unavailable(
-      `its path, given in its extended form, holds the part ${JSON.stringify(dot)}, which Windows and Node's path `
-        + "module may read otherwise, and xrio serve refuses such a state directory: name the folder without it"
+      `its path is in Windows' extended form, which Windows reads as written, and Node would open ${rewritten} `
+        + "in its place: name the state directory with no . or .. part, no / and no doubled \\"
     )
   }
   const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
@@ -344,17 +345,21 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
 })
 
 /**
- * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\`
- * before it, that is `.` or `..`, if one is, between either separator: Node's
- * path module drops such a part, as it makes the path the one Windows opens,
- * where Windows reads it as a name, so the two would read two folders. The
- * Engine refuses such a path as it opens a state directory, by the same rule,
- * which an MIT package does not import, so a change to one is made to both.
+ * The path Node's path module would open in place of `path`, where `path`
+ * is in Windows' extended form, `\\?\` before it, and the module changes
+ * it, or nothing. Windows reads such a path as written: a `.` or a `..` is a
+ * name there, and `/` no separator. Node's `toNamespacedPath`, through which
+ * the read opens a path, first resolves it, and so drops such a part, turns
+ * `/` into `\` and joins doubled separators: `\\?\C:\new\..\state` would
+ * be opened as `\\?\C:\state`, another folder than the one Windows names.
+ * In any other form Windows normalizes the path itself, as Node does.
  */
-const dotInExtended = (path: string) =>
-  /^\\\\[?.]\\/u.test(path)
-    ? path.slice(4).split(/[\\/]/u).find((part) => part === "." || part === "..")
-    : undefined
+const rewrittenByNode = Effect.fn("KeyFile.rewrittenByNode")(function*(path: string) {
+  if (!path.startsWith("\\\\?\\")) return undefined
+  const { win32 } = yield* Effect.promise(() => import("node:path"))
+  const opened = win32.toNamespacedPath(path)
+  return opened === path ? undefined : opened
+})
 
 /**
  * This process's effective user, by uid, or nothing where the runtime will
