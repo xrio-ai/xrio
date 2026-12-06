@@ -47,21 +47,58 @@ namespace xrio {
 
 class SessionFonts;
 
+// A decoded Persona the browser can present, with the window laid out from
+// it.
+struct AdmittedPersona {
+  Persona persona;
+  SessionWindowGeometry window;
+};
+
 // The BrowserContext owns these settings so other Sessions cannot read them.
 // Hardware validation excludes null APIs before construction.
 //
 // A Session without a Persona presents the machine itself: every value a
 // Persona sets is Chrome's own, as for a context without Session settings,
-// while the Session's own settings, its timezone, languages and whether its
-// proxy carries UDP, apply as they do with a Persona.
+// but for speech voices, which it lists through its own speech controller,
+// none of the machine's (session_speech.h). The Session's own settings, its
+// timezone, languages and whether its proxy carries UDP, apply as they do
+// with a Persona.
 class CONTENT_EXPORT SessionSettings final
     : public base::SupportsUserData::Data {
  public:
-  // Takes the decoded Persona and the window admission laid out from it, both
-  // or neither, the Session's optional locale settings, and whether its proxy
+  // The Persona a Session presents, with the window laid out from it and the
+  // values the browser takes from it once. A Session holds all of it or none
+  // of it, so whether a Session presents a Persona has one answer: whether it
+  // holds one of these.
+  class CONTENT_EXPORT PresentedPersona final {
+   public:
+    // The Session's languages choose the locale of Chrome's interface,
+    // which the Persona's fonts follow.
+    PresentedPersona(AdmittedPersona admitted,
+                     const std::optional<std::vector<std::string>>& languages);
+    ~PresentedPersona();
+
+    // The fonts the Session's pages find, which its renderers' font services
+    // read. Never null.
+    const scoped_refptr<const SessionFonts>& fonts() const { return fonts_; }
+
+    const Persona persona;
+    const SessionWindowGeometry window;
+
+   private:
+    friend class SessionSettings;
+
+    const std::string navigator_platform_;
+    const std::string graphics_;
+    const std::string user_agent_;
+    const blink::UserAgentMetadata user_agent_metadata_;
+    const scoped_refptr<const SessionFonts> fonts_;
+  };
+
+  // Takes the admitted Persona, or none for a Session that presents the
+  // machine, the Session's optional locale settings, and whether its proxy
   // carries UDP.
-  SessionSettings(std::optional<Persona> persona,
-                  std::optional<SessionWindowGeometry> window,
+  SessionSettings(std::optional<AdmittedPersona> admitted,
                   std::optional<std::string> timezone,
                   std::optional<std::vector<std::string>> languages,
                   base::File locale_pack = base::File(),
@@ -71,9 +108,11 @@ class CONTENT_EXPORT SessionSettings final
   // Returns null for contexts created without Session settings.
   static const SessionSettings* Get(const content::BrowserContext& context);
 
-  // Whether the context is a Session's that presents a Persona; false for a
-  // Session without one and for a context without Session settings.
-  static bool PresentsPersona(const content::BrowserContext& context);
+  // The Persona the context's Session presents; null for a Session without
+  // one and for a context without Session settings. Code that holds a
+  // context asks whether its Session presents a Persona here, and only here.
+  static const PresentedPersona* GetPresentedPersona(
+      const content::BrowserContext& context);
 
   // Attaches settings once, before returning the context to its caller.
   static void Attach(content::BrowserContext& context,
@@ -202,30 +241,22 @@ class CONTENT_EXPORT SessionSettings final
   static void AppendLocaleFile(const content::BrowserContext& context,
                                content::ChildProcessLauncherFileData& files);
 
-  // The fonts the Session's pages find, which its renderers' font services
-  // read; null for a Session without a Persona, whose pages find the
-  // machine's.
-  const scoped_refptr<const SessionFonts>& fonts() const { return fonts_; }
-
-  const std::optional<Persona> persona;
   const std::optional<std::string> timezone;
   const std::optional<std::vector<std::string>> languages;
-  const std::optional<SessionWindowGeometry> window;
   // Whether the context's proxy carries UDP, answering bound UDP proxying on
   // its own address: under a WebRTC IP handling policy without non-proxied
   // UDP, the Session's pages then send WebRTC's UDP through it.
   const bool proxy_carries_udp;
   // When the Session began, which a Linux Session's WebAuthn capabilities
-  // wait on.
+  // wait on. Declared before `presented`, so that it is taken before the
+  // browser derives the Persona's values, whose time the wait counts.
   const base::TimeTicks created = base::TimeTicks::Now();
+  // The Persona the Session presents; nullopt for a Session that presents
+  // the machine, whose pages find its fonts and its window.
+  const std::optional<PresentedPersona> presented;
 
  private:
   const base::ScopedPlatformFile locale_pack_;
-  const std::string navigator_platform_;
-  const std::string graphics_;
-  const std::string user_agent_;
-  const blink::UserAgentMetadata user_agent_metadata_;
-  const scoped_refptr<const SessionFonts> fonts_;
 };
 
 }  // namespace xrio

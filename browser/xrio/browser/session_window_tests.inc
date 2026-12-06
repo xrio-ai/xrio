@@ -457,10 +457,10 @@ class SessionWindowTest : public RenderViewHostImplTestHarness {
   void SetUp() override;
 
   void AttachSession() {
-    xrio::SessionSettings::Attach(
-        *browser_context(),
-        std::make_unique<xrio::SessionSettings>(Session(), window_,
-                                                std::nullopt, std::nullopt));
+    xrio::SessionSettings::Attach(*browser_context(),
+                                  std::make_unique<xrio::SessionSettings>(
+                                      xrio::AdmittedPersona{Session(), window_},
+                                      std::nullopt, std::nullopt));
   }
 
   // Lays the tab out at a size, as the browser window's layout does.
@@ -516,10 +516,9 @@ TEST_F(SessionWindowTest, SessionTabsLayOutAtTheSessionsPageSize) {
 // A Session without a Persona presents the machine's window, so its tabs keep
 // the size the browser window gives them.
 TEST_F(SessionWindowTest, ASessionWithoutAPersonaKeepsTheNativeSize) {
-  xrio::SessionSettings::Attach(
-      *browser_context(),
-      std::make_unique<xrio::SessionSettings>(std::nullopt, std::nullopt,
-                                              std::nullopt, std::nullopt));
+  xrio::SessionSettings::Attach(*browser_context(),
+                                std::make_unique<xrio::SessionSettings>(
+                                    std::nullopt, std::nullopt, std::nullopt));
   LayOut(gfx::Size(801, 601));
   EXPECT_EQ(PageSize(), gfx::Size(801, 601));
   EXPECT_EQ(Bounds(), gfx::Rect(1, 2, 3, 4));

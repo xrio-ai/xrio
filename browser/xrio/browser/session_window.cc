@@ -29,9 +29,9 @@ const SessionWindowGeometry* GetSessionWindow(
   if (web_contents.GetOuterWebContents()) {
     return nullptr;
   }
-  const auto* settings =
-      SessionSettings::Get(*web_contents.GetBrowserContext());
-  return settings && settings->window ? &*settings->window : nullptr;
+  const auto* presented =
+      SessionSettings::GetPresentedPersona(*web_contents.GetBrowserContext());
+  return presented ? &presented->window : nullptr;
 }
 
 // The window a Session's tab presents now.
@@ -46,12 +46,13 @@ const WindowGeometry* GetCurrentWindow(content::WebContentsImpl& web_contents) {
 
 // The window a Session tab's main frame widget presents now. Only a page's
 // main frame has an owner; widgets such as a select's popup keep their own.
-// Return for other contexts before casting the delegate to WebContentsImpl:
-// in production it always is one, but upstream tests give widgets test
-// doubles.
+// Return for contexts that present no Persona before casting the delegate to
+// WebContentsImpl: in production it always is one, but upstream tests give
+// widgets test doubles.
 const WindowGeometry* GetWidgetWindow(content::RenderWidgetHostImpl* widget) {
   if (!widget || !widget->owner_delegate() ||
-      !SessionSettings::Get(*widget->GetProcess()->GetBrowserContext())) {
+      !SessionSettings::GetPresentedPersona(
+          *widget->GetProcess()->GetBrowserContext())) {
     return nullptr;
   }
   auto* web_contents =

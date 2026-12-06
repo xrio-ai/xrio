@@ -174,46 +174,41 @@ gfx::DisplayColorSpaces DisplayColorSpaces(const PersonaDisplay& display) {
   return gfx::DisplayColorSpaces(sdr);
 }
 
-// The context's Session settings when they hold a Persona. Every accessor in
-// this file of a value a Persona sets reads its settings through this but
-// ApplyRendererPreferences, which also applies the Session's own UDP setting,
-// so that a Session without a Persona gets Chrome's own values, as a context
-// without settings does.
-const SessionSettings* WithPersona(const content::BrowserContext& context) {
-  const auto* settings = SessionSettings::Get(context);
-  return settings && settings->persona ? settings : nullptr;
+std::optional<SessionSettings::PresentedPersona> Present(
+    std::optional<AdmittedPersona> admitted,
+    const std::optional<std::vector<std::string>>& languages) {
+  if (!admitted) {
+    return std::nullopt;
+  }
+  return std::optional<SessionSettings::PresentedPersona>(
+      std::in_place, std::move(*admitted), languages);
 }
 }  // namespace
 
+SessionSettings::PresentedPersona::PresentedPersona(
+    AdmittedPersona admitted,
+    const std::optional<std::vector<std::string>>& languages)
+    : persona(std::move(admitted.persona)),
+      window(std::move(admitted.window)),
+      navigator_platform_(NavigatorPlatform(persona.operating_system)),
+      graphics_(Graphics(persona)),
+      user_agent_(UserAgent(persona.operating_system)),
+      user_agent_metadata_(UserAgentMetadata(persona.operating_system)),
+      fonts_(SessionFonts::Create(persona, BrowserLocale(languages))) {}
+
+SessionSettings::PresentedPersona::~PresentedPersona() = default;
+
 SessionSettings::SessionSettings(
-    std::optional<Persona> persona,
-    std::optional<SessionWindowGeometry> window,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     base::File locale_pack,
     bool proxy_carries_udp)
-    : persona(std::move(persona)),
-      timezone(std::move(timezone)),
+    : timezone(std::move(timezone)),
       languages(std::move(languages)),
-      window(std::move(window)),
       proxy_carries_udp(proxy_carries_udp),
-      locale_pack_(locale_pack.TakePlatformFile()),
-      navigator_platform_(
-          this->persona ? NavigatorPlatform(this->persona->operating_system)
-                        : std::string()),
-      graphics_(this->persona ? Graphics(*this->persona) : std::string()),
-      user_agent_(this->persona ? UserAgent(this->persona->operating_system)
-                                : std::string()),
-      user_agent_metadata_(
-          this->persona ? UserAgentMetadata(this->persona->operating_system)
-                        : blink::UserAgentMetadata()),
-      fonts_(this->persona
-                 ? SessionFonts::Create(*this->persona,
-                                        BrowserLocale(this->languages))
-                 : nullptr) {
-  // The window is laid out from the Persona, so a Session has both or neither.
-  CHECK_EQ(this->persona.has_value(), this->window.has_value());
-}
+      presented(Present(std::move(admitted), this->languages)),
+      locale_pack_(locale_pack.TakePlatformFile()) {}
 
 SessionSettings::~SessionSettings() = default;
 
@@ -223,8 +218,13 @@ const SessionSettings* SessionSettings::Get(
       context.GetUserData(kSessionSettingsKey));
 }
 
-bool SessionSettings::PresentsPersona(const content::BrowserContext& context) {
-  return WithPersona(context);
+// Every accessor in this file of a value a Persona sets reads it through
+// this, so that a Session without a Persona gets Chrome's own values, as a
+// context without settings does.
+const SessionSettings::PresentedPersona* SessionSettings::GetPresentedPersona(
+    const content::BrowserContext& context) {
+  const auto* settings = Get(context);
+  return settings && settings->presented ? &*settings->presented : nullptr;
 }
 
 void SessionSettings::Attach(content::BrowserContext& context,
@@ -237,8 +237,8 @@ void SessionSettings::Attach(content::BrowserContext& context,
   context.ForEachLoadedStoragePartition(
       [&](content::StoragePartition* partition) {
         auto* network = partition->GetNetworkContext();
-        if (const auto* presenting = WithPersona(context)) {
-          network->SetUserAgent(presenting->user_agent_);
+        if (const auto* presented = GetPresentedPersona(context)) {
+          network->SetUserAgent(presented->user_agent_);
         }
         if (const auto header = GetAcceptLanguage(context)) {
           network->SetAcceptLanguage(*header);
@@ -249,24 +249,24 @@ void SessionSettings::Attach(content::BrowserContext& context,
 void SessionSettings::AppendPlatformSwitch(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
-  if (const auto* settings = WithPersona(context)) {
+  if (const auto* presented = GetPresentedPersona(context)) {
     command_line.AppendSwitchASCII(kSessionPlatformSwitch,
-                                   settings->navigator_platform_);
+                                   presented->navigator_platform_);
   }
 }
 
 std::string SessionSettings::GetUserAgent(
     const content::BrowserContext& context,
     std::string native_value) {
-  const auto* settings = WithPersona(context);
-  return settings ? settings->user_agent_ : std::move(native_value);
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? presented->user_agent_ : std::move(native_value);
 }
 
 blink::UserAgentMetadata SessionSettings::GetUserAgentMetadata(
     const content::BrowserContext& context,
     blink::UserAgentMetadata native_value) {
-  const auto* settings = WithPersona(context);
-  return settings ? settings->user_agent_metadata_ : std::move(native_value);
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? presented->user_agent_metadata_ : std::move(native_value);
 }
 
 void SessionSettings::AppendTimezoneSwitch(
@@ -293,16 +293,16 @@ void SessionSettings::AppendHardwareSwitches(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
   // Hardware admission excludes unavailable APIs before these settings exist.
-  if (const auto* settings = WithPersona(context)) {
+  if (const auto* presented = GetPresentedPersona(context)) {
     command_line.AppendSwitchASCII(
         kSessionConcurrencySwitch,
         base::NumberToString(
-            static_cast<unsigned>(settings->persona->hardware.concurrency)));
+            static_cast<unsigned>(presented->persona.hardware.concurrency)));
     command_line.AppendSwitchASCII(
         kSessionMemorySwitch,
         base::NumberToString(static_cast<unsigned>(
-            std::get<double>(settings->persona->hardware.device_memory))));
-    if (const auto& reported = settings->persona->hardware.physical_memory) {
+            std::get<double>(presented->persona.hardware.device_memory))));
+    if (const auto& reported = presented->persona.hardware.physical_memory) {
       command_line.AppendSwitchASCII(
           kSessionPhysicalMemorySwitch,
           base::NumberToString(static_cast<uint64_t>(*reported)));
@@ -312,15 +312,15 @@ void SessionSettings::AppendHardwareSwitches(
 
 std::string SessionSettings::GetGraphics(
     const content::BrowserContext& context) {
-  const auto* settings = WithPersona(context);
-  return settings ? settings->graphics_ : std::string();
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? presented->graphics_ : std::string();
 }
 
 void SessionSettings::AppendFieldTrialSwitches(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
-  if (const auto* settings = WithPersona(context)) {
-    const auto& field_trials = settings->persona->field_trials;
+  if (const auto* presented = GetPresentedPersona(context)) {
+    const auto& field_trials = presented->persona.field_trials;
     command_line.AppendSwitchASCII(
         kSessionUnloadBucketSwitch,
         base::NumberToString(static_cast<int>(field_trials.unload_bucket)));
@@ -333,8 +333,8 @@ void SessionSettings::AppendFieldTrialSwitches(
 void SessionSettings::AppendMediaDevicesSwitch(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
-  if (const auto* settings = WithPersona(context)) {
-    const auto& devices = settings->persona->media_devices;
+  if (const auto* presented = GetPresentedPersona(context)) {
+    const auto& devices = presented->persona.media_devices;
     std::vector<std::string_view> kinds;
     if (devices.audio_input) {
       kinds.push_back(kSessionMediaDeviceKinds[kAudioInputKind]);
@@ -353,11 +353,11 @@ void SessionSettings::AppendMediaDevicesSwitch(
 void SessionSettings::AppendMediaSwitches(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
-  const auto* settings = WithPersona(context);
-  if (!settings) {
+  const auto* presented = GetPresentedPersona(context);
+  if (!presented) {
     return;
   }
-  if (const auto session_media = SessionMediaFor(*settings->persona)) {
+  if (const auto session_media = SessionMediaFor(presented->persona)) {
     AppendSessionMediaSwitches(*session_media, command_line);
   }
 }
@@ -365,8 +365,8 @@ void SessionSettings::AppendMediaSwitches(
 void SessionSettings::AppendAudioSwitches(
     const content::BrowserContext& context,
     base::CommandLine& command_line) {
-  if (const auto* settings = WithPersona(context)) {
-    const auto& audio = settings->persona->audio;
+  if (const auto* presented = GetPresentedPersona(context)) {
+    const auto& audio = presented->persona.audio;
     command_line.AppendSwitchASCII(
         kSessionAudioDeviceSwitch,
         WholeNumbers(
@@ -381,18 +381,18 @@ void SessionSettings::AppendAudioSwitches(
 
 float SessionSettings::GetDeviceMemory(const content::BrowserContext& context,
                                        float native_value) {
-  const auto* settings = WithPersona(context);
-  return settings ? static_cast<float>(std::get<double>(
-                        settings->persona->hardware.device_memory))
-                  : native_value;
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? static_cast<float>(std::get<double>(
+                         presented->persona.hardware.device_memory))
+                   : native_value;
 }
 
 std::optional<int> SessionSettings::GetCpuPerformance(
     const content::BrowserContext& context) {
-  const auto* settings = WithPersona(context);
-  if (settings && settings->persona->hardware.cpu_performance) {
+  const auto* presented = GetPresentedPersona(context);
+  if (presented && presented->persona.hardware.cpu_performance) {
     return static_cast<int>(
-        std::get<double>(*settings->persona->hardware.cpu_performance));
+        std::get<double>(*presented->persona.hardware.cpu_performance));
   }
   return std::nullopt;
 }
@@ -400,13 +400,13 @@ std::optional<int> SessionSettings::GetCpuPerformance(
 void SessionSettings::ApplyWebPreferences(
     const content::BrowserContext& context,
     blink::web_pref::WebPreferences& preferences) {
-  const auto* settings = WithPersona(context);
-  if (!settings) {
+  const auto* presented = GetPresentedPersona(context);
+  if (!presented) {
     return;
   }
   using blink::mojom::HoverType;
   using blink::mojom::PointerType;
-  const auto& input = settings->persona->input;
+  const auto& input = presented->persona.input;
   const auto pointer = input.pointer == "fine" ? PointerType::kPointerFineType
                        : input.pointer == "coarse"
                            ? PointerType::kPointerCoarseType
@@ -428,10 +428,10 @@ void SessionSettings::ApplyWebPreferences(
   preferences.primary_hover_type = hover;
   preferences.available_hover_types = static_cast<int>(hover);
   preferences.prefers_reduced_motion =
-      settings->persona->preferences.reduced_motion;
+      presented->persona.preferences.reduced_motion;
   preferences.prefers_reduced_transparency =
-      settings->persona->preferences.reduced_transparency;
-  settings->fonts_->ApplyWebPreferences(preferences);
+      presented->persona.preferences.reduced_transparency;
+  presented->fonts()->ApplyWebPreferences(preferences);
 }
 
 void SessionSettings::ApplyRendererPreferences(
@@ -442,12 +442,13 @@ void SessionSettings::ApplyRendererPreferences(
     return;
   }
   preferences.webrtc_proxy_carries_udp = settings->proxy_carries_udp;
-  if (!settings->persona) {
+  const auto* presented = GetPresentedPersona(context);
+  if (!presented) {
     return;
   }
-  settings->fonts_->ApplyRendererPreferences(preferences);
-  if (settings->persona->linux_desktop) {
-    ApplyLinuxSelectionColors(settings->persona->linux_desktop->selection,
+  presented->fonts()->ApplyRendererPreferences(preferences);
+  if (presented->persona.linux_desktop) {
+    ApplyLinuxSelectionColors(presented->persona.linux_desktop->selection,
                               preferences);
   }
 }
@@ -455,14 +456,14 @@ void SessionSettings::ApplyRendererPreferences(
 SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
     const content::BrowserContext& context,
     LocalFontsReply reply) {
-  const auto* settings = WithPersona(context);
-  if (!settings) {
+  const auto* presented = GetPresentedPersona(context);
+  if (!presented) {
     return reply;
   }
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   // A Linux Session lists its font set's faces, which only the sequence
   // that serves Session fonts reads.
-  if (const std::string& font_set = settings->fonts_->linux_font_set();
+  if (const std::string& font_set = presented->fonts()->linux_font_set();
       !font_set.empty()) {
     return base::BindOnce(
         [](std::string font_set, LocalFontsReply reply,
@@ -487,32 +488,32 @@ SessionSettings::LocalFontsReply SessionSettings::ListSessionFonts(
                                  ? std::move(session_fonts)
                                  : base::ReadOnlySharedMemoryRegion());
       },
-      settings->fonts_->FaceTable(), std::move(reply));
+      presented->fonts()->FaceTable(), std::move(reply));
 }
 
 void SessionSettings::AppendFontSwitches(const content::BrowserContext& context,
                                          base::CommandLine& command_line) {
-  const auto* settings = WithPersona(context);
+  const auto* presented = GetPresentedPersona(context);
   // A Linux Session's renderers draw text as Chrome's on Linux do, with none
   // of the switch's Windows behavior.
-  if (!settings || !settings->fonts_->linux_font_set().empty()) {
+  if (!presented || !presented->fonts()->linux_font_set().empty()) {
     return;
   }
   command_line.AppendSwitchASCII(kSessionFontsSwitch,
-                                 settings->fonts_->ScaleSwitchValue());
+                                 presented->fonts()->ScaleSwitchValue());
 }
 
 std::optional<base::flat_map<std::string, std::string>>
 SessionSettings::GetKeyboardLayoutMap(const content::BrowserContext& context) {
-  const auto* settings = WithPersona(context);
-  return settings ? KeyboardLayoutMap(*settings->persona) : std::nullopt;
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? KeyboardLayoutMap(presented->persona) : std::nullopt;
 }
 
 void SessionSettings::ApplyColorProviderColorMaps(
     const content::BrowserContext& context,
     blink::ColorProviderColorMaps& maps) {
-  const auto* settings = WithPersona(context);
-  if (settings && settings->persona->operating_system.name == "windows") {
+  const auto* presented = GetPresentedPersona(context);
+  if (presented && presented->persona.operating_system.name == "windows") {
     ApplyWindowsSystemColors(maps.light_colors_map);
   }
 }
@@ -520,21 +521,21 @@ void SessionSettings::ApplyColorProviderColorMaps(
 blink::mojom::PreferredColorScheme SessionSettings::GetColorScheme(
     const content::BrowserContext& context,
     blink::mojom::PreferredColorScheme native_value) {
-  const auto* settings = WithPersona(context);
-  return settings ? (settings->persona->preferences.color_scheme == "dark"
-                         ? blink::mojom::PreferredColorScheme::kDark
-                         : blink::mojom::PreferredColorScheme::kLight)
-                  : native_value;
+  const auto* presented = GetPresentedPersona(context);
+  return presented ? (presented->persona.preferences.color_scheme == "dark"
+                          ? blink::mojom::PreferredColorScheme::kDark
+                          : blink::mojom::PreferredColorScheme::kLight)
+                   : native_value;
 }
 
 display::ScreenInfos SessionSettings::GetScreenInfos(
     const content::BrowserContext& context,
     display::ScreenInfos native_value) {
-  const auto* settings = WithPersona(context);
-  if (!settings) {
+  const auto* presented = GetPresentedPersona(context);
+  if (!presented) {
     return native_value;
   }
-  const auto& display = settings->persona->display;
+  const auto& display = presented->persona.display;
   // Keep the native ID for internal Screen lookups, but do not retain the
   // host's screen list, labels, cursor size or other unassigned properties.
   display::ScreenInfo screen;
@@ -563,7 +564,7 @@ display::ScreenInfos SessionSettings::GetScreenInfos(
   display::ScreenInfos screens(screen);
   // Windows uses a 32-DIP default for SVG cursors without intrinsic dimensions.
   // Other desktop platforms supply an empty size and skip those cursor images.
-  if (settings->persona->operating_system.name == "windows") {
+  if (presented->persona.operating_system.name == "windows") {
     screens.system_cursor_size = gfx::Size(32, 32);
   }
   return screens;
@@ -572,11 +573,11 @@ display::ScreenInfos SessionSettings::GetScreenInfos(
 double SessionSettings::GetDeviceScaleFactor(
     const content::BrowserContext& context,
     double native_value) {
-  const auto* settings = WithPersona(context);
+  const auto* presented = GetPresentedPersona(context);
   // ScreenInfo carries a float. Match its precision in browser-generated
   // hints so a double-only value cannot disagree with the renderer's DPR.
-  return settings
-             ? static_cast<float>(settings->persona->display.device_pixel_ratio)
+  return presented
+             ? static_cast<float>(presented->persona.display.device_pixel_ratio)
              : native_value;
 }
 

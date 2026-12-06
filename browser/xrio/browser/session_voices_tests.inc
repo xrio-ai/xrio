@@ -33,7 +33,8 @@ std::unique_ptr<TestBrowserContext> CreateSpeakingSession(
   auto context = std::make_unique<TestBrowserContext>();
   xrio::SessionSettings::Attach(
       *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), xrio::SessionWindowGeometry(),
+                    xrio::AdmittedPersona{std::move(persona),
+                                          xrio::SessionWindowGeometry()},
                     std::nullopt, std::nullopt));
   return context;
 }
@@ -115,9 +116,9 @@ TEST_F(TtsControllerTest, XrioSessionListsItsVoicesInsteadOfTheHosts) {
   // what the controller they are given lists: here the host's. A Session's
   // own controller has no speech service, so it lists none.
   TestBrowserContext machine;
-  xrio::SessionSettings::Attach(
-      machine, std::make_unique<xrio::SessionSettings>(
-                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  xrio::SessionSettings::Attach(machine,
+                                std::make_unique<xrio::SessionSettings>(
+                                    std::nullopt, std::nullopt, std::nullopt));
   for (BrowserContext* context :
        {static_cast<BrowserContext*>(browser_context()),
         static_cast<BrowserContext*>(&machine)}) {

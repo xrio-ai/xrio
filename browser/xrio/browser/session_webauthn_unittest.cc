@@ -4,6 +4,7 @@
 // the browser holds getClientCapabilities(), and read when each arrives.
 #include "xrio/browser/session_webauthn.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,7 +30,8 @@ std::unique_ptr<TestBrowserContext> AttachPersona(xrio::Persona persona) {
   auto context = std::make_unique<TestBrowserContext>();
   xrio::SessionSettings::Attach(
       *context, std::make_unique<xrio::SessionSettings>(
-                    std::move(persona), xrio::SessionWindowGeometry(),
+                    xrio::AdmittedPersona{std::move(persona),
+                                          xrio::SessionWindowGeometry()},
                     std::nullopt, std::nullopt));
   return context;
 }
@@ -160,6 +162,19 @@ TEST_F(SessionWebAuthnTest, ALinuxSessionAnswersOnceItIsOldEnough) {
   EXPECT_TRUE(newer_call.answered);
 }
 
+// A Linux Session's wait counts from before the browser derives its
+// Persona's values, so the time they take is part of the wait. No clock is
+// read while they are derived, so the order shows only in the settings
+// themselves: members are built in the order they are declared, and members
+// of the same access lie at rising addresses in that order.
+TEST_F(SessionWebAuthnTest, TheStartTimeIsTakenBeforeThePersonaIsDerived) {
+  const xrio::SessionSettings settings(
+      xrio::AdmittedPersona{xrio::Persona(), xrio::SessionWindowGeometry()},
+      std::nullopt, std::nullopt);
+  EXPECT_LT(reinterpret_cast<uintptr_t>(&settings.created),
+            reinterpret_cast<uintptr_t>(&settings.presented));
+}
+
 TEST_F(SessionWebAuthnTest, AContextWithoutAPersonaAnswersAtOnce) {
   TestBrowserContext plain;
   Call call;
@@ -171,9 +186,9 @@ TEST_F(SessionWebAuthnTest, AContextWithoutAPersonaAnswersAtOnce) {
 // there does, at once.
 TEST_F(SessionWebAuthnTest, ASessionWithoutAPersonaAnswersAtOnce) {
   TestBrowserContext machine;
-  xrio::SessionSettings::Attach(
-      machine, std::make_unique<xrio::SessionSettings>(
-                   std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+  xrio::SessionSettings::Attach(machine,
+                                std::make_unique<xrio::SessionSettings>(
+                                    std::nullopt, std::nullopt, std::nullopt));
   Call call;
   Ask(machine, call);
   EXPECT_TRUE(call.answered);

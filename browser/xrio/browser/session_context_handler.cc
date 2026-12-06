@@ -479,13 +479,6 @@ bool UdpSocketsCanUseProxy(
   return ProxyRulesCarryUdp(rules);
 }
 
-// A decoded Persona the browser can present, with the window laid out from
-// it.
-struct AdmittedPersona {
-  Persona persona;
-  SessionWindowGeometry window;
-};
-
 // Decodes a Persona and checks that this browser, as launched, presents all
 // of it, or names the first field it cannot.
 base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
@@ -557,8 +550,7 @@ base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 std::unique_ptr<SessionSettings> LoadLanguageSettings(
-    std::optional<Persona> persona,
-    std::optional<SessionWindowGeometry> window,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
@@ -576,8 +568,8 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
     return nullptr;
   }
   return std::make_unique<SessionSettings>(
-      std::move(persona), std::move(window), std::move(timezone),
-      std::move(languages), std::move(locale_pack), proxy_carries_udp);
+      std::move(admitted), std::move(timezone), std::move(languages),
+      std::move(locale_pack), proxy_carries_udp);
 }
 #endif
 
@@ -586,17 +578,15 @@ std::unique_ptr<SessionSettings> LoadLanguageSettings(
 // so without them they would find none. A Session without a Persona presents
 // the machine's fonts.
 base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
-    std::optional<Persona> persona,
-    std::optional<SessionWindowGeometry> window,
+    std::optional<AdmittedPersona> admitted,
     std::optional<std::string> timezone,
     std::optional<std::vector<std::string>> languages,
     bool proxy_carries_udp) {
   std::unique_ptr<SessionSettings> settings;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   if (languages) {
-    settings = LoadLanguageSettings(std::move(persona), std::move(window),
-                                    std::move(timezone), std::move(languages),
-                                    proxy_carries_udp);
+    settings = LoadLanguageSettings(std::move(admitted), std::move(timezone),
+                                    std::move(languages), proxy_carries_udp);
     if (!settings) {
       return base::unexpected(
           "languages: first language requires a readable native locale pack");
@@ -605,15 +595,15 @@ base::expected<std::unique_ptr<SessionSettings>, std::string> LoadSettings(
 #endif
   if (!settings) {
     settings = std::make_unique<SessionSettings>(
-        std::move(persona), std::move(window), std::move(timezone),
-        std::nullopt, base::File(), proxy_carries_udp);
+        std::move(admitted), std::move(timezone), std::nullopt, base::File(),
+        proxy_carries_udp);
   }
-  if (!settings->fonts()) {
+  if (!settings->presented) {
     return settings;
   }
   // A Linux Session's font set is checked as it loads, in CreateContext.
   const base::FilePath directory = SessionFonts::Directory();
-  for (const auto& file : settings->fonts()->files()) {
+  for (const auto& file : settings->presented->fonts()->files()) {
     if (!base::PathExists(directory.AppendASCII(file))) {
       return base::unexpected(
           base::StrCat({"fonts: the browser's bundled fonts are missing from ",
@@ -682,21 +672,19 @@ void SessionContextHandler::CreateSessionContext(
       !UdpSocketsCanUseProxy(proxy_server, proxy_bypass_list)) {
     callback->sendFailure(Response::InvalidParams(
         "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one "
-        "HTTP proxy given by its IP address"));
+        "HTTP proxy given by its IP address, with no fallback after it"));
     return;
   }
   // Without a Persona, the Session presents the machine itself, and only its
   // own settings are checked.
-  std::optional<Persona> presented;
-  std::optional<SessionWindowGeometry> window;
+  std::optional<AdmittedPersona> admitted;
   if (persona) {
-    auto admitted = AdmitPersona(base::Value(std::move(*persona)));
-    if (!admitted.has_value()) {
-      callback->sendFailure(Response::InvalidParams(admitted.error()));
+    auto admission = AdmitPersona(base::Value(std::move(*persona)));
+    if (!admission.has_value()) {
+      callback->sendFailure(Response::InvalidParams(admission.error()));
       return;
     }
-    presented = std::move(admitted->persona);
-    window = std::move(admitted->window);
+    admitted = std::move(*admission);
   }
 
   if (timezone && !IsValidSessionTimezone(*timezone)) {
@@ -750,8 +738,8 @@ void SessionContextHandler::CreateSessionContext(
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-      base::BindOnce(&LoadSettings, std::move(presented), std::move(window),
-                     std::move(timezone), std::move(language_list),
+      base::BindOnce(&LoadSettings, std::move(admitted), std::move(timezone),
+                     std::move(language_list),
                      proxy_carries_udp.value_or(false)),
       base::BindOnce(&SessionContextHandler::CreateContext,
                      weak_factory_.GetWeakPtr(), std::move(proxy_server),
@@ -768,8 +756,9 @@ void SessionContextHandler::CreateContext(
     return;
   }
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  if (const auto& fonts = (*settings)->fonts();
-      fonts && !fonts->linux_font_set().empty()) {
+  if (const auto& presented = (*settings)->presented;
+      presented && !presented->fonts()->linux_font_set().empty()) {
+    const auto& fonts = presented->fonts();
     const std::string font_set = fonts->linux_font_set();
     const std::string family = fonts->system_ui_family();
     MatchLinuxSystemUiFamily(
@@ -797,7 +786,7 @@ void SessionContextHandler::CreateLinuxContext(
       callback->sendFailure(Response::InvalidParams(base::StrCat(
           {"fonts: the browser cannot load its bundled font set from ",
            SessionFonts::Directory()
-               .AppendASCII(settings->fonts()->linux_font_set())
+               .AppendASCII(settings->presented->fonts()->linux_font_set())
                .value()})));
       return;
     case LinuxFamilyMatch::kNotMatched:

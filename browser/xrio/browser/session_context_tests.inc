@@ -65,7 +65,7 @@ namespace {
 // The refusal of proxyCarriesUdp for a proxy a Session's UDP cannot use.
 constexpr char kNoUdpProxy[] =
     "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one HTTP "
-    "proxy given by its IP address";
+    "proxy given by its IP address, with no fallback after it";
 
 // A headless launch, on the WebGL headless Chrome chooses for itself, which it
 // names on its command line, as the driver's launch is.
@@ -427,8 +427,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   ASSERT_TRUE(context);
   const auto* settings = xrio::SessionSettings::Get(*context);
   ASSERT_TRUE(settings);
-  ASSERT_TRUE(settings->persona);
-  EXPECT_EQ(xrio::EncodePersona(*settings->persona),
+  ASSERT_TRUE(settings->presented);
+  EXPECT_EQ(xrio::EncodePersona(settings->presented->persona),
             base::Value(persona->Clone()));
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
   ASSERT_TRUE(settings->languages);
@@ -454,8 +454,8 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   ASSERT_TRUE(other_context);
   const auto* other_settings = xrio::SessionSettings::Get(*other_context);
   ASSERT_TRUE(other_settings);
-  ASSERT_TRUE(other_settings->persona);
-  EXPECT_EQ(xrio::EncodePersona(*other_settings->persona),
+  ASSERT_TRUE(other_settings->presented);
+  EXPECT_EQ(xrio::EncodePersona(other_settings->presented->persona),
             base::Value(persona->Clone()));
   EXPECT_FALSE(other_settings->timezone);
   EXPECT_FALSE(other_settings->languages);
@@ -479,7 +479,7 @@ TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   EXPECT_FALSE(disposed);
   EXPECT_EQ(xrio::SessionSettings::Get(*context), settings);
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
-  EXPECT_EQ(settings->persona->id, "acceptance-windows");
+  EXPECT_EQ(settings->presented->persona.id, "acceptance-windows");
   for (const auto& owned_id : {first_id, ordinary_id}) {
     EXPECT_TRUE(client.SendCommandSync(
         "Target.disposeBrowserContext",
@@ -617,10 +617,8 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
   ASSERT_TRUE(context);
   const auto* settings = xrio::SessionSettings::Get(*context);
   ASSERT_TRUE(settings);
-  EXPECT_FALSE(settings->persona);
-  EXPECT_FALSE(settings->window);
-  EXPECT_FALSE(settings->fonts());
-  EXPECT_FALSE(xrio::SessionSettings::PresentsPersona(*context));
+  EXPECT_FALSE(settings->presented);
+  EXPECT_FALSE(xrio::SessionSettings::GetPresentedPersona(*context));
   EXPECT_EQ(settings->timezone, "Europe/Berlin");
   EXPECT_EQ(settings->languages, (std::vector<std::string>{"de-DE", "en-US"}));
   EXPECT_TRUE(settings->proxy_carries_udp);
@@ -760,12 +758,10 @@ TEST_F(SessionContextTest, AttachSetsLoadedNetworkContextsDefaults) {
     static_cast<StoragePartitionImpl*>(context.GetDefaultStoragePartition())
         ->SetNetworkContextForTesting(receiver.BindNewPipeAndPassRemote());
     xrio::SessionSettings::Attach(
-        context,
-        std::make_unique<xrio::SessionSettings>(
-            with_persona ? std::make_optional(xrio::Persona()) : std::nullopt,
-            with_persona ? std::make_optional(xrio::SessionWindowGeometry())
-                         : std::nullopt,
-            std::nullopt, std::vector<std::string>{"de-DE", "en-US"}));
+        context, std::make_unique<xrio::SessionSettings>(
+                     with_persona ? std::make_optional(xrio::AdmittedPersona())
+                                  : std::nullopt,
+                     std::nullopt, std::vector<std::string>{"de-DE", "en-US"}));
     receiver.FlushForTesting();
     if (with_persona) {
       ASSERT_EQ(network.user_agents.size(), 1u);
