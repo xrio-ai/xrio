@@ -1641,20 +1641,18 @@ const knownWhole = (headers: Page.HeldResponse["headers"], body: Uint8Array, max
 }
 
 /**
- * An attempt's page gave no answer, or not its whole body, in time: the
- * Verdict `timeout`, which a Fetch that ends with it reports as `Timeout`.
- * `headersOnly` when the site sent a response's headers and its body, or in
- * a browser Mode the document the page was to show, did not come in time:
- * a held response's in `http` Mode, which the Site's limits were told of as
- * its answer, or any other the network received for the page's document;
- * in a browser Mode, any response the browser received for it. A redirect's
- * is none of these: after a redirect alone, the page it led to did not
- * answer. So the Fetch's error says so rather than that the site did not
- * answer.
+ * An attempt's page did not come in time: the Verdict `timeout`, which a
+ * Fetch that ends with it reports as `Timeout`. `answered` when a response
+ * of the site's came for the page before then, its headers alone enough, a
+ * redirect's and an error's among them, which is what the Retry Rules count
+ * an attempt answered by (`siteAnswerOf`): so the Fetch's error says that the
+ * site did not answer exactly when the rules count it so. It says nothing of
+ * what came after a redirect: whether the page it led to was asked for, and
+ * what it sent, rest on the order of the browser's reports.
  */
 export class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
   url: Schema.String,
-  headersOnly: Schema.optional(Schema.Literal(true))
+  answered: Schema.optional(Schema.Literal(true))
 }) {}
 
 /**
@@ -1842,9 +1840,8 @@ export const heldOrNoTurn =
 
 /**
  * A navigation, with whether the site has answered it yet, as its Site's
- * limits are told (`answered`), and whether a response of the site's other
- * than a redirect has come for it, its headers alone included
- * (`responded`).
+ * limits are told (`answered`), and whether any response of the site's has
+ * come for it, a redirect's and its headers alone included (`responded`).
  */
 interface Watched<A, E, R> {
   readonly navigation: Effect.Effect<A, E, R>
@@ -1852,9 +1849,9 @@ interface Watched<A, E, R> {
   readonly responded: () => boolean
 }
 
-/** The `NoAnswer` of a page at `url`: with `headersOnly` when a response's headers came (`Watched.responded`). */
+/** The `NoAnswer` of a page at `url`: `answered` when a response of the site's came (`Watched.responded`). */
 const noAnswerOf = (url: string, responded: boolean) =>
-  new NoAnswer({ url, ...(responded ? { headersOnly: true as const } : {}) })
+  new NoAnswer({ url, ...(responded ? { answered: true as const } : {}) })
 
 /**
  * `page`'s `navigation`, unless `answerBy` passes before the page has
@@ -2138,24 +2135,22 @@ const isStoppedFirst = (navigation: unknown): navigation is StoppedFirst =>
 
 /**
  * What the Fetcher's watchers of a page's documents hear of their responses,
- * as `Page.observeDocumentResponses` reports them: whether one came that is
- * no redirect Chrome follows, as the driver's hold tells one
- * (`Page.isRedirect`), for `NoAnswer`'s `headersOnly`, since after a
- * redirect alone the page it led to gave none; and every one, a redirect's
- * included, told to `onResponse`, for the Retry Rules, to which any response
- * is the site's answer (`AttemptPlan.responseCame`).
+ * as `Page.observeDocumentResponses` reports them, each a response of the
+ * site's, a redirect's included. `hear`, run for each, keeps that one came,
+ * for `NoAnswer`'s `answered`, and tells `onResponse`, for the Retry Rules,
+ * to which any response is the site's answer (`AttemptPlan.responseCame`):
+ * so the error's words and the rules read the same fact.
  */
 const responsesHeard = (onResponse: Effect.Effect<void>) => {
   let came = false
   return {
     came: () => came,
-    hear: (response: Page.DocumentResponse) =>
-      Effect.andThen(
-        Effect.sync(() => {
-          if (!Page.isRedirect(response)) came = true
-        }),
-        onResponse
-      )
+    hear: Effect.andThen(
+      Effect.sync(() => {
+        came = true
+      }),
+      onResponse
+    )
   }
 }
 
@@ -2177,9 +2172,9 @@ const responsesHeard = (onResponse: Effect.Effect<void>) => {
  * site saw, or found a file to download. The site has also answered once
  * `answeredBefore` says it has, as when it answered with a redirect its
  * judge refused, which the limits are told nothing of (`judgingInTurn`).
- * `onResponse` hears of each response that comes, whatever its status, and
- * `responded` says whether one other than a redirect has, for `NoAnswer`'s
- * `headersOnly`: after a redirect alone, the page it led to gave none.
+ * `onResponse` hears of each response of the site's that comes, whatever
+ * its status, and `responded` says whether one has, for `NoAnswer`'s
+ * `answered`.
  */
 const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
   function*(
@@ -2196,14 +2191,17 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
     const heard = responsesHeard(onResponse)
     yield* Effect.forkScoped(Stream.runForEach(responses, (response) =>
       Effect.andThen(
-        heard.hear(response),
+        heard.hear,
         response._tag === "Network"
           ? answers.fromNetwork(
             response.loaderId,
             response.sentBefore,
             respondedAs(response.status, response.headers)
           )
-          : answers.fromPage(response.loaderId, response.sentBefore, respondedWith(response.response))
+          : response._tag === "Page"
+          ? answers.fromPage(response.loaderId, response.sentBefore, respondedWith(response.response))
+          // A redirect, which the Site's limits are told nothing of, as the network's report of one tells them nothing.
+          : Effect.void
       )))
     const answered = () => answers.answered() || answeredBefore()
     const navigation = Page.navigate(page, url, options).pipe(
@@ -3191,14 +3189,15 @@ const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): Verdict
 /**
  * What an attempt's end tells of the site's answer to its page, for
  * `underRetryRules`: `answered` when a response came, a page judged, one
- * that is no page (`NotAPage`), or the headers of one whose body or document
- * did not come in time (`NoAnswer` with `headersOnly`); `unanswered` when the
- * attempt's time ran out with no response (`NoAnswer` without it); and
- * `unknown` for any other end, as the network's or the browser's failure, a
- * failure on the Session's exit among them, which by itself tells nothing of
- * the page. An attempt that was told a response came (`AttemptPlan`'s
- * `responseCame`), a redirect's included, is `answered` whatever it ended
- * with, as one that failed after the site answered it.
+ * that is no page (`NotAPage`), or one whose page did not come in time
+ * (`NoAnswer` with `answered`); `unanswered` when the attempt's time ran out
+ * with no response (`NoAnswer` without it); and `unknown` for any other
+ * end, as the network's or the browser's failure, a failure on the Session's
+ * exit among them, which by itself tells nothing of the page. An attempt
+ * that was told a response came (`AttemptPlan`'s `responseCame`), a
+ * redirect's included, is `answered`, as one that failed after the site
+ * answered it, unless it ended with a `NoAnswer`, which says itself whether
+ * the site had answered when its time ran out.
  */
 type SiteAnswer = "answered" | "unanswered" | "unknown"
 
@@ -3207,7 +3206,7 @@ const siteAnswerOf = (exit: Exit.Exit<unknown, unknown>): SiteAnswer => {
   if (Exit.isSuccess(exit)) return "answered"
   const error = Option.getOrUndefined(Exit.findErrorOption(exit))
   if (error instanceof NotAPage) return "answered"
-  if (error instanceof NoAnswer) return error.headersOnly === undefined ? "unanswered" : "answered"
+  if (error instanceof NoAnswer) return error.answered === undefined ? "unanswered" : "answered"
   return "unknown"
 }
 
@@ -3760,11 +3759,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * leaves the attempt before it as the last; an attempt whose request's
    * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
    * with. A last attempt that the site had not answered when its time ran
-   * out (`siteAnswer` says `unanswered`, and no response came for it, which
-   * `plan`'s `responseCame` tells) gives way to the latest attempt the site
-   * answered with a response (`answered`, or one came), when that one read
-   * the page as a block: the request ends with that block, since the time
-   * cut the retries after it off before they learned anything of the page.
+   * out (`siteAnswer` says `unanswered`, which its `NoAnswer` fixed then,
+   * whatever `plan`'s `responseCame` tells after) gives way to the latest
+   * attempt the site answered with a response (`answered`, as read at its
+   * end), when that one read the page as a block: the request ends with that
+   * block, since the time cut the retries after it off before they learned
+   * anything of the page.
    * An attempt that tells nothing of the page (`unknown`, with no response),
    * as one the browser failed, comes between them without changing that.
    * What an attempt's end tells of the site's answer is read once, as the
@@ -4049,9 +4049,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
               )
             )
             // What the attempt's end tells of the site's answer, read once, as the end is known and before its page
-            // closes: answered once a response came, however it ended. A response the browser reports while the page
-            // closes, past the page's time, is no answer of this attempt's.
-            const answer: SiteAnswer = responseCame ? "answered" : siteAnswer(outcome)
+            // closes: answered once a response came, unless it ended with a `NoAnswer` that says the site had not.
+            // A response the browser reports while the page closes, past the page's time, is no answer of this
+            // attempt's, and a response told before then is in its `NoAnswer`, which says whether the site had
+            // answered when its time ran out, as the error's words do, so a response told between that moment and
+            // this read changes neither.
+            const ended = siteAnswer(outcome)
+            const answer: SiteAnswer = responseCame && ended !== "unanswered" ? "answered" : ended
             return { session, outcome, answer }
           })
         )
@@ -4670,18 +4674,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Opens the Session's page and navigates it to the request's URL held at
    * its response, in its turn among its Site's requests, by `deadline`:
    * `None` when no response came in time, `NoAnswer` when none came by the
-   * time `plan` gives it, and `NoAnswer` with `headersOnly` when a response's
-   * headers came and its body did not by `deadline`. It tells the Site's
-   * limits how the site answered, as `watchInTurn` does for a loaded page:
-   * the response once, as the held response as its headers arrive, before
-   * its body, or as an error from its headers as the network received them
-   * (`errorAsReceived`), whichever of the two comes first, so that a short
-   * text error whose body stalls before the hold gets it is told too; and
-   * no answer when the navigation failed on the network, unless it failed
-   * on the Session's exit, which no site saw. A navigation the browser
-   * could not load at all is returned, for the attempt to fail with, and so
-   * is one stopped on a body past the bound or on a redirect the attempt's
-   * `mayFollow` refused.
+   * time `plan` gives it, and `NoAnswer` with `answered` when a response of
+   * the site's came, a redirect's included, and the page did not by
+   * `deadline`. It tells the Site's limits how the site answered, as
+   * `watchInTurn` does for a loaded page: the response once, as the held
+   * response as its headers arrive, before its body, or as an error from
+   * its headers as the network received them (`errorAsReceived`), whichever
+   * of the two comes first, so that a short text error whose body stalls
+   * before the hold gets it is told too; and no answer when the navigation
+   * failed on the network, unless it failed on the Session's exit, which no
+   * site saw. A navigation the browser could not load at all is returned,
+   * for the attempt to fail with, and so is one stopped on a body past the
+   * bound or on a redirect the attempt's `mayFollow` refused.
    */
   const holdIn = Effect.fn("Fetcher.holdIn")(
     function*(
@@ -4717,10 +4721,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const responses = yield* Page.observeDocumentResponses(page)
           yield* startTurn(turn, connectionLost(session))
           let answered = false
-          // The responses as the network received them, whatever their status: the hold gets a text one only once
-          // 1,024 bytes of its body, or its end, have come, as `errorAsReceived` says.
+          // The site's responses as the browser reports them, whatever their status, a redirect's included: the hold
+          // gets a text one only once 1,024 bytes of its body, or its end, have come, as `errorAsReceived` says.
           const heard = responsesHeard(plan.responseCame)
-          yield* Stream.runForEach(responses, heard.hear).pipe(Effect.forkChild)
+          yield* Stream.runForEach(responses, () => heard.hear).pipe(Effect.forkChild)
           // The Site's limits are told of the response once, from whichever reads it first.
           const answer = answeredOnce(turn)
           // An error is the site's answer as its headers arrive, though the hold
@@ -4782,9 +4786,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           if (held instanceof Page.NavigationError && !failedOnItsExit(held)) {
             yield* turn.answered({ _tag: "NoResponse" })
           }
-          // The site answered, and its body did not come in time.
+          // The site answered, and its page did not come in time.
           if (Option.isOption(held) && Option.isNone(held) && (answered || heard.came())) {
-            return new NoAnswer({ url: request.url, headersOnly: true })
+            return new NoAnswer({ url: request.url, answered: true })
           }
           return held
         }),
@@ -5320,8 +5324,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         NoAnswer: (error) =>
           Effect.fail(
             new Timeout({
-              message: error.headersOnly
-                ? `${UrlNaming.named(error.url)} answered, but its body did not come in time`
+              // Whether the site answered, by the fact the Retry Rules read, and nothing of what came after a
+              // redirect, which rests on the order of the browser's reports.
+              message: error.answered
+                ? `${UrlNaming.named(error.url)} answered, but its page did not come in time`
                 : `${UrlNaming.named(error.url)} did not answer in time`,
               timeoutMs
             })

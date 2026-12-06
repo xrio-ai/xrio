@@ -320,7 +320,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The site answered, so the error does not say it did not.
             assert.deepStrictEqual([error._tag, error.message], [
               "Timeout",
-              `${stalled.origin} answered, but its body did not come in time`
+              `${stalled.origin} answered, but its page did not come in time`
             ])
             const held = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}/article` })))
             assert.include(held.message, "its errors or its Retry-After hold it")
