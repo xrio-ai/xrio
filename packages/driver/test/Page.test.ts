@@ -1618,7 +1618,7 @@ describe("Page.observeDocumentResponses", () => {
       })
   )
 
-  it.effect("reports no redirect the browser made itself, by Chromium's marks, and one of the site's however it is marked", () =>
+  it.effect("reports no redirect the browser made itself, by Chromium's marks, and one of the site's from the cache with no mark or that the network received however it is marked", () =>
     Effect.gen(function*() {
       const { browser, page, responded } = yield* openPage()
       const responses = yield* Page.observeDocumentResponses(page)

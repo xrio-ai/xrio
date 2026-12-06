@@ -3195,8 +3195,8 @@ const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): Verdict
  * end, as the network's or the browser's failure, a failure on the Session's
  * exit among them, which by itself tells nothing of the page. An attempt
  * that was told a response came (`AttemptPlan`'s `responseCame`), a
- * redirect's included, is `answered` whatever else it ended with, as one
- * that failed after the site answered it; a `NoAnswer` says itself whether
+ * redirect's included, is `answered`, as one that failed after the site
+ * answered it, unless it ended with a `NoAnswer`, which says itself whether
  * the site had answered when its time ran out.
  */
 type SiteAnswer = "answered" | "unanswered" | "unknown"
@@ -3759,11 +3759,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * leaves the attempt before it as the last; an attempt whose request's
    * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
    * with. A last attempt that the site had not answered when its time ran
-   * out (`siteAnswer` says `unanswered`, and no response came for it, which
-   * `plan`'s `responseCame` tells) gives way to the latest attempt the site
-   * answered with a response (`answered`, or one came), when that one read
-   * the page as a block: the request ends with that block, since the time
-   * cut the retries after it off before they learned anything of the page.
+   * out (`siteAnswer` says `unanswered`, which its `NoAnswer` fixed then,
+   * whatever `plan`'s `responseCame` tells after) gives way to the latest
+   * attempt the site answered with a response (`answered`, or one came),
+   * when that one read the page as a block: the request ends with that
+   * block, since the time cut the retries after it off before they learned
+   * anything of the page.
    * An attempt that tells nothing of the page (`unknown`, with no response),
    * as one the browser failed, comes between them without changing that.
    * What an attempt's end tells of the site's answer is read once, as the
@@ -4048,10 +4049,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
               )
             )
             // What the attempt's end tells of the site's answer, read once, as the end is known and before its page
-            // closes: answered once a response came, however it ended. A response the browser reports while the page
-            // closes, past the page's time, is no answer of this attempt's. A `NoAnswer` says itself whether the site
-            // had answered when its time ran out, and the error's words say the same, so a response told between that
-            // moment and this read changes neither.
+            // closes: answered once a response came, unless it ended with a `NoAnswer` that says the site had not.
+            // A response the browser reports while the page closes, past the page's time, is no answer of this
+            // attempt's, and a response told before then is in its `NoAnswer`, which says whether the site had
+            // answered when its time ran out, as the error's words do, so a response told between that moment and
+            // this read changes neither.
             const ended = siteAnswer(outcome)
             const answer: SiteAnswer = responseCame && ended !== "unanswered" ? "answered" : ended
             return { session, outcome, answer }

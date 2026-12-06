@@ -2247,9 +2247,11 @@ const countSent = (sent: Map<string, number>, page: Page, params: Network.Reques
  * request was sent before the one the response answers (`sentBefore`), which
  * names the response among its request's: a response as the network received
  * it, by its status, headers and the URL it answered (`Network`); a redirect
- * of the site's the browser followed, by its status and the URL it answered,
- * as the browser sends the request again, when the network had not reported
- * its headers by then (`Redirected`); or the response the page got (`Page`).
+ * the browser followed that answers the site's response, by its status and
+ * the URL it answered, as the browser sends the request again, when the
+ * network had not reported its headers by then (`Redirected`), its status the
+ * browser's own where it sends the request again for a client hint the site
+ * asked for; or the response the page got (`Page`).
  */
 export type DocumentResponse =
   | {
@@ -2275,17 +2277,18 @@ export type DocumentResponse =
   }
 
 /**
- * Whether a redirect the browser reports as it sends a request again, which
- * the network did not receive, is one the browser made itself, which no site
- * sent: Chromium marks each so, with the status text "Internal Redirect", as
- * to send a request again with a client hint it was asked for or to keep to
- * a site's HSTS rule, or with a `Non-Authoritative-Reason` header, as to
- * upgrade a request to HTTPS. A site can send either mark itself, so it is
- * read only of a redirect the network did not receive, which Chromium's
- * report tells apart (`redirectHasExtraInfo`): one the network received is
- * the site's, whatever it carries. A site's redirect from the browser's cache
- * that carries a mark is taken for the browser's own, since nothing else in
- * the report tells the two apart.
+ * Whether a redirect the browser reports as it sends a request again is one
+ * the browser made itself, which no site sent, by its marks alone; its caller
+ * asks it only of a redirect the network did not receive. Chromium marks each
+ * so, with the status text "Internal Redirect", as to send a request again
+ * with a client hint it was asked for or to keep to a site's HSTS rule, or
+ * with a `Non-Authoritative-Reason` header, as to upgrade a request to HTTPS.
+ * A site can send either mark itself, so it is read only of a redirect the
+ * network did not receive, which Chromium's report tells apart
+ * (`redirectHasExtraInfo`): one the network received is the site's, whatever
+ * it carries. A site's redirect from the browser's cache that carries a mark
+ * is taken for the browser's own, since nothing else in the report tells the
+ * two apart.
  */
 const madeByBrowser = (response: Network.Response): boolean =>
   response.statusText === "Internal Redirect" ||
@@ -2311,12 +2314,13 @@ const madeByBrowser = (response: Network.Response): boolean =>
  * the browser's report of the redirect: one taken from the browser's cache,
  * whose headers never come, and one whose headers come later, as `Network`,
  * so that a redirect followed is never missed while they are awaited. A
- * redirect the browser made itself is not reported: no site sent it. The
- * browser reports headers as the network received them only of a request it
- * sent over the network, which none of its own redirects is, so a redirect
- * whose headers it says it will report is the site's answer: the network
- * received it, or, for a request the browser sends again with a client hint
- * the site asked for, the site's response that asked.
+ * redirect the browser made itself with no response of the site's before it
+ * is not reported. The browser reports headers as the network received them
+ * only of a request it sent over the network, which none of its own redirects
+ * is, so a redirect whose headers it says it will report answers the site's
+ * response: the network received it, or, for a request the browser sends
+ * again with a client hint the site asked for, the site's response that
+ * asked, its status then the browser's 307.
  *
  * The response the page gets comes as `Page`: a text one only once the
  * browser has sniffed its first 1,024 bytes, or its end, so that one whose
