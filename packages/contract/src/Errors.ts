@@ -129,11 +129,11 @@ export const blockedDescription =
   "or a Crawl fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
   "Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' verdict " +
   "and status, and the page asked for with blockedPage, are that attempt's, also when the last attempt is a later one " +
-  "the Engine had seen no response of the site's to when its page's time ran out, whether that time ran out or the " +
-  "attempt after it did not begin, with no Session prepared or no time or turn left among the Site's requests; " +
-  "attempts the network or the browser failed may come between the two, and one that is itself the last attempt " +
-  "leaves the Fetch ending with its own failure. Attempts, and the meta beside the error, count to the last " +
-  "attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
+  "the Engine had seen no response of the site's to when its time for the site's answer ran out, whether that time " +
+  "ran out or the attempt after it did not begin, with no Session prepared or no time or turn left among the " +
+  "Site's requests; attempts the network or the browser failed may come between the two, and one that is itself " +
+  "the last attempt leaves the Fetch ending with its own failure. Attempts, and the meta beside the error, count to " +
+  "the last attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
   "response came, or one that got only redirects the browser made itself, as to upgrade a request to HTTPS, does not " +
   "count as answered; one that got a response of the site's, a redirect's included, does, however it ended. A Search " +
   "whose results page, fetched twice, did not answer its query ends with blocked too: its status is the second " +
@@ -144,12 +144,13 @@ export const blockedDescription =
  * ended blocked, challenged or on a CAPTCHA, and the Retry Rules had nothing
  * left to take, or no time or turn among the Site's requests for it. That
  * attempt is the last, unless the last attempt is a later one the Engine
- * had seen no response of the site's to when its page's time ran out,
- * whether that time ran out or the attempt after it did not begin. Such an
- * attempt learned nothing of the page, so the refusal stands as that earlier
- * attempt read it; attempts the network or the browser failed may come
- * between the two, and one that is itself the last attempt leaves the Fetch
- * ending with its own failure (`blockedDescription`). A Search also ends with it when its results page
+ * had seen no response of the site's to when its time for the site's answer
+ * ran out, whether that time ran out or the attempt after it did not begin.
+ * Such an attempt learned nothing of the page, so the refusal stands as that
+ * earlier attempt read it; attempts the network or the browser failed may
+ * come between the two, and one that is itself the last attempt leaves the
+ * Fetch ending with its own failure (`blockedDescription`). A Search also
+ * ends with it when its results page
  * did not answer its query, as `blockedDescription` says.
  */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
