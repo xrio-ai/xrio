@@ -664,8 +664,8 @@ interface Where {
 }
 
 /**
- * Refuses (`SkillRefused`) on Windows, where `xrio` does not run yet, whose
- * files' modes say nothing of who may change a folder.
+ * Refuses (`SkillRefused`) on Windows, since this command judges who may
+ * change a folder by its mode, which says nothing of that there.
  */
 const onAPlatformItRunsOn = Effect.fn("SkillCommand.onAPlatformItRunsOn")(function*() {
   const { platform } = yield* Place
