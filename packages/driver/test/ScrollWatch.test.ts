@@ -999,6 +999,111 @@ describe("ScrollWatch", () => {
       wheel(view, 3.5)
       assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "stop")
     }))
+
+  it.effect("lets one notch more go past for each read in a row whose notch's wheel event came after its first frame", () =>
+    Effect.gen(function*() {
+      const { page, view, outer, inner } = makePage()
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      wheel(view, 0.5)
+      inner.scrollTop = 480
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      // Two notches in a row whose events, and scrolls, come after their first frames, which show the boxes where
+      // they were: neither is judged, and the wheel turns on.
+      onFrame = () => {
+        run.clock.now += 2
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      const second = run.clock.now - 0.5
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      // Then they come: the first took the box to its end, the second the box around it.
+      wheel(view, second)
+      wheel(view, run.clock.now - 0.5)
+      inner.scrollTop = 600
+      outer.scrollTop = 120
+      // The next read finds the box at its end and the one around it moved: the wheel stops, two notches late.
+      onFrame = unchanged
+      wheel(view, run.clock.now + 0.5)
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "stop")
+    }))
+
+  it.effect("leaves a notch unjudged over ordinary content though the last read's point was over a frame it cannot read", () =>
+    Effect.gen(function*() {
+      const { page, view, inner, target } = makePage()
+      // A frame of another site inside the scroll's box is at the point at the first notch's read.
+      const { element } = addFrame(page, inner, "iframe")
+      delete element.contentDocument
+      element.contentWindow = {}
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      wheel(view, 0.5)
+      inner.scrollTop = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      // The box's own content is at the point now; the next notch's event, made at 1.5, comes after its first
+      // frame, which shows the box where it was: the notch is not judged.
+      page.hit = target
+      onFrame = () => {
+        run.clock.now = 2
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      run.clock.now = 3
+      wheel(view, 1.5)
+      inner.scrollTop = 240
+      // The next read takes the move, with room left.
+      onFrame = unchanged
+      wheel(view, 3.5)
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+    }))
+
+  it.effect("leaves a notch unjudged over a frame it cannot read that was not at the point at the last read", () =>
+    Effect.gen(function*() {
+      const { page, view, inner, target } = makePage()
+      // A frame of another site inside the scroll's box, which the page puts under the pointer after the first notch.
+      const { element } = addFrame(page, inner, "iframe")
+      delete element.contentDocument
+      element.contentWindow = {}
+      page.hit = target
+      let onFrame = unchanged
+      const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      wheel(view, 0.5)
+      inner.scrollTop = 120
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      // The frame is at the point now; the next notch's event, which the world hears in the page, comes after its
+      // first frame, which shows the box where it was: where the notch went is unknown, and it is not judged.
+      page.hit = element
+      onFrame = () => {
+        run.clock.now = 2
+      }
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+    }))
+
+  it.effect("listens on a frame's new document met by a read that leaves its notch unjudged", () =>
+    Effect.gen(function*() {
+      const { page, viewport, target } = makePage()
+      const { element, framed } = addFrame(page, viewport, "iframe")
+      page.hit = target
+      const run = makeWorld(page, "drawn", unchanged, "unheard")
+      yield* run(ScrollWatch.watch("k", point))
+      const frameView = framed.defaultView
+      assert.strictEqual(frameView.wheelListeners.size, 1)
+      // The frame goes to a document of its own site, whose window holds none of the old listeners; the notch moves
+      // nothing and the world hears no event, so it is not judged.
+      const next: FakeDocument = { ...framed, ...makeListening(), boxes: [] }
+      const nextRoot: Box = { ...viewport, ownerDocument: next, parentNode: next, scrollHeight: 100 }
+      next.scrollingElement = nextRoot
+      next.documentElement = nextRoot
+      next.boxes = [nextRoot]
+      documents.set(next, next)
+      frameView.document = next
+      element.contentDocument = next
+      frameView.wheelListeners.clear()
+      assert.strictEqual(yield* run(ScrollWatch.goesOn("k", point, "y", false)), "go")
+      assert.strictEqual(frameView.wheelListeners.size, 1)
+    }))
+
   it.effect("judges a notch the world hears by a frame after it, though the notch before went unheard", () =>
     Effect.gen(function*() {
       // A page whose own listener keeps the first notch's wheel event from every other and lets the next through,

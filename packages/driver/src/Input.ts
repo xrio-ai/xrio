@@ -1557,12 +1557,14 @@ const notchPauses = Effect.fn("Input.notchPauses")(function*(count: number) {
  * its move, should it show, is judged by the next read, as
  * `ScrollWatch.goesOn` says. Where a notch's event comes after its first
  * frame, a box the notch took to its end so lets one notch more go past it,
- * to the box around it. Its commands wait as long as the page takes, but
- * for the read of whether its element is in view, as `shownTimeout` says,
- * and its caller bounds them, as it bounds a click and typing. Fails as
- * `click` does for `over`, and with `InputStuck` as it does. `dispatching`
- * runs once, just before the first notch goes to the page, as `click`'s
- * runs before its press. No script runs in the page's own world, with the
+ * to the box around it, and each such read in a row one more; the wheel
+ * never turns more notches than asked, so at worst the scroll goes as asked,
+ * without the stop at the box's end. Its commands wait as long as the page
+ * takes, but for the read of whether its element is in view, as
+ * `shownTimeout` says, and its caller bounds them, as it bounds a click and
+ * typing. Fails as `click` does for `over`, and with `InputStuck` as it
+ * does. `dispatching` runs once, just before the first notch goes to the
+ * page, as `click`'s runs before its press. No script runs in the page's own world, with the
  * one exception the world's making has: its check reads a single global of
  * a random name, changing nothing, and can land in the page's own world
  * only if the page goes to another site at that moment. Over an element,
