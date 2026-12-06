@@ -6,10 +6,15 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Duration, Effect } from "effect"
 import { execFile } from "node:child_process"
+import * as diagnosticsChannel from "node:diagnostics_channel"
 import { fileURLToPath } from "node:url"
 import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 
 const standIn = new URL("./FileReaderStandIn.ts", import.meta.url)
+
+/** Gives up on a read after `duration`, as a caller with a deadline does, giving "gave up" in its place. */
+const giveUpAfter = (duration: Duration.Duration) => <A, E>(read: Effect.Effect<A, E>) =>
+  read.pipe(Effect.timeoutOrElse({ duration, orElse: () => Effect.succeed("gave up" as const) }))
 
 describe("WindowsFileReads.throughWorker", () => {
   it.live("gives what the worker read, its bytes as a Buffer, and fails with why where the worker could not read", () =>
@@ -34,16 +39,52 @@ describe("WindowsFileReads.throughWorker", () => {
         const timer = setInterval(() => ticks++, 10)
         yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(timer)))
         const begun = Date.now()
-        const given = yield* read("hold:5000", 1_024).pipe(
-          Effect.timeoutOrElse({ duration: Duration.millis(200), orElse: () => Effect.succeed("gave up" as const) })
-        )
+        const given = yield* read("hold:5000", 1_024).pipe(giveUpAfter(Duration.millis(200)))
         const took = Date.now() - begun
         assert.strictEqual(given, "gave up")
         assert.isBelow(took, 2_000)
         assert.isAbove(ticks, 0)
-        // The worker answers the next read once it has finished the one it holds.
-        const next = yield* read("after", 1_024)
-        assert.strictEqual(next?.contents?.toString("utf8"), "after")
+      }).pipe(Effect.scoped),
+    20_000
+  )
+
+  it.live(
+    "sends no read to a worker held in a read its caller gave up on: a read of another name is answered meanwhile",
+    () =>
+      Effect.gen(function*() {
+        const read = WindowsFileReads.throughWorker(standIn)
+        assert.strictEqual(yield* read("hold:5000", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
+        const begun = Date.now()
+        const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
+        assert.notStrictEqual(next, "gave up")
+        assert.strictEqual(next === "gave up" ? next : next?.contents?.toString("utf8"), "another")
+        assert.isBelow(Date.now() - begun, 1_000)
+      }),
+    20_000
+  )
+
+  it.live(
+    "keeps no more than four workers alive, those held in reads given up on among them: a fifth read starts none and ends by its deadline",
+    () =>
+      Effect.gen(function*() {
+        let started = 0
+        const count = () => {
+          started++
+        }
+        // Node publishes each worker it starts on this channel, from the thread that starts it.
+        diagnosticsChannel.subscribe("worker_threads", count)
+        yield* Effect.addFinalizer(() => Effect.sync(() => diagnosticsChannel.unsubscribe("worker_threads", count)))
+        const read = WindowsFileReads.throughWorker(standIn)
+        for (let held = 0; held < 4; held++) {
+          assert.strictEqual(yield* read("hold:3000", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
+        }
+        assert.strictEqual(started, 4)
+        // A name the stand-in answers at once: only a read no worker was started for goes unanswered.
+        assert.strictEqual(yield* read("answered", 1_024).pipe(giveUpAfter(Duration.seconds(1))), "gave up")
+        assert.strictEqual(started, 4)
+        // Once a held call returns, its worker ends, and a read waits for no more than that.
+        const after = yield* read("after", 1_024).pipe(giveUpAfter(Duration.seconds(10)))
+        assert.strictEqual(after === "gave up" ? after : after?.contents?.toString("utf8"), "after")
       }).pipe(Effect.scoped),
     20_000
   )
@@ -74,19 +115,28 @@ describe("WindowsFileReads.throughWorker", () => {
     () =>
       Effect.gen(function*() {
         const begun = Date.now()
-        const output = yield* Effect.callback<string, Error>((resume) => {
-          const child = execFile(
-            process.execPath,
-            [fileURLToPath(new URL("./FileReaderEnds.ts", import.meta.url))],
-            { timeout: 30_000 },
-            (error, stdout) => resume(error === null ? Effect.succeed(stdout) : Effect.fail(error))
-          )
-          return Effect.sync(() => child.kill())
-        })
+        const output = yield* runOwnProcess("./FileReaderEnds.ts")
         // The worker holds the second read for a minute: a process that waited for it would end after that.
         assert.isBelow(Date.now() - begun, 20_000)
-        assert.deepStrictEqual(output.trim().split(/\r?\n/u), ["answered", "gave up"])
+        assert.deepStrictEqual(output, ["answered", "gave up"])
       }),
     40_000
   )
+
+  it.live("keeps its process running while a read waits for one of four workers to end", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* runOwnProcess("./FileReaderQueued.ts"), ["waited"])
+    }), 40_000)
 })
+
+/** Runs the script `name`, beside this file, as a Node process of its own, giving the lines it printed. */
+const runOwnProcess = (name: string) =>
+  Effect.callback<ReadonlyArray<string>, Error>((resume) => {
+    const child = execFile(
+      process.execPath,
+      [fileURLToPath(new URL(name, import.meta.url))],
+      { timeout: 30_000 },
+      (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim().split(/\r?\n/u)) : Effect.fail(error))
+    )
+    return Effect.sync(() => child.kill())
+  })
