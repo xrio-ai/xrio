@@ -72,10 +72,13 @@ the record names as the build's source, as the build compiled them, with
 the modes and symbolic links that history gives them. A path of the source
 tree they name that history does not hold, and a repository of its own that
 history holds in a folder they name, refuse the build unless
-NOT_IN_SOURCE_HISTORY names it, with why. The bundle lays
-them out as the checkout does, OUT at its path in SRC, which must be two
-folders deep, as a Chromium test binary on Windows finds the source tree
-two folders above itself; a link leads only to what the bundle holds. It
+NOT_IN_SOURCE_HISTORY names it, with why. What the checkout holds in a
+folder they name that history does not, as the data a hook of Chromium's
+DEPS downloads there, is not in the bundle: a test that reads it fails
+where the bundle runs. The bundle lays them out as the checkout does, OUT
+at its path in SRC, which must be two folders deep, as a Chromium test
+binary on Windows finds the source tree two folders above itself; a link
+leads only to what the bundle holds. It
 leaves out the files of OUT that LEFT_OUT_OF_TESTS names, each with why,
 and the files MICROSOFT_FILES names, which the dependencies name and which
 no bundle holds, as no archive does: a test binary loads Windows's own
