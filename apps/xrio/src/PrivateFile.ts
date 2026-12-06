@@ -3,6 +3,7 @@ import { AccessList, SystemErrors } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
+import { problemOf } from "xrio-contract/windows"
 import * as WindowsFileReads from "./WindowsFileReads.ts"
 
 /**
@@ -94,7 +95,7 @@ export type Access =
 /**
  * Why a file of the Engine's own may not be trusted, as `ownershipProblem`
  * judges its owner `uid` and its `mode`, or on Windows, where neither says
- * who may read or change it, as `AccessList.problemOf` judges its access
+ * who may read or change it, as `problemOf` judges its access
  * list, which must also keep an owner `xrio` cannot see out, as what a
  * private folder passes on does. There `othersMayRead`
  * is not taken: any account may open a file by its full path through a
@@ -107,7 +108,7 @@ export const accessProblem = (
 ): string | undefined =>
   access.windows === undefined
     ? ownershipProblem(access.uid, access.mode, options)
-    : AccessList.problemOf(access.windows.list, access.windows.user)
+    : problemOf(access.windows.list, access.windows.user)
 
 /**
  * The access list of the file at `file`, on Windows, with this process's

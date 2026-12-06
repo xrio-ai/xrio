@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 import type * as AccessList from "../src/AccessList.ts"
 
 /**
  * Access lists for the judges' tests, written as the Security Descriptor
- * Definition Language writes them, `D:` and its entries, and given as the
- * Engine reads them from Windows' structures: each account by its security
+ * Definition Language writes them, `D:` and its entries, and given as
+ * `fromWindows` gives them from Windows' structures: each account by its security
  * identifier, a plain grant (`A`) as `Allow`, a plain deny (`D`) as `Deny`,
  * and any other type, one with a condition among them, as `Other`, with no
  * account. The Engine reads no such text; this is the tests' shorthand.
