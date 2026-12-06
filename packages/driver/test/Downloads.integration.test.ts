@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem, Option, References, Schedule, Scope, Stream } from "effect"
 import { closeSync, openSync, readSync, watch } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Page from "../src/Page.ts"
@@ -65,78 +65,120 @@ const holdsDownload = (descriptor: number) => {
 }
 
 /**
- * Watches `directories`, not those under them, until the scope closes,
- * holding open each temporary file Chromium creates there, so that its bytes
- * stay readable after Chromium deletes it. Chromium's atomic writes use the
- * same names, so a file's bytes, not its name, tell a download's first file.
- * `held` gives the paths of those that hold the download's bytes, waiting up
- * to a second for one. A recursive watch on Linux starts watching the
- * directories under its own only some time after it returns, and the first
- * file can come and go before then, so each directory is watched itself.
+ * The name Chromium gives a temporary file it creates in a directory
+ * (`base::CreateTemporaryFileInDir`): its own name, hidden, and six
+ * characters.
+ */
+const temporaryName = /^\.org\.chromium\.Chromium\.[A-Za-z0-9]{6}$/u
+
+/** A temporary file of Chromium's whose creation a watch saw, held open where it was still there. */
+interface Created {
+  readonly path: string
+  readonly descriptor: number | undefined
+}
+
+/** What `watchFirstFiles` gives: the directories it watches, and the files created there since a mark. */
+interface FirstFiles {
+  readonly directories: ReadonlyArray<string>
+  /** How many files the watches have seen created so far, to give `createdSince`. */
+  readonly mark: Effect.Effect<number>
+  /**
+   * The paths of the files created since `mark` but for those whose bytes
+   * were read and are not the download's, waiting up to a second for one.
+   */
+  readonly createdSince: (mark: number) => Effect.Effect<ReadonlyArray<string>>
+}
+
+/**
+ * Watches `directories`, not those under them, until the scope closes, for
+ * the temporary files Chromium creates there, holding open each that is still
+ * there when its event is read, so that its bytes stay readable after
+ * Chromium deletes it. A download's first file lives for milliseconds. On a
+ * busy Mac the event for it came in every download, naming the directory it
+ * was created in, but the file was often gone before the event was read: in
+ * 20 of 23 downloads beside ten busy processes, and in 2 of 4 without them.
+ * So a file is counted by its event, and its bytes are read where it could
+ * still be opened: one whose bytes are not the download's is another file of
+ * Chromium's, as an atomic write, which takes the same names, and is not
+ * counted. One gone before its event was read is counted by its name and
+ * when it came. In a browser's temporary directory that is a download's:
+ * Chromium's atomic writes go beside the file they write. In a Session's
+ * storage, an atomic write there during the same download, gone before its
+ * event was read, would be counted too. A recursive watch on Linux starts
+ * watching the directories under its own only some time after it returns,
+ * and the first file can come and go before then, so each directory is
+ * watched itself.
  */
 const watchFirstFiles = Effect.fn("Downloads.watchFirstFiles")(function*(directories: ReadonlyArray<string>) {
-  const created: Array<{ readonly path: string; readonly descriptor: number }> = []
+  const created: Array<Created> = []
   // Added first, so it runs last, once the watchers have closed.
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      for (const { descriptor } of created) closeSync(descriptor)
+      for (const { descriptor } of created) {
+        if (descriptor !== undefined) closeSync(descriptor)
+      }
     })
   )
   yield* Effect.forEach(directories, (watched) =>
     Effect.acquireRelease(
       Effect.sync(() =>
         watch(watched, (_event, name) => {
-          const path = join(watched, name ?? "")
-          if (!basename(path).startsWith(".org.chromium.Chromium.")) return
+          if (name === null || !temporaryName.test(name)) return
+          const path = join(watched, name)
+          // A file's creation and its deletion can each give an event.
+          if (created.some((file) => file.path === path)) return
           try {
             created.push({ path, descriptor: openSync(path, "r") })
           } catch {
-            // A rename notification can arrive after the file is gone.
+            // Gone already: its event still says where it was created.
+            created.push({ path, descriptor: undefined })
           }
         }).on("error", () => {
           // No error is expected from watching a directory itself; this keeps
-          // one from failing the file, and `downloadUntilFirstFileHeld` still
-          // fails if the download's first file is never held.
+          // one from failing the file, and `downloadUntilFirstFileSeen` still
+          // fails if the download's first file is never seen.
         })
       ),
       (watcher) => Effect.sync(() => watcher.close())
     ))
-  const held = Effect.sync(() => created.filter(({ descriptor }) => holdsDownload(descriptor))).pipe(
-    Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (files) => files.length > 0 }),
-    Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed([]) }),
-    Effect.map((files) => files.map(({ path }) => path))
-  )
-  return { directories, held }
+  const createdSince = (mark: number) =>
+    Effect.sync(() =>
+      created.slice(mark).filter(({ descriptor }) => descriptor === undefined || holdsDownload(descriptor))
+    ).pipe(
+      Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (files) => files.length > 0 }),
+      Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed([]) }),
+      Effect.map((files) => files.map(({ path }) => path))
+    )
+  return { directories, mark: Effect.sync(() => created.length), createdSince } satisfies FirstFiles
 })
 
-/** How many downloads `downloadUntilFirstFileHeld` tries before it fails. */
+/** How many downloads `downloadUntilFirstFileSeen` tries before it fails. */
 const firstFileDownloads = 5
 
 /**
  * Downloads `/download` of `origin` on `page`, which the browser cancels, until
- * `firstFiles` holds the download's first file, up to `firstFileDownloads`
- * times, and gives the paths of the files held. Chromium deletes the file
- * within milliseconds of creating it, and on a busy machine the watcher's
- * callback can run only after that, too late to open it. Misses in every
- * download almost always mean that no first file was created in the watched
- * `directories`.
+ * `firstFiles` sees the download's first file created, up to
+ * `firstFileDownloads` times, and gives the paths of the files it saw created
+ * during the download that did. Misses in every download almost always mean
+ * that no first file was created in the watched `directories`.
  */
-const downloadUntilFirstFileHeld = Effect.fn("Downloads.downloadUntilFirstFileHeld")(function*(
+const downloadUntilFirstFileSeen = Effect.fn("Downloads.downloadUntilFirstFileSeen")(function*(
   page: Page.Page,
   origin: string,
-  firstFiles: { readonly directories: ReadonlyArray<string>; readonly held: Effect.Effect<ReadonlyArray<string>> }
+  firstFiles: FirstFiles
 ) {
   for (let attempt = 1; attempt <= firstFileDownloads; attempt++) {
+    const mark = yield* firstFiles.mark
     const canceled = yield* download(
       page,
       Page.navigate(page, `${origin}/download`, { maxWait: "10 seconds" }).pipe(Effect.ignore)
     )
     assert.strictEqual(canceled.state, "canceled")
-    const held = yield* firstFiles.held
-    if (held.length > 0) return held
+    const seen = yield* firstFiles.createdSince(mark)
+    if (seen.length > 0) return seen
   }
   return assert.fail(
-    `In ${firstFileDownloads} downloads, no first file was held in ${firstFiles.directories.join(" or ")}`
+    `In ${firstFileDownloads} downloads, no first file was seen created in ${firstFiles.directories.join(" or ")}`
   )
 })
 
@@ -233,14 +275,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
           () => Effect.ignore(fileSystem.chmod(directory, 0o700))
         ).pipe(Scope.provide(browserScope))
         const launchDirectory = dirname(browser.userDataDir)
-        const held = yield* Effect.scoped(Effect.gen(function*() {
+        const seen = yield* Effect.scoped(Effect.gen(function*() {
           const firstFiles = yield* watchFirstFiles([inherited, join(launchDirectory, "tmp")])
-          return yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+          return yield* downloadUntilFirstFileSeen(page, server.origin, firstFiles)
         }))
         assert.deepStrictEqual(
-          [...new Set(held.map((path) => dirname(path)))],
+          [...new Set(seen.map((path) => dirname(path)))],
           [join(launchDirectory, "tmp")],
-          held.join(", ")
+          seen.join(", ")
         )
         yield* Scope.close(browserScope, Exit.void)
         assert.isFalse(yield* fileSystem.exists(launchDirectory))
@@ -273,7 +315,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
         // The native delegate chooses the initial file before the save prompt,
         // which cancels the download in headless Mode. Observing its creation
         // here checks the real Session preference.
-        yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+        yield* downloadUntilFirstFileSeen(page, server.origin, firstFiles)
         // Chrome's off-the-record save prompt cancels in headless Mode. Allow
         // this test download at the native destination checked above, so its
         // completed file exercises the Session's existing cleanup too.
