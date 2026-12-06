@@ -31,6 +31,17 @@ const readIn = (stateDirectory: string) =>
     Effect.catchTag("KeyUnavailable", (refused) => Effect.succeed(refused))
   )
 
+/** Why the key file is refused on Windows at a name that is a link or a junction. */
+const linkOrJunction = "it is a symbolic link or a junction, which is not followed"
+
+/** Why there is no key file at its name. */
+const noSuchFile = "there is no such file; xrio serve writes it as it starts"
+
+/** Why a path given in Windows' extended form with `part`, a `.` or a `..`, is refused. */
+const dotRefusal = (part: string) =>
+  `its path, given in its extended form, holds the part ${JSON.stringify(part)}, which Windows and Node's path `
+  + "module may read otherwise, and xrio serve refuses such a state directory: name the folder without it"
+
 /** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
 const refusedIn = (stateDirectory: string) =>
   Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
@@ -442,43 +453,42 @@ describe("KeyFile.read", () => {
       }).pipe(Effect.scoped)
   )
 
-  // Windows has no named pipe in a folder; its links are its own case below.
-  it.effect.skipIf(onWindows)(
-    "refuses what is not a file, without following a link or waiting on a pipe",
-    () =>
-      Effect.gen(function*() {
-        const missing = yield* directory
-        const holdsDirectory = yield* directory
-        yield* Effect.promise(() => mkdir(join(holdsDirectory, "engine.key")))
-        const linked = yield* directory
-        const elsewhere = join(yield* directory, "key")
-        yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
-        yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
+  it.effect("refuses what is not a file, without following a link or waiting on a pipe", () =>
+    Effect.gen(function*() {
+      const missing = yield* directory
+      const holdsDirectory = yield* directory
+      yield* Effect.promise(() => mkdir(join(holdsDirectory, "engine.key")))
+      const linked = yield* directory
+      const elsewhere = join(yield* directory, "key")
+      yield* Effect.promise(() => writeFile(elsewhere, key, { mode: 0o600 }))
+      yield* Effect.promise(() => symlink(elsewhere, join(linked, "engine.key")))
+      const underFile = yield* directory
+      yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
+      const cases: Array<readonly [string, string]> = [
+        [missing, noSuchFile],
+        [holdsDirectory, "it is not a file"],
+        [linked, onWindows ? linkOrJunction : "it is a symbolic link, which is not followed"],
+        // A state directory that is a file, whose key file the system cannot open: on Linux and macOS its code, not
+        // its message; on Windows no such entry, as Windows says of a path through a file.
+        [join(underFile, "state"), onWindows ? noSuchFile : "it cannot be read (ENOTDIR)"]
+      ]
+      // Windows has no named pipe in a folder.
+      if (!onWindows) {
         // A pipe no process writes to: a read that waited on it would never end.
         const piped = yield* directory
         execFileSync("mkfifo", [join(piped, "engine.key")])
-        const underFile = yield* directory
-        yield* Effect.promise(() => writeFile(join(underFile, "state"), "not a directory"))
-        for (
-          const [stateDirectory, reason] of [
-            [missing, "there is no such file; xrio serve writes it as it starts"],
-            [holdsDirectory, "it is not a file"],
-            [linked, "it is a symbolic link, which is not followed"],
-            [piped, "it is not a file"],
-            // A state directory that is a file, whose key file the system cannot open: its code, not its message.
-            [join(underFile, "state"), "it cannot be read (ENOTDIR)"]
-          ] as const
-        ) {
-          const read = yield* readIn(stateDirectory)
-          assert.instanceOf(read, KeyUnavailable, reason)
-          assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
-          assert.strictEqual(
-            read instanceof KeyUnavailable ? read.message : "",
-            `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
-          )
-        }
-      }).pipe(Effect.scoped)
-  )
+        cases.push([piped, "it is not a file"])
+      }
+      for (const [stateDirectory, reason] of cases) {
+        const read = yield* readIn(stateDirectory)
+        assert.instanceOf(read, KeyUnavailable, reason)
+        assert.strictEqual(read instanceof KeyUnavailable ? read.reason : "", reason)
+        assert.strictEqual(
+          read instanceof KeyUnavailable ? read.message : "",
+          `The Engine's key file ${join(stateDirectory, "engine.key")} cannot be used: ${reason}`
+        )
+      }
+    }).pipe(Effect.scoped))
 
   it.effect("refuses to read the key file on Windows where the runtime has no node:ffi, naming the Node release that has it", () =>
     Effect.gen(function*() {
@@ -496,6 +506,50 @@ describe("KeyFile.read", () => {
             + "and this runtime has not: run the client on such a Node, or give the client its key"
         )
       }
+    }).pipe(Effect.scoped))
+
+  it.effect("refuses on Windows an extended path with a . or .. part before it loads node:ffi", () =>
+    Effect.gen(function*() {
+      // No node:ffi: a path the check let through would be refused for that instead.
+      const asOnWindows = Effect.provideService(KeyFile.FfiHost, {
+        windows: true,
+        load: () => Promise.resolve(undefined)
+      })
+      for (
+        const [given, part] of [
+          ["\\\\?\\C:\\new\\..\\state", ".."],
+          ["\\\\.\\C:\\new\\.\\state", "."],
+          ["\\\\?\\C:/new/../state", ".."]
+        ] as const
+      ) {
+        assert.strictEqual(yield* refusedIn(given).pipe(asOnWindows), dotRefusal(part), given)
+      }
+      // A name that only holds dots is no such part.
+      assert.notStrictEqual(yield* refusedIn("\\\\?\\C:\\new\\..state").pipe(asOnWindows), dotRefusal(".."))
+    }))
+
+  it.effect("refuses the key file on Windows where the account this process runs as cannot be read", () =>
+    Effect.gen(function*() {
+      const stateDirectory = yield* directory
+      yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+      // A node:ffi whose Windows functions refuse to open this process's token.
+      const ffi = {
+        dlopen: (library: string) => ({
+          functions: library === "kernel32.dll"
+            ? { GetCurrentProcess: () => 1n, CloseHandle: () => 1 }
+            : { OpenProcessToken: () => 0 }
+        }),
+        toBuffer: () => Buffer.alloc(0),
+        getRawPointer: () => 0n
+      }
+      const read = yield* refusedIn(stateDirectory).pipe(
+        Effect.provideService(KeyFile.FfiHost, { windows: true, load: () => Promise.resolve(ffi) })
+      )
+      assert.strictEqual(
+        read,
+        "who may read it cannot be checked, since for this process the account it runs as could not be read: "
+          + "its token could not be opened; give the client its key"
+      )
     }).pipe(Effect.scoped))
 
   it.effect.runIf(onWindows)(
@@ -518,29 +572,48 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a symbolic link, a junction and a folder at the key file's name, each to a private key, unfollowed",
+    "refuses on Windows a symbolic link at the key file's name to a private key, unfollowed",
     () =>
       Effect.gen(function*() {
         const stateDirectory = yield* directory
-        const file = join(stateDirectory, "engine.key")
-        // The key moved aside, private as the folder passes its list on, and a link to it put at its name.
+        // The key kept aside, private as the folder passes its list on, and a link to it put at its name.
         const kept = join(stateDirectory, "kept.key")
         yield* Effect.promise(() => writeFile(kept, key))
-        symlinkSync(kept, file, "file")
-        const link = "it is a symbolic link or a junction, which is not followed"
-        assert.strictEqual(yield* refusedIn(stateDirectory), link)
-        yield* Effect.promise(() => rm(file))
-        // A junction at its name, to a private folder that holds a key file.
+        symlinkSync(kept, join(stateDirectory, "engine.key"), "file")
+        assert.strictEqual(yield* refusedIn(stateDirectory), linkOrJunction)
+        assert.strictEqual(readFileSync(kept, "utf8"), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a junction at the key file's name to a private folder that holds a key",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
         const inner = join(stateDirectory, "inner")
         yield* Effect.promise(() => mkdir(inner))
         yield* Effect.promise(() => writeFile(join(inner, "engine.key"), key))
-        symlinkSync(inner, file, "junction")
-        assert.strictEqual(yield* refusedIn(stateDirectory), link)
-        yield* Effect.promise(() => rm(file))
-        // The folder itself at its name.
-        yield* Effect.promise(() => rename(inner, file))
-        assert.strictEqual(yield* refusedIn(stateDirectory), "it is not a file")
-        assert.strictEqual(readFileSync(kept, "utf8"), key)
+        symlinkSync(inner, join(stateDirectory, "engine.key"), "junction")
+        assert.strictEqual(yield* refusedIn(stateDirectory), linkOrJunction)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory given in its extended form with a . or .. part, and reads none through it",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+        yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
+        // Each would reach this state directory's key file if the part were dropped, as Node's path module drops it.
+        for (
+          const [given, part] of [[`\\\\?\\${stateDirectory}\\inner\\..`, ".."], [
+            `\\\\?\\${stateDirectory}\\.`,
+            "."
+          ]] as const
+        ) {
+          assert.strictEqual(yield* refusedIn(given), dotRefusal(part), given)
+        }
       }).pipe(Effect.scoped)
   )
 })

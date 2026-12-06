@@ -4,7 +4,9 @@
  * made private as the Engine makes its state directory, so that a key file
  * written in it takes a list the Engine and a client take as private; and
  * a grant a user would add, through Windows' own `icacls`, run from
- * Windows' system folder. Each does nothing on any other system.
+ * Windows' system folder. `makePrivate` does nothing on any other system;
+ * `icacls` is for Windows alone. The Engine's tests have a helper of their
+ * own for `icacls`, which an MIT package's tests do not import.
  *
  * @module
  */

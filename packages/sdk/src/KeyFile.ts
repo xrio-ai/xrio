@@ -206,7 +206,7 @@ export interface ReadOptions {
 export const FfiHost = Context.Reference<
   { readonly windows: boolean; readonly load: () => Promise<object | undefined> }
 >(
-  "xrio-sdk/KeyFile/FfiHost",
+  "xrio/sdk/KeyFile/FfiHost",
   { defaultValue: () => ({ windows: process.platform === "win32", load: loadFfi }) }
 )
 
@@ -223,14 +223,14 @@ const loadFfi = (): Promise<object | undefined> =>
  * Reads the key in the key file of `stateDirectory`, or of the default state
  * directory when it is not given (`pathOf`). Only a regular file of at most
  * `maxKeyFileBytes` that holds a key, with space around it, is taken, never
- * through a symbolic link, so that a read never waits on another process and
- * nothing but a key is sent to the Engine; and only one the Engine takes as
- * its own, since a key that another user may have read is one that user may
- * send. The key comes back redacted, so that logging it, or the client that
- * holds it, shows no key.
+ * through a symbolic link, so that nothing but a key is sent to the Engine;
+ * and only one whose key no other user may have read, since a key that
+ * another user may have read is one that user may send. The key comes back
+ * redacted, so that logging it, or the client that holds it, shows no key.
  *
  * On Linux and macOS the file is opened without following a symbolic link
- * and without waiting on a named pipe, and it must be this user's, with a
+ * and without waiting on a named pipe, so that a read never waits on another
+ * process, and it must be one the Engine takes as its own: this user's, with a
  * mode that gives the group and other users no right to it
  * (`ownershipProblem`), read from the handle its bytes are read through and
  * judged before any of them is read. Where the runtime will not say which
@@ -257,14 +257,14 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
  * The bytes of the key file at `path` on Linux and macOS, up to one past
  * `maxKeyFileBytes`, read as `read` says, or why they cannot be taken.
  */
-const readOpened = (
+const readOpened = Effect.fn("KeyFile.readOpened")(function*(
   path: string,
   unavailable: (reason: string) => KeyUnavailable,
   options: ReadOptions
-): Effect.Effect<Buffer, KeyUnavailable> => {
+) {
   const system = <A>(use: () => Promise<A>) =>
     Effect.tryPromise({ try: use, catch: (cause) => unavailable(systemReason(cause)) })
-  return Effect.acquireUseRelease(
+  return yield* Effect.acquireUseRelease(
     system(() => open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)),
     (handle) =>
       Effect.gen(function*() {
@@ -283,12 +283,14 @@ const readOpened = (
       }),
     (handle) => Effect.promise(() => handle.close())
   )
-}
+})
 
 /**
  * The bytes of the key file at `path` on Windows, up to one past
  * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads
- * its own: through `node:ffi`, by the contract's Windows read
+ * its own. A path given in its extended form with a `.` or `..` part is
+ * refused first, by that part (`dotInExtended`), as `xrio serve` refuses
+ * such a state directory. The file is read through `node:ffi`, by the contract's Windows read
  * (`xrio-contract/windows`), loaded only here, from one handle on the entry
  * at `path`, opened as itself, which gives its kind, its access list and its
  * bytes (`entryWith`), so that the list judged is that of the file whose
@@ -301,13 +303,21 @@ const readOpened = (
  * calls, nothing of the file can be checked, and it is refused, naming the
  * Node release that has it (`firstFfiRelease`). The calls are synchronous,
  * on the caller's thread, once, as a client is made: they block the program
- * for as long as Windows takes to open and read the file. A client given its
- * key reads no file.
+ * for as long as Windows takes to open and read the file, which may wait on
+ * another process, as on one that holds a lock on the file. A client given
+ * its key reads no file.
  */
 const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   path: string,
   unavailable: (reason: string) => KeyUnavailable
 ) {
+  const dot = dotInExtended(path)
+  if (dot !== undefined) {
+    return yield* unavailable(
+      `its path, given in its extended form, holds the part ${JSON.stringify(dot)}, which Windows and Node's path `
+        + "module may read otherwise, and xrio serve refuses such a state directory: name the folder without it"
+    )
+  }
   const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
   const refused = Effect.mapError((failure: SecurityCallFailed) => unavailable(failure.reason))
   const withoutFfi =
@@ -319,8 +329,7 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   const user = yield* Windows.userWith(functions).pipe(
     Effect.mapError((failure) =>
       unavailable(
-        `who may read it cannot be checked, since the account this program runs as cannot be read from Windows `
-          + `(${failure.reason}): give the client its key`
+        `who may read it cannot be checked, since for this process ${failure.reason}; give the client its key`
       )
     )
   )
@@ -333,6 +342,19 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   if (problem !== undefined) return yield* unavailable(`${problem}, and the Engine refuses such a key file`)
   return entry.contents
 })
+
+/**
+ * The part of `path`, given in Windows' extended form, `\\?\` or `\\.\`
+ * before it, that is `.` or `..`, if one is, between either separator: Node's
+ * path module drops such a part, as it makes the path the one Windows opens,
+ * where Windows reads it as a name, so the two would read two folders. The
+ * Engine refuses such a path as it opens a state directory, by the same rule,
+ * which an MIT package does not import, so a change to one is made to both.
+ */
+const dotInExtended = (path: string) =>
+  /^\\\\[?.]\\/u.test(path)
+    ? path.slice(4).split(/[\\/]/u).find((part) => part === "." || part === "..")
+    : undefined
 
 /**
  * This process's effective user, by uid, or nothing where the runtime will
