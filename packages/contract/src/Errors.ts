@@ -150,8 +150,8 @@ export const blockedDescription =
  * earlier attempt read it; attempts the network or the browser failed may
  * come between the two, and one that is itself the last attempt leaves the
  * Fetch ending with its own failure (`blockedDescription`). A Search also
- * ends with it when its results page
- * did not answer its query, as `blockedDescription` says.
+ * ends with it when its results page did not answer its query, as
+ * `blockedDescription` says.
  */
 export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
   message: Schema.String,

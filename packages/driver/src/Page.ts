@@ -2275,11 +2275,17 @@ export type DocumentResponse =
   }
 
 /**
- * Whether a redirect the browser reports as it sends a request again is one
- * it made itself, which no site sent: Chromium marks each so, with the status
- * text "Internal Redirect", as to send a request again with a client hint it
- * was asked for or to keep to a site's HSTS rule, or with a
- * `Non-Authoritative-Reason` header, as to upgrade a request to HTTPS.
+ * Whether a redirect the browser reports as it sends a request again, which
+ * the network did not receive, is one the browser made itself, which no site
+ * sent: Chromium marks each so, with the status text "Internal Redirect", as
+ * to send a request again with a client hint it was asked for or to keep to
+ * a site's HSTS rule, or with a `Non-Authoritative-Reason` header, as to
+ * upgrade a request to HTTPS. A site can send either mark itself, so it is
+ * read only of a redirect the network did not receive, which Chromium's
+ * report tells apart (`redirectHasExtraInfo`): one the network received is
+ * the site's, whatever it carries. A site's redirect from the browser's cache
+ * that carries a mark is taken for the browser's own, since nothing else in
+ * the report tells the two apart.
  */
 const madeByBrowser = (response: Network.Response): boolean =>
   response.statusText === "Internal Redirect" ||
@@ -2305,7 +2311,12 @@ const madeByBrowser = (response: Network.Response): boolean =>
  * the browser's report of the redirect: one taken from the browser's cache,
  * whose headers never come, and one whose headers come later, as `Network`,
  * so that a redirect followed is never missed while they are awaited. A
- * redirect the browser made itself is not reported: no site sent it.
+ * redirect the browser made itself is not reported: no site sent it. The
+ * browser reports headers as the network received them only of a request it
+ * sent over the network, which none of its own redirects is, so a redirect
+ * whose headers it says it will report is the site's answer: the network
+ * received it, or, for a request the browser sends again with a client hint
+ * the site asked for, the site's response that asked.
  *
  * The response the page gets comes as `Page`: a text one only once the
  * browser has sniffed its first 1,024 bytes, or its end, so that one whose
@@ -2356,7 +2367,7 @@ export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses
         if (params.redirectHasExtraInfo && unreported) request.owed.push(redirect)
         request.url = params.request.url
         request.reported = false
-        return unreported && !madeByBrowser(params.redirectResponse)
+        return unreported && (params.redirectHasExtraInfo || !madeByBrowser(params.redirectResponse))
           ? Result.succeed({
             _tag: "Redirected",
             loaderId: request.loaderId,

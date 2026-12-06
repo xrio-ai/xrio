@@ -1599,7 +1599,7 @@ describe("Page.observeDocumentResponses", () => {
         yield* headersReceived(browser, "L1", 302, { location: "/page" })
         yield* headersReceived(browser, "L1", 503)
         yield* responded("https://a.test/page", 503)
-        // A request sent again whose redirected response's headers the browser says it reports none of, as for one from its cache.
+        // A request sent again whose redirect's headers the browser says it reports none of, as one from its cache.
         yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/one" })
         yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://a.test/two" }, {
           redirectedFrom: 302,
@@ -1622,7 +1622,7 @@ describe("Page.observeDocumentResponses", () => {
     Effect.gen(function*() {
       const { browser, page, responded } = yield* openPage()
       const responses = yield* Page.observeDocumentResponses(page)
-      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 3)))
+      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 5)))
       // An upgrade to HTTPS, then an HSTS rule's redirect, as Chromium makes them, neither with headers to report.
       yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "http://a.test/" })
       yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" }, {
@@ -1652,10 +1652,22 @@ describe("Page.observeDocumentResponses", () => {
         redirect: { statusText: "Internal Redirect", headers: { Location: "http://a.test/" } }
       })
       yield* responded("http://a.test/", 200)
+      // A site's redirect that carries both marks, which the network received, its headers due after the next request.
+      yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://c.test/" })
+      yield* requestSent(browser, { id: "L2", loaderId: "L2", url: "https://c.test/next" }, {
+        redirectedFrom: 302,
+        redirect: {
+          statusText: "Internal Redirect",
+          headers: { Location: "/next", "Non-Authoritative-Reason": "Site" }
+        }
+      })
+      yield* headersReceived(browser, "L2", 302, { location: "/next", "non-authoritative-reason": "Site" })
       assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
         ["Redirected", "L1", 2, "https://b.test/", 301],
         ["Network", "L1", 3, "https://b.test/home", 403, { "critical-ch": "Sec-CH-UA-Full-Version-List" }],
-        ["Page", "L1", 4, 200]
+        ["Page", "L1", 4, 200],
+        ["Redirected", "L2", 0, "https://c.test/", 302],
+        ["Network", "L2", 0, "https://c.test/", 302, { location: "/next", "non-authoritative-reason": "Site" }]
       ])
     }))
 
@@ -1663,9 +1675,10 @@ describe("Page.observeDocumentResponses", () => {
     Effect.gen(function*() {
       const { browser, page, responded } = yield* openPage()
       const responses = yield* Page.observeDocumentResponses(page)
-      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 3)))
+      const read = yield* Effect.forkChild(Stream.runCollect(Stream.take(responses, 4)))
       // A critical-hint resend reported before the headers of the 429 it threw away, which come only after the
-      // page's response; then a header report of no response owed, the page's own.
+      // page's response; then a header report of no response owed, the page's own. The resend, whose report says the
+      // headers before it are owed, follows a response the network received, so it is reported as the site's answer.
       yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" })
       yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, {
         redirectedFrom: 307,
@@ -1675,6 +1688,7 @@ describe("Page.observeDocumentResponses", () => {
       yield* headersReceived(browser, "L1", 429, { "retry-after": "600" })
       yield* headersReceived(browser, "L1", 200)
       assert.deepStrictEqual((yield* Fiber.join(read)).map(reportOf), [
+        ["Redirected", "L1", 0, "https://a.test/page", 307],
         ["Page", "L1", 1, 200],
         ["Network", "L1", 0, "https://a.test/page", 429, { "retry-after": "600" }],
         ["Network", "L1", 1, "https://a.test/page", 200, {}]
