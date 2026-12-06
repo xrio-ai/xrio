@@ -6,25 +6,23 @@ import { execFileSync } from "node:child_process"
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
+import { addressBook, user } from "xrio-contract/test/StandIns"
 import { type EntryFunctions, entryWith, SecurityCallFailed } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
 import * as NodeFfi from "../src/NodeFfi.ts"
-import * as WindowsCalls from "../src/WindowsCalls.ts"
+import * as WindowsSecurity from "../src/WindowsSecurity.ts"
 import * as FfiProcess from "./FfiProcess.ts"
 import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
 
-/** A user's security identifier, of the form Windows gives a local account's. */
-const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
-
 /** Where a stand-in says Windows made a security descriptor. */
 const descriptor = 0x7000n
 
-describe("WindowsCalls.functionsOf", () => {
+describe("WindowsSecurity.functionsOf", () => {
   it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>
     Effect.gen(function*() {
       for (const module of [undefined, {}, { dlopen: "not a function" }, { dlopen: () => ({}) }]) {
-        const failed = yield* Effect.flip(WindowsCalls.functionsOf("C:\\Users\\a\\state", module, "24.22.1"))
+        const failed = yield* Effect.flip(WindowsSecurity.functionsOf("C:\\Users\\a\\state", module, "24.22.1"))
         assert.strictEqual(failed.path, "C:\\Users\\a\\state")
         assert.strictEqual(failed.reason, NodeFfi.windowsNeeds("24.22.1"))
         assert.include(failed.reason, "on Windows, xrio needs Node 26.12.1 or later, and this is Node 24.22.1")
@@ -32,7 +30,7 @@ describe("WindowsCalls.functionsOf", () => {
     }))
 })
 
-describe.runIf(FfiProcess.hasFfi)("WindowsCalls on a Node whose node:ffi is turned off", () => {
+describe.runIf(FfiProcess.hasFfi)("WindowsSecurity on a Node whose node:ffi is turned off", () => {
   it.effect(
     "refuses the read of an entry with the release it needs, where the Engine reads one",
     () =>
@@ -80,7 +78,7 @@ const powershell = (script: string) =>
     { windowsHide: true, encoding: "utf8" }
   )
 
-describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
+describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () => {
   it.effect("reads each name as Windows holds it, a conditional entry by its type alone, and a hard link's names", () =>
     Effect.gen(function*() {
       const parent = mkdtempSync(join(tmpdir(), "entry-security-"))
@@ -88,7 +86,7 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
       const folder = join(parent, "state")
       yield* AccessList.makePrivateFolder(folder)
       const identifier = yield* AccessList.user
-      const own = yield* WindowsCalls.entryOf(folder)
+      const own = yield* WindowsSecurity.entryOf(folder)
       assert.strictEqual(own?.kind, "Folder")
       assert.isTrue(own?.list.protected)
       // In the order Windows keeps them, which may differ from the order the list was written in.
@@ -112,7 +110,7 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
         )
       }
       mkdirSync(join(folder, "sub"))
-      assert.strictEqual((yield* WindowsCalls.entryOf(join(folder, "sub")))?.kind, "Folder")
+      assert.strictEqual((yield* WindowsSecurity.entryOf(join(folder, "sub")))?.kind, "Folder")
       // A conditional grant, set from a descriptor's text through .NET, read as an entry of its own type, with no
       // account read.
       const conditional = join(folder, "conditional")
@@ -128,7 +126,7 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
       )
       // The conditional entry, of its own type with no account read; the others, plain grants, as Windows gives them
       // from the folder again when a list is set.
-      const read = yield* WindowsCalls.entryOf(conditional)
+      const read = yield* WindowsSecurity.entryOf(conditional)
       const entries = read?.list.entries ?? []
       assert.deepStrictEqual(
         entries.filter((entry) => entry.type !== 0).map((entry) => [entry.type, entry.account]),
@@ -140,16 +138,16 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
       const outside = join(parent, "outside")
       writeFileSync(outside, "x")
       linkSync(outside, join(folder, "linked"))
-      assert.strictEqual((yield* WindowsCalls.entryOf(join(folder, "linked")))?.links, 2)
+      assert.strictEqual((yield* WindowsSecurity.entryOf(join(folder, "linked")))?.links, 2)
       // Nothing there.
-      assert.isUndefined(yield* WindowsCalls.entryOf(join(folder, "missing")))
+      assert.isUndefined(yield* WindowsSecurity.entryOf(join(folder, "missing")))
       // A file whose list this user and its owner are denied reading.
       const hidden = join(folder, "hidden")
       writeFileSync(hidden, "x")
       icacls(hidden, "/deny", `*${identifier}:(RC)`, "*S-1-3-4:(RC)")
       // Opened with backup semantics where this account's backup privilege is enabled, as a hosted runner's is, and
       // not opened at all where it is not.
-      const refused = yield* Effect.flip(WindowsCalls.entryOf(hidden))
+      const refused = yield* Effect.flip(WindowsSecurity.entryOf(hidden))
       assert.isTrue(
         refused.reason === "this user may not read its access list"
           || refused.reason.startsWith("it is there, but it could not be opened to read its owner and access list"),
@@ -164,7 +162,7 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
       const file = join(folder, "current.json")
       const aside = join(folder, "aside.json")
       writeFileSync(file, "{}")
-      const functions = (yield* WindowsCalls.functionsOf(file, NodeFfi.load(), process.versions.node)).read
+      const functions = (yield* WindowsSecurity.functionsOf(file, NodeFfi.load(), process.versions.node)).read
       // Windows' own functions, with the name made a link to the very same file, moved aside, just before the open.
       let changed = false
       const wrapped: EntryFunctions = {
@@ -194,17 +192,17 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows", () => {
         Effect.gen(function*() {
           // A folder this process makes is this user's or, made with an administrator's full rights, the
           // administrators'; either is an owner a private folder may have.
-          const own = (yield* WindowsCalls.entryOf(parent))?.owner ?? ""
+          const own = (yield* WindowsSecurity.entryOf(parent))?.owner ?? ""
           assert.isUndefined(AccessList.ownerProblemOf(own, yield* AccessList.user), own)
           const folder = join(parent, "folder")
           mkdirSync(folder)
           for (const owner of ["S-1-5-19", "S-1-5-18", "S-1-5-32-545"]) {
             icacls(folder, "/setowner", `*${owner}`)
-            assert.strictEqual((yield* WindowsCalls.entryOf(folder))?.owner, owner)
+            assert.strictEqual((yield* WindowsSecurity.entryOf(folder))?.owner, owner)
           }
           const junction = join(parent, "junction")
           symlinkSync(folder, junction, "junction")
-          const read = yield* WindowsCalls.entryOf(junction)
+          const read = yield* WindowsSecurity.entryOf(junction)
           assert.strictEqual(read?.owner, own)
           assert.isTrue(read?.reparsePoint)
         }),
@@ -244,17 +242,6 @@ const daclAt = 0x7100n
 /** The handle a stand-in gives on a folder it makes. */
 const folderHandle = 0x99n
 
-/** `node:ffi`'s `getRawPointer` for a stand-in: each buffer's address is one it is given the first time it is asked for. */
-const addressBook = () => {
-  const buffers = new Map<bigint, Buffer>()
-  return (buffer: Buffer) => {
-    for (const [address, known] of buffers) if (known === buffer) return address
-    const address = 0x10000n + BigInt(buffers.size) * 0x1000n
-    buffers.set(address, buffer)
-    return address
-  }
-}
-
 /**
  * Stand-ins for Windows' functions that make a folder, each step
  * replaceable: whether the descriptor is made from its text and gives a
@@ -273,7 +260,7 @@ const folderStandIns = (
     readonly setStatus?: number
     readonly makeThrows?: boolean
   } = {}
-): WindowsCalls.FolderFunctions => {
+): WindowsSecurity.FolderFunctions => {
   const addressOf = addressBook()
   /** The part of `buffer`, given to a call, that `address` points to, `length` bytes; the case fails if it is outside. */
   const within = (buffer: Buffer, address: bigint, length: number) => {
@@ -356,11 +343,11 @@ const folderStandIns = (
 
 const list = AccessList.privateList(user)
 
-describe("WindowsCalls.makeFolderWith", () => {
+describe("WindowsSecurity.makeFolderWith", () => {
   it.effect("makes the folder by its extended path, with the descriptor Windows made from the list, and marks it through the handle the making gave", () =>
     Effect.gen(function*() {
       const calls = newFolderCalls()
-      assert.isTrue(yield* WindowsCalls.makeFolderWith(folderStandIns(calls), "C:\\state\\it's $HOME `x", list))
+      assert.isTrue(yield* WindowsSecurity.makeFolderWith(folderStandIns(calls), "C:\\state\\it's $HOME `x", list))
       assert.deepStrictEqual(calls.converted, [{ text: `${list}\0`, revision: 1 }])
       // Made and never opened (FILE_CREATE), a folder (FILE_DIRECTORY_FILE), named as Windows' object manager names
       // the extended path, case aside as a path is read, with the descriptor; the handle may list the folder, read
@@ -384,7 +371,7 @@ describe("WindowsCalls.makeFolderWith", () => {
   it.effect("names a server's share as Windows' object manager does", () =>
     Effect.gen(function*() {
       const calls = newFolderCalls()
-      assert.isTrue(yield* WindowsCalls.makeFolderWith(folderStandIns(calls), "\\\\server\\share\\state", list))
+      assert.isTrue(yield* WindowsSecurity.makeFolderWith(folderStandIns(calls), "\\\\server\\share\\state", list))
       assert.strictEqual(calls.made[0]?.name, "\\??\\UNC\\server\\share\\state")
     }))
 
@@ -392,7 +379,7 @@ describe("WindowsCalls.makeFolderWith", () => {
     Effect.gen(function*() {
       const calls = newFolderCalls()
       assert.isFalse(
-        yield* WindowsCalls.makeFolderWith(folderStandIns(calls, { made: 0xc0000035 }), "C:\\state", list)
+        yield* WindowsSecurity.makeFolderWith(folderStandIns(calls, { made: 0xc0000035 }), "C:\\state", list)
       )
       assert.deepStrictEqual(calls.set, [])
       assert.deepStrictEqual(calls.closed, [])
@@ -403,7 +390,7 @@ describe("WindowsCalls.makeFolderWith", () => {
     Effect.gen(function*() {
       const calls = newFolderCalls()
       const failed = yield* Effect.flip(
-        WindowsCalls.makeFolderWith(folderStandIns(calls, { made: 0xc000003a }), "C:\\a\\b", list)
+        WindowsSecurity.makeFolderWith(folderStandIns(calls, { made: 0xc000003a }), "C:\\a\\b", list)
       )
       assert.deepStrictEqual(
         failed,
@@ -417,7 +404,7 @@ describe("WindowsCalls.makeFolderWith", () => {
     Effect.gen(function*() {
       const calls = newFolderCalls()
       const failed = yield* Effect.flip(
-        WindowsCalls.makeFolderWith(folderStandIns(calls, { setStatus: 5 }), "C:\\state", list)
+        WindowsSecurity.makeFolderWith(folderStandIns(calls, { setStatus: 5 }), "C:\\state", list)
       )
       assert.deepStrictEqual(
         failed,
@@ -434,7 +421,7 @@ describe("WindowsCalls.makeFolderWith", () => {
     Effect.gen(function*() {
       const unread = newFolderCalls()
       const refused = yield* Effect.flip(
-        WindowsCalls.makeFolderWith(folderStandIns(unread, { converted: false }), "C:\\state", "D:(nonsense")
+        WindowsSecurity.makeFolderWith(folderStandIns(unread, { converted: false }), "C:\\state", "D:(nonsense")
       )
       assert.strictEqual(refused.reason, "Windows did not read its access list")
       assert.deepStrictEqual(unread.made, [])
@@ -444,7 +431,7 @@ describe("WindowsCalls.makeFolderWith", () => {
       for (const steps of [{ daclRead: false }, { present: false }]) {
         const noList = newFolderCalls()
         const listUnread = yield* Effect.flip(
-          WindowsCalls.makeFolderWith(folderStandIns(noList, steps), "C:\\state", list)
+          WindowsSecurity.makeFolderWith(folderStandIns(noList, steps), "C:\\state", list)
         )
         assert.strictEqual(listUnread.reason, "Windows gave no access list from its descriptor")
         assert.deepStrictEqual(noList.made, [])
@@ -452,7 +439,7 @@ describe("WindowsCalls.makeFolderWith", () => {
       }
       const thrown = newFolderCalls()
       const failed = yield* Effect.flip(
-        WindowsCalls.makeFolderWith(folderStandIns(thrown, { makeThrows: true }), "C:\\x", list)
+        WindowsSecurity.makeFolderWith(folderStandIns(thrown, { makeThrows: true }), "C:\\x", list)
       )
       assert.include(failed.reason, "making it failed: Error: access violation")
       assert.deepStrictEqual(thrown.freed, [descriptor])
@@ -461,14 +448,14 @@ describe("WindowsCalls.makeFolderWith", () => {
   it.effect("refuses a path that has no extended form, making nothing", () =>
     Effect.gen(function*() {
       const calls = newFolderCalls()
-      const refused = yield* Effect.flip(WindowsCalls.makeFolderWith(folderStandIns(calls), "", list))
+      const refused = yield* Effect.flip(WindowsSecurity.makeFolderWith(folderStandIns(calls), "", list))
       assert.strictEqual(refused.reason, "it is not a path Windows can make a folder at")
       assert.deepStrictEqual(calls.converted, [])
       assert.deepStrictEqual(calls.made, [])
     }))
 })
 
-describe.runIf(process.platform === "win32")("WindowsCalls on Windows, making a folder", () => {
+describe.runIf(process.platform === "win32")("WindowsSecurity on Windows, making a folder", () => {
   it.effect("marks the folder it made, not an entry put in its place between the making and the marking", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(join(tmpdir(), "entry-security-"))),
@@ -476,10 +463,10 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows, making a 
         Effect.gen(function*() {
           const folder = join(parent, "state")
           const aside = join(parent, "aside")
-          const functions = (yield* WindowsCalls.functionsOf(folder, NodeFfi.load(), process.versions.node)).folder
+          const functions = (yield* WindowsSecurity.functionsOf(folder, NodeFfi.load(), process.versions.node)).folder
           // Windows' own functions, with the folder made moved aside, and a folder of an ordinary list put at its
           // name, right after the making and before the marking.
-          const wrapped: WindowsCalls.FolderFunctions = {
+          const wrapped: WindowsSecurity.FolderFunctions = {
             ...functions,
             nt: {
               NtCreateFile: (...args) => {
@@ -491,7 +478,7 @@ describe.runIf(process.platform === "win32")("WindowsCalls on Windows, making a 
             }
           }
           assert.isTrue(
-            yield* WindowsCalls.makeFolderWith(wrapped, folder, AccessList.privateList(yield* AccessList.user))
+            yield* WindowsSecurity.makeFolderWith(wrapped, folder, AccessList.privateList(yield* AccessList.user))
           )
           // What was put at the name keeps the list it took from its parent, untouched; the folder made is private.
           const kept = yield* AccessList.read(folder)

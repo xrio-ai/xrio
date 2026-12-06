@@ -55,6 +55,8 @@ export const firstRelease = "26.12.1"
  * Whether `module`, `node:ffi` as this Node loads it, holds `dlopen` and each
  * function `more` names: false where this Node has none. Each caller narrows
  * by it to the signatures it opens a library by, which it does not read.
+ * The contract's `hasFfi`, which its reads on Windows take, asks the same of
+ * `toBuffer` and `getRawPointer`, and a change to one is made to both.
  */
 export const offers = (module: object | undefined, ...more: ReadonlyArray<string>): boolean =>
   module !== undefined && ["dlopen", ...more].every((name) => typeof Reflect.get(module, name) === "function")

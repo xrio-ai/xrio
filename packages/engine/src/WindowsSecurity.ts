@@ -15,7 +15,7 @@ import * as NodeFfi from "./NodeFfi.ts"
 // the Engine loads it (`NodeFfi.load`), with no program started:
 // - an entry's kind, names, owner, access list and bytes, from one handle on
 //   it, and the account this process runs as, read as the contract reads
-//   them (`EntrySecurity.entryWith`, `EntrySecurity.userWith`), so that the
+//   them (`entryWith`, `userWith`, of `xrio-contract/windows`), so that the
 //   Engine and a client read a file alike;
 // - a folder made with an access list in the one call that makes it:
 //   `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `NtCreateFile`
@@ -212,7 +212,7 @@ type Making = { readonly _tag: "Made" | "There" } | { readonly _tag: "Failed"; r
  * empty. A descriptor whose text gives no access list, which would leave the
  * folder open to every account, makes nothing.
  */
-export const makeFolderWith = Effect.fn("WindowsCalls.makeFolderWith")(function*(
+export const makeFolderWith = Effect.fn("WindowsSecurity.makeFolderWith")(function*(
   functions: FolderFunctions,
   path: string,
   list: string
@@ -291,7 +291,7 @@ export const makeFolderWith = Effect.fn("WindowsCalls.makeFolderWith")(function*
  * cannot be: where this Node has no `node:ffi` (`NodeFfi.windowsNeeds`), or a
  * library could not be opened.
  */
-export const functionsOf = Effect.fn("WindowsCalls.functionsOf")(function*(
+export const functionsOf = Effect.fn("WindowsSecurity.functionsOf")(function*(
   path: string,
   module: object | undefined,
   version: string
@@ -326,19 +326,19 @@ const functions = (path: string) =>
 /**
  * What the entry at `path`, absolute, is, with a regular file's bytes up
  * to one past `limit` where it is given, or `undefined` where nothing is
- * there (`EntrySecurity.entryWith`), through `node:ffi`, which this Node must
+ * there (`entryWith`), through `node:ffi`, which this Node must
  * have (`functionsOf`).
  */
-export const entryOf = Effect.fn("WindowsCalls.entryOf")(function*(path: string, limit?: number) {
+export const entryOf = Effect.fn("WindowsSecurity.entryOf")(function*(path: string, limit?: number) {
   return yield* entryWith((yield* functions(path)).read, path, limit)
 })
 
-/** The security identifier of the account this process runs as (`EntrySecurity.userWith`). */
-export const user = Effect.fn("WindowsCalls.user")(function*() {
+/** The security identifier of the account this process runs as (`userWith`). */
+export const user = Effect.fn("WindowsSecurity.user")(function*() {
   return yield* userWith((yield* functions("this process")).read)
 })
 
 /** Makes the folder `path` with the access list `list` from the call that makes it, and marks it (`makeFolderWith`). */
-export const makeFolder = Effect.fn("WindowsCalls.makeFolder")(function*(path: string, list: string) {
+export const makeFolder = Effect.fn("WindowsSecurity.makeFolder")(function*(path: string, list: string) {
   return yield* makeFolderWith((yield* functions(path)).folder, path, list)
 })

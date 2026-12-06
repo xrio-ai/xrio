@@ -22,7 +22,7 @@ import {
   writeDac,
   writeOwner
 } from "xrio-contract/windows"
-import * as WindowsCalls from "./WindowsCalls.ts"
+import * as WindowsSecurity from "./WindowsSecurity.ts"
 
 /**
  * Windows keeps no mode bits: who may read or change a folder or a file is
@@ -32,9 +32,9 @@ import * as WindowsCalls from "./WindowsCalls.ts"
  * module reads access lists through `node:ffi`, from a handle on each entry,
  * as the entries Windows keeps, and judges them as Linux's checks judge
  * mode bits; it makes a private folder through `node:ffi` too, and reads
- * this user from the process's token (`WindowsCalls`), starting no program.
+ * this user from the process's token (`WindowsSecurity`), starting no program.
  * A file's list is judged, and an entry read, as the contract does it
- * (`problemOf`, `EntrySecurity.entryWith`), so that a client holds the key
+ * (`problemOf`, `entryWith`, of `xrio-contract/windows`), so that a client holds the key
  * file to what the Engine does; a folder's lists are judged here.
  *
  * `xrio` never changes the list of a folder that was already there, since
@@ -371,12 +371,12 @@ export interface Read {
 /**
  * What the entry at `path` is, its kind, its names, its owner and its access
  * list, read through `node:ffi` from one handle on the entry itself
- * (`WindowsCalls.entryOf`), so that a judgment of its owner and its list is
+ * (`WindowsSecurity.entryOf`), so that a judgment of its owner and its list is
  * of one entry, and a link or a junction at `path` is read as itself, not
  * followed; `undefined` where nothing is there.
  */
 export const readEntry = Effect.fn("AccessList.readEntry")(function*(path: string) {
-  const found = yield* WindowsCalls.entryOf(path).pipe(Effect.mapError(unreadable))
+  const found = yield* WindowsSecurity.entryOf(path).pipe(Effect.mapError(unreadable))
   return found === undefined ? undefined : { ...found, list: fromWindows(found.list) } satisfies Read
 })
 
@@ -389,12 +389,12 @@ export interface ReadFile extends Read {
 /**
  * What the entry at `path` is, as `readEntry` gives it, and, where it is a
  * regular file that is no link or junction, its bytes up to one past
- * `limit`, all from one handle on the entry itself (`WindowsCalls.entryOf`),
+ * `limit`, all from one handle on the entry itself (`WindowsSecurity.entryOf`),
  * so that the list judged is the list of the file whose bytes are used, and
  * nothing at `path` is ever followed; `undefined` where nothing is there.
  */
 export const readFile = Effect.fn("AccessList.readFile")(function*(path: string, limit: number) {
-  const found = yield* WindowsCalls.entryOf(path, limit).pipe(Effect.mapError(unreadable))
+  const found = yield* WindowsSecurity.entryOf(path, limit).pipe(Effect.mapError(unreadable))
   if (found === undefined) return undefined
   const { contents, ...entry } = found
   return { ...entry, list: fromWindows(found.list), contents } satisfies ReadFile
@@ -410,10 +410,10 @@ export const read = Effect.fn("AccessList.read")(function*(path: string) {
 /** The security identifier of the account this process runs as, read once. */
 let currentUser: string | undefined
 
-/** The security identifier of the account this process runs as, read from its token (`WindowsCalls.user`). */
+/** The security identifier of the account this process runs as, read from its token (`WindowsSecurity.user`). */
 export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend(() =>
   currentUser === undefined
-    ? WindowsCalls.user().pipe(
+    ? WindowsSecurity.user().pipe(
       Effect.mapError(unreadable),
       Effect.tap((identifier) => Effect.sync(() => (currentUser = identifier)))
     )
@@ -465,7 +465,7 @@ const passedAtDepth = (entries: ReadonlyArray<Entry>) => (depth: number, kind: E
  * whose entries pass on `passing`, is not one that folder may hold, or
  * `undefined` when it is, or when it is gone meanwhile, as a running Engine
  * removes what it caches: its kind, its names and its list read from one
- * handle on it (`WindowsCalls.entryOf`); a link or a junction, which may
+ * handle on it (`WindowsSecurity.entryOf`); a link or a junction, which may
  * lead outside the folder; a file with another name, a hard link, whose
  * names share one list, so that an account that may change the list of a
  * name outside the folder changes this one's; a list with an entry this
@@ -613,7 +613,7 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;RC;;;OW)(A;OICI
 /**
  * Makes the folder `folder`, which is missing and whose parent is there,
  * private to this account in the one call that makes it, with
- * `privateList`'s list (`WindowsCalls.makeFolder`): a folder made first and
+ * `privateList`'s list (`WindowsSecurity.makeFolder`): a folder made first and
  * given its list after takes what its parent passes on meanwhile, and under
  * a parent that lets other accounts add to what it holds, as a drive's root
  * does, another account could put an entry in it, such as a key file, before
@@ -627,7 +627,7 @@ export const privateList = (identifier: string) => `D:PAI(A;OICI;RC;;;OW)(A;OICI
  */
 export const makePrivateFolder = Effect.fn("AccessList.makePrivateFolder")(function*(folder: string) {
   const identifier = yield* user
-  return yield* WindowsCalls.makeFolder(folder, privateList(identifier)).pipe(Effect.mapError(unreadable))
+  return yield* WindowsSecurity.makeFolder(folder, privateList(identifier)).pipe(Effect.mapError(unreadable))
 })
 
 /** An access list that could not be read or set as a failure of the file system, as `chmod`'s would be. */

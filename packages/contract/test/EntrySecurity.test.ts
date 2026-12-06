@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Schema } from "effect"
 import * as EntrySecurity from "../src/EntrySecurity.ts"
+import { addressBook, user } from "./StandIns.ts"
 
 /** `text`, a security identifier as Windows writes one, as the bytes it keeps it in. */
 const sidBytes = (text: string) => {
@@ -50,8 +51,6 @@ const plain = (type: 0 | 1, flags: number, rights: number, account: string): Wri
   rights,
   after: sidBytes(account)
 })
-
-const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
 
 /** A private folder's own list, as Windows keeps it. */
 const privateEntries = [
@@ -598,7 +597,7 @@ describe("EntrySecurity.functionsOf", () => {
         toBuffer: () => Buffer.alloc(0),
         getRawPointer: () => 0n
       }
-      const failed = yield* Effect.flip(EntrySecurity.functionsOf("C:\\x", module, "26.13.1"))
+      const failed = yield* Effect.flip(EntrySecurity.functionsOf("C:\\x", module, "no node:ffi here"))
       assert.include(failed.reason, "Windows' security functions could not be opened: Error: no such library")
     }))
 })
@@ -614,17 +613,6 @@ const newUserCalls = (): UserCalls => ({ tokens: [], read: [], closed: [] })
 
 const currentProcess = 0xffffffffffffffffn
 const token = 0x88n
-
-/** `node:ffi`'s `getRawPointer` for a stand-in: each buffer's address is one it is given the first time it is asked for. */
-const addressBook = () => {
-  const buffers = new Map<bigint, Buffer>()
-  return (buffer: Buffer) => {
-    for (const [address, known] of buffers) if (known === buffer) return address
-    const address = 0x10000n + BigInt(buffers.size) * 0x1000n
-    buffers.set(address, buffer)
-    return address
-  }
-}
 
 /**
  * Stand-ins for Windows' functions that read this process's account, each

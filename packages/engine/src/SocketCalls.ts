@@ -9,8 +9,8 @@ import * as NodeFfi from "./NodeFfi.ts"
 // They are made through Node's own foreign function interface, `node:ffi`,
 // which Node 26.1 added, so nothing compiled ships with the Engine. Every
 // call is synchronous: it holds the event loop while it runs. On Windows,
-// the account a process runs as is read from its token as the contract's
-// `EntrySecurity` reads this process's own (`EntrySecurity.tokenAccount`).
+// the account a process runs as is read from its token as the contract
+// reads this process's own (`tokenAccount`, of `xrio-contract/windows`).
 
 /**
  * A TCP socket as a process holds it: its two ends, each address written as

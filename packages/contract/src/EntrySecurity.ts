@@ -188,8 +188,10 @@ interface Ffi {
 
 /**
  * Whether `module`, `node:ffi` as this Node loads it, holds what the reads
- * use, `dlopen`, `toBuffer` and `getRawPointer`: false where this Node has
- * none, which Node 24 does not, or one without them.
+ * use, `dlopen`, `toBuffer` and `getRawPointer`: false where there is none,
+ * as on Node 24, or one without them. The Engine's `NodeFfi.offers` asks the
+ * same of the functions it names; an MIT package imports nothing of the
+ * Engine's, so each keeps its own, and a change to one is made to both.
  */
 export const hasFfi = (module: object | undefined): module is Ffi =>
   module !== undefined
@@ -332,7 +334,11 @@ const entriesOf = (acl: Buffer): ReadonlyArray<ListEntry> | undefined => {
   return entries
 }
 
-/** Whether `cause` is Node's error for an entry that is not there (`ENOENT`), and no other. */
+/**
+ * Whether `cause` is Node's error for an entry that is not there (`ENOENT`),
+ * and no other: the Engine's `SystemErrors.isMissing`, which an MIT package
+ * does not import, so a change to one is made to both.
+ */
 const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
 
 /**

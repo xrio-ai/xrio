@@ -15,12 +15,10 @@ import {
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { listOf, machineAdministrator } from "xrio-contract/test/Lists"
+import { user } from "xrio-contract/test/StandIns"
 import { keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
 import { icacls } from "./Icacls.ts"
-
-/** A user's security identifier, of the form Windows gives a local account's. */
-const user = "S-1-5-21-3844424287-2097225502-1594716964-1001"
 
 /** The built-in Administrator of another domain than this user's: an account ending in 500. */
 const foreignAdministrator = "S-1-5-21-1111111111-2222222222-3333333333-500"

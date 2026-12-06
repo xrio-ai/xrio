@@ -4,7 +4,7 @@ import type { List } from "./EntrySecurity.ts"
 /**
  * Windows keeps no mode bits: who may read or change a file is its access
  * list, which `0600` does not touch. This module gives an access list as
- * Windows keeps it (`EntrySecurity.List`) in terms a judge reads
+ * Windows keeps it (`List`, as the read gives it) in terms a judge reads
  * (`fromWindows`), and judges whether the list keeps a file private to one
  * user (`problemOf`), as Linux's checks judge mode bits: what the Engine
  * holds a file of its own to, such as its key file, and what a client holds
@@ -57,7 +57,7 @@ const NO_PROPAGATE_INHERIT = 0x04
 const INHERIT_ONLY = 0x08
 const INHERITED = 0x10
 
-/** `list`, as Windows keeps it (`EntrySecurity.List`), in this module's terms. */
+/** `list`, as Windows keeps it (`List`, as the read gives it), in this module's terms. */
 export const fromWindows = (list: List): AccessList => ({
   protected: list.protected,
   entries: list.entries?.map((entry) => ({
@@ -202,10 +202,12 @@ export const problemOf = (list: AccessList, user: string, options: JudgeOptions 
 }
 
 /**
- * Whether `list` gives the owner of its entry nothing but reading the list,
- * by an OWNER RIGHTS entry that holds for the entry itself, as the list the
- * Engine gives a private folder does and passes on: without one, an owner other than this
- * user could always read and change the list, and so give itself any right.
+ * Whether `list` holds an OWNER RIGHTS grant that holds for the entry
+ * itself, as the list the Engine gives a private folder does and passes on,
+ * which takes the place of what the entry's owner may otherwise always do:
+ * without one, an owner other than this user could always read and change
+ * the list, and so give itself any right. What that grant gives is judged
+ * by `problemOf`, which refuses one that gives more than reading the list.
  */
 export const keepsOwnerOut = (list: AccessList): boolean =>
   list.entries?.some((entry) => entry.type === "Allow" && !entry.inheritOnly && entry.trustee === ownerRights)
