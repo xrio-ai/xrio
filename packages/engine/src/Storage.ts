@@ -2185,7 +2185,12 @@ const refuseSharedHolder = Effect.fn("Storage.refuseSharedHolder")(function*(pat
   if (named._tag === "Open" && named.name.replace(/\\$/u, "") === named.root.replace(/\\$/u, "")) return undefined
   let holder = win32.dirname(path)
   for (;;) {
-    const read = yield* AccessList.readEntry(holder).pipe(Effect.mapError(fromAccessList))
+    const at = holder
+    const read = yield* AccessList.readEntry(at).pipe(
+      Effect.mapError((unread) =>
+        new StorageUnavailable({ path, reason: `the folder it is in, ${at}, cannot be read: ${unread.reason}` })
+      )
+    )
     if (read !== undefined) return yield* judgeParent(holder, path, read)
     const above = win32.dirname(holder)
     if (above === holder) return yield* new StorageUnavailable({ path, reason: `no folder above it is there` })

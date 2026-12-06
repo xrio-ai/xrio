@@ -134,9 +134,9 @@ describe.runIf(onWindows)(
             `\\\\?\\${place.drive}\\..\\pipe\\${pipe}`,
             `\\\\?\\UNC\\localhost\\${place.shareName}\\..\\pipe\\${pipe}`
           ]
-          // Where the path is read whole, refused in the words of the rule (`WindowsPaths.problemOf`), which name
-          // Node's own reading of it; where the walk to a missing folder reads it, by the walk's own refusal of a `..`
-          // in the extended form, which comes first. Either way before anything opens it.
+          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of it, where a
+          // way in reads the path whole first, as each that opens a folder does; at `systemPath`, by the walk's own
+          // refusal of a `..` in the extended form, which comes first there. Either way before anything opens it.
           const reading = yield* WindowsSecurity.reading(place.base)
           const walked = "its part \"..\" is not read in a path given in its extended form, where Windows and the path "
             + "module may read it otherwise: name the folder without it"
@@ -145,7 +145,7 @@ describe.runIf(onWindows)(
             assert.include(rule, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
             yield* refusedAtEachWayIn(
               given,
-              (name) => (name === "openStateDirectory" || name === "systemPath" ? walked : rule)
+              (name) => (name === "systemPath" ? walked : rule)
             )
           }
           yield* connectionTime
