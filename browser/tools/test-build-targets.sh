@@ -622,6 +622,17 @@ printf '%s\n%s\n' "$toolchain" "--force --no-download --toolchain-dir . --output
 } | diff -u - "$win_out/XRIO_CHROME_BUILD.txt"
 grep -qx "content_unittests $(sha256sum <"$win_out/content_unittests.exe" | cut -d' ' -f1)" "$win_out/XRIO_NATIVE_TESTS_BUILD.txt" ||
   die "the Windows build's native test record does not name content_unittests.exe"
+# The record gives the folder the build set the toolchain up from, by its
+# real path, and pack.py --tests reads it there: through a link too.
+real_toolchain=$(cd -P "$toolchain" && pwd -P)
+grep -qx "toolchain $real_toolchain" "$win_out/XRIO_NATIVE_TESTS_BUILD.txt" ||
+  die "the Windows build's native test record does not give the toolchain's folder"
+ln -s "$toolchain" "$toolchain_work/named"
+XRIO_WIN_TOOLCHAIN=$toolchain_work/named win_build ||
+  { cat "$work/build.log" >&2; die "a Windows build through a link to the toolchain failed"; }
+rm "$toolchain_work/named"
+[[ $(grep '^toolchain ' "$win_out/XRIO_NATIVE_TESTS_BUILD.txt") == "toolchain $real_toolchain" ]] ||
+  die "a Windows build through a link to the toolchain does not give the toolchain's real path, once"
 [[ $(hash_variant release) != "$(hash_variant release win)" ]] ||
   die "a Windows build's inputs are a Linux build's"
 release_before=$(hash_variant release)

@@ -7,7 +7,7 @@ carries Linux and macOS archives so far: its writer refuses a Windows one.
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
     pack.py --signed UNSIGNED SIGNED ARCHIVE
-    pack.py --tests [--variant VARIANT] --toolchain TOOLCHAIN SRC REPO OUT BUNDLE
+    pack.py --tests [--variant VARIANT] SRC REPO OUT BUNDLE
 
 SRC is the src directory of the Chromium checkout the build was made from,
 with git on PATH, and depot_tools' gn for a Linux build; REPO the copy of
@@ -78,11 +78,12 @@ the bundle: a test that reads it fails where the bundle runs. The bundle
 holds no symbolic link. One that history holds on a named path or in a
 named folder is left out, as SOURCE_LINK says why, and named with what else
 the bundle goes without: a test that reads it finds nothing there where the
-bundle runs. One of OUT, on a named path or in a named folder, refuses the
-build. The bundle lays them out as the checkout does, OUT at its path in
-SRC, which must be two folders deep, as a Chromium test binary on Windows
-finds the source tree two folders above itself. A dependency named as a
-folder must be one, and one named as a file a file. The bundle leaves out
+bundle runs. One of OUT among the files the bundle takes, on a named path
+or in a named folder, refuses the build. The bundle lays them out as the
+checkout does, OUT at its path in SRC, which must be two folders deep, as a
+Chromium test binary on Windows finds the source tree two folders above
+itself. A dependency named as a folder must be one, and one named as a file
+a file, but for a link of history, which is left out. The bundle leaves out
 the files of OUT that LEFT_OUT_OF_TESTS names, each with why, and the files
 MICROSOFT_FILES names, which the dependencies name and which no bundle
 holds, as no archive does, whether or not OUT holds them: a test binary
@@ -92,15 +93,18 @@ also refuses, whatever its name, any signed binary, one whose PE header
 gives it a certificate table: no build of Xrio Browser signs its binaries,
 and every binary of Microsoft's that Chromium's build copies into a Windows
 output is signed. And it refuses any file that holds the same bytes as a
-file below TOOLCHAIN, the folder the machine that packs it keeps
-Microsoft's toolchain in, whatever either's name, signed or not, binary or
-not; an empty file holds nothing, and is not compared. TOOLCHAIN must be
-the toolchain the build copied from: OUT's own folder, where a Windows
-build copies the files MICROSOFT_FILES names, must hold at least one of
-them, and TOOLCHAIN the same bytes as each it holds, or nothing is packed,
-so that a folder named wrongly cannot leave the comparison with nothing to
-find. To them it adds xrio-tests.json, which gives the version, the
-variant, the inputs and each binary's path in the bundle. It holds no file
+file below the folder the build set Microsoft's toolchain up from, whatever
+either's name, signed or not, binary or not; an empty file holds nothing,
+and is not compared. That folder is not the caller's to name: the record
+gives it, as build.sh wrote it from XRIO_WIN_TOOLCHAIN, and a record that
+gives none is refused. It must still be that toolchain: OUT's own folder,
+where a Windows build copies the files MICROSOFT_FILES names, must hold at
+least one of them, and the folder the same bytes as each it holds, or
+nothing is packed. Both refusals are made of every file before any is
+copied, so that a refused file is never copied beside BUNDLE, and again of
+the copies. The folder's path is the machine's that builds, and the bundle
+does not hold it. To them it adds xrio-tests.json, which gives the version,
+the variant, the inputs and each binary's path in the bundle. It holds no file
 of the browser's that the dependencies do not name: a test that reads one
 beside its binary, as SessionContextTest reads chrome's locale packs
 (browser/unit_tests.txt), needs the browser's archive of the same inputs
@@ -383,8 +387,9 @@ SOURCE_LINK = (
 )
 
 # The lines of build.sh's records that are not a browser's or a test binary's
-# checksum: the head build_record_head in common.sh writes.
-RECORD_HEAD = ("inputs", "variant", "target_os", "source", "dependency")
+# checksum: the head build_record_head in common.sh writes, and the folder a
+# Windows build's native tests record gives its toolchain.
+RECORD_HEAD = ("inputs", "variant", "target_os", "source", "dependency", "toolchain")
 
 # The app bundle a macOS build makes, named after the unbranded product, and
 # its executable, which only loads the framework inside it.
@@ -1424,6 +1429,12 @@ def read_with(reader, path, name):
         return reader(read, name)
 
 
+def read_bytes_with(reader, data, name):
+    """What READER, a reader of a file's bytes as has_symbol_table is, gives
+    of DATA, a file's bytes, which a refusal names as NAME."""
+    return reader(lambda offset, length: data[offset : offset + length], name)
+
+
 def has_local_symbols_in(path, name):
     """has_local_symbols of the file at PATH, which a refusal names as NAME."""
     return read_with(has_local_symbols, path, name)
@@ -1813,11 +1824,13 @@ def pack(src, repo, out, archive, variant="release"):
 class TestsRecord:
     """build.sh's record of the native test binaries it built last in an
     output directory: the inputs it names, the revision of src it compiled,
-    the SHA-256 of each binary, by its name, and its text and file, by which
-    it is told from a record written since."""
+    the folder it set Microsoft's toolchain up from, the SHA-256 of each
+    binary, by its name, and its text and file, by which it is told from a
+    record written since."""
 
     inputs: str
     source: str
+    toolchain: Path
     binaries: dict
     text: bytes
     file: FileIdentity
@@ -1830,15 +1843,21 @@ class TestsRecord:
 
 def read_tests_record(out, variant):
     """build.sh's record of the native test binaries of a Windows build in
-    OUT, as record_fields() reads it, each binary named once with its
-    SHA-256: of a build of VARIANT, or of any variant when VARIANT is
-    None."""
+    OUT, as record_fields() reads it, naming the toolchain's folder once, by
+    its absolute path, and each binary once with its SHA-256: of a build of
+    VARIANT, or of any variant when VARIANT is None."""
     path = out / TESTS_RECORD
     text, stat, fields = record_fields(path, variant, "build the native tests with build.sh")
     if fields.get("target_os") != ["win"]:
         raise PackError(
             f"{path} is not of a Windows build: pack.py --tests packs a Windows build's tests alone, "
             "and a build for another system runs them where it is"
+        )
+    toolchain = fields.get("toolchain", [])
+    if not (len(toolchain) == 1 and PurePosixPath(toolchain[0]).is_absolute()):
+        raise PackError(
+            f"{path} names no folder the build set Microsoft's toolchain up from: build the native tests again "
+            "with build.sh"
         )
     binaries = {}
     for name, values in fields.items():
@@ -1849,7 +1868,9 @@ def read_tests_record(out, variant):
         binaries[name] = values[0]
     if not binaries:
         raise PackError(f"{path} names no test binary: build the native tests with build.sh")
-    return TestsRecord(fields["inputs"][0], fields["source"][0], binaries, text, file_identity(stat))
+    return TestsRecord(
+        fields["inputs"][0], fields["source"][0], Path(toolchain[0]), binaries, text, file_identity(stat)
+    )
 
 
 @dataclass(frozen=True)
@@ -1917,9 +1938,10 @@ def made_tests_files(out, folder, named):
     holds it: each File by its path in the bundle, a binary or a library
     EXECUTABLE, and why each file left out is, by its path in OUT. Refused:
     a named file OUT lacks, a file named as a folder or a folder as a file,
-    and a symbolic link anywhere below OUT on a named path or in a named
-    folder, which a build writes in no folder a test binary needs and which
-    could lead outside OUT."""
+    and a symbolic link below OUT anywhere in a named folder, or on a named
+    path but that of a file left out as named, which is not read: a build
+    writes a link in no folder a test binary needs, and one could lead
+    outside OUT."""
     files, left = {}, {}
     for name in named:
         relative = name[len(folder) + 1 :].rstrip("/")
@@ -2088,10 +2110,19 @@ class Toolchain:
     def holds(self, path):
         """Whether a file below the folder holds the same bytes as the file
         at PATH, whatever either's name."""
-        candidates = self.sizes.get(path.stat().st_size)
+        return self.holds_sized(path.stat().st_size, lambda: file_sha256(path))
+
+    def holds_bytes(self, data):
+        """Whether a file below the folder holds DATA, whatever its name."""
+        return self.holds_sized(len(data), lambda: hashlib.sha256(data).hexdigest())
+
+    def holds_sized(self, size, digest):
+        """Whether a file below the folder holds bytes of SIZE whose SHA-256
+        is DIGEST(), which is called only when a file there has that size."""
+        candidates = self.sizes.get(size)
         if not candidates:
             return False
-        sha256 = file_sha256(path)
+        sha256 = digest()
         for candidate in candidates:
             if candidate not in self.hashed:
                 self.hashed[candidate] = file_sha256(candidate)
@@ -2101,11 +2132,12 @@ class Toolchain:
 
 
 def toolchain_of(folder, out):
-    """FOLDER as the Toolchain the Windows build in OUT copied Microsoft's
-    files from. Refused: an OUT whose own folder, where a Windows build
-    copies them, holds none of the files MICROSOFT_FILES names, and a FOLDER
-    that lacks the bytes of any one it holds, as a folder named wrongly
-    does, though it holds files: a comparison with it would find nothing."""
+    """FOLDER, the folder the record of the Windows build in OUT gives, as
+    the Toolchain that build copied Microsoft's files from. Refused: an OUT
+    whose own folder, where a Windows build copies them, holds none of the
+    files MICROSOFT_FILES names, and a FOLDER that lacks the bytes of any
+    one it holds, as one that is no longer that toolchain does: a comparison
+    with it would find nothing."""
     copied = sorted(path for path in out.iterdir() if path.name.lower() in MICROSOFT_FILES and path.is_file())
     if not copied:
         raise PackError(
@@ -2117,9 +2149,59 @@ def toolchain_of(folder, out):
     if lacking:
         raise PackError(
             f"{folder} does not hold the bytes of {lacking}, which the build in {out} copied from Microsoft's "
-            "toolchain: name the folder that toolchain is kept in"
+            "toolchain: it is no longer the toolchain that build was set up from, so build again"
         )
     return toolchain
+
+
+def history_blobs(src, files):
+    """Each Blob of FILES, of SRC's history, by its path in the bundle, with
+    the object's bytes, read 256 objects at a time, so that no more than one
+    batch's bytes are held at once."""
+    named = {name: entry for name, entry in files.items() if isinstance(entry, Blob)}
+    names = sorted(named)
+    for start in range(0, len(names), 256):
+        batch = names[start : start + 256]
+        read = blobs(src, sorted({named[name].object for name in batch}))
+        for name in batch:
+            yield name, read[named[name].object]
+
+
+def refuse_taken(signed, copies, toolchain):
+    """Refuses a test bundle that would take SIGNED, the names of signed
+    binaries, or COPIES, those of files that hold the bytes of a file of
+    TOOLCHAIN."""
+    if signed:
+        raise PackError(
+            f"the test bundle would take signed binaries, which no build of Xrio Browser makes, so the build copied "
+            f"them from another, as it copies Microsoft's toolchain files: {sorted(signed)}"
+        )
+    if copies:
+        raise PackError(
+            f"the test bundle would take files that hold the same bytes as files of {toolchain.folder}: {sorted(copies)}"
+        )
+
+
+def check_sources(files, src, toolchain):
+    """Refuses FILES, each read where copy_tests() copies it from, before
+    anything is copied, as refuse_taken() refuses them: so that a signed
+    binary, or a file that holds the bytes of a file of TOOLCHAIN, is never
+    copied beside the bundle, where whatever copies that folder could take
+    it along. copy_tests() checks the copies again, which are what is
+    packed."""
+    signed, copies = [], []
+    for name, entry in files.items():
+        if isinstance(entry, File):
+            if read_with(has_signature, entry.source, name):
+                signed.append(name)
+            if toolchain.holds(entry.source):
+                copies.append(name)
+    for name, data in history_blobs(src, files):
+        if read_bytes_with(has_signature, data, name):
+            signed.append(name)
+        if toolchain.holds_bytes(data):
+            copies.append(name)
+    refuse_taken(signed, copies, toolchain)
 
 
 def copy_tests(files, tree, src, out, record, folder, toolchain):
@@ -2129,48 +2211,36 @@ def copy_tests(files, tree, src, out, record, folder, toolchain):
     none is a signed binary, nor holds the bytes of a file of TOOLCHAIN, the
     Toolchain the build copied Microsoft's files from; and each binary
     RECORD names is the one it identifies, in FOLDER."""
-    blobs_named = {name: entry for name, entry in files.items() if isinstance(entry, Blob)}
     hashes = {
         name: copy_hashed(entry.source, tree / name, record.written).sha256
         for name, entry in files.items()
         if isinstance(entry, File)
     }
-    # In batches, so that no more than one batch's bytes are held at once.
-    names = sorted(blobs_named)
-    for start in range(0, len(names), 256):
-        batch = names[start : start + 256]
-        read = blobs(src, sorted({blobs_named[name].object for name in batch}))
-        for name in batch:
-            path = tree / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "xb") as written:
-                written.write(read[blobs_named[name].object])
+    for name, data in history_blobs(src, files):
+        path = tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "xb") as written:
+            written.write(data)
     if read_tests_record(out, variant=None) != record:
         raise PackError(f"{out}'s native tests record changed while it was packed: pack once no build runs there")
-    signed = sorted(name for name in files if read_with(has_signature, tree / name, name))
-    if signed:
-        raise PackError(
-            f"the test bundle would take signed binaries, which no build of Xrio Browser makes, so the build copied "
-            f"them from another, as it copies Microsoft's toolchain files: {signed}"
-        )
-    copies = sorted(name for name in files if toolchain.holds(tree / name))
-    if copies:
-        raise PackError(
-            f"the test bundle would take files that hold the same bytes as files of {toolchain.folder}: {copies}"
-        )
+    refuse_taken(
+        [name for name in files if read_with(has_signature, tree / name, name)],
+        [name for name in files if toolchain.holds(tree / name)],
+        toolchain,
+    )
     for binary, sha256 in sorted(record.binaries.items()):
         if hashes.get(f"{folder}/{binary}.exe") != sha256:
             raise PackError(f"{binary}.exe is not the one build.sh recorded: build the native tests with build.sh")
 
 
-def pack_tests(src, repo, out, bundle, toolchain, variant="release"):
+def pack_tests(src, repo, out, bundle, variant="release"):
     """Packs the native test binaries of the Windows build of VARIANT in OUT,
     with what they need to run, into BUNDLE: the sizes of the bundle's files
     by their paths in it, and why each path its dependencies named or
     reached is left out, by its path in OUT or in the source tree. No file
-    of the bundle holds the bytes of a file of TOOLCHAIN, the folder
-    Microsoft's toolchain is kept in, which must be the one the build copied
-    from."""
+    of the bundle holds the bytes of a file of the folder the build's record
+    gives as the one it set Microsoft's toolchain up from, which must still
+    be that toolchain."""
     if bundle.exists():
         raise PackError(f"{bundle} exists already")
     version = browser_version(repo)
@@ -2178,8 +2248,9 @@ def pack_tests(src, repo, out, bundle, toolchain, variant="release"):
     inputs = inputs_of(repo, variant, WINDOWS)
     if record.inputs != inputs:
         raise PackError(f"{out} holds native tests of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
-    copied_from = toolchain_of(toolchain, out)
+    copied_from = toolchain_of(record.toolchain, out)
     files, folder, left = tests_plan(src, out, record)
+    check_sources(files, src, copied_from)
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=bundle.parent) as scratch:
         tree = Path(scratch) / "tree"
         copy_tests(files, tree, src, out, record, folder, copied_from)
@@ -2434,18 +2505,12 @@ def main(arguments):
         )
         parser.add_argument("src", type=Path, help="the src directory of the Chromium checkout, with git on PATH")
         parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
-        parser.add_argument(
-            "--toolchain", type=Path, required=True,
-            help="the folder Microsoft's toolchain is kept in, the one the build copied from, whose files no file "
-            "of the bundle may equal",
-        )
         parser.add_argument("out", type=Path, help="the build's output directory, two folders below src")
         parser.add_argument("bundle", type=Path, help="the .tar.xz to write")
         options = parser.parse_args(arguments[1:])
         try:
             sizes, left = pack_tests(
-                options.src.resolve(), options.repo.resolve(), options.out.resolve(), options.bundle,
-                options.toolchain.resolve(), options.variant,
+                options.src.resolve(), options.repo.resolve(), options.out.resolve(), options.bundle, options.variant
             )
         except (PackError, OSError) as error:
             print(f"pack.py: {error}", file=sys.stderr)

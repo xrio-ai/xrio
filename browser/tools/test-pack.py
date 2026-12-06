@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path, PurePosixPath
 
 TOOL = Path(__file__).resolve().parent / "pack.py"
@@ -1402,7 +1403,8 @@ class WindowsTestsFixture(WindowsFixture):
         super().record(variant)
         if not (self.out / "content_unittests.exe").exists():
             return
-        text = self.record_head(variant) + f"target_os win\nsource {self.source()}\n" + "".join(
+        head = f"target_os win\nsource {self.source()}\ntoolchain {self.toolchain}\n"
+        text = self.record_head(variant) + head + "".join(
             f"{binary} {sha256((self.out / f'{binary}.exe').read_bytes())}\n"
             for binary in ("content_unittests", "other_unittests")
         )
@@ -1410,7 +1412,7 @@ class WindowsTestsFixture(WindowsFixture):
 
     def pack_tests(self, name="tests.tar.xz", variant="release"):
         bundle = self.root / name
-        sizes, left = pack.pack_tests(self.src, self.repo, self.out, bundle, self.toolchain, variant)
+        sizes, left = pack.pack_tests(self.src, self.repo, self.out, bundle, variant)
         return bundle, sizes, left
 
 
@@ -1505,11 +1507,18 @@ class WindowsTestsPackTest(unittest.TestCase):
     def test_refuses_a_build_for_another_system_or_variant_or_of_other_inputs(self):
         record = self.fixture.out / "XRIO_NATIVE_TESTS_BUILD.txt"
         text = record.read_text()
+        toolchain = f"toolchain {self.fixture.toolchain}\n"
+        self.assertIn(toolchain, text)
         for changed, refusal in (
             (text.replace("target_os win\n", ""), "is not of a Windows build: pack.py --tests packs a Windows build's tests alone"),
             (text.replace("variant release", "variant dcheck"), "is of a dcheck build, not a release one"),
             (text.replace(f"inputs {self.fixture.inputs()}", "inputs 0123456789abcdef"), "holds native tests of the inputs 0123456789abcdef"),
             ("\n".join(line for line in text.splitlines() if "_unittests " not in line) + "\n", "names no test binary"),
+            # Built before build.sh gave the toolchain's folder, or giving it
+            # as no path the build could have set it up from, or twice.
+            (text.replace(toolchain, ""), "names no folder the build set Microsoft's toolchain up from: build"),
+            (text.replace(toolchain, "toolchain toolchain\n"), "names no folder the build set Microsoft's toolchain up from"),
+            (text.replace(toolchain, f"{toolchain}toolchain /\n"), "names no folder the build set Microsoft's toolchain up from"),
         ):
             with self.subTest(refusal=refusal):
                 record.write_text(changed)
@@ -1580,7 +1589,8 @@ class WindowsTestsPackTest(unittest.TestCase):
         }
         self.commit_links(links)
         content = sorted(set(TESTS_MADE.values()) - {"./other_unittests.exe"}) + TESTS_SOURCE_DEPS
-        self.fixture.write_tests_deps(content + ["../../testing/data_link"])
+        # Named as gn names a folder's dependency, with a trailing slash.
+        self.fixture.write_tests_deps(content + ["../../testing/data_link/"])
         bundle, sizes, left = self.fixture.pack_tests()
         self.assertEqual(links_of(bundle), {})
         self.assertEqual(set(files_of(bundle)), TESTS_EXPECTED)
@@ -1690,10 +1700,10 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.fixture.record()
         self.assertIn(f"{TESTS_FOLDER}/gen/data/empty.js", files_of(self.fixture.pack_tests()[0]))
 
-    def test_refuses_a_toolchain_folder_other_than_the_one_the_build_copied_from(self):
-        # A folder beside the toolchain's that holds a helper of its own; one
-        # that holds every file of Microsoft's the build copied but one; and
-        # one that holds an empty file alone.
+    def test_refuses_a_record_whose_toolchain_folder_is_no_longer_the_one_the_build_copied_from(self):
+        # The record gives a folder beside the toolchain's that holds a helper
+        # of its own; one that holds every file of Microsoft's the build
+        # copied but one; and one that holds an empty file alone.
         wrong = self.root / "bin"
         Fixture.write(wrong / "helper.exe", b"MZ a helper of another tool")
         most = self.root / "most"
@@ -1705,9 +1715,10 @@ class WindowsTestsPackTest(unittest.TestCase):
         for folder, lacking in ((wrong, "'d3dcompiler_47.dll'"), (most, "['vcruntime140.dll']"), (empty, "'dbghelp.dll'")):
             with self.subTest(folder=folder.name):
                 self.fixture.toolchain = folder
+                self.fixture.record()
                 self.refused(
                     f"{re.escape(str(folder))} does not hold the bytes of .*{re.escape(lacking)}.*, which the build in "
-                    f"{re.escape(str(self.fixture.out))} copied from Microsoft's toolchain: name the folder"
+                    f"{re.escape(str(self.fixture.out))} copied from Microsoft's toolchain: it is no longer the toolchain"
                 )
 
     def test_refuses_an_output_directory_that_holds_none_of_microsofts_files(self):
@@ -1716,6 +1727,36 @@ class WindowsTestsPackTest(unittest.TestCase):
                 path.unlink()
         self.fixture.record()
         self.refused(f"{re.escape(str(self.fixture.out))} holds none of the files Chromium's build copies from Microsoft's toolchain")
+
+    def test_refuses_a_signed_binary_or_a_toolchain_copy_before_anything_is_copied(self):
+        # What lies beside the bundle at the moment each refusal is made,
+        # before any scratch folder is cleaned up: whatever copies that
+        # folder then, as a sync of a checkout the bundle is written in,
+        # would take it along. A signed binary of OUT, and a copy of a
+        # toolchain file in history.
+        seen = []
+        made = pack.PackError.__init__
+
+        def noting(error, *arguments):
+            seen.append(sorted(path.relative_to(self.root).as_posix() for path in self.root.glob(".packing-*/**/*")))
+            made(error, *arguments)
+
+        Fixture.write(self.fixture.out / "cdb/dbgeng.dll", portable_executable(signed=True))
+        self.fixture.write_tests_deps(other=["./other_unittests.exe", "cdb/"])
+        with mock.patch.object(pack.PackError, "__init__", noting):
+            self.refused(re.escape(f"would take signed binaries, which no build of Xrio Browser makes, so the build "
+                                   f"copied them from another, as it copies Microsoft's toolchain files: "
+                                   f"['{TESTS_FOLDER}/cdb/dbgeng.dll']"))
+        self.assertEqual(seen, [[]])
+        self.fixture.write_tests_deps()
+        object_name = self.fixture.git_given(b"pool tags of the debugger", "hash-object", "-w", "--stdin")
+        self.fixture.git("update-index", "--add", "--cacheinfo", f"100644,{object_name},content/test/data/pooltag.txt")
+        self.fixture.git("commit", "-q", "-m", "A copy of the debugger's file")
+        self.fixture.record()
+        with mock.patch.object(pack.PackError, "__init__", noting):
+            self.refused(re.escape(f"would take files that hold the same bytes as files of {self.fixture.toolchain}: "
+                                   "['content/test/data/pooltag.txt']"))
+        self.assertEqual(seen, [[], []])
 
     def test_reads_a_pe_files_signature_as_its_header_gives_it(self):
         for data, expected in (
@@ -1741,39 +1782,20 @@ class WindowsTestsPackTest(unittest.TestCase):
             pack.blobs(self.fixture.src, ["3" * 40])
 
     def test_refuses_a_record_that_changes_while_it_packs(self):
-        # A file in a named folder is a pipe, which this test's thread opens
-        # as the packing reads it, then writes a new record, as a build
-        # started in the directory would, before it gives the pipe's end.
+        # git, each time the packing reads history's objects, adds a line to
+        # the record first, as a build started in the directory would.
         record = self.fixture.out / "XRIO_NATIVE_TESTS_BUILD.txt"
-        pipe = self.fixture.out / "gen/data/a.js"
-        pipe.unlink()
-        os.mkfifo(pipe)
-        os.utime(pipe, (1_000_000_000, 1_000_000_000))
-
-        def rebuild():
-            # Opened once the packing opens it to read, for 60 seconds at
-            # most, so that a packing that never reads it leaves no thread.
-            deadline = time.monotonic() + 60
-            while True:
-                try:
-                    end = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
-                    break
-                except OSError as error:
-                    if error.errno != errno.ENXIO or time.monotonic() > deadline:
-                        return
-                    time.sleep(0.01)
-            try:
-                record.write_text(record.read_text().replace("variant release", "variant release\ndependency x 1"))
-            finally:
-                os.close(end)
-
-        builder = threading.Thread(target=rebuild)
-        builder.start()
-        self.addCleanup(builder.join, 70)
-        before = set(self.root.iterdir())
-        with self.assertRaisesRegex(pack.PackError, "native tests record changed while it was packed"):
-            self.fixture.pack_tests()
-        self.assertEqual(set(self.root.iterdir()), before)
+        git = shutil.which("git")
+        tools = self.root / "rebuilding"
+        Fixture.write(tools / "git", (
+            "#!/bin/sh\n"
+            f"case \" $* \" in *\" cat-file --batch \"*) echo 'dependency x 1' >>'{record}' ;; esac\n"
+            f"exec '{git}' \"$@\"\n"
+        ).encode())
+        (tools / "git").chmod(0o755)
+        first_on_path(self, tools)
+        self.refused("native tests record changed while it was packed")
+        self.assertIn("dependency x 1", record.read_text())
 
     def test_reads_any_objects_a_batch_gives_back_whatever_they_hold(self):
         # Generated contents: empty ones, ones that read as a batch's header
@@ -1804,7 +1826,7 @@ class WindowsTestsPackTest(unittest.TestCase):
             self.fixture.git("update-index", "--add", "--cacheinfo", f"{mode},{object_name},{name}")
             written[name] = pack.Blob(object_name, pack.EXECUTABLE if mode == "100755" else pack.REGULAR)
         self.fixture.git("commit", "-q", "-m", "Generated names")
-        record = pack.TestsRecord("0" * 16, self.fixture.source(), {}, b"", None)
+        record = pack.TestsRecord("0" * 16, self.fixture.source(), self.fixture.toolchain, {}, b"", None)
         files, left = pack.source_tests_files(self.fixture.src, record, ["content/test/data/generated/"])
         self.assertEqual((files, left), (written, {}))
 
@@ -1835,8 +1857,8 @@ class WindowsTestsPackTest(unittest.TestCase):
         printed, error = io.StringIO(), io.StringIO()
         bundle = self.root / "tests.tar.xz"
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
-            status = pack.main(["--tests", "--toolchain", str(self.fixture.toolchain), str(self.fixture.src),
-                                str(self.fixture.repo), str(self.fixture.out), str(bundle)])
+            status = pack.main(["--tests", str(self.fixture.src), str(self.fixture.repo), str(self.fixture.out),
+                                str(bundle)])
         self.assertEqual((status, error.getvalue()), (0, ""))
         lines = printed.getvalue().splitlines()
         self.assertEqual(lines[0], f"bundle {bundle}: {bundle.stat().st_size} bytes")
@@ -1845,6 +1867,10 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.assertIn("left out, Microsoft's toolchain's, which no bundle holds: DbgHelp.dll, d3dcompiler_47.dll, msdia140.dll", lines)
         for name, why in pack.NOT_IN_SOURCE_HISTORY.items():
             self.assertIn(f"left out, {why}: {name}", lines)
+        # The toolchain's folder is the record's, never the caller's.
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pack.main(["--tests", "--toolchain", str(self.root), str(self.fixture.src), str(self.fixture.repo),
+                       str(self.fixture.out), str(self.root / "named.tar.xz")])
 
 
 def mach_o(local, filetype=2, signature=b"linker signature"):
