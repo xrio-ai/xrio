@@ -16,14 +16,14 @@ const folder = process.env["KEEP_ENGINE_OUTPUT"]
 if (folder !== undefined && process.argv.at(-1) === "serve") {
   const file = join(folder, `${process.pid}.log`)
   for (const stream of [process.stdout, process.stderr]) {
-    stream.write = new Proxy(stream.write, {
-      apply: (write, self, args: Parameters<typeof stream.write>) => {
+    stream.write = new Proxy(stream.write.bind(stream), {
+      apply: (write, _self, args: Parameters<typeof stream.write>) => {
         try {
           appendFileSync(file, args[0])
         } catch {
           // What cannot be kept is still written where it was going.
         }
-        return Reflect.apply(write, self, args)
+        return Reflect.apply(write, stream, args)
       }
     })
   }
