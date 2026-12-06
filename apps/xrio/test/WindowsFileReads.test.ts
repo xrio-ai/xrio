@@ -115,7 +115,7 @@ describe("WindowsFileReads.throughWorker", () => {
     () =>
       Effect.gen(function*() {
         const begun = Date.now()
-        const output = yield* runOwnProcess("./FileReaderEnds.ts")
+        const output = yield* runOwnProcess(new URL("./FileReaderEnds.ts", import.meta.url))
         // The worker holds the second read for a minute: a process that waited for it would end after that.
         assert.isBelow(Date.now() - begun, 20_000)
         assert.deepStrictEqual(output, ["answered", "gave up"])
@@ -125,16 +125,16 @@ describe("WindowsFileReads.throughWorker", () => {
 
   it.live("keeps its process running while a read waits for one of four workers to end", () =>
     Effect.gen(function*() {
-      assert.deepStrictEqual(yield* runOwnProcess("./FileReaderQueued.ts"), ["waited"])
+      assert.deepStrictEqual(yield* runOwnProcess(new URL("./FileReaderQueued.ts", import.meta.url)), ["waited"])
     }), 40_000)
 })
 
-/** Runs the script `name`, beside this file, as a Node process of its own, giving the lines it printed. */
-const runOwnProcess = (name: string) =>
+/** Runs the script at `script` as a Node process of its own, giving the lines it printed. */
+const runOwnProcess = (script: URL) =>
   Effect.callback<ReadonlyArray<string>, Error>((resume) => {
     const child = execFile(
       process.execPath,
-      [fileURLToPath(new URL(name, import.meta.url))],
+      [fileURLToPath(script)],
       { timeout: 30_000 },
       (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim().split(/\r?\n/u)) : Effect.fail(error))
     )
