@@ -342,7 +342,10 @@ if sys.platform == "win32":
     _TOKEN_USER_FIELDS: Final = 16
     """The size of a TOKEN_USER record's own fields, before the identifier Windows writes after them."""
 
-    def _libraries() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
+    # The annotations that name ctypes' types are written as text, so that a Python before 3.14, which reads
+    # annotations as a function is defined, imports this module where ctypes cannot be imported.
+
+    def _libraries() -> "tuple[ctypes.WinDLL, ctypes.WinDLL]":
         """``kernel32`` and ``advapi32``, with the signatures of the functions read here, keeping each one's error."""
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         security = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -368,7 +371,7 @@ if sys.platform == "win32":
         """This thread's last error, which ``use_last_error`` kept as the call that failed returned."""
         return ctypes.WinError(ctypes.get_last_error())
 
-    def _open(kernel: ctypes.WinDLL, name: str, backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
+    def _open(kernel: "ctypes.WinDLL", name: str, backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
         """``CreateFileW`` on the entry itself, for its security, attributes and, but with ``backup``, its data."""
         read_data, read_attributes, read_control = 0x1, 0x80, 0x00020000
         share_all, open_existing = 0x1 | 0x2 | 0x4, 3
@@ -386,14 +389,14 @@ if sys.platform == "win32":
             raise _failed()
         return int(handle)
 
-    def _attributes(kernel: ctypes.WinDLL, handle: int) -> int:
+    def _attributes(kernel: "ctypes.WinDLL", handle: int) -> int:
         """The first field of the entry's BY_HANDLE_FILE_INFORMATION, its attributes."""
         information = ctypes.create_string_buffer(52)
         if not kernel.GetFileInformationByHandle(handle, information):
             raise _failed()
         return int.from_bytes(information.raw[:4], "little")
 
-    def _access_list(kernel: ctypes.WinDLL, security: ctypes.WinDLL, handle: int) -> bytes | None:
+    def _access_list(kernel: "ctypes.WinDLL", security: "ctypes.WinDLL", handle: int) -> bytes | None:
         """The bytes of the entry's access list, through ``GetSecurityInfo``, which gives its error as its result."""
         file_object, dacl_information = 1, 0x4
         dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
@@ -411,7 +414,7 @@ if sys.platform == "win32":
         finally:
             kernel.LocalFree(descriptor)
 
-    def _read(kernel: ctypes.WinDLL, handle: int, size: int) -> bytes:
+    def _read(kernel: "ctypes.WinDLL", handle: int, size: int) -> bytes:
         """Up to ``size`` of the file's bytes, through ``ReadFile``, into a buffer of this call's own."""
         chunk = ctypes.create_string_buffer(size)
         count = wintypes.DWORD()
@@ -419,10 +422,10 @@ if sys.platform == "win32":
             raise _failed()
         return chunk.raw[: count.value]
 
-    def _close(kernel: ctypes.WinDLL, handle: int) -> None:
+    def _close(kernel: "ctypes.WinDLL", handle: int) -> None:
         kernel.CloseHandle(handle)
 
-    def _user(kernel: ctypes.WinDLL, security: ctypes.WinDLL) -> str:
+    def _user(kernel: "ctypes.WinDLL", security: "ctypes.WinDLL") -> str:
         """The account of this process's token, from its TOKEN_USER record.
 
         The record holds a pointer to the account's identifier, which Windows
