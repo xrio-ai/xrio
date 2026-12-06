@@ -23,7 +23,8 @@
 # a Mach-O file outside Chromium's list that is not signed, names another
 # team or carries either entitlement above, naming each problem of a part
 # once, and an app whose Info.plist names its executable by no plain name:
-# none, an empty one, `.`, `..`, or one holding a separator; and that sign
+# none, an empty one, `.`, `..`, or one holding a separator, or whose
+# executable is not there or is a link; and that sign
 # with a certificate, with no Team ID, refuses such a Mach-O file unsigned or
 # carrying either entitlement. Then, with stand-ins for uname, xcrun and
 # spctl as well, that check-mac-archive.sh reads the ticket and Gatekeeper's
@@ -253,7 +254,9 @@ EOF
 # as mac-entitlements.txt records them, and the stand-in package.
 input=$work/input
 framework="$input/Chromium.app/Contents/Frameworks/Chromium Framework.framework"
-mkdir -p "$framework/Helpers" "$framework/Libraries" "$input/Chromium Packaging"
+mkdir -p "$framework/Helpers" "$framework/Libraries" "$input/Chromium Packaging" "$input/Chromium.app/Contents/MacOS"
+# The app's executable, by the name its Info.plist gives below.
+echo executable >"$input/Chromium.app/Contents/MacOS/Chromium"
 for part in "Helpers/Chromium Helper.app" "Helpers/Chromium Helper (Renderer).app" "Helpers/Chromium Helper (GPU).app" \
   Libraries/libvulkan.dylib Libraries/libffmpeg.dylib; do
   echo part >"$framework/$part"
@@ -458,17 +461,27 @@ done
 name_executable "$plist" --none
 refused "Info.plist names no executable" "an app whose Info.plist names no executable" \
   check developer-id --team "$team" "$input" "$work/identity"
-# Contents/MacOS is there, as in a real app, so that the name resolves.
-mkdir -p "$work/identity/Chromium.app/Contents/MacOS"
+named_once "names no executable" "an app whose Info.plist names no executable"
 printf '\xcf\xfa\xed\xfe' >"$work/identity/$extra"
 name_executable "$plist" "../Frameworks/Chromium Framework.framework/Helpers/extra_tool"
 refused "Info.plist names the executable '../Frameworks/Chromium Framework.framework/Helpers/extra_tool', not a file's name in Contents/MacOS" \
   "an app whose Info.plist names a Mach-O file outside the list" check developer-id --team "$team" "$input" "$work/identity"
 refused "$extra is not signed" "an app whose Info.plist names a Mach-O file outside the list" \
   check developer-id --team "$team" "$input" "$work/identity"
-rm "$work/identity/$extra"
 cp "$work/Info.plist" "$plist"
-passes "the app's Info.plist as signed" check developer-id --team "$team" "$input" "$work/identity"
+# By a plain name, a link at the executable's place could lead to the same
+# file, and is refused too; and so is an executable that is not there.
+mv "$work/identity/Chromium.app/Contents/MacOS/Chromium" "$work/Chromium"
+ln -s "../Frameworks/Chromium Framework.framework/Helpers/extra_tool" "$work/identity/Chromium.app/Contents/MacOS/Chromium"
+refused "Chromium.app's executable Chromium is a link, not a file" "an app whose executable is a link to a Mach-O file outside the list" \
+  check developer-id --team "$team" "$input" "$work/identity"
+refused "$extra is not signed" "an app whose executable is a link to a Mach-O file outside the list" \
+  check developer-id --team "$team" "$input" "$work/identity"
+rm "$work/identity/Chromium.app/Contents/MacOS/Chromium" "$work/identity/$extra"
+refused "Chromium.app holds no executable Chromium" "an app whose executable is not there" \
+  check developer-id --team "$team" "$input" "$work/identity"
+mv "$work/Chromium" "$work/identity/Chromium.app/Contents/MacOS/Chromium"
+passes "the app as signed" check developer-id --team "$team" "$input" "$work/identity"
 
 # sign with a certificate reads every Mach-O file of the app it signed, as
 # check does, with no team: a Mach-O file outside Chromium's list, which its
@@ -516,8 +529,6 @@ echo "spctl $*" >>"$FAKE_CALLS"
 exit "$FAKE_SPCTL"
 EOF
 chmod +x "$work/bin/uname" "$work/bin/xcrun" "$work/bin/spctl"
-mkdir -p "$work/identity/Chromium.app/Contents/MacOS"
-echo executable >"$work/identity/Chromium.app/Contents/MacOS/Chromium"
 mkdir -p "$work/release"
 name=xrio-browser-156.0.8078.80-darwin-arm64.tar.xz
 tar -cJf "$work/unsigned.tar.xz" -C "$input" .
@@ -558,8 +569,6 @@ archive_refused "names the team $team, not ZZZZZ99999" "an app signed by another
 # In ad-hoc, neither is read, and it says so.
 rm -f "$work/signatures.json"
 passes "ad hoc, for the archive" sign - "$input" "$work/ad-hoc-3"
-mkdir -p "$work/ad-hoc-3/Chromium.app/Contents/MacOS"
-echo executable >"$work/ad-hoc-3/Chromium.app/Contents/MacOS/Chromium"
 tar -cJf "$work/release/$name" -C "$work/ad-hoc-3" Chromium.app
 (cd "$work/release" && sha256sum --binary -- "$name" >"$work/SHA256SUMS")
 archive_passes "a rehearsal's app in ad-hoc" 1 1 ad-hoc
@@ -587,6 +596,6 @@ repack
 archive_refused "holds no executable Other" "an executable missing from Contents/MacOS" 0 0 ad-hoc
 ln -s Chromium "$work/ad-hoc-3/Chromium.app/Contents/MacOS/Other"
 repack
-archive_refused "holds no executable Other" "an executable that is a link" 0 0 ad-hoc
+archive_refused "Chromium.app's executable Other is a link, not a file" "an executable that is a link" 0 0 ad-hoc
 
 echo "sign-mac-app.py: a rehearsal signs ad hoc without library and restrict and with its one entitlement on the hardened parts, a signature with an identity never reads it, and check developer-id refuses disable-library-validation, get-task-allow, a missing option, an unsigned part and another team by name, once each, in every Mach-O file too, which sign with a certificate reads as well, and an executable named by no plain name; and check-mac-archive.sh reads the ticket and Gatekeeper's assessment after the signatures in developer-id alone, and takes the executable by the same rule"

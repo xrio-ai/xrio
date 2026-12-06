@@ -36,8 +36,8 @@
 # XRIO_BROWSER_PATH takes for the browser's checks from any folder, as
 # `sign-mac-app.py executable` reads it: a file in Contents/MacOS that the
 # Info.plist names by a plain name, not empty, `.` or `..`, nor holding a
-# separator, and that is not a link. That script's check reads each part's
-# executable by the same rule.
+# separator, and that is not a link. That script's check, with the
+# Developer ID, reads each app part's executable by the same rule.
 #
 # The unsigned archive is unpacked into a folder of its own, removed on
 # every exit. It runs under the bash macOS ships, 3.2, as under a newer one,

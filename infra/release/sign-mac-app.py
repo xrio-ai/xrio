@@ -89,7 +89,7 @@ does after notarizing.
 executable prints the path of APP's executable, the file in Contents/MacOS
 its Info.plist names, and refuses a name that is missing, empty, holds a
 separator, or is `.` or `..`, and a file that is not there or is a link.
-check, with the Developer ID, reads each part's executable by the same
+check, with the Developer ID, reads each app part's executable by the same
 rule, and check-mac-archive.sh takes the path it prints.
 """
 
@@ -383,23 +383,27 @@ def executable_name(app):
 
 def executable(app):
     """APP's executable, as executable_name() names it, refused where
-    Contents/MacOS holds no file of that name, a link not counted."""
+    Contents/MacOS holds no file of that name, or a link by it, which could
+    lead to a file elsewhere in the app and so keep that file from the
+    check of every Mach-O file as the app's own."""
     found = app / "Contents" / "MacOS" / executable_name(app)
-    if not found.is_file() or found.is_symlink():
+    if found.is_symlink():
+        raise Refused(f"{app}'s executable {found.name} is a link, not a file")
+    if not found.is_file():
         raise Refused(f"{app} holds no executable {found.name}")
     return found
 
 
 def main_executable(path):
     """The file whose signature is the signature of the part at PATH: the
-    file itself, an app's executable as executable_name() names it, or a
-    framework's binary; None where there is none."""
+    file itself; an app's executable, as executable() gives it, refused
+    where executable() refuses it; or a framework's binary, None where it
+    has none."""
     if path.is_file():
         return path.resolve()
     if (path / "Contents" / "Info.plist").is_file():
-        found = path / "Contents" / "MacOS" / executable_name(path)
-    else:
-        found = path / path.stem if path.suffix == ".framework" else None
+        return executable(path).resolve()
+    found = path / path.stem if path.suffix == ".framework" else None
     return found.resolve() if found is not None and found.is_file() else None
 
 
@@ -557,6 +561,11 @@ def main():
     naming.add_argument("app", type=Path)
     arguments = parser.parse_args()
     try:
+        # It reads a plist alone, so it needs neither the Python that
+        # Chromium's scripts need nor a folder for them.
+        if arguments.command == "executable":
+            print(executable(arguments.app.absolute()))
+            return
         # Chromium's pipeline runs its signing in an asyncio.TaskGroup, which Python has from 3.11 on.
         if sys.version_info < (3, 11):
             raise Refused(f"Chromium's signing scripts need Python 3.11 or later, and this is {sys.version.split()[0]}")
@@ -567,10 +576,8 @@ def main():
                 sign(arguments.identity, arguments.input.resolve(), arguments.output.absolute(), Path(scripts))
             elif arguments.command == "check":
                 check(arguments.mode, arguments.team, arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
-            elif arguments.command == "staple":
-                staple(arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
             else:
-                print(executable(arguments.app.absolute()))
+                staple(arguments.input.resolve(), arguments.signed.resolve(), Path(scripts))
     except Refused as refusal:
         print(f"sign-mac-app.py: {refusal}", file=sys.stderr)
         sys.exit(1)
