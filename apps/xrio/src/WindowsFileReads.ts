@@ -54,9 +54,10 @@ interface Started {
 /**
  * How many workers may be alive at once, those retired among them. Node's
  * own thread pool, through which a file is read elsewhere, holds four
- * threads, and a fifth open waits for one of them; a worker is a whole
- * isolate, and under a file system where every read stalls, a caller that
- * reads again and again would otherwise start one for each read.
+ * threads unless `UV_THREADPOOL_SIZE` says otherwise, and a fifth open waits
+ * for one of them; this figure is fixed. A worker is a whole isolate, and
+ * under a file system where every read stalls, a caller that reads again and
+ * again would otherwise start one for each read.
  */
 const mostWorkers = 4
 
@@ -72,12 +73,12 @@ const mostWorkers = 4
  * read is sent to it, the next read starts another worker, and the retired
  * one is ended once it has answered every read it was asked. At most
  * `mostWorkers`, four, are alive at once, the retired ones counted, as
- * Node's own pool holds four threads: a read that would need a fifth waits
- * for one of them to end, and its caller's deadline answers it meanwhile, as
- * it answers a read that waits for a thread of Node's pool. At the
- * process's end, Node still waits for a worker held in a call that has not
- * returned, as it waits for one of its own threads held in an open: neither
- * can be cut short.
+ * Node's own pool holds four threads by default: a read that would need a
+ * fifth waits for one of them to end, and its caller's deadline answers it
+ * meanwhile, as it answers a read that waits for a thread of Node's pool. At
+ * the process's end, Node still waits for a worker held in a call that has
+ * not returned, as it waits for one of its own threads held in an open:
+ * neither can be cut short.
  *
  * A worker that fails or exits fails every read waiting on it, with why, and
  * only those: each worker keeps its own, so that a read a caller asks once
@@ -97,7 +98,7 @@ export const throughWorker = (script: URL): ReadThroughOneHandle => {
    * while a read waits on it, and every worker while a read waits for one
    * of them to end.
    */
-  const holdLoop = () => {
+  const refWhileWaited = () => {
     for (const worker of alive) {
       if (worker.waiting.size > 0 || queued.size > 0) worker.thread.ref()
       else worker.thread.unref()
@@ -109,7 +110,7 @@ export const throughWorker = (script: URL): ReadThroughOneHandle => {
   /** Stops waiting for the answer to `id` from `worker`. */
   const forget = (worker: Started, id: number) => {
     worker.waiting.delete(id)
-    holdLoop()
+    refWhileWaited()
   }
   const settle = (worker: Started, id: number, answer: Answer | string) => {
     const resume = worker.waiting.get(id)
@@ -146,7 +147,7 @@ export const throughWorker = (script: URL): ReadThroughOneHandle => {
       const waited = Array.from(queued)
       queued.clear()
       for (const ask of waited) ask()
-      holdLoop()
+      refWhileWaited()
     })
     current = made
     return made
@@ -159,7 +160,7 @@ export const throughWorker = (script: URL): ReadThroughOneHandle => {
         worker = available()
         if (worker === undefined) {
           queued.add(ask)
-          holdLoop()
+          refWhileWaited()
           return
         }
         worker.unanswered.add(id)
@@ -178,14 +179,14 @@ export const throughWorker = (script: URL): ReadThroughOneHandle => {
             ))
           }
         })
-        holdLoop()
+        refWhileWaited()
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
         worker.thread.postMessage({ id, path, limit } satisfies Request)
       }
       ask()
       // Given up on: its answer, when it comes, finds no one waiting, and a read still waiting for a worker asks none.
       return Effect.sync(() => {
-        if (queued.delete(ask)) holdLoop()
+        if (queued.delete(ask)) refWhileWaited()
         if (worker !== undefined) givenUp(worker, id)
       })
     }).pipe(Effect.withSpan("WindowsFileReads.read"))
