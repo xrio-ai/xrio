@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
-import { Arbitrary, Effect, Schema } from "effect"
+import { Arbitrary, Effect, Result, Schema } from "effect"
 import * as EntrySecurity from "../src/EntrySecurity.ts"
+import { reasonOf, recorded, spellingsAt } from "./Spellings.ts"
 import { addressBook, user } from "./StandIns.ts"
 
 /** `text`, a security identifier as Windows writes one, as the bytes it keeps it in. */
@@ -74,6 +75,8 @@ interface Calls {
   typed: Array<bigint>
   /** How many reads of a handle's attributes and names were made. */
   informed: number
+  /** Each path whose full path Windows was asked for, with the room the answer was given. */
+  asked: Array<{ readonly path: string; readonly size: number }>
 }
 
 const handle = 0x44n
@@ -99,7 +102,10 @@ const systemError = (code: string) => Object.assign(new Error(`${code}: as the s
  * `lstat` ends, whether a list is given at all, the type of object the handle
  * is on, a disk's file or folder unless given, and the file's bytes, which
  * each read gives at most 7 of, as a read of a file may give fewer than it
- * asks for, and whether a read of them fails.
+ * asks for, and whether a read of them fails; and the full path Windows reads
+ * each path as, the path itself unless `fullPaths` gives another, or none
+ * where it gives `undefined`, written as `GetFullPathNameW` writes it, or its
+ * length with its end where the room given is too small.
  */
 const standIns = (
   calls: Calls,
@@ -119,12 +125,23 @@ const standIns = (
     readonly contents?: Buffer
     readonly readFails?: boolean
     readonly type?: number
+    readonly fullPaths?: ReadonlyMap<string, string | undefined>
   } = {}
 ): EntrySecurity.EntryFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
   let at = 0
   return {
     kernel: {
+      GetFullPathNameW: (given, size, buffer, filePart) => {
+        assert.strictEqual(filePart, 0n)
+        const path = given.toString("utf16le").replace(/\0$/u, "")
+        calls.asked.push({ path, size })
+        const answer = steps.fullPaths?.has(path) === true ? steps.fullPaths.get(path) : path
+        if (answer === undefined) return 0
+        if (answer.length + 1 > size) return answer.length + 1
+        buffer.write(`${answer}\0`, "utf16le")
+        return answer.length
+      },
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
         calls.opened.push({ path: path.toString("utf16le"), access, flags })
         const backup = (flags & backupSemantics) !== 0
@@ -204,7 +221,8 @@ const newCalls = (): Calls => ({
   securityFrom: [],
   readFrom: [],
   typed: [],
-  informed: 0
+  informed: 0,
+  asked: []
 })
 
 /** The entries `privateEntries` are, as this module gives them. */
@@ -226,40 +244,6 @@ const listOf = (acl: Buffer | undefined, control: number) =>
     ),
     (found) => found?.list
   )
-
-/** Why a path in the extended form is refused where the path module would open it as `opened`. */
-const rewritten = (opened: string) =>
-  `it is in Windows' extended form, which Windows reads as written, and would be opened as ${opened}, another `
-  + "entry: name it with no . or .. part, no / and no doubled \\"
-
-/** Why a path that names no drive and no share is refused. */
-const noDisk = "it names no drive and no share, as a pipe's or another device's name does, and only a file or a "
-  + "folder on a drive or a share is read"
-
-/** Why a path with `part`, which ends in a period or a space, is refused. */
-const endsIn = (part: string) =>
-  `its part ${
-    JSON.stringify(part)
-  } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
-  + "this read opens keeps, so the two name different entries: name it without that end"
-
-/** Why a path whose last part, `last`, is the name of one of Windows' devices is refused. */
-const device = (last: string) =>
-  `its last part ${
-    JSON.stringify(last)
-  } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
-  + "this read opens reads as a file: name it otherwise"
-
-/** Why a path that ends in a separator, and is no root, is refused. */
-const endsInSeparator =
-  "it ends in a separator, which Windows reads as asking for a folder and the form this read opens "
-  + "drops, so a file there would be read in its place: name it without that end"
-
-/** Why a path through `share`, a share of pipes and mailslots, is refused. */
-const pipeShare = (share: string) =>
-  `it is in the share ${
-    JSON.stringify(share)
-  }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
 
 describe("EntrySecurity.entryWith", () => {
   it.effect("reads a file's kind, names, owner and list from one handle and one read of both, and closes and frees all", () =>
@@ -518,91 +502,90 @@ describe("EntrySecurity.entryWith", () => {
       assert.deepStrictEqual(calls.typed, [backupHandle])
     }))
 
-  it.effect("refuses, opening nothing, a path Windows and the extended form would read as two entries, or of no disk", () =>
+  it.effect("reads each spelling as Windows reads it, opening the one name its answer gives, or refusing it opening nothing", () =>
     Effect.gen(function*() {
-      for (
-        const [given, reason] of [
-          // A separator at the end, which Windows reads as asking for a folder, in every form and either kind.
-          ["C:\\state\\engine.key\\", endsInSeparator],
-          ["C:\\state\\engine.key/", endsInSeparator],
-          ["C:\\state\\\\", endsInSeparator],
-          ["\\\\.\\C:\\state\\", endsInSeparator],
-          ["\\\\?\\C:\\state\\", endsInSeparator],
-          ["\\\\server\\share\\state\\", endsInSeparator],
-          // The path module drops a . or .. part, turns / into \ and joins doubled separators; Windows does not.
-          ["\\\\?\\C:\\new\\..\\state", rewritten("\\\\?\\C:\\state")],
-          ["\\\\?\\C:\\new\\.\\state", rewritten("\\\\?\\C:\\new\\state")],
-          ["\\\\?\\C:/new/state", rewritten("\\\\?\\C:\\new\\state")],
-          ["\\\\?\\C:\\new\\\\state", rewritten("\\\\?\\C:\\new\\state")],
-          // A pipe, in either form and either separator, a device, a drive's or a volume's device, and a server alone.
-          ["\\\\.\\pipe\\xrio\\engine.key", noDisk],
-          ["\\\\?\\pipe\\xrio\\engine.key", noDisk],
-          ["//./pipe/xrio/engine.key", noDisk],
-          ["\\\\.\\NUL", noDisk],
-          ["\\\\.\\C:", noDisk],
-          ["\\\\?\\C:", noDisk],
-          ["\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state", noDisk],
-          ["\\\\?\\GLOBALROOT\\Device\\Null", noDisk],
-          ["\\\\?\\UNC\\server", noDisk],
-          // A share of pipes and mailslots, in every form and any case.
-          ["\\\\localhost\\pipe\\xrio\\engine.key", pipeShare("pipe")],
-          ["\\\\?\\UNC\\server\\PIPE\\xrio", pipeShare("PIPE")],
-          ["\\\\.\\UNC\\server\\mailslot\\xrio", pipeShare("mailslot")],
-          ["\\\\server\\IPC$\\xrio", pipeShare("IPC$")],
-          // A part that ends in a period or a space, in any form, on a drive or a share, and at the end.
-          ["C:\\xrio\\State.\\engine.key", endsIn("State.")],
-          ["C:\\xrio\\State \\engine.key", endsIn("State ")],
-          ["\\\\?\\C:\\xrio\\State.\\engine.key", endsIn("State.")],
-          ["\\\\.\\C:\\xrio\\State.\\engine.key", endsIn("State.")],
-          ["\\\\server\\share\\state.\\engine.key", endsIn("state.")],
-          ["C:\\xrio\\engine.key.", endsIn("engine.key.")],
-          ["C:\\xrio\\...", endsIn("...")],
-          // A device's name as the last part, in any case, with what follows a period and spaces before it.
-          ["C:\\xrio\\NUL", device("NUL")],
-          ["C:\\xrio\\nul.txt", device("nul.txt")],
-          ["C:\\xrio\\COM1", device("COM1")],
-          ["C:\\xrio\\lpt\u00B9", device("lpt\u00B9")],
-          ["C:\\xrio\\AUX .json", device("AUX .json")],
-          ["\\\\?\\C:\\xrio\\CONOUT$", device("CONOUT$")],
-          ["C:\\xrio\\AUX  .json", device("AUX  .json")],
-          ["\\\\server\\share\\prn", device("prn")]
-        ] as const
-      ) {
-        assert.strictEqual(EntrySecurity.pathProblem(given), reason, given)
+      const spellings = spellingsAt(recorded)
+      assert.strictEqual(spellings.length, 80)
+      // Windows' answers, as the runner gave them.
+      const fullPaths = new Map(spellings.map((spelling) => [spelling.given, spelling.answer]))
+      for (const spelling of spellings) {
+        const { given } = spelling
         const calls = newCalls()
-        const failed = yield* Effect.flip(EntrySecurity.entryWith(standIns(calls), given, 64))
-        assert.strictEqual(failed.path, given, given)
-        assert.strictEqual(failed.reason, reason, given)
-        assert.deepStrictEqual(calls.opened, [], given)
-        assert.deepStrictEqual(calls.statted, [], given)
+        const read = yield* Effect.result(EntrySecurity.entryWith(standIns(calls, undefined, { fullPaths }), given, 64))
+        // Windows is asked how it reads the path, but for one in the extended form or one not fully qualified.
+        assert.deepStrictEqual(calls.asked.map((asked) => asked.path), spelling.asked === false ? [] : [given], given)
+        if ("refused" in spelling) {
+          assert.isTrue(Result.isFailure(read), given)
+          if (Result.isFailure(read)) {
+            assert.strictEqual(read.failure.path, given, given)
+            assert.strictEqual(read.failure.reason, reasonOf(spelling), given)
+          }
+          assert.deepStrictEqual(calls.opened, [], given)
+          assert.deepStrictEqual(calls.statted, [], given)
+        } else {
+          assert.isTrue(Result.isSuccess(read), given)
+          assert.deepStrictEqual(calls.opened.map((open) => open.path), [`${spelling.opened}\0`], given)
+        }
       }
     }))
 
-  it.effect("opens a path on a drive or a share that Windows and the extended form read as one entry, as that form", () =>
+  it.effect("refuses a path Windows gives no full path for, or whose reading of it fails, opening nothing", () =>
+    Effect.gen(function*() {
+      const calls = newCalls()
+      const failed = yield* Effect.flip(
+        EntrySecurity.entryWith(standIns(calls, undefined, { fullPaths: new Map([["C:\\x", undefined]]) }), "C:\\x")
+      )
+      assert.strictEqual(failed.reason, "Windows could not read it as a path")
+      assert.deepStrictEqual(calls.opened, [])
+      const functions = standIns(newCalls())
+      const throwing: EntrySecurity.EntryFunctions = {
+        ...functions,
+        kernel: {
+          ...functions.kernel,
+          GetFullPathNameW: () => {
+            throw new Error("access violation")
+          }
+        }
+      }
+      const thrown = yield* Effect.flip(EntrySecurity.entryWith(throwing, "C:\\x"))
+      assert.strictEqual(thrown.reason, "reading the full path Windows reads it as failed: Error: access violation")
+    }))
+
+  it.effect("asks again, with the room Windows says its answer needs, where the first room is too small", () =>
+    Effect.gen(function*() {
+      const answer = `C:\\${"a".repeat(300)}`
+      const calls = newCalls()
+      const found = yield* EntrySecurity.entryWith(
+        standIns(calls, undefined, { fullPaths: new Map([["C:\\a", answer]]) }),
+        "C:\\a"
+      )
+      assert.isDefined(found)
+      assert.deepStrictEqual(calls.asked, [{ path: "C:\\a", size: 260 }, { path: "C:\\a", size: answer.length + 1 }])
+      assert.deepStrictEqual(calls.opened.map((open) => open.path), [`\\\\?\\${answer}\0`])
+    }))
+
+  it.effect("refuses an answer that names a volume, a server with no share, or no drive in the extended form, and opens a share named only like one of pipes", () =>
     Effect.gen(function*() {
       for (
+        const given of [
+          "\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state",
+          "\\\\?\\UNC\\server",
+          "\\\\server",
+          "\\\\?\\GLOBALROOT\\Device\\Null"
+        ]
+      ) {
+        const calls = newCalls()
+        const failed = yield* Effect.flip(EntrySecurity.entryWith(standIns(calls), given))
+        assert.include(failed.reason, "names no drive and no share", given)
+        assert.deepStrictEqual(calls.opened, [], given)
+      }
+      for (
         const [given, opened] of [
-          ["C:\\xrio\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
-          ["C:\\xrio\\a.b\\..\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
-          ["\\\\?\\C:\\xrio\\State\\engine.key", "\\\\?\\C:\\xrio\\State\\engine.key"],
-          ["\\\\.\\C:\\xrio\\State\\engine.key", "\\\\.\\C:\\xrio\\State\\engine.key"],
-          ["\\\\server\\share\\xrio\\engine.key", "\\\\?\\UNC\\server\\share\\xrio\\engine.key"],
-          ["\\\\?\\UNC\\server\\share\\engine.key", "\\\\?\\UNC\\server\\share\\engine.key"],
-          ["C:\\", "\\\\?\\C:\\"],
-          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
-          // A name whose part before the period ends in a space other than the ASCII one is no device's.
-          ["C:\\xrio\\AUX\u00A0.json", "\\\\?\\C:\\xrio\\AUX\u00A0.json"],
-          ["C:\\xrio\\NUL\u3000", "\\\\?\\C:\\xrio\\NUL\u3000"],
-          // A device's name is one only as the last part, and only whole.
-          ["C:\\NUL\\engine.key", "\\\\?\\C:\\NUL\\engine.key"],
-          ["C:\\xrio\\COM10", "\\\\?\\C:\\xrio\\COM10"],
-          ["C:\\xrio\\nullish.key", "\\\\?\\C:\\xrio\\nullish.key"],
-          // A share whose name only begins as one of pipes, and a folder named so on a share.
           ["\\\\server\\pipes\\engine.key", "\\\\?\\UNC\\server\\pipes\\engine.key"],
-          ["\\\\server\\share\\pipe\\engine.key", "\\\\?\\UNC\\server\\share\\pipe\\engine.key"]
+          ["\\\\server\\share\\pipe\\engine.key", "\\\\?\\UNC\\server\\share\\pipe\\engine.key"],
+          ["\\\\server\\share\\", "\\\\?\\UNC\\server\\share\\"]
         ] as const
       ) {
-        assert.isUndefined(EntrySecurity.pathProblem(given), given)
         const calls = newCalls()
         assert.isDefined(yield* EntrySecurity.entryWith(standIns(calls), given), given)
         assert.deepStrictEqual(calls.opened.map((open) => open.path), [`${opened}\0`], given)
@@ -610,65 +593,87 @@ describe("EntrySecurity.entryWith", () => {
     }))
 })
 
-/** A name of one to four characters, each a letter, a period or a space, but `.` and `..`, which name no entry of their own. */
+/** A name of one to four characters, each a letter, a period or a space. */
 const Name = Schema.Array(Schema.Literals(["a", ".", " "])).check(Schema.isMinLength(1), Schema.isMaxLength(4))
 
-/** Every name Windows reads as a device's, as the last part of an ordinary path. */
-const devices = [
-  "CON",
-  "CONIN$",
-  "CONOUT$",
-  "PRN",
-  "AUX",
-  "NUL",
-  ...["COM", "LPT"].flatMap((port) =>
-    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00B9", "\u00B2", "\u00B3"].map((number) => `${port}${number}`)
-  )
-]
+/** The start of an answer, each form of a drive and a share Windows may give or a caller write in the extended form. */
+const Root = Schema.Literals([
+  "C:\\",
+  "\\\\server\\share\\",
+  "\\\\?\\C:\\",
+  "\\\\.\\C:\\",
+  "\\\\?\\UNC\\server\\share\\"
+])
 
-/** A last part made from a device's name, or from a name a letter longer or shorter, in mixed case, with what may follow it. */
-const LastPart = Schema.Struct({
-  device: Schema.Literals(devices),
-  change: Schema.Literals(["none", "longer", "shorter"]),
-  upper: Schema.Array(Schema.Boolean).check(Schema.isMaxLength(7)),
-  spaces: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
-  extension: Schema.Literals(["", ".txt", ".json", ".a.b"])
-})
+/** `root` as the extended form opens it. */
+const extendedRoot = (root: string) =>
+  root.startsWith("\\\\?\\")
+    ? root
+    : root.startsWith("\\\\.\\")
+    ? `\\\\?\\${root.slice(4)}`
+    : root.startsWith("\\\\")
+    ? `\\\\?\\UNC\\${root.slice(2)}`
+    : `\\\\?\\${root}`
 
-describe("EntrySecurity.pathProblem, for every name", () => {
+describe("EntrySecurity.nameOf, for every answer", () => {
   it.prop(
-    "refuses a path whose last part is a device's name, in any case and whatever follows a period, and no other",
-    [LastPart],
-    ([part]) => {
-      const name = part.change === "longer"
-        ? `${part.device}x`
-        : part.change === "shorter"
-        ? part.device.slice(0, -1)
-        : part.device
-      // Every character of a device's name is one unit of UTF-16, so each index is one character.
-      const cased = name.replaceAll(
-        /./gu,
-        (character, index: number) => part.upper[index] === false ? character.toLowerCase() : character
-      )
-      const last = `${cased}${" ".repeat(part.spaces)}${part.extension}`
-      // A last space with nothing after it is the rule on a part that ends in a space, not this one.
-      if (last.endsWith(" ")) return
-      const problem = EntrySecurity.pathProblem(`C:\\xrio\\${last}`)
-      const isDevice = devices.includes(name.toUpperCase())
-      assert.strictEqual(problem, isDevice ? device(last) : undefined, last)
+    "opens the answer as the extended form writes it, refusing it exactly where it ends in a separator and is no root",
+    [Root, Schema.Array(Name).check(Schema.isMaxLength(3)), Schema.Literals(["", "\\", "/"])],
+    ([root, names, end]) => {
+      const answer = `${root}${names.map((name) => name.join("")).join("\\")}${end}`
+      // Windows' answer is the path itself, so that the rule is held on every answer the arbitraries make.
+      const named = EntrySecurity.nameOf(answer, (path) => path)
+      const isRoot = names.length === 0 && end === ""
+      const endsInSeparator = /[\\/]$/u.test(answer) && !isRoot
+      assert.strictEqual(named._tag, endsInSeparator ? "Refused" : "Name", answer)
+      if (named._tag === "Name") {
+        assert.strictEqual(named.name, `${extendedRoot(root)}${answer.slice(root.length)}`, answer)
+      } else {
+        assert.include(named.reason, "ends in a separator", answer)
+      }
     }
   )
 
   it.prop(
-    "refuses a path on a drive exactly where one of its names ends in a period or a space",
-    [Name, Name],
-    ([first, second]) => {
-      const names = [first.join(""), second.join("")]
-      if (names.some((name) => name === "." || name === "..")) return
-      const problem = EntrySecurity.pathProblem(`C:\\${names.join("\\")}`)
-      const ending = names.find((name) => /[. ]$/u.test(name))
-      assert.strictEqual(problem?.startsWith(`its part ${JSON.stringify(ending)} ends`) ?? false, ending !== undefined)
-      assert.strictEqual(problem === undefined, ending === undefined)
+    "refuses an answer through a share of pipes or mailslots, or SMB's own, in any case, and no other share",
+    [Schema.Literals(["pipe", "mailslot", "ipc$", "pipes", "share", "pip"]), Schema.Array(Schema.Boolean)],
+    ([share, upper]) => {
+      const cased = share.replaceAll(
+        /./gu,
+        (character, index: number) => upper[index] === true ? character.toUpperCase() : character
+      )
+      const named = EntrySecurity.nameOf(`\\\\server\\${cased}\\x`, (path) => path)
+      const isPipes = ["pipe", "mailslot", "ipc$"].includes(share)
+      assert.strictEqual(named._tag, isPipes ? "Refused" : "Name", cased)
+      if (named._tag === "Refused") assert.include(named.reason, `is in the share ${JSON.stringify(cased)}`)
+    }
+  )
+
+  it.prop(
+    "asks Windows for every fully qualified path but one in the extended form, and refuses one not fully qualified asking nothing",
+    [
+      Schema.Literals(["C:\\", "C:/", "c:\\", "\\\\", "//", "\\\\.\\", "\\\\?\\", "C:", "\\", "/", "", "a\\", "?:\\"]),
+      Name
+    ],
+    ([start, name]) => {
+      const path = `${start}${name.join("")}`
+      const asked: Array<string> = []
+      const named = EntrySecurity.nameOf(path, (given) => {
+        asked.push(given)
+        return "C:\\answer"
+      })
+      const extended = start === "\\\\?\\"
+      const full = extended || /^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(start)
+      assert.deepStrictEqual(asked, full && !extended ? [path] : [], path)
+      if (!full) {
+        assert.deepStrictEqual(named, {
+          _tag: "Refused",
+          reason: "it is not a full path, a drive's with its separator or one that starts with two separators, so "
+            + "Windows would read it from this process's current folder: name it in full"
+        })
+      } else if (!extended) {
+        assert.deepStrictEqual(named, { _tag: "Name", name: "\\\\?\\C:\\answer" }, path)
+      }
     }
   )
 })

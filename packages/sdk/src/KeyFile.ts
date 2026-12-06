@@ -294,11 +294,11 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
  * (`xrio-contract/windows`), loaded only here, from one handle on the entry at
  * `path`, opened as itself, which gives its kind, its access list and its bytes
  * (`entryWith`), so that the list judged is that of the file whose bytes are
- * used, and no entry put at the name between two reads of it can be. A path
- * that Windows and the form the read opens it by would read as different
- * entries, or that names no drive or share, as a pipe's does, is refused before
- * anything is opened (the contract's `pathProblem`, not this module's), and a
- * handle on a pipe or another device before any byte is read. A symbolic link
+ * used, and no entry put at the name between two reads of it can be. The path
+ * is opened as Windows reads it, and one that Windows reads as naming no drive
+ * or share, as a pipe's does, is refused before anything is opened (the
+ * contract's `nameOf`), and a handle on a pipe or another device before any
+ * byte is read. A symbolic link
  * or a junction at the name is refused and never followed; so is anything else
  * but a regular file. The list must keep the file private to the account this
  * process runs as (`userWith`), as the Engine's judge holds it (`problemOf`),

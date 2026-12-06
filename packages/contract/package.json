@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./windows": "./src/Windows.ts",
     "./test/Lists": "./test/Lists.ts",
+    "./test/Spellings": "./test/Spellings.ts",
     "./test/StandIns": "./test/StandIns.ts"
   },
   "files": [

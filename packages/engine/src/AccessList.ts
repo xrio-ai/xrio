@@ -17,7 +17,6 @@ import {
   named,
   ownerRights,
   problemOf,
-  readAsAnotherName,
   type SecurityCallFailed,
   system,
   writeDac,
@@ -420,6 +419,15 @@ export const user: Effect.Effect<string, AccessListUnavailable> = Effect.suspend
     )
     : Effect.succeed(currentUser)
 ).pipe(Effect.withSpan("AccessList.user"))
+
+/**
+ * Whether `name`, one part of a path, ends in a period or a space, which
+ * Windows drops from a name it reads by an ordinary path and the extended
+ * form keeps, so that the two name different entries, or the ordinary path
+ * none. The one test of it, for the names a private folder holds and for the
+ * folders the Engine opens and makes (`Storage`).
+ */
+export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
 
 /**
  * Why `entry`, a `readdir` entry within a folder at `path`, is not one a

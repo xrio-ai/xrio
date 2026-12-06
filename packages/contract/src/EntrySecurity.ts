@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
-import { win32 } from "node:path"
 
 // On Windows, through `node:ffi`, with no program started:
 // - an entry's kind, the number of its names, its owner and its access list,
 //   read from one handle opened for its security and attributes, and for its
 //   data too where a regular file's bytes are asked for, which then come from
-//   the same handle (`entryWith`), only for a path that names one entry on a
-//   drive or a share, read alike by Windows and by the form it is opened by
-//   (`pathProblem`): Windows' own `GetFileType`, `GetFileInformationByHandle`,
+//   the same handle (`entryWith`), opened by the name Windows reads the path
+//   as, only where that names an entry on a drive or a share (`nameOf`):
+//   Windows' own `GetFullPathNameW`, `GetFileType`, `GetFileInformationByHandle`,
 //   `GetSecurityInfo`, `GetSecurityDescriptorControl` and `ReadFile`, and the
 //   list's entries read from the bytes Windows keeps them in, each one's
 //   type, flags, rights and account, with no text read. A condition an entry
@@ -75,6 +74,7 @@ export const tokenSignatures = {
   GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
 } as const
 const kernelSignatures = {
+  GetFullPathNameW: { arguments: ["buffer", "uint32", "buffer", "uint64"], return: "uint32" },
   CreateFileW: { arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"], return: "pointer" },
   CloseHandle: { arguments: ["pointer"], return: "int32" },
   LocalFree: { arguments: ["pointer"], return: "pointer" },
@@ -114,12 +114,14 @@ export interface TokenFunctions {
  */
 export interface Functions {
   /**
-   * From `kernel32.dll`: open an entry, read whether a handle is on a disk's
-   * file or folder, or on a pipe or another device, read its attributes and
-   * names, read a file's bytes from where the handle stands, give this
-   * process's own handle, close a handle, and free what was given.
+   * From `kernel32.dll`: read the full path Windows reads a path as, open an
+   * entry, read whether a handle is on a disk's file or folder, or on a pipe
+   * or another device, read its attributes and names, read a file's bytes
+   * from where the handle stands, give this process's own handle, close a
+   * handle, and free what was given.
    */
   readonly kernel: {
+    readonly GetFullPathNameW: (path: Buffer, size: number, buffer: Buffer, filePart: bigint) => number
     readonly CreateFileW: (
       path: Buffer,
       access: number,
@@ -167,7 +169,13 @@ export interface Functions {
 export interface EntryFunctions {
   readonly kernel: Pick<
     Functions["kernel"],
-    "CreateFileW" | "CloseHandle" | "LocalFree" | "GetFileType" | "GetFileInformationByHandle" | "ReadFile"
+    | "GetFullPathNameW"
+    | "CreateFileW"
+    | "CloseHandle"
+    | "LocalFree"
+    | "GetFileType"
+    | "GetFileInformationByHandle"
+    | "ReadFile"
   >
   readonly security: Pick<Functions["security"], "GetSecurityInfo" | "GetSecurityDescriptorControl" | "GetLengthSid">
   readonly toBuffer: Functions["toBuffer"]
@@ -358,16 +366,16 @@ const entriesOf = (acl: Buffer): ReadonlyArray<ListEntry> | undefined => {
 const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause && cause.code === "ENOENT"
 
 /**
- * Whether nothing is at `path`, absolute, read through `functions`' `lstat`
- * by its extended form, as Windows does not normalize it: only where the
+ * Whether nothing is at `name`, the name `entryWith` opened for `path`, in
+ * the extended form, read through `functions`' `lstat`: only where the
  * system says there is no such entry (`ENOENT`, `isMissing`). Any other
  * failure is the read's, with the system's error, since an entry still
  * there would otherwise go unread.
  */
-const missing = (functions: EntryFunctions, path: string) =>
+const missing = (functions: EntryFunctions, path: string, name: string) =>
   Effect.tryPromise({
     try: () =>
-      functions.lstat(win32.toNamespacedPath(path)).then(
+      functions.lstat(name).then(
         () => false,
         (cause: unknown) => (isMissing(cause) ? true : Promise.reject(cause))
       ),
@@ -399,13 +407,14 @@ const unopened = (contents: boolean) =>
   }, plainly or with backup semantics`
 
 /**
- * The start of a path in Windows' extended form, `\\?\` or `\\.\`, that
- * names a drive, as `\\?\C:\`, or a share, as `\\?\UNC\server\share`:
- * the forms `win32.toNamespacedPath` gives an ordinary path. Any other there
- * names a device by its device's name, as a pipe, a console, a volume or a
- * drive's device itself (`\\.\C:`), none of which is a file or a folder.
+ * The start of a name in Windows' extended form that names a drive, as
+ * `\\?\C:\`, or a share, as `\\?\UNC\server\share`, with the share as its
+ * group, and the separator after the share where there is one. Any other name
+ * in that form names a device by its device's name, as a pipe, a console, the
+ * null device, a volume or a drive's device itself (`\\?\C:`), none of which
+ * is a file or a folder, though Windows calls a volume's handle a disk's.
  */
-const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
+const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
 
 /**
  * The shares through which a server gives its named pipes and mailslots, and
@@ -416,85 +425,97 @@ const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
 const pipeShare = /^(?:pipe|mailslot|ipc\$)$/iu
 
 /**
- * Whether `name`, one part of a path, ends in a period or a space, which
- * Windows drops from a name it reads by an ordinary path and the extended
- * form keeps, so that the two name different entries, or the ordinary path
- * none. The one test of it, for the read here and for the Engine's checks of
- * the folders it opens.
+ * The full path Windows reads `path` as, by its own `GetFullPathNameW`
+ * through `kernel`, which only rewrites text and opens nothing: what an
+ * ordinary open of `path` would reach, with its `.` and `..` parts, its `/`
+ * and its doubled separators read, a period or a space at a part's end taken
+ * as Windows takes it, and a device's name as the device, as the Windows this
+ * runs on reads each; `undefined` where Windows gives none.
  */
-export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
+const fullPathOf = (kernel: Pick<Functions["kernel"], "GetFullPathNameW">, path: string): string | undefined => {
+  const name = Buffer.from(`${path}\0`, "utf16le")
+  let size = Math.max(path.length + 1, 260)
+  // A fully qualified path's answer does not change between two calls, so a second, at the size the first asked
+  // for, is the last.
+  for (let tries = 0; tries < 2; tries++) {
+    const buffer = Buffer.alloc(2 * size)
+    const length = kernel.GetFullPathNameW(name, size, buffer, 0n)
+    if (length === 0) return undefined
+    if (length < size) return buffer.subarray(0, 2 * length).toString("utf16le")
+    size = length
+  }
+  return undefined
+}
+
+/** What `nameOf` gives: the one name `entryWith` opens, or why it opens none. */
+export type Name =
+  | { readonly _tag: "Name"; readonly name: string }
+  | { readonly _tag: "Refused"; readonly reason: string }
 
 /**
- * The names Windows reads, as an ordinary path's last part, as one of its
- * devices: the console and its two sides, the printer, the auxiliary device,
- * the null device, and each serial and parallel port, in any case;
- * `pathProblem` reads a name up to its first period, without the spaces before
- * it, the ASCII space alone, as Windows' rule names it. On a hosted
- * `windows-2025` runner, `<folder>\NUL` opened the null device, and
- * `\\?\<folder>\NUL` a file of that name.
- */
-const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])$/iu
-
-/**
- * Why `entryWith` will not open `path`, or `undefined` where it will. It
- * opens a path by its extended form, `\\?\` before it, as Node's
- * `win32.toNamespacedPath` gives it, and Windows reads that form as written,
- * where it reads an ordinary path by rules of its own; so a path is opened
- * only where the two name the same entry, and that entry is on a drive or a
- * share. Refused, before anything is opened:
- * - a path that ends in a separator, `\` or `/`, but a root, which Windows
- *   reads as asking for a folder and the path module drops, so that a file
- *   of that name would be read in its place;
- * - a path given in the extended form that the path module would open as
- *   another, as it drops a `.` or `..` part, turns `/` into `\` and joins
- *   doubled separators, where Windows would read each as written;
- * - a path that names no drive and no share (`diskRoot`), as a pipe's, a
- *   device's or a volume's by its device's name does, since opening a pipe's
+ * The one name `entryWith` opens for `path`, or why it opens none, by how
+ * Windows reads `path`, as `fullPathOf` gives it: the read opens what an
+ * ordinary open of `path` would reach, so that the two cannot differ, and its
+ * rule is on Windows' answer, not on the spelling. A path in the extended
+ * form, `\\?\` before it, is taken as written and not asked of `fullPathOf`,
+ * since Windows opens such a path as written and `GetFullPathNameW` would
+ * rewrite it. Refused, before anything is opened:
+ * - a path that is not fully qualified, a drive's with its separator or one
+ *   that starts with two separators, which Windows would read from this
+ *   process's current folder;
+ * - an answer that names no drive and no share (`diskRoot`), as a pipe's, a
+ *   device's, the null device's or a volume's does, since opening a pipe's
  *   name connects to whatever process serves it; and one through a share of
  *   pipes and mailslots (`pipeShare`), for the same reason;
- * - a path with a part that ends in a period or a space, which Windows
- *   drops from a name it reads by an ordinary path and the extended form
- *   keeps, so that `C:\state.` and `C:\state` would name different folders;
- * - a path whose last part is the name of one of Windows' devices
- *   (`deviceName`), which an ordinary path reads as that device and the
- *   extended form as a file of that name.
+ * - an answer that ends in a separator, `\` or `/`, but a root's, since
+ *   through a share Windows opens a file by such a name, though it asks for
+ *   a folder.
+ * Otherwise the answer is opened in the extended form, `\\?\` before a
+ * drive's, `\\?\UNC\` before a share's and in place of a `\\.\` before
+ * either, which Windows opens as written, so that nothing is read again
+ * between the answer and the open.
  */
-export const pathProblem = (path: string): string | undefined => {
-  if (/[\\/]$/u.test(path) && win32.parse(path).root !== path) {
-    return "it ends in a separator, which Windows reads as asking for a folder and the form this read opens drops, so a "
-      + "file there would be read in its place: name it without that end"
+export const nameOf = (path: string, fullPath: (path: string) => string | undefined): Name => {
+  const refused = (reason: string): Name => ({ _tag: "Refused", reason })
+  const extended = path.startsWith("\\\\?\\")
+  if (!extended && !/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(path)) {
+    return refused(
+      "it is not a full path, a drive's with its separator or one that starts with two separators, so Windows "
+        + "would read it from this process's current folder: name it in full"
+    )
   }
-  const opened = win32.toNamespacedPath(path)
-  if (path.startsWith("\\\\?\\") && opened !== path) {
-    return `it is in Windows' extended form, which Windows reads as written, and would be opened as ${opened}, `
-      + "another entry: name it with no . or .. part, no / and no doubled \\"
-  }
-  const root = diskRoot.exec(opened)
+  const answer = extended ? path : fullPath(path)
+  if (answer === undefined) return refused("Windows could not read it as a path")
+  const name = /^[a-z]:\\/iu.test(answer)
+    ? `\\\\?\\${answer}`
+    : /^\\\\[?.]\\/u.test(answer)
+    ? `\\\\?\\${answer.slice(4)}`
+    : answer.startsWith("\\\\")
+    ? `\\\\?\\UNC\\${answer.slice(2)}`
+    : answer
+  const read = answer === path ? "it" : `Windows reads it as ${answer}, which`
+  const root = diskRoot.exec(name)
   if (root === null) {
-    return "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
-      + "on a drive or a share is read"
+    return refused(
+      `${read} names no drive and no share, as a pipe's or another device's name does, and only a file or a folder `
+        + "on a drive or a share is read"
+    )
   }
   const share = root[1]
   if (share !== undefined && pipeShare.test(share)) {
-    return `it is in the share ${
-      JSON.stringify(share)
-    }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+    return refused(
+      `${read} is in the share ${
+        JSON.stringify(share)
+      }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+    )
   }
-  const parts = opened.slice(root[0].length).split("\\")
-  const part = parts.find(readAsAnotherName)
-  if (part !== undefined) {
-    return `its part ${
-      JSON.stringify(part)
-    } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
-      + "this read opens keeps, so the two name different entries: name it without that end"
+  if (/[\\/]$/u.test(name) && name !== root[0]) {
+    return refused(
+      `${read} ends in a separator, which asks for a folder, though through a share Windows opens a file by such a `
+        + "name: name it without that end"
+    )
   }
-  const last = parts.at(-1) ?? ""
-  return deviceName.test(last.split(".")[0]?.replace(/ +$/u, "") ?? "")
-    ? `its last part ${
-      JSON.stringify(last)
-    } is the name of one of Windows' devices, which an ordinary path reads as that device and the extended form `
-      + "this read opens reads as a file: name it otherwise"
-    : undefined
+  return { _tag: "Name", name }
 }
 
 /**
@@ -520,29 +541,30 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
 }
 
 /**
- * What the entry at `path`, absolute, is, read through `functions` from one
- * handle opened for its security and attributes, and for its data where `limit`
- * is given, by any sharing, so that no other process's open is refused
- * meanwhile; with no link or junction at `path` followed, so that what is read
- * is the entry's own; and by its extended path, `\\?\` before it, which Windows
- * does not normalize. A path that Windows and that form would read as different
- * entries, or that names no drive or share, is refused before anything is
- * opened (`pathProblem`); and a handle that is not on a disk's file or folder,
- * as a pipe's or a device's, which has no directory bit either, is refused
- * before anything else is read of it. The open asks that whatever serves what
- * it reaches may act for this process only as an anonymous account
- * (`SECURITY_ANONYMOUS`), so that a pipe's server reached by a spelling the
- * path's rule does not know can neither act as this user nor read its account
- * by acting as it, though a local pipe's server can still read the client's
- * process and session from its own handle. With no such request, a pipe's
- * server cannot act as a client that wrote nothing, which this read never
- * writes; with one for identification alone, it learns the client's account at
- * once, as a hosted runner showed. A file or a folder on a disk opens as
- * before, through a share too. Its owner and its list come from one
- * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
- * opened as any account opens one, so that a deny of reading its list holds
- * against this user; a folder can only be opened with backup semantics, which
- * for an account whose backup privilege is enabled, as an administrator's
+ * What the entry at `path`, fully qualified, is, read through `functions` from
+ * one handle opened for its security and attributes, and for its data where
+ * `limit` is given, by any sharing, so that no other process's open is refused
+ * meanwhile; with no link or junction at the name followed, so that what is
+ * read is the entry's own; and by the one name `nameOf` gives, the full path
+ * Windows reads `path` as, in the extended form, which Windows opens as
+ * written, so that what is opened is what an ordinary open of `path` would
+ * reach. A path whose answer names no drive or share, or a share of pipes, or
+ * ends in a separator, is refused before anything is opened (`nameOf`); and a
+ * handle that is not on a disk's file or folder, as a pipe's or a device's,
+ * which has no directory bit either, is refused before anything else is read of
+ * it. The open asks that whatever serves what it reaches may act for this
+ * process only as an anonymous account (`SECURITY_ANONYMOUS`), so that a pipe's
+ * server reached by a name the rule on Windows' answer lets through can neither
+ * act as this user nor read its account by acting as it, though a local pipe's
+ * server can still read the client's process and session from its own handle.
+ * With no such request, a pipe's server cannot act as a client that wrote
+ * nothing, which this read never writes; with one for identification alone, it
+ * learns the client's account at once, as a hosted runner showed. A file or a
+ * folder on a disk opens as before, through a share too. Its owner and its list
+ * come from one `GetSecurityInfo` on that handle, so that they are one entry's.
+ * A file is opened as any account opens one, so that a deny of reading its list
+ * holds against this user; a folder can only be opened with backup semantics,
+ * which for an account whose backup privilege is enabled, as an administrator's
  * elevated process may have, reads its list whatever it says. A file that opens
  * only so is refused, as one whose list this user may not read, or, where its
  * contents were asked for, whose list or contents, as either may be what is
@@ -558,12 +580,16 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   path: string,
   limit?: number
 ) {
-  const problem = pathProblem(path)
-  if (problem !== undefined) return yield* new SecurityCallFailed({ path, reason: problem })
+  const named = yield* Effect.try({
+    try: () => nameOf(path, (given) => fullPathOf(functions.kernel, given)),
+    catch: (cause) =>
+      new SecurityCallFailed({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+  })
+  if (named._tag === "Refused") return yield* new SecurityCallFailed({ path, reason: named.reason })
   const read = yield* Effect.try({
     try: (): { readonly found: Found } | { readonly failure: string } | undefined => {
       const { kernel, security, toBuffer } = functions
-      const name = Buffer.from(`${win32.toNamespacedPath(path)}\0`, "utf16le")
+      const name = Buffer.from(`${named.name}\0`, "utf16le")
       const open = (backup: boolean) =>
         kernel.CreateFileW(
           name,
@@ -657,7 +683,7 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
     catch: (cause) => new SecurityCallFailed({ path, reason: `reading its security failed: ${String(cause)}` })
   })
   if (read === undefined) {
-    if (yield* missing(functions, path)) return undefined
+    if (yield* missing(functions, path, named.name)) return undefined
     return yield* new SecurityCallFailed({ path, reason: unopened(limit !== undefined) })
   }
   return "found" in read ? read.found : yield* new SecurityCallFailed({ path, reason: read.failure })
