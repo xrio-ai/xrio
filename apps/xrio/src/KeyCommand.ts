@@ -112,9 +112,9 @@ const attempt = <A>(step: Step, effect: () => Promise<A>) =>
 
 /** `effect`, a removal, giving whether what it removes is still there: not for one gone already. */
 const stays = (effect: () => Promise<void>) =>
-  Effect.tryPromise({ try: effect, catch: (cause) => ({ code: SystemErrors.codeOf(cause) }) }).pipe(
+  Effect.tryPromise({ try: effect, catch: (cause) => ({ missing: SystemErrors.isMissing(cause) }) }).pipe(
     Effect.as(false),
-    Effect.catch(({ code }) => Effect.succeed(code !== "ENOENT"))
+    Effect.catch(({ missing }) => Effect.succeed(!missing))
   )
 
 /**
