@@ -8,7 +8,7 @@ import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
-import { connectionsTo, NetLog, preconnects, resolvers } from "./NetLog.ts"
+import { NetLog, preconnectsPendingAt, resolvers } from "./NetLog.ts"
 import { listen } from "./Server.ts"
 
 /** What an origin serves at a path, HTML unless `type` says otherwise, at once or after `heldFor` milliseconds. */
@@ -291,26 +291,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
       }))
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
-      // A preconnect to the page's origin began before the Session's disposal,
-      // and every connection to the server was still in its handshake when the
-      // disposal began, so the preconnect was still being set up then: one that
-      // a pool had cancelled earlier would have ended its handshake before.
+      // A preconnect's own socket to the page's origin was still in its
+      // handshake when the disposal began, followed from the preconnect's pool
+      // request whether or not the navigation took its connect job over; the
+      // navigation's own connection is never counted. The NetLog's clock and
+      // this process's agree to within a few milliseconds, so the log is read
+      // at `clockTolerance` before the disposal began: a preconnect asked for
+      // after that is not counted, and a socket that left its handshake in
+      // those last milliseconds is.
       const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
-      const began = yield* preconnects(log, never.url)
       assert.isNotEmpty(
-        began.filter((preconnect) => preconnect.began < disposalBegan),
-        "no preconnect to the page's origin began before the Session's disposal"
+        yield* preconnectsPendingAt(log, new URL(never.url).origin, disposalBegan - clockTolerance),
+        "no socket of a preconnect to the page's origin was in its handshake when the Session's disposal began"
       )
-      const connections = yield* connectionsTo(log, new URL(never.url).host)
-      assert.isNotEmpty(connections, "no connection to the page's origin in the NetLog")
-      for (const { id, handshakeEnded } of connections) {
-        // The NetLog's clock and this process's agree to within a few
-        // milliseconds; a handshake given up before the disposal ends seconds
-        // before it.
-        assert.isTrue(
-          handshakeEnded === undefined || handshakeEnded >= disposalBegan - clockTolerance,
-          `connection ${id} ended its handshake before the Session's disposal began`
-        )
-      }
     }))
 })

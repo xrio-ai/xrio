@@ -265,26 +265,18 @@ const inTrials = Effect.fn("GpuRoutines.inTrials")(
   }
 )
 
-/** The answer of `onSwiftShader`, once it has been read for this file. */
-let readOnSwiftShader: boolean | undefined
-
 /**
  * Whether the browser's GPU process runs GL on SwiftShader, whose routines
  * these cases time, read once for the file from a browser started and closed
  * for the question: headless on Linux it does, and on macOS ANGLE runs on
  * Metal.
  */
-const onSwiftShader = Effect.suspend(() =>
-  readOnSwiftShader !== undefined
-    ? Effect.succeed(readOnSwiftShader)
-    : Effect.scoped(Effect.gen(function*() {
-      const connection = yield* launch()
-      const { glRenderer } = yield* gpuAttributes(connection)
-      yield* closeBrowser(connection)
-      readOnSwiftShader = glRenderer.includes("SwiftShader")
-      return readOnSwiftShader
-    }))
-)
+const onSwiftShader = Effect.runSync(Effect.cached(Effect.scoped(Effect.gen(function*() {
+  const connection = yield* launch()
+  const { glRenderer } = yield* gpuAttributes(connection)
+  yield* closeBrowser(connection)
+  return glRenderer.includes("SwiftShader")
+}))))
 
 /** The fixture page at `origin`, doing `kind`'s work with `states`. */
 const pageUrl = (origin: string, kind: string, states: ReadonlyArray<number>) =>

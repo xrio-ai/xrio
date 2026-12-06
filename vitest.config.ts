@@ -172,7 +172,7 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
               "{apps,packages}/*/test/**/*.test.ts",
               "*.unit.test.ts",
               "tests/*.unit.test.ts",
-              "tests/{reference,persona,leaks}/**/*.unit.test.ts",
+              "tests/{reference,persona,leaks,parity}/**/*.unit.test.ts",
               "lint/**/*.test.ts"
             ],
             exclude: ["**/*.integration.test.ts", "**/*.ratio.test.ts", "**/node_modules/**"]
@@ -206,6 +206,7 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
             name: "parity",
             setupFiles,
             include: ["tests/parity/**/*.test.ts"],
+            exclude: ["tests/parity/**/*.unit.test.ts", "**/node_modules/**"],
             // Twelve files at once: the tests mostly wait on their browsers'
             // timers. Measured on 2026-10-10 in containers of CI's runner image
             // with eight CPUs each, as CI's runners then had, and concurrent

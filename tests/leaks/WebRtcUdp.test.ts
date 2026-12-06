@@ -21,7 +21,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
-import { Guard, Relay, SessionPool } from "@xrio-dev/engine"
+import { Guard, Relay } from "@xrio-dev/engine"
 import { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
@@ -196,7 +196,7 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
   const page = yield* Page.open(
     yield* BrowserContext.make(connection, {
       proxyServer: plain.proxyServer,
-      ...(SessionPool.presentsPersonasOn(process.platform) ? { session: windowsSession(version) } : {})
+      ...(personasHere ? { session: windowsSession(version) } : {})
     })
   )
   const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))

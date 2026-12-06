@@ -6,7 +6,7 @@ import { Duration, Effect, FileSystem, Schema } from "effect"
 import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync, statfsSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
-import { createServer, type Server } from "node:https"
+import { createServer } from "node:https"
 import { connect } from "node:net"
 import { createSecureContext } from "node:tls"
 import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
@@ -15,6 +15,7 @@ import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
+import { listen } from "./Server.ts"
 
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 /** The ScreenAI library's component, which Chrome's PDF viewer asks for to read text in images. */
@@ -121,41 +122,29 @@ const until = Effect.fn("ComponentUpdate.until")(function*<A, E, R>(found: Effec
   }
 }, Effect.timeout(browserEventBound))
 
-/** `server` listening on a port of the loopback, closed with the scope, by its port. */
-const listening = (server: Server) =>
-  Effect.acquireRelease(
-    Effect.callback<number>((resume) => {
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address()
-        resume(address === null || typeof address === "string" ? Effect.die("no port") : Effect.succeed(address.port))
-      })
-    }),
-    () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections()
-        server.close(() => resume(Effect.void))
-      })
-  )
-
 const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const started = performance.now()
   const requests: Array<{ body: string; elapsedMs: number }> = []
   let pageRequests = 0
   let googleConnections = 0
   let failedHandshakes = 0
-  let pageHandshakesFailed = 0
+  let failedPageHandshakes = 0
   const context = createSecureContext({ key: certificate, cert: certificate })
-  const respond = (request: IncomingMessage, response: ServerResponse) => {
-    if (request.url?.startsWith("/update") === true || request.url === googleUpdatePath) {
-      const chunks: Array<Buffer> = []
-      request.on("data", (chunk: Buffer) => chunks.push(chunk))
-      request.on("end", () => {
-        requests.push({ body: Buffer.concat(chunks).toString(), elapsedMs: performance.now() - started })
-        // Counting the real request requires no fabricated signed update reply.
-        response.writeHead(503).end()
-      })
-    } else if (request.url === "/speech") {
-      pageRequests++
+  // Every request the update server's stand-in reads is the updater's, on
+  // whatever path, and `requestsFor` fails on one that is not an update
+  // request rather than pass it over.
+  const respondAsUpdateServer = (request: IncomingMessage, response: ServerResponse) => {
+    const chunks: Array<Buffer> = []
+    request.on("data", (chunk: Buffer) => chunks.push(chunk))
+    request.on("end", () => {
+      requests.push({ body: Buffer.concat(chunks).toString(), elapsedMs: performance.now() - started })
+      // Counting the real request requires no fabricated signed update reply.
+      response.writeHead(503).end()
+    })
+  }
+  const respondAsPages = (request: IncomingMessage, response: ServerResponse) => {
+    pageRequests++
+    if (request.url === "/speech") {
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
         window.report={exposed:typeof SpeechRecognition==='function',started:false};
         window.speechResult=new Promise(resolve=>{
@@ -170,7 +159,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         });
       </script>`)
     } else if (request.url === "/availability") {
-      pageRequests++
       response.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>
         window.started=typeof LanguageModel==='function'&&typeof Summarizer==='function';
         window.completed=false;
@@ -180,7 +168,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         }))().finally(()=>window.completed=true);
       </script>`)
     } else if (request.url === "/pdf") {
-      pageRequests++
       // The page asks the viewer as a scripting embedder does: the first
       // message makes the page the viewer's embedder, and the viewer holds it
       // until the document has loaded; then it selects all and reads the text.
@@ -203,10 +190,8 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
         });
       </script>`)
     } else if (request.url === "/image.pdf") {
-      pageRequests++
       response.writeHead(200, { "content-type": "application/pdf" }).end(imageOnlyPdf())
     } else {
-      pageRequests++
       response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Local page</title>")
     }
   }
@@ -224,14 +209,14 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
       if (name === googleUpdateHost) googleConnections++
       done(null, context)
     }
-  }, respond)
+  }, respondAsUpdateServer)
   // The updater's plain HTTP fallback to Google's host reaches this TLS
   // server too, and fails here.
   updateServer.on("tlsClientError", () => failedHandshakes++)
-  const pageServer = createServer({ key: certificate, cert: certificate }, respond)
-  pageServer.on("tlsClientError", () => pageHandshakesFailed++)
-  const port = yield* listening(updateServer)
-  const pagePort = yield* listening(pageServer)
+  const pageServer = createServer({ key: certificate, cert: certificate }, respondAsPages)
+  pageServer.on("tlsClientError", () => failedPageHandshakes++)
+  const port = yield* listen(updateServer)
+  const pagePort = yield* listen(pageServer)
   const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
     const received: Array<{ elapsedMs: number; version: string }> = []
     for (const request of requests) {
@@ -290,7 +275,7 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests,
     /** The handshakes with the pages' server that failed, none of them the updater's. */
-    pageHandshakesFailed: () => pageHandshakesFailed
+    failedPageHandshakes: () => failedPageHandshakes
   }
 })
 
@@ -420,7 +405,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     Effect.gen(function*() {
       const fixture = yield* serve()
       yield* cutShortHandshake(fixture.pagePort)
-      yield* until(Effect.sync(() => fixture.pageHandshakesFailed() > 0 ? true : undefined))
+      yield* until(Effect.sync(() => fixture.failedPageHandshakes() > 0 ? true : undefined))
       assert.deepEqual(fixture.updaterContacts(), noContact)
     }))
   it.effect("an empty browser does not request the AI manifest before any page uses AI", () =>
