@@ -69,14 +69,15 @@ export const needed = (who: string, version: string, use: string) =>
 
 /**
  * Why `xrio` cannot run on Windows on Node `version`, as
- * `process.versions.node` gives it, which has no `node:ffi`: the one reason a
- * refusal gives, naming the release needed, the same whether `xrio` refuses
- * to start or an Engine refuses its state directory.
+ * `process.versions.node` gives it, which has no `node:ffi`, or one without
+ * the functions the calls on Windows use: the one reason a refusal gives,
+ * naming the release needed, the same whether `xrio` refuses to start or an
+ * Engine refuses its state directory.
  */
 export const windowsNeeds = (version: string) =>
   needed(
     "on Windows, xrio",
     version,
     "it reads the access lists of the state directory, the browser directory and all they hold, and who owns them "
-      + "and the folders they are in, through Node's node:ffi, which this Node does not have"
+      + "and the folders they are in, through functions of Node's node:ffi that this Node does not have"
   )

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
 import { addressOfBytes, type Endpoint } from "./Address.ts"
+import { tokenAccount, type TokenFunctions, tokenSignatures, tokenUserSize } from "./EntrySecurity.ts"
 import * as NodeFfi from "./NodeFfi.ts"
 
 // The calls into the operating system that tell which processes hold a
 // machine's TCP sockets, where no file lists them as Linux's `/proc` does.
 // They are made through Node's own foreign function interface, `node:ffi`,
 // which Node 26.1 added, so nothing compiled ships with the Engine. Every
-// call is synchronous: it holds the event loop while it runs.
+// call is synchronous: it holds the event loop while it runs. On Windows,
+// the account a process runs as is read from its token as `EntrySecurity`
+// reads this process's own (`EntrySecurity.tokenAccount`).
 
 /**
  * A TCP socket as a process holds it: its two ends, each address written as
@@ -209,10 +212,6 @@ const kernelSignatures = {
   GetCurrentProcess: { arguments: [], return: "pointer" },
   GetProcessTimes: { arguments: ["pointer", "buffer", "buffer", "buffer", "buffer"], return: "int32" }
 } as const
-const securitySignatures = {
-  OpenProcessToken: { arguments: ["pointer", "uint32", "buffer"], return: "int32" },
-  GetTokenInformation: { arguments: ["pointer", "int32", "buffer", "uint32", "buffer"], return: "int32" }
-} as const
 
 // The Windows functions, as `node:ffi` calls them by the signatures above.
 
@@ -234,17 +233,6 @@ interface KernelFunctions {
   readonly GetCurrentProcess: () => bigint
   readonly GetProcessTimes: (process: bigint, created: Buffer, exited: Buffer, kernel: Buffer, user: Buffer) => number
 }
-/** The functions of `advapi32.dll` that read the account a process runs as. */
-interface SecurityFunctions {
-  readonly OpenProcessToken: (process: bigint, access: number, token: Buffer) => number
-  readonly GetTokenInformation: (
-    token: bigint,
-    informationClass: number,
-    information: Buffer,
-    size: number,
-    returned: Buffer
-  ) => number
-}
 
 /**
  * The part of `node:ffi` used here. Node 24, the oldest Node the packages
@@ -256,7 +244,7 @@ interface Ffi {
     (path: string, signatures: typeof libprocSignatures): { readonly functions: LibprocFunctions }
     (path: string, signatures: typeof ipHelperSignatures): { readonly functions: IpHelperFunctions }
     (path: string, signatures: typeof kernelSignatures): { readonly functions: KernelFunctions }
-    (path: string, signatures: typeof securitySignatures): { readonly functions: SecurityFunctions }
+    (path: string, signatures: typeof tokenSignatures): { readonly functions: TokenFunctions }
   }
   /** The address of a buffer's first byte, which does not move while the buffer lives. */
   readonly getRawPointer: (buffer: Buffer) => bigint
@@ -443,8 +431,6 @@ const TCP_TABLE_OWNER_MODULE_CONNECTIONS = 7
 const NO_ERROR = 0
 const ERROR_INSUFFICIENT_BUFFER = 122
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-const TOKEN_QUERY = 0x0008
-const TOKEN_USER = 1
 // A table is a count of rows, then the rows, from the eighth byte, since a
 // row holds eight-byte fields. An IPv4 row, a MIB_TCPROW_OWNER_MODULE, holds
 // its state at 0, this end's address at 4 and port at 8,
@@ -488,36 +474,6 @@ export const parseConnections = (table: Uint8Array, family: "IPv4" | "IPv6"): Re
 }
 
 /**
- * A security identifier's bytes written as Windows writes it, as
- * `S-1-5-21-...`: its revision, its authority, in hex past 32 bits, and its
- * parts; undefined for bytes that hold none.
- */
-export const sidText = (sid: Uint8Array): string | undefined => {
-  const parts = sid[1] ?? 0
-  if (sid[0] !== 1 || parts > 15 || sid.byteLength < 8 + 4 * parts) return undefined
-  const view = viewOf(sid)
-  const authority = (BigInt(view.getUint16(2)) << 32n) | BigInt(view.getUint32(4))
-  return [
-    "S-1",
-    authority < 2n ** 32n ? authority.toString() : `0x${authority.toString(16).toUpperCase().padStart(12, "0")}`,
-    ...Array.from({ length: parts }, (_, index) => view.getUint32(8 + 4 * index, true).toString())
-  ].join("-")
-}
-
-/**
- * The account a TOKEN_USER record names, as `GetTokenInformation` writes it
- * at `address`: a pointer to the account's identifier, which it writes in
- * the same record, after its own fields. Undefined when the pointer leads
- * outside the record.
- */
-export const tokenUserAccount = (record: Uint8Array, address: bigint): string | undefined => {
-  if (record.byteLength < 16) return undefined
-  // An address past the record's start, counted as the machine counts them, modulo 2 to the 64.
-  const at = BigInt.asUintN(64, viewOf(record).getBigUint64(0, true) - address)
-  return at < 16n || at >= BigInt(record.byteLength) ? undefined : sidText(record.subarray(Number(at)))
-}
-
-/**
  * The Windows functions the calls of {@link WindowsCalls} make, as
  * `node:ffi` opens them from their libraries, and `node:ffi`'s way of
  * reading where a buffer is.
@@ -525,7 +481,7 @@ export const tokenUserAccount = (record: Uint8Array, address: bigint): string | 
 export interface WindowsFunctions {
   readonly ipHelper: IpHelperFunctions
   readonly kernel: KernelFunctions
-  readonly security: SecurityFunctions
+  readonly security: TokenFunctions
   readonly getRawPointer: (buffer: Buffer) => bigint
 }
 
@@ -540,7 +496,7 @@ export const windows = Effect.fn("SocketCalls.windows")(function*(ipHelperPath: 
   const { dlopen, getRawPointer } = yield* ffi
   const ipHelper = yield* opened(ipHelperPath, () => dlopen(ipHelperPath, ipHelperSignatures))
   const kernel = yield* opened("kernel32.dll", () => dlopen("kernel32.dll", kernelSignatures))
-  const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", securitySignatures))
+  const security = yield* opened("advapi32.dll", () => dlopen("advapi32.dll", tokenSignatures))
   return yield* windowsOf({ ipHelper, kernel, security, getRawPointer })
 })
 
@@ -556,8 +512,6 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
   // calls are synchronous, so no two use one at once.
   const tables = { IPv4: Buffer.alloc(64 * 1024), IPv6: Buffer.alloc(16 * 1024) }
   const size = Buffer.alloc(4)
-  const handle = Buffer.alloc(8)
-  const returned = Buffer.alloc(4)
   // A process's four times, each a FILETIME: when it started, when it ended,
   // and its time in the kernel and in user mode.
   const times = {
@@ -566,8 +520,7 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
     inKernel: Buffer.alloc(8),
     inUser: Buffer.alloc(8)
   }
-  // A TOKEN_USER: its own 16 bytes, then an identifier of at most 68.
-  const tokenUser = Buffer.alloc(128)
+  const tokenUser = Buffer.alloc(tokenUserSize)
   const tokenUserAddress = yield* starting("the address of a buffer could not be read", () => getRawPointer(tokenUser))
 
   const connectionsOf = (family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> | undefined => {
@@ -593,15 +546,8 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
     if (kernel.GetProcessTimes(processHandle, times.started, times.exited, times.inKernel, times.inUser) === 0) {
       return undefined
     }
-    if (security.OpenProcessToken(processHandle, TOKEN_QUERY, handle) === 0) return undefined
-    const token = handle.readBigUInt64LE(0)
-    try {
-      if (security.GetTokenInformation(token, TOKEN_USER, tokenUser, tokenUser.length, returned) === 0) return undefined
-      const account = tokenUserAccount(tokenUser, tokenUserAddress)
-      return account === undefined ? undefined : { account, started: times.started.readBigUInt64LE(0) }
-    } finally {
-      kernel.CloseHandle(token)
-    }
+    const read = tokenAccount(kernel, security, processHandle, tokenUser, tokenUserAddress)
+    return read._tag === "Read" ? { account: read.account, started: times.started.readBigUInt64LE(0) } : undefined
   }
 
   const accountOf = (pid: number): ProcessAccount | undefined => {

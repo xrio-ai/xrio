@@ -23,6 +23,9 @@ const workspaceRange: string = JSON.parse(readFileSync(new URL("../../../package
 const outside = ["24.22.0", "25.0.0", "25.9.0", "26.12.0", "26.12.1-rc.1", "23.11.1"]
 const inside = ["24.22.1", "24.99.0", "26.12.1", "26.13.1", "27.0.0", "27.0.0-nightly20270101abcdef0"]
 
+/** A stand-in for `node:ffi`'s `dlopen`, which opens a library with no functions. */
+const openNothing = () => ({ functions: {} })
+
 describe("the Node release xrio starts on", () => {
   it("is checked against the range this package's manifest declares, the workspace's", () => {
     assert.deepStrictEqual(declaredRange, Option.some(workspaceRange))
@@ -108,21 +111,29 @@ describe("the Node release xrio starts on", () => {
               ran.stderr,
               `xrio: on Windows, xrio needs Node 26.12.1 or later, and this is Node ${release}: it reads the access `
                 + "lists of the state directory, the browser directory and all they hold, and who owns them and the "
-                + "folders they are in, through Node's node:ffi, which this Node does not have.\n"
+                + "folders they are in, through functions of Node's node:ffi that this Node does not have.\n"
             )
           }
         }
       }
-      // A module with no dlopen, or with no toBuffer, is no node:ffi the reads of entries can use.
-      for (const module of [{}, { dlopen: () => ({ functions: {} }) }]) {
+      // A module with no dlopen, or with no toBuffer or getRawPointer, is no node:ffi the calls on Windows can use.
+      for (
+        const module of [
+          {},
+          { dlopen: openNothing },
+          { dlopen: openNothing, toBuffer: () => Buffer.alloc(0) },
+          { dlopen: openNothing, getRawPointer: () => 0n }
+        ]
+      ) {
         const partial = yield* xrio(["--version"], { ffiHost: { windows: true, load: () => module } })
         assert.strictEqual(partial.code, unsupportedNode, Object.keys(module).join())
+        assert.include(partial.stderr, "through functions of Node's node:ffi that this Node does not have.\n")
       }
     }))
 
   it.effect("runs the command on Windows on a Node with node:ffi, and elsewhere on one without it", () =>
     Effect.gen(function*() {
-      const ffi = { dlopen: () => ({ functions: {} }), toBuffer: () => Buffer.alloc(0) }
+      const ffi = { dlopen: openNothing, toBuffer: () => Buffer.alloc(0), getRawPointer: () => 0n }
       for (const ffiHost of [{ windows: true, load: () => ffi }, { windows: false, load: () => undefined }]) {
         const ran = yield* xrio(["--version"], { nodeVersion: "24.22.1", ffiHost })
         assert.strictEqual(ran.code, 0, JSON.stringify(ffiHost.windows))
