@@ -421,12 +421,15 @@ describe("the Engine's private files", () => {
         symlinkSync(gone, junction, "junction")
         rmSync(gone, { recursive: true })
         // Read as missing, since it leads nowhere, and found in the way of each make, it would be made again without
-        // end; each open ends, refused, well before the case's limit.
-        for (const given of [junction, join(junction, "inner")]) {
-          const refused = yield* Effect.flip(Storage.openStateDirectory(given))
-          assert.strictEqual(refused.path, junction, given)
-          assert.include(refused.reason, `it is a link to ${gone}, which leads to nothing that exists`, given)
-        }
+        // end; each open ends, refused, well before the case's limit. As the folder that holds the path, it is refused
+        // first as a junction, before anything resolves the path.
+        const refused = yield* Effect.flip(Storage.openStateDirectory(junction))
+        assert.strictEqual(refused.path, junction)
+        assert.include(refused.reason, `it is a link to ${gone}, which leads to nothing that exists`)
+        const inner = join(junction, "inner")
+        const held = yield* Effect.flip(Storage.openStateDirectory(inner))
+        assert.strictEqual(held.path, inner)
+        assert.include(held.reason, `the folder it is in, ${win32.toNamespacedPath(junction)}, is a link or a junction`)
         assert.deepStrictEqual(readdirSync(parent), ["state"])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     15_000
@@ -511,7 +514,6 @@ describe("the Engine's private files", () => {
         > = [
           Storage.openStateDirectory(junction),
           Storage.openStateDirectory(junction, { refuseShared: true }),
-          Storage.openStateDirectory(join(junction, "inner")),
           Storage.findStateDirectory(junction),
           Storage.findOwnFolder(junction)
         ]
@@ -520,6 +522,11 @@ describe("the Engine's private files", () => {
           assert.strictEqual(refused.path, dotted)
           assert.include(refused.reason, `its part "state." ends in a period or a space`)
         }
+        // Under the junction, the folder that holds the path is the junction itself, refused first as one.
+        const inner = join(junction, "inner")
+        const held = yield* Effect.flip(Storage.openStateDirectory(inner))
+        assert.strictEqual(held.path, inner)
+        assert.include(held.reason, `the folder it is in, ${win32.toNamespacedPath(junction)}, is a link or a junction`)
         assert.deepStrictEqual(readdirSync(win32.toNamespacedPath(dotted)), [])
         assert.deepStrictEqual(yield* AccessList.read(plain), list)
         rmSync(junction)

@@ -149,11 +149,15 @@ const throughWorker = WindowsFileReads.throughWorker(fileReaderWorkerScript)
  * made to wait as the mock's open waits, then read through the worker, the
  * one handle it opens counted as given and, once `opens.closeHold` lets it,
  * closed. A read given up on goes on to its end, as an open given up on
- * does. The cases of an interrupted read and of a file system slow to open
- * below are given it; off Windows nothing reads through it.
+ * does. A read of an entry alone, with no limit, as Storage reads the state
+ * directory and the folders around it, goes to the worker as it is, so that
+ * the mock stands for the private files' reads alone, as it did before
+ * Storage read through the worker. The cases of an interrupted read and of a
+ * file system slow to open below are given it; off Windows nothing reads
+ * through it.
  */
 const heldReads: WindowsFileReads.ReadThroughOneHandle = (path, limit) =>
-  Effect.callback((resume) => {
+  limit === undefined ? throughWorker.read(path) : Effect.callback((resume) => {
     let abandoned = false
     void (async () => {
       opens.begun++
