@@ -64,10 +64,11 @@ export interface LaunchOptions {
   readonly webRtcPolicy: WebRtcPolicy
   /**
    * The browser's environment variables, exactly, but for those a launch sets:
-   * on Linux, `TMPDIR` (`temporaryEnvironment`), and the X server's for a
-   * browser with windows (`virtualDisplay`). The X server itself starts with
-   * only their `PATH`. Build them with `environmentFrom`, so that the
-   * Engine's own secrets stay out.
+   * on Linux `TMPDIR` and on macOS `MAC_CHROMIUM_TMPDIR`
+   * (`temporaryEnvironment`), and the X server's for a browser with windows
+   * (`virtualDisplay`). The X server itself starts with only their `PATH`.
+   * Build them with `environmentFrom`, so that the Engine's own secrets stay
+   * out.
    */
   readonly environment: Readonly<Record<string, string>>
   /** How long to wait for the browser to answer once started. Defaults to 30 seconds. */
@@ -95,10 +96,12 @@ export interface Browser {
   /**
    * The browser's temporary user data directory: its profile, its Sessions'
    * storage, downloads and crash database. It is in a directory of the launch's
-   * own (`UserDataDir.make`), beside, on Linux, the browser's temporary
-   * directory (`temporaryEnvironment`). Closing the browser's scope removes
-   * the launch's directory, and should the process that launched the browser
-   * be killed first, on Linux and macOS a later launch does: see `launch`.
+   * own (`UserDataDir.make`), beside, on Linux and macOS, the browser's
+   * temporary directory (`temporaryEnvironment`). Closing the browser's scope
+   * removes the launch's directory, and should the process that launched the
+   * browser be killed first, on Linux and macOS a later launch does, where the
+   * launch could bind its own socket in that directory: see `launch` and
+   * `UserDataDir.make`.
    */
   readonly userDataDir: string
 }
@@ -191,43 +194,78 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
   )
 
 /**
- * How many bytes longer than its directory's path is the path of the socket
- * that Chromium's ProcessSingleton makes in its temporary directory on
- * Linux: `/org.chromium.Chromium.XXXXXX/SingletonSocket`.
+ * How a system's Chromium is given its temporary directory: the variable it
+ * reads, and the room the socket its ProcessSingleton makes there takes.
  */
-const singletonSocketSuffix = "/org.chromium.Chromium.XXXXXX/SingletonSocket".length
+interface TemporaryVariable {
+  readonly name: string
+  /**
+   * How many bytes longer than the directory's path is the socket's:
+   * `/<name>.XXXXXX/SingletonSocket`, where the name is
+   * `org.chromium.Chromium` on Linux, and on macOS the app's bundle
+   * identifier.
+   */
+  readonly socketSuffix: number
+  /** The longest path Chromium binds that socket to, in bytes. */
+  readonly longestSocketPath: number
+}
 
-/** The longest path a Unix socket takes on Linux, in bytes: `sun_path`, less the NUL that ends it. */
-const longestSocketPath = 107
+/**
+ * The systems where a launch gives the browser a temporary directory of its
+ * own, each with what its Chromium reads. Windows' Chromium reads `TMP` and
+ * `TEMP`, and is given none yet.
+ */
+const temporaryVariables: Partial<Record<NodeJS.Platform, TemporaryVariable>> = {
+  // A Unix socket's `sun_path`, 108 bytes, less the NUL that ends it.
+  linux: {
+    name: "TMPDIR",
+    socketSuffix: "/org.chromium.Chromium.XXXXXX/SingletonSocket".length,
+    longestSocketPath: 107
+  },
+  // The longest bundle identifier of Xrio Browser's (`org.chromium.Chromium`),
+  // Chrome's and Chrome for Testing's. Chromium gives the socket's path all of
+  // the longest address the kernel takes, `SOCK_MAXADDRLEN`'s 255 bytes less
+  // the two before the path, with no NUL, since macOS's own `sun_path` is too
+  // short for a path in the per-user temporary directory.
+  darwin: {
+    name: "MAC_CHROMIUM_TMPDIR",
+    socketSuffix: "/com.google.chrome.for.testing.XXXXXX/SingletonSocket".length,
+    longestSocketPath: 253
+  }
+}
 
 /**
  * The environment a launch adds for the browser's temporary directory, given
  * `temporaryDirectory`, a directory of the launch's own beside the user data
- * directory (`UserDataDir.make`). On Linux, that directory as `TMPDIR`, so
- * that what Chromium keeps in its temporary directory goes with the launch's
- * other files, by the launch's scope or, should the launching process be
- * killed, by a later launch. Chromium writes a download's first file there
- * when the download's directory, a Session's storage, cannot take it, as
- * when it cannot be written to, and that file holds the response's first
+ * directory (`UserDataDir.make`). On Linux, that directory as `TMPDIR`, and
+ * on macOS as `MAC_CHROMIUM_TMPDIR`, which Chromium reads there in place of
+ * the system's per-user temporary directory, so that what Chromium keeps in
+ * its temporary directory goes with the launch's other files, by the
+ * launch's scope or, should the launching process be killed, by a later
+ * launch, where the launch could bind its own socket in its directory
+ * (`UserDataDir.make`): on macOS, a `TMPDIR` of 69 bytes or fewer, which the
+ * per-user temporary directory is. Chromium writes a download's first file
+ * there when the download's directory, a Session's storage, cannot take it,
+ * as when it cannot be written to, and that file holds the response's first
  * bytes until Chromium deletes it. A browser killed in the meantime left it,
  * with the page's data, in the system's temporary directory.
  *
- * Nothing, so that the browser keeps the `TMPDIR` it inherits, with a
- * warning, when the socket Chromium's ProcessSingleton makes in that
- * directory would have a path too long for a Unix socket, which stops
- * Chromium as it starts; and nothing on other platforms, where Chromium
- * reads other variables: `MAC_CHROMIUM_TMPDIR` on macOS, `TMP` and `TEMP` on
- * Windows.
+ * Nothing, so that the browser keeps the temporary directory it would
+ * otherwise use, with a warning, when the socket Chromium's ProcessSingleton
+ * makes in that directory would have a path too long, which stops Chromium
+ * as it starts; and nothing on other systems, Windows among them, whose
+ * Chromium reads other variables (`temporaryVariables`).
  */
 export const temporaryEnvironment = Effect.fn("Browser.temporaryEnvironment")(function*(
   temporaryDirectory: string,
   platform: NodeJS.Platform = process.platform
 ) {
   const none: Record<string, string> = {}
-  if (platform !== "linux") return none
-  if (Buffer.byteLength(temporaryDirectory) + singletonSocketSuffix > longestSocketPath) {
+  const variable = temporaryVariables[platform]
+  if (variable === undefined) return none
+  if (Buffer.byteLength(temporaryDirectory) + variable.socketSuffix > variable.longestSocketPath) {
     yield* Effect.logWarning(
-      "The browser keeps the TMPDIR it inherits, where a killed browser can leave a download's first bytes"
+      "The browser keeps the temporary directory it would otherwise use, where a killed browser can leave a download's first bytes"
     ).pipe(
       Effect.annotateLogs({
         directory: temporaryDirectory,
@@ -236,7 +274,7 @@ export const temporaryEnvironment = Effect.fn("Browser.temporaryEnvironment")(fu
     )
     return none
   }
-  return { TMPDIR: temporaryDirectory }
+  return { [variable.name]: temporaryDirectory }
 })
 
 /** Whether the browser runs on an X server of its own: with windows, on Linux, where a server has no screen. */
