@@ -560,10 +560,19 @@ def served_pipe() -> Iterator[tuple[str, Callable[[], int]]]:
 def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_none(
     served_pipe: tuple[str, Callable[[], int]], tmp_path: Path
 ) -> None:
-    # In the pipe namespace and through this machine's share of pipes, the table's two: the state directory is refused
-    # by how Windows reads it, before the resolve, which would open the name and so connect to the pipe.
     name, connections = served_pipe
     rows = {spelling["given"]: spelling for spelling in spellings_at(place_of("C:\\unused", name))}
+    # Links at a state directory's name that lead to the pipe, by its name or through the share, made first: on
+    # Windows os.symlink asks whether its target is a folder, which opens the pipe, so the connections the reads may
+    # make are counted from after the links are made.
+    links = {link_name: tmp_path / link_name for link_name in ("by-name", "by-share")}
+    link_or_skip(links["by-name"], Path(f"\\\\.\\pipe\\{name}"))
+    link_or_skip(links["by-share"], Path(f"\\\\localhost\\pipe\\{name}"))
+    # Time for the pipe's server to take the connections making the links made.
+    time.sleep(1)
+    made = connections()
+    # In the pipe namespace and through this machine's share of pipes, the table's two: the state directory is refused
+    # by how Windows reads it, before the resolve, which would open the name and so connect to the pipe.
     for state_directory in (f"\\\\.\\pipe\\{name}", f"\\\\localhost\\pipe\\{name}"):
         with pytest.raises(KeyFileError) as refused:
             read_key(state_directory)
@@ -576,11 +585,9 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
     for state_directory in (f"\\\\?\\C:\\..\\pipe\\{name}", f"\\\\?\\UNC\\localhost\\C$\\..\\pipe\\{name}"):
         with pytest.raises(KeyFileError):
             read_key(state_directory)
-    # And a link at the state directory's name that leads to the pipe, by its name or through the share, which the
-    # resolve would open as the pipe: refused by the target's own refusal in the table, Windows' reading of it.
-    for link_name, target in (("by-name", f"\\\\.\\pipe\\{name}"), ("by-share", f"\\\\localhost\\pipe\\{name}")):
-        link = tmp_path / link_name
-        link_or_skip(link, Path(target))
+    # And the links, which the resolve would open as the pipe: refused by the target's own refusal in the table,
+    # Windows' reading of it.
+    for link in links.values():
         # As Windows follows it: a target in the object manager's form, with \??\ before it, names its object in the
         # extended form.
         written = os.readlink(link)  # noqa: PTH115 (the target as text, as the client reads it)
@@ -595,7 +602,7 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
         )
     # Time for the pipe's server to take a connection any read made.
     time.sleep(1)
-    assert connections() == 0
+    assert connections() == made
 
 
 def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_check_the_file(tmp_path: Path) -> None:
