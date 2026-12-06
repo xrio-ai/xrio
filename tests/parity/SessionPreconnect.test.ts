@@ -8,7 +8,7 @@ import { createServer as createTcpServer } from "node:net"
 import { openRegularPage } from "../RegularPage.ts"
 import { openPageIn } from "../SessionPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
-import { NetLog, resolvers } from "./NetLog.ts"
+import { NetLog, preconnects, resolvers } from "./NetLog.ts"
 import { listen } from "./Server.ts"
 
 /** What an origin serves at a path, HTML unless `type` says otherwise, at once or after `heldFor` milliseconds. */
@@ -263,16 +263,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
 
   it.effect("a Session ends cleanly while its predictor's preconnect is still being set up", () =>
     Effect.gen(function*() {
-      const connection = yield* launch()
+      const fileSystem = yield* FileSystem.FileSystem
+      const logPath = `${yield* fileSystem.makeTempDirectoryScoped()}/netlog.json`
+      const connection = yield* launch([`--log-net-log=${logPath}`])
       const never = yield* silent()
       yield* Effect.scoped(Effect.gen(function*() {
         const page = yield* Page.open(yield* BrowserContext.make(connection))
         yield* Effect.forkScoped(page.send("Page.navigate", { url: never.url }))
-        // The navigation's connection and the predictor's, both waiting for
-        // the server's half of their handshakes when the Session ends.
-        assert.strictEqual(yield* settled(never.connections, 2), 2)
+        // The predictor's preconnect and the navigation, waiting for the
+        // server's half of the handshake when the Session ends: on one socket
+        // when the socket pool binds the navigation to the preconnect's
+        // connect job, as it does when the preconnect asks first, and on two
+        // otherwise, so the server counts one or two.
+        assert.isAtLeast(yield* settled(never.connections, 1), 1)
       }))
       yield* connection.send("Browser.close", {}).pipe(Effect.ignore)
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
+      // The predictor's preconnect to the page's origin began as the navigation did, and the server, which completes no
+      // handshake, left it still being set up when the Session ended.
+      const log = yield* Schema.decodeEffect(NetLog)(yield* fileSystem.readFileString(logPath))
+      assert.isNotEmpty(yield* preconnects(log, never.url), "no preconnect to the page's origin in the NetLog")
     }))
 })
