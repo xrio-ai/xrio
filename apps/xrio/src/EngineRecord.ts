@@ -392,7 +392,7 @@ const takeLock = Effect.fnUntraced(function*(stateDirectory: string, options: Re
         ).then((handle) => ({ handle })),
       // A lock file already there is no failure: it is checked below, as any is.
       catch: (cause) =>
-        SystemErrors.hasCode(cause, "EEXIST")
+        SystemErrors.isThereAlready(cause)
           ? new LockFileExists()
           : unavailable(reasonOf(cause))
     }).pipe(Effect.catchTag("LockFileExists", () => Effect.succeed(undefined))),

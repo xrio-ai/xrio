@@ -185,7 +185,7 @@ const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
     try: () =>
       open(file, "wx", 0o600).then(
         Option.some,
-        (error: unknown) => SystemErrors.codeOf(error) === "EEXIST" ? Option.none() : Promise.reject(error)
+        (error: unknown) => SystemErrors.isThereAlready(error) ? Option.none() : Promise.reject(error)
       ),
     catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
   })
