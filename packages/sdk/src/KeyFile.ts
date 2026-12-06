@@ -223,9 +223,11 @@ const loadFfi = (): Promise<object | undefined> =>
  * Reads the key in the key file of `stateDirectory`, or of the default state
  * directory when it is not given (`pathOf`). Only a regular file of at most
  * `maxKeyFileBytes` that holds a key, with space around it, is taken, never
- * through a symbolic link, so that nothing but a key is sent to the Engine;
- * and only one whose key no other user may have read, since a key that
- * another user may have read is one that user may send. The key comes back
+ * through a symbolic link at its own name, so that nothing but a key is sent
+ * to the Engine; a link among the state directory's folders is followed, as
+ * the Engine follows one. And only one whose key no other user may have
+ * read, since a key that another user may have read is one that user may
+ * send. The key comes back
  * redacted, so that logging it, or the client that holds it, shows no key.
  *
  * On Linux and macOS the file is opened without following a symbolic link
@@ -288,16 +290,18 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
 /**
  * The bytes of the key file at `path` on Windows, up to one past
  * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads
- * its own. A path in Windows' extended form, `\\?\`, which Windows reads as
- * written, is refused first where Node's path module, through which the read
- * opens it, would open another (`rewrittenByNode`). The file is read through
+ * its own. The file is read through
  * `node:ffi`, by the contract's Windows read
  * (`xrio-contract/windows`), loaded only here, from one handle on the entry
  * at `path`, opened as itself, which gives its kind, its access list and its
  * bytes (`entryWith`), so that the list judged is that of the file whose
  * bytes are used, and no entry put at the name between two reads of it can
- * be. A symbolic link or a junction there is refused and never followed; so
- * is anything else but a regular file. The list must keep the file private
+ * be. A path that Windows and the form the read opens it by would read as
+ * different entries, or that names no drive or share, as a pipe's does, is
+ * refused before anything is opened (`pathProblem`), and a handle on a pipe
+ * or another device before any byte is read. A symbolic link or a junction
+ * at the name is refused and never followed; so is anything else but a
+ * regular file. The list must keep the file private
  * to the account this process runs as (`userWith`), as the Engine's
  * judge holds it (`problemOf`), and is judged before any of the bytes is
  * used. Where the runtime has no `node:ffi`, or one without what the read
@@ -312,13 +316,6 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   path: string,
   unavailable: (reason: string) => KeyUnavailable
 ) {
-  const rewritten = yield* rewrittenByNode(path)
-  if (rewritten !== undefined) {
-    return yield* unavailable(
-      `its path is in Windows' extended form, which Windows reads as written, and Node would open ${rewritten} `
-        + "in its place: name the state directory with no . or .. part, no / and no doubled \\"
-    )
-  }
   const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
   const refused = Effect.mapError((failure: SecurityCallFailed) => unavailable(failure.reason))
   const withoutFfi =
@@ -342,23 +339,6 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   const problem = Windows.problemOf(Windows.fromWindows(entry.list), user)
   if (problem !== undefined) return yield* unavailable(`${problem}, and the Engine refuses such a key file`)
   return entry.contents
-})
-
-/**
- * The path Node's path module would open in place of `path`, where `path`
- * is in Windows' extended form, `\\?\` before it, and the module changes
- * it, or nothing. Windows reads such a path as written: a `.` or a `..` is a
- * name there, and `/` no separator. Node's `toNamespacedPath`, through which
- * the read opens a path, first resolves it, and so drops such a part, turns
- * `/` into `\` and joins doubled separators: `\\?\C:\new\..\state` would
- * be opened as `\\?\C:\state`, another folder than the one Windows names.
- * In any other form Windows normalizes the path itself, as Node does.
- */
-const rewrittenByNode = Effect.fn("KeyFile.rewrittenByNode")(function*(path: string) {
-  if (!path.startsWith("\\\\?\\")) return undefined
-  const { win32 } = yield* Effect.promise(() => import("node:path"))
-  const opened = win32.toNamespacedPath(path)
-  return opened === path ? undefined : opened
 })
 
 /**

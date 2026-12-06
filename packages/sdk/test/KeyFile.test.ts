@@ -2,13 +2,15 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { execFileSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { readFileSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { inspect } from "node:util"
-import { dataVariableOf, engineKeyForm } from "xrio-contract"
-import { firstFfiRelease } from "xrio-contract/windows"
+import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
+import { firstFfiRelease, pathProblem } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { key } from "./StandIn.ts"
@@ -36,11 +38,6 @@ const linkOrJunction = "it is a symbolic link or a junction, which is not follow
 
 /** Why there is no key file at its name. */
 const noSuchFile = "there is no such file; xrio serve writes it as it starts"
-
-/** Why a key file path in Windows' extended form is refused where Node would open `opened` in its place. */
-const rewrittenRefusal = (opened: string) =>
-  `its path is in Windows' extended form, which Windows reads as written, and Node would open ${opened} `
-  + "in its place: name the state directory with no . or .. part, no / and no doubled \\"
 
 /** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
 const refusedIn = (stateDirectory: string) =>
@@ -509,27 +506,6 @@ describe("KeyFile.read", () => {
       }
     }).pipe(Effect.scoped))
 
-  it.effect("refuses on Windows an extended path Node would open as another, before it loads node:ffi", () =>
-    Effect.gen(function*() {
-      // No node:ffi: a path the check let through is refused for that instead.
-      const asOnWindows = Effect.provideService(KeyFile.FfiHost, {
-        windows: true,
-        load: () => Promise.resolve(undefined)
-      })
-      for (
-        const [given, opened] of [
-          ["\\\\?\\C:\\new\\..\\state", "\\\\?\\C:\\state\\engine.key"],
-          ["\\\\?\\C:\\new\\.\\state", "\\\\?\\C:\\new\\state\\engine.key"],
-          ["\\\\?\\C:/new/state", "\\\\?\\C:\\new\\state\\engine.key"],
-          ["\\\\?\\C:\\new\\\\state", "\\\\?\\C:\\new\\state\\engine.key"]
-        ] as const
-      ) {
-        assert.strictEqual(yield* refusedIn(given).pipe(asOnWindows), rewrittenRefusal(opened), given)
-      }
-      // Windows reads a path in any other form as Node does, so such a one goes on to the read.
-      assert.include(yield* refusedIn("\\\\.\\C:\\new\\..\\state").pipe(asOnWindows), "node:ffi")
-    }))
-
   it.effect("refuses the key file on Windows where the account this process runs as cannot be read", () =>
     Effect.gen(function*() {
       const stateDirectory = yield* directory
@@ -609,11 +585,64 @@ describe("KeyFile.read", () => {
         yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
         const extended = `\\\\?\\${stateDirectory}`
         const file = `${extended}\\engine.key`
-        // Each would reach this state directory's key file through Node, where Windows names another entry.
+        // Each would reach this state directory's key file through Node, where Windows names another entry. The key
+        // file's name is joined as written, as the client joins it.
         for (const given of [`${extended}\\inner\\..`, `${extended}\\.`]) {
-          assert.strictEqual(yield* refusedIn(given), rewrittenRefusal(file), given)
+          const reason = pathProblem(`${given}\\engine.key`) ?? ""
+          assert.include(reason, `would be opened as ${file}`, given)
+          assert.strictEqual(yield* refusedIn(given), reason, given)
         }
         assert.strictEqual(yield* refusedIn(extended), key)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory whose name ends in a period, beside one without, each holding a key",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* directory
+        // A private folder of the name an ordinary path reads, and one of the name as written, made through the
+        // extended form, which keeps a last period, private too and holding a key of its own.
+        const plain = join(parent, "State")
+        const dotted = join(parent, "State.")
+        yield* Effect.promise(() => mkdir(plain))
+        yield* Effect.promise(() => writeFile(join(plain, "engine.key"), key))
+        const other = Redacted.value(makeEngineKey())
+        yield* Effect.promise(() => mkdir(win32.toNamespacedPath(dotted)))
+        yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(dotted, "engine.key")), other))
+        assert.strictEqual(yield* refusedIn(plain), key)
+        const reason = yield* refusedIn(dotted)
+        assert.strictEqual(reason, pathProblem(`${dotted}\\engine.key`))
+        assert.include(pathProblem(`${dotted}\\engine.key`), `its part "State." ends in a period or a space`)
+        yield* Effect.promise(() => rm(win32.toNamespacedPath(dotted), { recursive: true }))
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a state directory in the pipe namespace, connecting to no pipe served there",
+    () =>
+      Effect.gen(function*() {
+        // A pipe of the test's own at the key file's name, which answers whatever connects with a key.
+        const stateDirectory = `\\\\.\\pipe\\xrio-sdk-${randomBytes(6).toString("hex")}`
+        let connections = 0
+        const server = createServer((socket) => {
+          connections++
+          socket.on("error", () => undefined)
+          socket.end(key)
+        })
+        yield* Effect.acquireRelease(
+          Effect.callback<void>((resume) => {
+            server.listen(`${stateDirectory}\\engine.key`, () => resume(Effect.void))
+          }),
+          () =>
+            Effect.callback<void>((resume) => {
+              server.close(() => resume(Effect.void))
+            })
+        )
+        const reason = yield* refusedIn(stateDirectory)
+        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
+        assert.include(pathProblem(`${stateDirectory}\\engine.key`), "it names no drive and no share")
+        assert.strictEqual(connections, 0)
       }).pipe(Effect.scoped)
   )
 })

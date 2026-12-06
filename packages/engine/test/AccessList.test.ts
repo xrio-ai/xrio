@@ -670,8 +670,10 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           writeFileSync(win32.toNamespacedPath(entry), "x")
           icacls(win32.toNamespacedPath(entry), "/grant", "*S-1-5-32-545:(R)")
           icacls(win32.toNamespacedPath(entry), "/setowner", "*S-1-5-19")
-          // Its owner is read as named, not as the entry without its last period or space.
-          assert.strictEqual((yield* AccessList.readEntry(entry))?.owner, "S-1-5-19", JSON.stringify(name))
+          // Read by itself, it is refused by its name before it is opened, so that neither entry is taken for it.
+          const unread = yield* Effect.flip(AccessList.readEntry(entry))
+          assert.strictEqual(unread.path, entry, JSON.stringify(name))
+          assert.include(unread.reason, `its part ${JSON.stringify(name)} ends in a period or a space`)
           const folderList = yield* AccessList.read(folder)
           const refused = yield* Effect.flip(AccessList.requirePrivate(folder))
           assert.strictEqual(refused.path, folder, JSON.stringify(name))

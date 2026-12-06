@@ -7,7 +7,9 @@ import { win32 } from "node:path"
 // - an entry's kind, the number of its names, its owner and its access list,
 //   read from one handle opened for its security and attributes, and for its
 //   data too where a regular file's bytes are asked for, which then come from
-//   the same handle (`entryWith`): Windows' own `GetFileInformationByHandle`,
+//   the same handle (`entryWith`), only for a path that names one entry on a
+//   drive or a share, read alike by Windows and by the form it is opened by
+//   (`pathProblem`): Windows' own `GetFileType`, `GetFileInformationByHandle`,
 //   `GetSecurityInfo`, `GetSecurityDescriptorControl` and `ReadFile`, and the
 //   list's entries read from the bytes Windows keeps them in, each one's
 //   type, flags, rights and account, with no text read. A condition an entry
@@ -76,6 +78,7 @@ const kernelSignatures = {
   CreateFileW: { arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"], return: "pointer" },
   CloseHandle: { arguments: ["pointer"], return: "int32" },
   LocalFree: { arguments: ["pointer"], return: "pointer" },
+  GetFileType: { arguments: ["pointer"], return: "uint32" },
   GetFileInformationByHandle: { arguments: ["pointer", "buffer"], return: "int32" },
   ReadFile: { arguments: ["pointer", "buffer", "uint32", "buffer", "uint64"], return: "int32" },
   GetCurrentProcess: { arguments: [], return: "pointer" }
@@ -111,9 +114,10 @@ export interface TokenFunctions {
  */
 export interface Functions {
   /**
-   * From `kernel32.dll`: open an entry, read its attributes and names, read a
-   * file's bytes from where the handle stands, give this process's own
-   * handle, close a handle, and free what was given.
+   * From `kernel32.dll`: open an entry, read whether a handle is on a disk's
+   * file or folder, or on a pipe or another device, read its attributes and
+   * names, read a file's bytes from where the handle stands, give this
+   * process's own handle, close a handle, and free what was given.
    */
   readonly kernel: {
     readonly CreateFileW: (
@@ -127,6 +131,7 @@ export interface Functions {
     ) => bigint
     readonly CloseHandle: (handle: bigint) => number
     readonly LocalFree: (memory: bigint) => bigint
+    readonly GetFileType: (handle: bigint) => number
     readonly GetFileInformationByHandle: (handle: bigint, information: Buffer) => number
     readonly ReadFile: (handle: bigint, buffer: Buffer, length: number, read: Buffer, overlapped: bigint) => number
     readonly GetCurrentProcess: () => bigint
@@ -162,7 +167,7 @@ export interface Functions {
 export interface EntryFunctions {
   readonly kernel: Pick<
     Functions["kernel"],
-    "CreateFileW" | "CloseHandle" | "LocalFree" | "GetFileInformationByHandle" | "ReadFile"
+    "CreateFileW" | "CloseHandle" | "LocalFree" | "GetFileType" | "GetFileInformationByHandle" | "ReadFile"
   >
   readonly security: Pick<Functions["security"], "GetSecurityInfo" | "GetSecurityDescriptorControl" | "GetLengthSid">
   readonly toBuffer: Functions["toBuffer"]
@@ -213,6 +218,7 @@ const FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
 const OPEN_EXISTING = 3
 const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+const FILE_TYPE_DISK = 1
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 const SE_FILE_OBJECT = 1
@@ -391,6 +397,52 @@ const unopened = (contents: boolean) =>
   }, plainly or with backup semantics`
 
 /**
+ * The start of a path in Windows' extended form, `\\?\` or `\\.\`, that
+ * names a drive, as `\\?\C:\`, or a share, as `\\?\UNC\server\share`:
+ * the forms `win32.toNamespacedPath` gives an ordinary path. Any other there
+ * names a device by its device's name, as a pipe, a console, a volume or a
+ * drive's device itself (`\\.\C:`), none of which is a file or a folder.
+ */
+const diskRoot = /^\\\\[?.]\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+(?:\\|$))/iu
+
+/**
+ * Why `entryWith` will not open `path`, or `undefined` where it will. It
+ * opens a path by its extended form, `\\?\` before it, as Node's
+ * `win32.toNamespacedPath` gives it, and Windows reads that form as written,
+ * where it reads an ordinary path by rules of its own; so a path is opened
+ * only where the two name the same entry, and that entry is on a drive or a
+ * share. Refused, before anything is opened:
+ * - a path given in the extended form that the path module would open as
+ *   another, as it drops a `.` or `..` part, turns `/` into `\` and joins
+ *   doubled separators, where Windows would read each as written;
+ * - a path that names no drive and no share (`diskRoot`), as a pipe's, a
+ *   device's or a volume's by its device's name does, since opening a pipe's
+ *   name connects to whatever process serves it;
+ * - a path with a part that ends in a period or a space, which Windows
+ *   drops from a name it reads by an ordinary path and the extended form
+ *   keeps, so that `C:\state.` and `C:\state` would name different folders.
+ */
+export const pathProblem = (path: string): string | undefined => {
+  const opened = win32.toNamespacedPath(path)
+  if (path.startsWith("\\\\?\\") && opened !== path) {
+    return `it is in Windows' extended form, which Windows reads as written, and would be opened as ${opened}, `
+      + "another entry: name it with no . or .. part, no / and no doubled \\"
+  }
+  const root = diskRoot.exec(opened)
+  if (root === null) {
+    return "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
+      + "on a drive or a share is read"
+  }
+  const part = opened.slice(root[0].length).split("\\").find((name) => /[. ]$/u.test(name))
+  return part === undefined
+    ? undefined
+    : `its part ${
+      JSON.stringify(part)
+    } ends in a period or a space, which Windows drops from a name read by an ordinary path and the extended form `
+      + "this read opens keeps, so the two name different entries: name it without that end"
+}
+
+/**
  * The bytes of the file open as `handle`, read through `kernel` from where
  * the handle stands, its start for a handle just opened, up to one byte past
  * `limit`, so that a longer file is known to be one; `"unread"` where a read
@@ -418,8 +470,12 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * `limit` is given, by any sharing, so that no other process's open is
  * refused meanwhile; with no link or junction at `path` followed, so that
  * what is read is the entry's own; and by its extended path, `\\?\` before
- * it, which Windows does not normalize, so that a name that ends in a period
- * or a space is opened as named. Its owner and its list come from one
+ * it, which Windows does not normalize. A path that Windows and that form
+ * would read as different entries, or that names no drive or share, is
+ * refused before anything is opened (`pathProblem`); and a handle that is not
+ * on a disk's file or folder, as a pipe's or a device's, which has no
+ * directory bit either, is refused before anything else is read of it. Its
+ * owner and its list come from one
  * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
  * opened as any account opens one, so that a deny of reading its list holds
  * against this user; a folder can only be opened with backup semantics,
@@ -440,6 +496,8 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   path: string,
   limit?: number
 ) {
+  const problem = pathProblem(path)
+  if (problem !== undefined) return yield* new SecurityCallFailed({ path, reason: problem })
   const read = yield* Effect.try({
     try: (): { readonly found: Found } | { readonly failure: string } | undefined => {
       const { kernel, security, toBuffer } = functions
@@ -459,6 +517,10 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
       const handle = backup ?? plain
       if (!valid(handle)) return undefined
       try {
+        // A pipe or a device has no directory bit either, and would otherwise be read as a file.
+        if (kernel.GetFileType(handle) !== FILE_TYPE_DISK) {
+          return { failure: "it is no file or folder on a disk, as a pipe or another device is" }
+        }
         const information = Buffer.alloc(FILE_INFORMATION_SIZE)
         if (kernel.GetFileInformationByHandle(handle, information) === 0) {
           return { failure: "its attributes could not be read" }
