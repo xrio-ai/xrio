@@ -3081,16 +3081,16 @@ const networkResponse = (status: number, headers: Readonly<Record<string, unknow
   headers
 })
 
-describe("Page.redirectsTo", () => {
-  it("gives where a redirect Chrome follows leads: one of its five statuses with a Location that is not empty, as the network reports it", () => {
-    const cases: ReadonlyArray<readonly [Page.DocumentResponse, string | undefined, string]> = [
+describe("Page.isRedirect", () => {
+  it("is a redirect Chrome follows: one of its five statuses with a Location that is not empty, as the network reports it", () => {
+    const cases: ReadonlyArray<readonly [Page.DocumentResponse, boolean, string]> = [
       ...[301, 302, 303, 307, 308].map((status) =>
-        [networkResponse(status, { Location: "next" }), "https://a.test/dir/next", `${status} with a Location`] as const
+        [networkResponse(status, { Location: "next" }), true, `${status} with a Location`] as const
       ),
-      [networkResponse(302, {}), undefined, "302 with no Location"],
-      [networkResponse(302, { location: "" }), undefined, "302 with an empty Location"],
-      [networkResponse(300, { location: "/choices" }), undefined, "300 with a Location"],
-      [networkResponse(304, { location: "/next" }), undefined, "304 with a Location"],
+      [networkResponse(302, {}), false, "302 with no Location"],
+      [networkResponse(302, { location: "" }), false, "302 with an empty Location"],
+      [networkResponse(300, { location: "/choices" }), false, "300 with a Location"],
+      [networkResponse(304, { location: "/next" }), false, "304 with a Location"],
       [
         {
           _tag: "Page",
@@ -3109,11 +3109,11 @@ describe("Page.redirectsTo", () => {
             securityState: "neutral"
           }
         },
-        undefined,
+        false,
         "the response the page got"
       ]
     ]
-    for (const [response, target, name] of cases) assert.strictEqual(Page.redirectsTo(response), target, name)
+    for (const [response, redirect, name] of cases) assert.strictEqual(Page.isRedirect(response), redirect, name)
   })
 })
 

@@ -2266,21 +2266,18 @@ export type DocumentResponse =
   }
 
 /**
- * Where a response to one of the page's documents, as
- * {@link observeDocumentResponses} reports it, redirects to, as
- * {@link redirectTarget} resolves it, when it is a redirect Chrome follows,
+ * Whether a response to one of the page's documents, as
+ * {@link observeDocumentResponses} reports it, is a redirect Chrome follows,
  * by the rule the hold follows: a 301, 302, 303, 307 or 308 that names where
- * it leads. `undefined` for any other: a 300 is not one, nor a redirect
- * status with no `Location`, since Chrome shows either as the page; and the
- * response the page gets never is one.
+ * it leads. A 300 is not one, nor a redirect status with no `Location`:
+ * Chrome shows either as the page. The response the page gets never is one.
  */
-export const redirectsTo = (response: DocumentResponse): string | undefined => {
-  if (response._tag !== "Network") return undefined
-  const headers = Object.entries(response.headers).flatMap(([name, value]) =>
-    typeof value === "string" ? [{ name, value }] : []
+export const isRedirect = (response: DocumentResponse): boolean =>
+  response._tag === "Network" &&
+  followsAsRedirect(
+    response.status,
+    Object.entries(response.headers).flatMap(([name, value]) => typeof value === "string" ? [{ name, value }] : [])
   )
-  return followsAsRedirect(response.status, headers) ? redirectTarget(response.url, headers) : undefined
-}
 
 /**
  * What the browser reports of the responses to the page's documents, from now
