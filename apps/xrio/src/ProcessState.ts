@@ -121,7 +121,7 @@ export const currentTimeNamespace = Effect.fn("ProcessState.currentTimeNamespace
       const link = readlinkSync("/proc/self/ns/time")
       return link === "" ? undefined : link
     } catch (cause) {
-      return SystemErrors.hasCode(cause, "ENOENT") ? noTimeNamespaces : undefined
+      return SystemErrors.isMissing(cause) ? noTimeNamespaces : undefined
     }
   })
 })

@@ -283,7 +283,7 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
         try: () =>
           files.lstat(target).then(
             () => true,
-            (cause) => SystemErrors.codeOf(cause) === "ENOENT" ? false : Promise.reject(cause)
+            (cause) => SystemErrors.isMissing(cause) ? false : Promise.reject(cause)
           ),
         catch: (cause) => new KeyNotWritten({ reason: systemReason(cause, "look") })
       })
@@ -364,7 +364,7 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
           yield* Effect.tryPromise({
             try: () => files.link(staged, placedAt),
             catch: (cause) =>
-              SystemErrors.codeOf(cause) === "EEXIST"
+              SystemErrors.isThereAlready(cause)
                 ? new PathTaken()
                 : new KeyNotWritten({ reason: systemReason(cause, "link") })
           })
