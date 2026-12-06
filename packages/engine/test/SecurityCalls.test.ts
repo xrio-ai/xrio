@@ -70,8 +70,9 @@ const token = 0x88n
  * descriptor is made from its text and gives a list, the status of the
  * making, what setting the list again gives, whether the token is opened and
  * read, and where the record's pointer to its account leads. A buffer's
- * address is one it is given the first time it is asked for, by which the
- * stand-ins read what a structure points to.
+ * address is one it is given the first time it is asked for. The making
+ * reads what its structure points to only inside the very buffer it is
+ * given, which is all the call keeps alive, and fails the case otherwise.
  */
 const standIns = (
   calls: Calls,
@@ -94,10 +95,11 @@ const standIns = (
     buffers.set(address, buffer)
     return address
   }
-  const at = (address: bigint) => {
-    const buffer = buffers.get(address)
-    assert.isDefined(buffer, `no buffer at ${address}`)
-    return buffer ?? Buffer.alloc(0)
+  /** The part of `buffer`, given to a call, that `address` points to, `length` bytes; the case fails if it is outside. */
+  const within = (buffer: Buffer, address: bigint, length: number) => {
+    const offset = Number(address - addressOf(buffer))
+    assert.isTrue(offset >= 0 && offset + length <= buffer.byteLength, `${address} is outside the buffer passed`)
+    return buffer.subarray(offset, offset + length)
   }
   return {
     nt: {
@@ -120,9 +122,8 @@ const standIns = (
         assert.strictEqual(attributes.readBigUInt64LE(40), 0n)
         assert.strictEqual(ioStatus.byteLength, 16)
         assert.deepStrictEqual([size, fileAttributes, ea, eaLength], [0n, 0x80, 0n, 0])
-        const objectName = at(attributes.readBigUInt64LE(16))
-        const characters = at(objectName.readBigUInt64LE(8))
-        assert.strictEqual(objectName.readUInt16LE(0), characters.byteLength)
+        const objectName = within(attributes, attributes.readBigUInt64LE(16), 16)
+        const characters = within(attributes, objectName.readBigUInt64LE(8), objectName.readUInt16LE(0))
         assert.strictEqual(objectName.readUInt16LE(2), characters.byteLength)
         calls.made.push({
           name: characters.toString("utf16le"),
@@ -438,6 +439,11 @@ describe.runIf(process.platform === "win32")("SecurityCalls on Windows", () => {
           const kept = yield* AccessList.read(folder)
           assert.isFalse(kept.protected)
           assert.isTrue((kept.entries ?? []).every((entry) => entry.inherited))
+          yield* AccessList.requirePrivate(aside)
+          // And marked through its handle: a file made in it keeps taking its entries from it after its list is
+          // changed by icacls, which a folder without the mark would turn into entries of the file's own.
+          writeFileSync(join(aside, "file"), "x")
+          icacls(aside, "/grant:r", "*S-1-3-4:(OI)(CI)(RC)")
           yield* AccessList.requirePrivate(aside)
         }),
       (parent) => Effect.sync(() => rmSync(parent, { recursive: true, force: true }))

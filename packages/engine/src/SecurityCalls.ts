@@ -151,16 +151,19 @@ const FILE_SYNCHRONOUS_IO_NONALERT = 0x20
 const OBJ_CASE_INSENSITIVE = 0x40
 const STATUS_OBJECT_NAME_COLLISION = 0xc0000035
 /**
- * The sizes of `UNICODE_STRING`, `OBJECT_ATTRIBUTES` and `IO_STATUS_BLOCK`
+ * The sizes of `OBJECT_ATTRIBUTES`, `UNICODE_STRING` and `IO_STATUS_BLOCK`
  * on a 64-bit Windows, and where the fields set here are in them.
  */
-const UNICODE_STRING_SIZE = 16
-const STRING_BUFFER_AT = 8
 const OBJECT_ATTRIBUTES_SIZE = 48
 const OBJECT_NAME_AT = 16
 const ATTRIBUTES_AT = 24
 const SECURITY_DESCRIPTOR_AT = 32
+const UNICODE_STRING_SIZE = 16
+const STRING_BUFFER_AT = 8
 const IO_STATUS_BLOCK_SIZE = 16
+/** Where `objectAttributes` puts the name's `UNICODE_STRING`, and its characters, in the one buffer it gives. */
+const OBJECT_NAME_FROM = OBJECT_ATTRIBUTES_SIZE
+const CHARACTERS_FROM = OBJECT_NAME_FROM + UNICODE_STRING_SIZE
 /** A TOKEN_USER: its own 16 bytes, then an identifier of at most 68. */
 const TOKEN_USER_SIZE = 128
 
@@ -196,13 +199,39 @@ export const userWith = Effect.fn("SecurityCalls.userWith")(function*(functions:
 })
 
 /**
- * `path`, absolute, as Windows' own object manager names it, `\??\` before
- * the path's extended form, which Windows does not normalize, so that the
- * folder is made as named; `undefined` for a path that has no such form.
+ * `path`, absolute, as Windows' own object manager names it: its extended
+ * form, which Windows does not normalize, so that the folder is made as
+ * named, with `\??\` in place of that form's `\\?\` or `\\.\`; `undefined`
+ * for a path that has no such form.
  */
 const ntPath = (path: string) => {
   const extended = win32.toNamespacedPath(path)
   return /^\\\\[?.]\\/u.test(extended) ? `\\??\\${extended.slice(4)}` : undefined
+}
+
+/**
+ * The `OBJECT_ATTRIBUTES` that names `name`, an object manager's name, case
+ * aside, with the security descriptor at `descriptor`, in one buffer that
+ * also holds the name's `UNICODE_STRING` and its characters after it, each
+ * pointed to by an address `getRawPointer` reads from that buffer. Passed
+ * whole to the call, the buffer keeps all three alive until the call
+ * returns: a buffer reached only by an address written into another is not
+ * kept alive by it, and could be collected before Windows reads it.
+ */
+const objectAttributes = (name: string, descriptor: bigint, getRawPointer: (buffer: Buffer) => bigint) => {
+  const length = Buffer.byteLength(name, "utf16le")
+  // A buffer of its own, not a part of one Node shares, so that its address is its own start.
+  const attributes = Buffer.alloc(CHARACTERS_FROM + length)
+  const start = getRawPointer(attributes)
+  attributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0)
+  attributes.writeBigUInt64LE(start + BigInt(OBJECT_NAME_FROM), OBJECT_NAME_AT)
+  attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, ATTRIBUTES_AT)
+  attributes.writeBigUInt64LE(descriptor, SECURITY_DESCRIPTOR_AT)
+  attributes.writeUInt16LE(length, OBJECT_NAME_FROM)
+  attributes.writeUInt16LE(length, OBJECT_NAME_FROM + 2)
+  attributes.writeBigUInt64LE(start + BigInt(CHARACTERS_FROM), OBJECT_NAME_FROM + STRING_BUFFER_AT)
+  attributes.write(name, CHARACTERS_FROM, "utf16le")
+  return attributes
 }
 
 /** The result of `makeFolderWith`'s calls: made and marked, an entry there already, or a failure with its reason. */
@@ -224,8 +253,9 @@ type Making = { readonly _tag: "Made" | "There" } | { readonly _tag: "Failed"; r
  * folder would no longer be private as `xrio` reads it. Gives `true` once
  * it is made and marked, and `false` where Windows says an entry of that
  * name is there already, a folder or a file, which it leaves as it is. Any
- * other failure fails with Windows' own status; a failed marking leaves the
- * folder private, unmarked and empty. A descriptor whose text gives no
+ * other failure of the making fails with Windows' own status, and a failed
+ * marking with Windows' error, leaving the folder private, unmarked and
+ * empty. A descriptor whose text gives no
  * access list, which would leave the folder open to every account, makes
  * nothing.
  */
@@ -254,24 +284,11 @@ export const makeFolderWith = Effect.fn("SecurityCalls.makeFolderWith")(function
         ) {
           return { _tag: "Failed", reason: "Windows gave no access list from its descriptor" }
         }
-        // The name, its UNICODE_STRING and the OBJECT_ATTRIBUTES that points to both, each alive until the call ends,
-        // and each a buffer of its own, not a part of one Node shares, so that its address is its own start.
-        const characters = Buffer.alloc(Buffer.byteLength(name, "utf16le"))
-        characters.write(name, "utf16le")
-        const objectName = Buffer.alloc(UNICODE_STRING_SIZE)
-        objectName.writeUInt16LE(characters.byteLength, 0)
-        objectName.writeUInt16LE(characters.byteLength, 2)
-        objectName.writeBigUInt64LE(getRawPointer(characters), STRING_BUFFER_AT)
-        const attributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE)
-        attributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0)
-        attributes.writeBigUInt64LE(getRawPointer(objectName), OBJECT_NAME_AT)
-        attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, ATTRIBUTES_AT)
-        attributes.writeBigUInt64LE(descriptor, SECURITY_DESCRIPTOR_AT)
         const handle = Buffer.alloc(8)
         const status = nt.NtCreateFile(
           handle,
           (FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC | SYNCHRONIZE) >>> 0,
-          attributes,
+          objectAttributes(name, descriptor, getRawPointer),
           Buffer.alloc(IO_STATUS_BLOCK_SIZE),
           0n,
           FILE_ATTRIBUTE_NORMAL,
