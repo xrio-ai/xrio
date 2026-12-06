@@ -561,8 +561,9 @@ def main():
     naming.add_argument("app", type=Path)
     arguments = parser.parse_args()
     try:
-        # It reads a plist alone, so it needs neither the Python that
-        # Chromium's scripts need nor a folder for them.
+        # It reads the Info.plist and Contents/MacOS alone, so it needs
+        # neither the Python that Chromium's scripts need nor a folder for
+        # them.
         if arguments.command == "executable":
             print(executable(arguments.app.absolute()))
             return
