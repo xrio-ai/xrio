@@ -215,7 +215,9 @@ export const FfiHost = Context.Reference<
  * none, as Node 24 has none. Node prints its warning that the module is
  * experimental as it first loads it, once a process.
  */
-const loadFfi = (): Promise<object | undefined> => import("node:ffi").then((module) => module, () => undefined)
+const loadFfi = (): Promise<object | undefined> =>
+  // @ts-expect-error Node 24's types, which the packages compile against, do not declare node:ffi, which Node 26.1 added.
+  import("node:ffi").then((module: object) => module, () => undefined)
 
 /**
  * Reads the key in the key file of `stateDirectory`, or of the default state
