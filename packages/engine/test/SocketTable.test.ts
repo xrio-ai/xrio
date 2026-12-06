@@ -277,6 +277,47 @@ describe("SocketTable.makeOwners' reads", () => {
       assert.strictEqual(reads.length, 2)
     }))
 
+  it.effect("reads a table once for the lookups that asked before the read began", () =>
+    Effect.gen(function*() {
+      const byteOrder = endianness()
+      // Each read of `tcp` waits until the test gives it its text.
+      const reads: Array<Deferred.Deferred<string>> = []
+      const fileSystem = FileSystem.makeNoop({
+        readFileString: (path) =>
+          path.endsWith("/tcp")
+            ? Effect.suspend(() => {
+              const read = Deferred.makeUnsafe<string>()
+              reads.push(read)
+              return Deferred.await(read)
+            })
+            : Effect.succeed(header)
+      })
+      const owners = yield* SocketTable.makeOwners("/tables").pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem)
+      )
+      const connection = (port: number, user: number): Written => ({
+        local: [loopback, port],
+        remote: [loopback, relay.port],
+        user,
+        inode: port
+      })
+
+      // Three lookups ask at once, before any read begins: one read serves them all.
+      const lookups = yield* Effect.forkChild(Effect.all([
+        owners.ownerOf({ host: "127.0.0.1", port: 50001 }, relay),
+        owners.ownerOf({ host: "127.0.0.1", port: 50002 }, relay),
+        owners.ownerOf({ host: "127.0.0.1", port: 50003 }, relay)
+      ], { concurrency: 3 }))
+      for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow
+      assert.strictEqual(reads.length, 1)
+      yield* Deferred.succeed(
+        reads[0]!,
+        tableOf([connection(50001, 1001), connection(50002, 1002), connection(50003, 1003)], byteOrder)
+      )
+      assert.deepStrictEqual(yield* Fiber.join(lookups), [1001, 1002, 1003])
+      assert.strictEqual(reads.length, 1)
+    }))
+
   it.effect("reads in the context the owners were made in, not that of the lookup that starts the read", () =>
     Effect.gen(function*() {
       const fileSystem = FileSystem.makeNoop({
