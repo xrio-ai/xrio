@@ -4,6 +4,7 @@
 // system; the worker's own reads on Windows are held by the key file's and
 // the record's cases, which read through it.
 import { assert, describe, it } from "@effect/vitest"
+import type { AccessList } from "@xrio-dev/engine"
 import { Duration, Effect } from "effect"
 import { execFile } from "node:child_process"
 import * as diagnosticsChannel from "node:diagnostics_channel"
@@ -15,6 +16,10 @@ const standIn = new URL("./FileReaderStandIn.ts", import.meta.url)
 /** Gives up on a read after `duration`, as a caller with a deadline does, giving "gave up" in its place. */
 const giveUpAfter = (duration: Duration.Duration) => <A, E>(read: Effect.Effect<A, E>) =>
   read.pipe(Effect.timeoutOrElse({ duration, orElse: () => Effect.succeed("gave up" as const) }))
+
+/** What a read with a deadline gave: its bytes as text, or "gave up". */
+const textOf = (given: AccessList.ReadFile | undefined | "gave up") =>
+  given === "gave up" ? given : given?.contents?.toString("utf8")
 
 describe("WindowsFileReads.throughWorker", () => {
   it.live("gives what the worker read, its bytes as a Buffer, and fails with why where the worker could not read", () =>
@@ -56,8 +61,7 @@ describe("WindowsFileReads.throughWorker", () => {
         assert.strictEqual(yield* read("hold:5000", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
         const begun = Date.now()
         const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
-        assert.notStrictEqual(next, "gave up")
-        assert.strictEqual(next === "gave up" ? next : next?.contents?.toString("utf8"), "another")
+        assert.strictEqual(textOf(next), "another")
         assert.isBelow(Date.now() - begun, 1_000)
       }),
     20_000
@@ -84,7 +88,7 @@ describe("WindowsFileReads.throughWorker", () => {
         assert.strictEqual(started, 4)
         // Once a held call returns, its worker ends, and a read waits for no more than that.
         const after = yield* read("after", 1_024).pipe(giveUpAfter(Duration.seconds(10)))
-        assert.strictEqual(after === "gave up" ? after : after?.contents?.toString("utf8"), "after")
+        assert.strictEqual(textOf(after), "after")
       }).pipe(Effect.scoped),
     20_000
   )
