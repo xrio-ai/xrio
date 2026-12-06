@@ -180,11 +180,15 @@ export const defaultStateDirectoryOn = Effect.fn("KeyFile.defaultStateDirectoryO
  * the two agree only when both start in the same folder.
  */
 export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: string | undefined) {
-  const directory = stateDirectory === undefined
+  // Joined as written, as the Engine opens its state directory: on Linux and macOS a link is followed before a `..`.
+  return joinedAsWrittenOn(process.platform, yield* directoryOf(stateDirectory), fileName)
+})
+
+/** The state directory `pathOf` joins the key file's name to: `stateDirectory`, checked, or the default one. */
+const directoryOf = Effect.fn("KeyFile.directoryOf")(function*(stateDirectory: string | undefined) {
+  return stateDirectory === undefined
     ? yield* defaultStateDirectoryOn(process.platform, homedir())
     : yield* Result.match(checkedGiven(stateDirectory), { onSuccess: Effect.succeed, onFailure: Effect.fail })
-  // Joined as written, as the Engine opens its state directory: on Linux and macOS a link is followed before a `..`.
-  return joinedAsWrittenOn(process.platform, directory, fileName)
 })
 
 /** How `read` checks a key file. */
@@ -243,10 +247,11 @@ const loadFfi = (): Promise<object | undefined> =>
  * a file, it is read as the Engine reads it (`readOnWindows`).
  */
 export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string | undefined, options: ReadOptions = {}) {
-  const path = yield* pathOf(stateDirectory)
+  const directory = yield* directoryOf(stateDirectory)
+  const path = joinedAsWrittenOn(process.platform, directory, fileName)
   const unavailable = (reason: string) => new KeyUnavailable({ path, reason })
   const bytes = (yield* FfiHost).windows
-    ? yield* readOnWindows(path, unavailable)
+    ? yield* readOnWindows(directory, unavailable)
     : yield* readOpened(path, unavailable, options)
   const text = bytes.byteLength > maxKeyFileBytes ? "" : bytes.toString("utf8").trim()
   if (!isKey(text)) {
@@ -288,32 +293,37 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
 })
 
 /**
- * The bytes of the key file at `path` on Windows, up to one past
- * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads its
- * own. The file is read through `node:ffi`, by the contract's Windows read
- * (`xrio-contract/windows`), loaded only here, from one handle on the entry at
- * `path`, opened as itself, which gives its kind, its access list and its bytes
+ * The bytes of the key file in `directory`, the state directory, on Windows, up
+ * to one past `maxKeyFileBytes`, or why they cannot be taken, read as the
+ * Engine reads its own. The directory is first read as Windows reads it (the
+ * contract's `readingOf`), a relative one from this process's working
+ * directory, and the key file's name joined to that, so that the key file is
+ * the one in the folder the Engine resolves, whatever ends the directory's
+ * name. The file is read through `node:ffi`, by the contract's Windows read
+ * (`xrio-contract/windows`), loaded only here, from one handle on the entry,
+ * opened as itself, which gives its kind, its access list and its bytes
  * (`entryWith`), so that the list judged is that of the file whose bytes are
  * used, and no entry put at the name between two reads of it can be. The path
  * is opened as Windows reads it, and one that Windows reads as naming no drive
  * or share, as a pipe's does, is refused before anything is opened (the
  * contract's `nameOf`), and a handle on a pipe or another device before any
- * byte is read. A symbolic link
- * or a junction at the name is refused and never followed; so is anything else
- * but a regular file. The list must keep the file private to the account this
- * process runs as (`userWith`), as the Engine's judge holds it (`problemOf`),
- * and is judged before any of the bytes is used. Where the runtime has no
- * `node:ffi`, or one without what the read calls, nothing of the file can be
- * checked, and it is refused, naming the Node release that has it
- * (`firstFfiRelease`). The calls are synchronous, on the caller's thread, once,
- * as a client is made: they block the program for as long as Windows takes to
- * open and read the file, which may wait on another process, as on one that
- * holds a lock on the file. A client given its key reads no file.
+ * byte is read. A symbolic link or a junction at the name is refused and never
+ * followed; so is anything else but a regular file. The list must keep the file
+ * private to the account this process runs as (`userWith`), as the Engine's
+ * judge holds it (`problemOf`), and is judged before any of the bytes is used.
+ * Where the runtime has no `node:ffi`, or one without what the read calls,
+ * nothing of the file can be checked, and it is refused, naming the Node
+ * release that has it (`firstFfiRelease`). The calls are synchronous, on the
+ * caller's thread, once, as a client is made: they block the program for as
+ * long as Windows takes to open and read the file, which may wait on another
+ * process, as on one that holds a lock on the file. A client given its key
+ * reads no file.
  */
 const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
-  path: string,
+  directory: string,
   unavailable: (reason: string) => KeyUnavailable
 ) {
+  const path = joinedAsWrittenOn("win32", directory, fileName)
   const Windows = yield* Effect.promise(() => import("xrio-contract/windows"))
   const refused = Effect.mapError((failure: SecurityCallFailed) => unavailable(failure.reason))
   const withoutFfi =
@@ -329,7 +339,16 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
       )
     )
   )
-  const entry = yield* Windows.entryWith(functions, path, maxKeyFileBytes).pipe(refused)
+  // The state directory as Windows reads it, a relative one from this process's working directory, and then its key
+  // file's name, so that the key file is the one in the folder the Engine resolves, whatever ends the directory's name.
+  const asRead = yield* Effect.try({
+    try: () => Windows.readingOf(functions.kernel, directory),
+    catch: (cause) => unavailable(`reading the full path Windows reads its state directory as failed: ${String(cause)}`)
+  })
+  if (asRead === undefined) return yield* unavailable("Windows could not read its state directory as a path")
+  const entry = yield* Windows.entryWith(functions, joinedAsWrittenOn("win32", asRead, fileName), maxKeyFileBytes).pipe(
+    refused
+  )
   if (entry === undefined) return yield* unavailable(noSuchFile)
   if (entry.reparsePoint) return yield* unavailable("it is a symbolic link or a junction, which is not followed")
   // A regular file that is no link always comes with its bytes; anything else is not one this reads.

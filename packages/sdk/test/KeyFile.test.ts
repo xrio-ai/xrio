@@ -658,25 +658,51 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "reads on Windows a state directory whose name ends in a period as Windows reads it, the one without, beside one with it",
+    "reads on Windows a state directory whose name ends in a period or a space as Windows reads it, the one without, beside one with it",
     () =>
       Effect.gen(function*() {
         const parent = yield* directory
-        // A private folder of the name an ordinary path reads, and one of the name as written, made through the
-        // extended form, which keeps a last period, private too and holding a key of its own.
+        // A private folder of the name an ordinary path reads, and for each end one of the name as written, made
+        // through the extended form, which keeps a last period or space, private too and holding a key of its own.
         const plain = join(parent, "State")
-        const dotted = join(parent, "State.")
         yield* Effect.promise(() => mkdir(plain))
         yield* Effect.promise(() => writeFile(join(plain, "engine.key"), key))
-        const other = Redacted.value(makeEngineKey())
-        yield* Effect.promise(() => mkdir(win32.toNamespacedPath(dotted)))
-        yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(dotted, "engine.key")), other))
         assert.strictEqual(yield* refusedIn(plain), key)
-        // An ordinary path reads the folder of the name without its period, as Windows reads it; the extended form
-        // reads the one of the name as written.
-        assert.strictEqual(yield* refusedIn(dotted), key)
-        assert.strictEqual(yield* refusedIn(win32.toNamespacedPath(dotted)), other)
-        yield* Effect.promise(() => rm(win32.toNamespacedPath(dotted), { recursive: true }))
+        for (const name of ["State.", "State "]) {
+          const ending = join(parent, name)
+          const other = Redacted.value(makeEngineKey())
+          yield* Effect.promise(() => mkdir(win32.toNamespacedPath(ending)))
+          yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(ending, "engine.key")), other))
+          // An ordinary path reads the folder of the name without its end, as Windows reads it and as the Engine
+          // resolves its state directory, before the key file's name is joined to it; the extended form reads the one
+          // of the name as written.
+          assert.strictEqual(yield* refusedIn(ending), key, JSON.stringify(name))
+          assert.strictEqual(yield* refusedIn(win32.toNamespacedPath(ending)), other, JSON.stringify(name))
+          yield* Effect.promise(() => rm(win32.toNamespacedPath(ending), { recursive: true }))
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "reads on Windows a relative state directory from the client's working directory",
+    () =>
+      Effect.gen(function*() {
+        const parent = yield* directory
+        const stateDirectory = join(parent, "State")
+        yield* Effect.promise(() => mkdir(stateDirectory))
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
+        // The working directory moved to the parent for the case, and back after it.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const before = process.cwd()
+            process.chdir(parent)
+            return before
+          }),
+          (before) => Effect.sync(() => process.chdir(before))
+        )
+        for (const given of ["State", ".\\State", "State\\..\\State"]) {
+          assert.strictEqual(yield* refusedIn(given), key, given)
+        }
       }).pipe(Effect.scoped)
   )
 

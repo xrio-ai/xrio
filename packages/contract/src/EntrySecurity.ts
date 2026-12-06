@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
+import { isFullyQualifiedOn } from "./StateDirectory.ts"
 
 // On Windows, through `node:ffi`, with no program started:
 // - an entry's kind, the number of its names, its owner and its access list,
@@ -75,6 +76,7 @@ export const tokenSignatures = {
 } as const
 const kernelSignatures = {
   GetFullPathNameW: { arguments: ["buffer", "uint32", "buffer", "uint64"], return: "uint32" },
+  CompareStringOrdinal: { arguments: ["buffer", "int32", "buffer", "int32", "int32"], return: "int32" },
   CreateFileW: { arguments: ["buffer", "uint32", "uint32", "uint64", "uint32", "uint32", "uint64"], return: "pointer" },
   CloseHandle: { arguments: ["pointer"], return: "int32" },
   LocalFree: { arguments: ["pointer"], return: "pointer" },
@@ -114,14 +116,21 @@ export interface TokenFunctions {
  */
 export interface Functions {
   /**
-   * From `kernel32.dll`: read the full path Windows reads a path as, open an
-   * entry, read whether a handle is on a disk's file or folder, or on a pipe
+   * From `kernel32.dll`: read the full path Windows reads a path as, compare
+   * two names without case as Windows compares them, open an entry, read whether a handle is on a disk's file or folder, or on a pipe
    * or another device, read its attributes and names, read a file's bytes
    * from where the handle stands, give this process's own handle, close a
    * handle, and free what was given.
    */
   readonly kernel: {
     readonly GetFullPathNameW: (path: Buffer, size: number, buffer: Buffer, filePart: bigint) => number
+    readonly CompareStringOrdinal: (
+      first: Buffer,
+      firstLength: number,
+      second: Buffer,
+      secondLength: number,
+      ignoreCase: number
+    ) => number
     readonly CreateFileW: (
       path: Buffer,
       access: number,
@@ -162,7 +171,7 @@ export interface Functions {
   /** The address of a buffer's first byte, which does not move while the buffer lives. */
   readonly getRawPointer: (buffer: Buffer) => bigint
   /** Reads the entry at `path` as itself, failing with the system's error code, as `node:fs/promises` does. */
-  readonly lstat: (path: string) => Promise<unknown>
+  readonly lstat: (path: Buffer) => Promise<unknown>
 }
 
 /** What `entryWith` calls of the functions, to read an entry. */
@@ -170,6 +179,7 @@ export interface EntryFunctions {
   readonly kernel: Pick<
     Functions["kernel"],
     | "GetFullPathNameW"
+    | "CompareStringOrdinal"
     | "CreateFileW"
     | "CloseHandle"
     | "LocalFree"
@@ -370,12 +380,15 @@ const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause 
  * the extended form, read through `functions`' `lstat`: only where the
  * system says there is no such entry (`ENOENT`, `isMissing`). Any other
  * failure is the read's, with the system's error, since an entry still
- * there would otherwise go unread.
+ * there would otherwise go unread. The name is given as its bytes, which
+ * Node passes to the system as they are: given as a string, Node rewrites a
+ * path in the extended form, reading its `.` and `..` parts, and would look
+ * at another entry than the one opened.
  */
 const missing = (functions: EntryFunctions, path: string, name: string) =>
   Effect.tryPromise({
     try: () =>
-      functions.lstat(name).then(
+      functions.lstat(Buffer.from(name)).then(
         () => false,
         (cause: unknown) => (isMissing(cause) ? true : Promise.reject(cause))
       ),
@@ -410,9 +423,10 @@ const unopened = (contents: boolean) =>
  * The start of a name in Windows' extended form that names a drive, as
  * `\\?\C:\`, or a share, as `\\?\UNC\server\share`, with the share as its
  * group, and the separator after the share where there is one. Any other name
- * in that form names a device by its device's name, as a pipe, a console, the
- * null device, a volume or a drive's device itself (`\\?\C:`), none of which
- * is a file or a folder, though Windows calls a volume's handle a disk's.
+ * in that form starts at a device by its device's name, as a pipe, a console,
+ * the null device, a volume or a drive's device itself (`\\?\C:`), whose
+ * handle Windows calls a disk's for a volume; it is refused even where it
+ * leads to a file or a folder on a disk, as a volume's own name does.
  */
 const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
 
@@ -422,7 +436,32 @@ const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
  * `\\server\pipe\` opens a pipe of that server, this machine's among them,
  * and so connects to whatever process serves it.
  */
-const pipeShare = /^(?:pipe|mailslot|ipc\$)$/iu
+const pipeShares = ["PIPE", "MAILSLOT", "IPC$"]
+
+/** `CompareStringOrdinal`'s answers that two names differ, the first before or after the second. */
+const CSTR_LESS_THAN = 1
+const CSTR_GREATER_THAN = 3
+
+/**
+ * Whether `share` is one of `pipeShares`, as JavaScript folds case or as
+ * Windows compares names without case, by its own table of upper case
+ * (`CompareStringOrdinal`, through `kernel`), which may take for one letter a
+ * character JavaScript's folding keeps apart, as the dotless `ı` for `I`; and
+ * where Windows cannot compare them, so that a share it could not judge is
+ * refused rather than opened.
+ */
+const isPipeShareOf = (kernel: Pick<Functions["kernel"], "CompareStringOrdinal">, share: string) =>
+  pipeShares.some((name) => {
+    if (share.toUpperCase() === name || share.toLowerCase() === name.toLowerCase()) return true
+    const compared = kernel.CompareStringOrdinal(
+      Buffer.from(`${share}\0`, "utf16le"),
+      -1,
+      Buffer.from(`${name}\0`, "utf16le"),
+      -1,
+      1
+    )
+    return compared !== CSTR_LESS_THAN && compared !== CSTR_GREATER_THAN
+  })
 
 /**
  * The full path Windows reads `path` as, by its own `GetFullPathNameW`
@@ -447,29 +486,59 @@ const fullPathOf = (kernel: Pick<Functions["kernel"], "GetFullPathNameW">, path:
   return undefined
 }
 
+/**
+ * The full path Windows reads `path` as, through `kernel`: a path in the
+ * extended form, `\\?\` before it, as written, since Windows opens such a path
+ * as written and `GetFullPathNameW` would rewrite it, reading a `.`, a `..`
+ * or a period at a part's end that Windows' own open of it keeps; any other
+ * as `GetFullPathNameW` gives it (`fullPathOf`), a relative one read from
+ * this process's current folder; `undefined` where Windows gives none.
+ */
+export const readingOf = (kernel: Pick<Functions["kernel"], "GetFullPathNameW">, path: string): string | undefined =>
+  path.startsWith("\\\\?\\") ? path : fullPathOf(kernel, path)
+
 /** What `nameOf` gives: the one name `entryWith` opens, or why it opens none. */
-export type Name =
-  | { readonly _tag: "Name"; readonly name: string }
+export type NameToOpen =
+  | { readonly _tag: "Open"; readonly name: string }
   | { readonly _tag: "Refused"; readonly reason: string }
 
+/** How Windows reads a path and a share's name, as `nameOf` asks it (`windowsReadingOf`). */
+export interface WindowsReading {
+  /** The full path Windows reads a path as (`readingOf`), or `undefined` where it gives none. */
+  readonly fullPath: (path: string) => string | undefined
+  /** Whether Windows reads a share's name as one of the shares of pipes and mailslots (`isPipeShareOf`). */
+  readonly isPipeShare: (share: string) => boolean
+}
+
+/** How Windows reads a path and a share's name, asked through `kernel`. */
+export const windowsReadingOf = (
+  kernel: Pick<Functions["kernel"], "GetFullPathNameW" | "CompareStringOrdinal">
+): WindowsReading => ({
+  fullPath: (path) => readingOf(kernel, path),
+  isPipeShare: (share) => isPipeShareOf(kernel, share)
+})
+
+/** Why a path that is not fully qualified is refused. */
+const notFullyQualified =
+  "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so Windows "
+  + "would read it from this process's current folder or drive: name it in full"
+
 /** Why `nameOf` opens no name. */
-const refused = (reason: string): Name => ({ _tag: "Refused", reason })
+const refused = (reason: string): NameToOpen => ({ _tag: "Refused", reason })
 
 /**
  * The one name `entryWith` opens for `path`, or why it opens none, by how
- * Windows reads `path`, as `fullPathOf` gives it: the read opens what an
- * ordinary open of `path` would reach, so that the two cannot differ, and its
- * rule is on Windows' answer, not on the spelling. A path in the extended
- * form, `\\?\` before it, is taken as written and not asked of `fullPathOf`,
- * since Windows opens such a path as written and `GetFullPathNameW` would
- * rewrite it. Refused, before anything is opened:
- * - a path that is not fully qualified, a drive's with its separator or one
- *   that starts with two separators, which Windows would read from this
- *   process's current folder;
+ * Windows reads `path`, as `windows` gives it (`windowsReadingOf`): the read opens
+ * what an ordinary open of `path` would reach, so that the two cannot differ,
+ * and its rule is on Windows' answer, not on the spelling. Refused, before
+ * anything is opened:
+ * - a path that is not fully qualified (`isFullyQualifiedOn`), which Windows
+ *   would read from this process's current folder or drive;
  * - an answer that names no drive and no share (`diskRoot`), as a pipe's, a
  *   device's, the null device's or a volume's does, since opening a pipe's
  *   name connects to whatever process serves it; and one through a share of
- *   pipes and mailslots (`pipeShare`), for the same reason;
+ *   pipes and mailslots, as Windows compares a share's name
+ *   (`isPipeShareOf`), for the same reason;
  * - an answer that ends in a separator, `\` or `/`, but a root's, since
  *   through a share Windows opens a file by such a name, though it asks for
  *   a folder.
@@ -478,15 +547,9 @@ const refused = (reason: string): Name => ({ _tag: "Refused", reason })
  * either, which Windows opens as written, so that nothing is read again
  * between the answer and the open.
  */
-export const nameOf = (path: string, fullPath: (path: string) => string | undefined): Name => {
-  const extended = path.startsWith("\\\\?\\")
-  if (!extended && !/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(path)) {
-    return refused(
-      "it is not a full path, a drive's with its separator or one that starts with two separators, so Windows "
-        + "would read it from this process's current folder: name it in full"
-    )
-  }
-  const answer = extended ? path : fullPath(path)
+export const nameOf = (path: string, windows: WindowsReading): NameToOpen => {
+  if (!isFullyQualifiedOn("win32", path)) return refused(notFullyQualified)
+  const answer = windows.fullPath(path)
   if (answer === undefined) return refused("Windows could not read it as a path")
   const name = /^[a-z]:\\/iu.test(answer)
     ? `\\\\?\\${answer}`
@@ -504,7 +567,7 @@ export const nameOf = (path: string, fullPath: (path: string) => string | undefi
     )
   }
   const share = root[1]
-  if (share !== undefined && pipeShare.test(share)) {
+  if (share !== undefined && windows.isPipeShare(share)) {
     return refused(
       `${read} is in the share ${
         JSON.stringify(share)
@@ -517,7 +580,7 @@ export const nameOf = (path: string, fullPath: (path: string) => string | undefi
         + "name: name it without that end"
     )
   }
-  return { _tag: "Name", name }
+  return { _tag: "Open", name }
 }
 
 /**
@@ -550,23 +613,24 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
  * read is the entry's own; and by the one name `nameOf` gives, the full path
  * Windows reads `path` as, in the extended form, which Windows opens as
  * written, so that what is opened is what an ordinary open of `path` would
- * reach. A path whose answer names no drive or share, or a share of pipes, or
- * ends in a separator, is refused before anything is opened (`nameOf`); and a
- * handle that is not on a disk's file or folder, as a pipe's or a device's,
- * which has no directory bit either, is refused before anything else is read of
- * it. The open asks that whatever serves what it reaches may act for this
- * process only as an anonymous account (`SECURITY_ANONYMOUS`), so that a pipe's
- * server reached by a name the rule on Windows' answer lets through can neither
- * act as this user nor read its account by acting as it, though a local pipe's
- * server can still read the client's process and session from its own handle.
- * With no such request, a pipe's server cannot act as a client that wrote
- * nothing, which this read never writes; with one for identification alone, it
- * learns the client's account at once, as a hosted runner showed. A file or a
- * folder on a disk opens as before, through a share too. Its owner and its list
- * come from one `GetSecurityInfo` on that handle, so that they are one entry's.
- * A file is opened as any account opens one, so that a deny of reading its list
- * holds against this user; a folder can only be opened with backup semantics,
- * which for an account whose backup privilege is enabled, as an administrator's
+ * reach. A path not fully qualified, or whose answer names no drive or share,
+ * or a share of pipes, or ends in a separator and is no root, is refused before
+ * anything is opened (`nameOf`); and a handle that is not on a disk's file or
+ * folder, as a pipe's or a device's, which has no directory bit either, is
+ * refused before anything else is read of it. The open asks that whatever
+ * serves what it reaches may act for this process only as an anonymous account
+ * (`SECURITY_ANONYMOUS`), so that a pipe's server reached by a name the rule on
+ * Windows' answer lets through can neither act as this user nor read its
+ * account by acting as it, though a local pipe's server can still read the
+ * client's process and session from its own handle. With no such request, a
+ * pipe's server cannot act as a client that wrote nothing, which this read
+ * never writes; with one for identification alone, it learns the client's
+ * account at once, as a hosted runner showed. A file or a folder on a disk
+ * opens as before, through a share too. Its owner and its list come from one
+ * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
+ * opened as any account opens one, so that a deny of reading its list holds
+ * against this user; a folder can only be opened with backup semantics, which
+ * for an account whose backup privilege is enabled, as an administrator's
  * elevated process may have, reads its list whatever it says. A file that opens
  * only so is refused, as one whose list this user may not read, or, where its
  * contents were asked for, whose list or contents, as either may be what is
@@ -583,7 +647,7 @@ export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   limit?: number
 ) {
   const named = yield* Effect.try({
-    try: () => nameOf(path, (given) => fullPathOf(functions.kernel, given)),
+    try: () => nameOf(path, windowsReadingOf(functions.kernel)),
     catch: (cause) =>
       new SecurityCallFailed({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
   })

@@ -12,9 +12,10 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { listOf, machineAdministrator } from "xrio-contract/test/Lists"
+import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
 import { keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
@@ -691,10 +692,12 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
   it.effect("takes a private folder holding names this Windows reads as files, and refuses one holding a name it reads as a device", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
-        // A device's name with an extension, or with spaces before it, is a file's name to the Windows of the hosted
-        // runners, as it is not to Windows 10; the read takes it as the Windows it runs on reads it.
+        // A device's name with an extension, or with spaces before it, is a file's name to the release the spellings
+        // were recorded on, as it is not to Windows 10; the read takes it as the Windows it runs on reads it, so those
+        // names are held only on that release.
         const taken = yield* privateFolder(join(parent, "taken"))
-        for (const name of ["AUX\u00A0.json", "AUX .json", "aux.json", "CON"]) {
+        const byRelease = release() === recordedRelease ? ["AUX .json", "aux.json", "CON"] : []
+        for (const name of ["AUX\u00A0.json", ...byRelease]) {
           writeFileSync(win32.toNamespacedPath(join(taken, name)), "{}")
         }
         assert.isUndefined(yield* AccessList.problemWithin(taken))

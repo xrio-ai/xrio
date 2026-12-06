@@ -5,10 +5,10 @@ import { Effect, Option, Result } from "effect"
 import { execFileSync } from "node:child_process"
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
-import { tmpdir } from "node:os"
+import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { entriesAt, placeOf, reasonOf, spellingsAt } from "xrio-contract/test/Spellings"
+import { entriesAt, placeOf, reasonOf, recordedRelease, spellingsAt } from "xrio-contract/test/Spellings"
 import { addressBook, user } from "xrio-contract/test/StandIns"
 import { type EntryFunctions, entryWith, SecurityCallFailed } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
@@ -21,12 +21,43 @@ import * as OwnerProcess from "./OwnerProcess.ts"
 /** Where a stand-in says Windows made a security descriptor. */
 const descriptor = 0x7000n
 
-/** The full path Windows reads `path` as, asked of its own `GetFullPathNameW` through `functions`. */
+/**
+ * The full path Windows reads `path` as, asked of its own `GetFullPathNameW`
+ * through `functions`: a copy of the contract's read of it, kept apart from
+ * the code it checks, with a fixed room of 1,024 characters and no second
+ * try, which every spelling the tests give fits.
+ */
 const fullPathOf = (functions: EntryFunctions, path: string) => {
   const buffer = Buffer.alloc(2 * 1024)
   const length = functions.kernel.GetFullPathNameW(Buffer.from(`${path}\0`, "utf16le"), 1024, buffer, 0n)
   return length === 0 || length >= 1024 ? undefined : buffer.subarray(0, 2 * length).toString("utf16le")
 }
+
+/**
+ * A named pipe of the test's own at `\\.\pipe\<name>`, served by Node's `net`
+ * in this process for the scope, with how many connections it has taken; its
+ * failure to listen fails it at once.
+ */
+const servedPipe = (name: string) =>
+  Effect.gen(function*() {
+    let connections = 0
+    const server = createServer((socket) => {
+      connections++
+      socket.on("error", () => undefined)
+      socket.end()
+    })
+    yield* Effect.acquireRelease(
+      Effect.callback<void, Error>((resume) => {
+        server.once("error", (error) => resume(Effect.fail(error)))
+        server.listen(`\\\\.\\pipe\\${name}`, () => resume(Effect.void))
+      }),
+      () =>
+        Effect.callback<void>((resume) => {
+          server.close(() => resume(Effect.void))
+        })
+    )
+    return { connections: () => connections }
+  })
 
 describe("WindowsSecurity.functionsOf", () => {
   it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>
@@ -208,22 +239,7 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
         const entries = entriesAt(place)
         for (const folder of entries.folders) mkdirSync(win32.toNamespacedPath(folder))
         for (const [file, text] of entries.files) writeFileSync(win32.toNamespacedPath(file), text)
-        // A pipe of the test's own at the name the spellings give, counting each connection.
-        let connections = 0
-        const server = createServer((socket) => {
-          connections++
-          socket.on("error", () => undefined)
-          socket.end()
-        })
-        yield* Effect.acquireRelease(
-          Effect.callback<void>((resume) => {
-            server.listen(`\\\\.\\pipe\\${pipe}`, () => resume(Effect.void))
-          }),
-          () =>
-            Effect.callback<void>((resume) => {
-              server.close(() => resume(Effect.void))
-            })
-        )
+        const served = yield* servedPipe(pipe)
         const functions = (yield* WindowsSecurity.functionsOf(place.base, NodeFfi.load(), process.versions.node)).read
         // Windows' own functions, each name opened recorded.
         const opened: Array<string> = []
@@ -239,8 +255,11 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
         }
         const spellings = spellingsAt(place)
         assert.strictEqual(spellings.length, 80)
+        // A device's name is read as each release reads it, so its rows hold only on the release they were recorded on.
+        const recordedHere = release() === recordedRelease
         for (const spelling of spellings) {
           const { given } = spelling
+          if (spelling.byRelease === true && !recordedHere) continue
           // This Windows answers as the runner the answers were recorded on did.
           if (spelling.asked !== false) assert.strictEqual(fullPathOf(functions, given), spelling.answer, given)
           opened.length = 0
@@ -260,9 +279,27 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
         }
         // Time for the pipe's server to take a connection any read made.
         yield* Effect.promise(() => setTimeout(1_000))
-        assert.strictEqual(connections, 0)
+        assert.strictEqual(served.connections(), 0)
       }).pipe(Effect.scoped),
     120_000
+  )
+
+  it.effect(
+    "refuses a share of pipes or mailslots spelled with a dotless i, as Windows may compare it, connecting to no pipe",
+    () =>
+      Effect.gen(function*() {
+        const pipe = `xrio-dotless-${process.pid}-${Date.now()}`
+        const served = yield* servedPipe(pipe)
+        const functions = (yield* WindowsSecurity.functionsOf(tmpdir(), NodeFfi.load(), process.versions.node)).read
+        for (const share of ["p\u0131pe", "P\u0131PE", "\u0131pc$", "ma\u0131lslot"]) {
+          const given = `\\\\localhost\\${share}\\${pipe}`
+          const refused = yield* Effect.flip(entryWith(functions, given, 64))
+          assert.include(refused.reason, `is in the share ${JSON.stringify(share)}`, given)
+        }
+        yield* Effect.promise(() => setTimeout(1_000))
+        assert.strictEqual(served.connections(), 0)
+      }).pipe(Effect.scoped),
+    60_000
   )
 
   it.effect("reads as a link, with no bytes, a name made a link to the very same file just before its one open", () =>

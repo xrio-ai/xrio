@@ -77,6 +77,8 @@ interface Calls {
   informed: number
   /** Each path whose full path Windows was asked for, with the room the answer was given. */
   asked: Array<{ readonly path: string; readonly size: number }>
+  /** Each share's name Windows was asked to compare with a name of the shares of pipes. */
+  compared: Array<string>
 }
 
 const handle = 0x44n
@@ -126,6 +128,7 @@ const standIns = (
     readonly readFails?: boolean
     readonly type?: number
     readonly fullPaths?: ReadonlyMap<string, string | undefined>
+    readonly compare?: (share: string, name: string) => number
   } = {}
 ): EntrySecurity.EntryFunctions => {
   const owner = steps.owner === false ? undefined : (steps.owner ?? sidBytes(user))
@@ -141,6 +144,13 @@ const standIns = (
         if (answer.length + 1 > size) return answer.length + 1
         buffer.write(`${answer}\0`, "utf16le")
         return answer.length
+      },
+      CompareStringOrdinal: (first, firstLength, second, secondLength, ignoreCase) => {
+        assert.deepStrictEqual([firstLength, secondLength, ignoreCase], [-1, -1, 1])
+        const share = first.toString("utf16le").replace(/\0$/u, "")
+        const name = second.toString("utf16le").replace(/\0$/u, "")
+        calls.compared.push(share)
+        return (steps.compare ?? ordinal)(share, name)
       },
       CreateFileW: (path, access, _share, _security, _disposition, flags) => {
         calls.opened.push({ path: path.toString("utf16le"), access, flags })
@@ -206,7 +216,9 @@ const standIns = (
       return (memory ?? Buffer.alloc(0)).subarray(0, length)
     },
     lstat: (path) => {
-      calls.statted.push(path)
+      // Given as bytes, which Node passes to the system as they are.
+      assert.isTrue(Buffer.isBuffer(path))
+      calls.statted.push(path.toString("utf8"))
       return steps.lstat === undefined ? Promise.resolve({}) : Promise.reject(steps.lstat)
     }
   }
@@ -222,7 +234,8 @@ const newCalls = (): Calls => ({
   readFrom: [],
   typed: [],
   informed: 0,
-  asked: []
+  asked: [],
+  compared: []
 })
 
 /** The entries `privateEntries` are, as this module gives them. */
@@ -551,6 +564,31 @@ describe("EntrySecurity.entryWith", () => {
       assert.strictEqual(thrown.reason, "reading the full path Windows reads it as failed: Error: access violation")
     }))
 
+  it.effect("refuses, opening nothing, a share Windows' own comparison reads as one of pipes', and one it cannot compare", () =>
+    Effect.gen(function*() {
+      for (const share of ["p\u00EDpe", "unread"]) {
+        const calls = newCalls()
+        const given = `\\\\server\\${share}\\engine.key`
+        const failed = yield* Effect.flip(
+          EntrySecurity.entryWith(standIns(calls, undefined, { compare: oddlyCompared }), given)
+        )
+        assert.strictEqual(
+          failed.reason,
+          `it is in the share ${
+            JSON.stringify(share)
+          }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+        )
+        assert.include(calls.compared, share, share)
+        assert.deepStrictEqual(calls.opened, [], share)
+      }
+      // A share Windows reads as none of them is opened, every name of them compared.
+      const calls = newCalls()
+      assert.isDefined(
+        yield* EntrySecurity.entryWith(standIns(calls, undefined, { compare: oddlyCompared }), "\\\\server\\data\\x")
+      )
+      assert.deepStrictEqual(calls.compared, ["data", "data", "data"])
+    }))
+
   it.effect("asks again, with the room Windows says its answer needs, where the first room is too small", () =>
     Effect.gen(function*() {
       const answer = `C:\\${"a".repeat(300)}`
@@ -564,19 +602,20 @@ describe("EntrySecurity.entryWith", () => {
       assert.deepStrictEqual(calls.opened.map((open) => open.path), [`\\\\?\\${answer}\0`])
     }))
 
-  it.effect("refuses an answer that names a volume, a server with no share, or no drive in the extended form, and opens a share named only like one of pipes", () =>
+  it.effect("refuses an answer that names a volume or no drive in the extended form, and a server with no share, and opens a share named only like one of pipes", () =>
     Effect.gen(function*() {
       for (
-        const given of [
-          "\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state",
-          "\\\\?\\UNC\\server",
-          "\\\\server",
-          "\\\\?\\GLOBALROOT\\Device\\Null"
-        ]
+        const [given, reason] of [
+          ["\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state", "names no drive and no share"],
+          ["\\\\?\\GLOBALROOT\\Device\\Null", "names no drive and no share"],
+          // A server alone is no share's, and is not fully qualified.
+          ["\\\\?\\UNC\\server", "it is not fully qualified"],
+          ["\\\\server", "it is not fully qualified"]
+        ] as const
       ) {
         const calls = newCalls()
         const failed = yield* Effect.flip(EntrySecurity.entryWith(standIns(calls), given))
-        assert.include(failed.reason, "names no drive and no share", given)
+        assert.include(failed.reason, reason, given)
         assert.deepStrictEqual(calls.opened, [], given)
       }
       for (
@@ -622,11 +661,11 @@ describe("EntrySecurity.nameOf, for every answer", () => {
     ([root, names, end]) => {
       const answer = `${root}${names.map((name) => name.join("")).join("\\")}${end}`
       // Windows' answer is the path itself, so that the rule is held on every answer the arbitraries make.
-      const named = EntrySecurity.nameOf(answer, (path) => path)
+      const named = EntrySecurity.nameOf(answer, windowsAs())
       const isRoot = names.length === 0 && end === ""
       const endsInSeparator = /[\\/]$/u.test(answer) && !isRoot
-      assert.strictEqual(named._tag, endsInSeparator ? "Refused" : "Name", answer)
-      if (named._tag === "Name") {
+      assert.strictEqual(named._tag, endsInSeparator ? "Refused" : "Open", answer)
+      if (named._tag === "Open") {
         assert.strictEqual(named.name, `${extendedRoot(root)}${answer.slice(root.length)}`, answer)
       } else {
         assert.include(named.reason, "ends in a separator", answer)
@@ -635,22 +674,33 @@ describe("EntrySecurity.nameOf, for every answer", () => {
   )
 
   it.prop(
-    "refuses an answer through a share of pipes or mailslots, or SMB's own, in any case, and no other share",
-    [Schema.Literals(["pipe", "mailslot", "ipc$", "pipes", "share", "pip"]), Schema.Array(Schema.Boolean)],
-    ([share, upper]) => {
+    "refuses an answer through a share of pipes or mailslots, or SMB's own, in any case, the dotless i's among them, and no other share",
+    [
+      Schema.Literals(["pipe", "mailslot", "ipc$", "pipes", "share", "pip"]),
+      Schema.Array(Schema.Literals(["lower", "upper", "dotless"]))
+    ],
+    ([share, cases]) => {
+      // Each letter in either case, and an i as the dotless one, which JavaScript's folding of case keeps apart from
+      // an I but its upper case does not.
       const cased = share.replaceAll(
         /./gu,
-        (character, index: number) => upper[index] === true ? character.toUpperCase() : character
+        (character, index: number) =>
+          cases[index] === "upper"
+            ? character.toUpperCase()
+            : cases[index] === "dotless" && character === "i"
+            ? "\u0131"
+            : character
       )
-      const named = EntrySecurity.nameOf(`\\\\server\\${cased}\\x`, (path) => path)
+      // Windows' own comparison as a stand-in that never finds two names one, so that the rule's own reading holds it.
+      const named = EntrySecurity.nameOf(`\\\\server\\${cased}\\x`, windowsAs(undefined, () => 1))
       const isPipes = ["pipe", "mailslot", "ipc$"].includes(share)
-      assert.strictEqual(named._tag, isPipes ? "Refused" : "Name", cased)
+      assert.strictEqual(named._tag, isPipes ? "Refused" : "Open", cased)
       if (named._tag === "Refused") assert.include(named.reason, `is in the share ${JSON.stringify(cased)}`)
     }
   )
 
   it.prop(
-    "asks Windows for every fully qualified path but one in the extended form, and refuses one not fully qualified asking nothing",
+    "asks Windows for every fully qualified path but one in the extended form, taken as written, and refuses one not fully qualified asking nothing",
     [
       Schema.Literals(["C:\\", "C:/", "c:\\", "\\\\", "//", "\\\\.\\", "\\\\?\\", "C:", "\\", "/", "", "a\\", "?:\\"]),
       Name
@@ -658,25 +708,63 @@ describe("EntrySecurity.nameOf, for every answer", () => {
     ([start, name]) => {
       const path = `${start}${name.join("")}`
       const asked: Array<string> = []
-      const named = EntrySecurity.nameOf(path, (given) => {
-        asked.push(given)
-        return "C:\\answer"
-      })
+      // GetFullPathNameW as a stand-in, which answers every path it is asked for with one of its own.
+      const named = EntrySecurity.nameOf(path, windowsAs(() => "C:\\answer", undefined, asked))
       const extended = start === "\\\\?\\"
-      const full = extended || /^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(start)
+      // A drive with its separator, or two separators, a server's name and one more: one name after two
+      // separators alone is a server's, with no share.
+      const full = ["C:\\", "C:/", "c:\\", "\\\\.\\", "\\\\?\\"].includes(start)
       assert.deepStrictEqual(asked, full && !extended ? [path] : [], path)
       if (!full) {
         assert.deepStrictEqual(named, {
           _tag: "Refused",
-          reason: "it is not a full path, a drive's with its separator or one that starts with two separators, so "
-            + "Windows would read it from this process's current folder: name it in full"
+          reason: "it is not fully qualified, from a drive's letter and its separator or a share's server and name, "
+            + "so Windows would read it from this process's current folder or drive: name it in full"
         })
       } else if (!extended) {
-        assert.deepStrictEqual(named, { _tag: "Name", name: "\\\\?\\C:\\answer" }, path)
+        assert.deepStrictEqual(named, { _tag: "Open", name: "\\\\?\\C:\\answer" }, path)
+      } else {
+        assert.notDeepEqual(named, { _tag: "Open", name: "\\\\?\\C:\\answer" }, path)
       }
     }
   )
 })
+
+/**
+ * `CompareStringOrdinal` without case as a stand-in, for names of ASCII:
+ * `CSTR_EQUAL`, 2, where `share` and `name` are one but for case, and
+ * otherwise `CSTR_LESS_THAN`, 1, or `CSTR_GREATER_THAN`, 3.
+ */
+function ordinal(share: string, name: string) {
+  const [first, second] = [share.toUpperCase(), name.toUpperCase()]
+  return first === second ? 2 : first < second ? 1 : 3
+}
+
+/** `CompareStringOrdinal` as Windows' table of upper case might read one character, and failing for another share. */
+function oddlyCompared(share: string, name: string) {
+  return share === "p\u00EDpe" && name === "PIPE" ? 2 : share === "unread" ? 0 : ordinal(share, name)
+}
+
+/**
+ * Windows' reading as a stand-in: each path read as `fullPath` gives it, and
+ * a share compared as `compare` does, `ordinal` unless given, each recorded.
+ */
+const windowsAs = (
+  fullPath: (path: string) => string = (path) => path,
+  compare: (share: string, name: string) => number = ordinal,
+  asked: Array<string> = []
+) =>
+  EntrySecurity.windowsReadingOf({
+    GetFullPathNameW: (given, _size, buffer) => {
+      const path = given.toString("utf16le").replace(/\0$/u, "")
+      asked.push(path)
+      const answer = fullPath(path)
+      buffer.write(`${answer}\0`, "utf16le")
+      return answer.length
+    },
+    CompareStringOrdinal: (first, _firstLength, second) =>
+      compare(first.toString("utf16le").replace(/\0$/u, ""), second.toString("utf16le").replace(/\0$/u, ""))
+  })
 
 /** A security identifier's authority, of any Windows writes in decimal, and up to fifteen parts. */
 const Identifier = Arbitrary.schema(

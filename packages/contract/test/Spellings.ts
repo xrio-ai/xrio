@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 /**
- * Every spelling of a path that the reviews of the read of an entry on
- * Windows named, with the full path Windows reads each as
- * (`GetFullPathNameW`), as a hosted `windows-2025` runner, Windows 24H2, gave
- * it, and what the read does with it: refuses it, saying why, before anything
- * is opened, or opens one name, which reads a file's bytes, a folder, or
- * nothing. The contract's tests hold the read to it with a stand-in that
+ * Spellings of a path the read of an entry on Windows must hold to Windows'
+ * own reading: a separator at the end, parts ending in a period or a space,
+ * devices' names, pipes, mailslots and `IPC$` in every form, `.`, `..`, `/`
+ * and doubled separators in ordinary and extended forms, roots in every form,
+ * paths not fully qualified, a long path and a stream's name. Each comes with
+ * the full path Windows reads it as (`GetFullPathNameW`), as a hosted
+ * `windows-2025` runner, Windows 24H2, gave it, and what the read does with
+ * it: refuses it, saying why, before anything is opened, or opens one name,
+ * which reads a file's bytes, a folder, or nothing. The contract's tests hold the read to it with a stand-in that
  * gives the recorded answers; the Engine's tests on Windows hold it with
  * Windows' own functions, at a place of their own, where the same entries
  * are made (`entriesAt`).
@@ -47,6 +50,13 @@ export const placeOf = (base: string, pipe: string): Place => {
   }
 }
 
+/**
+ * The release of Windows the answers were recorded on, as Node's
+ * `os.release()` gives it there. Another release may read a device's name
+ * otherwise (`byRelease`).
+ */
+export const recordedRelease = "10.0.26100"
+
 /** The place the answers were recorded at, on the runner. */
 export const recorded = placeOf("D:\\a\\_temp\\norm", "xrio-norm-312174522")
 
@@ -65,6 +75,11 @@ export type Spelling =
     readonly answer: string
     /** False where the read does not ask Windows: a path in the extended form, or one not fully qualified. */
     readonly asked?: false
+    /**
+     * True where the answer is a release's: a device's name with an extension or spaces, or one but the null device's,
+     * which Windows 24H2 reads as a file's and an earlier Windows as the device's.
+     */
+    readonly byRelease?: true
   }
   & (Refusal | { readonly opened: string; readonly reads: Reads })
 
@@ -78,6 +93,9 @@ export type Spelling =
  */
 export const entriesAt = (place: Place) => {
   const { base, long } = place
+  // Every folder from `base` down to `long`, each made after the one it is in.
+  const parts = long.slice(base.length + 1).split("\\")
+  const chain = parts.map((_, index) => `${base}\\${parts.slice(0, index + 1).join("\\")}`)
   const keyed = ["State", "State.", "State ", "State.."]
   const named = [
     "engine.key",
@@ -98,7 +116,7 @@ export const entriesAt = (place: Place) => {
     "LPT1"
   ]
   return {
-    folders: [base, ...keyed.map((name) => `${base}\\${name}`), `${base}\\x`, long],
+    folders: [base, ...keyed.map((name) => `${base}\\${name}`), `${base}\\x`, ...chain],
     files: [
       ...keyed.map((name) => [`${base}\\${name}\\engine.key`, `key of "${name}"`] as const),
       ...named.map((name) => [`${base}\\${name}`, `file "${name}"`] as const),
@@ -117,8 +135,8 @@ export const reasonOf = (spelling: Spelling & Refusal): string => {
     : `Windows reads it as ${spelling.answer}, which`
   switch (spelling.refused) {
     case "notFull":
-      return "it is not a full path, a drive's with its separator or one that starts with two separators, so Windows "
-        + "would read it from this process's current folder: name it in full"
+      return "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so "
+        + "Windows would read it from this process's current folder or drive: name it in full"
     case "noDisk":
       return `${read} names no drive and no share, as a pipe's or another device's name does, and only a file or a `
         + "folder on a drive or a share is read"
@@ -186,12 +204,14 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
     { given: `\\\\.\\${base}\\engine.key\\`, answer: `\\\\.\\${base}\\engine.key\\`, refused: "separator" },
     { given: `${share}${rest}\\engine.key\\`, answer: `${share}${rest}\\engine.key\\`, refused: "separator" },
     {
+      byRelease: true,
       given: `${base}\\aux.json`,
       answer: `${base}\\aux.json`,
       opened: `\\\\?\\${base}\\aux.json`,
       reads: { file: "file \"aux.json\"" }
     },
     {
+      byRelease: true,
       given: `${base}\\AUX .json`,
       answer: `${base}\\AUX .json`,
       opened: `\\\\?\\${base}\\AUX .json`,
@@ -210,18 +230,21 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       reads: { file: "file \"NUL\u3000\"" }
     },
     {
+      byRelease: true,
       given: `${base}\\COM\u00B9`,
       answer: `${base}\\COM\u00B9`,
       opened: `\\\\?\\${base}\\COM\u00B9`,
       reads: { file: "file \"COM\u00B9\"" }
     },
     {
+      byRelease: true,
       given: `${base}\\COM1.txt`,
       answer: `${base}\\COM1.txt`,
       opened: `\\\\?\\${base}\\COM1.txt`,
       reads: { file: "file \"COM1.txt\"" }
     },
     {
+      byRelease: true,
       given: `${base}\\CONIN$`,
       answer: `${base}\\CONIN$`,
       opened: `\\\\?\\${base}\\CONIN$`,
@@ -229,13 +252,21 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
     },
     { given: `${base}\\NUL`, answer: `\\\\.\\NUL`, refused: "noDisk" },
     {
+      byRelease: true,
       given: `${base}\\NUL.txt`,
       answer: `${base}\\NUL.txt`,
       opened: `\\\\?\\${base}\\NUL.txt`,
       reads: { file: "file \"NUL.txt\"" }
     },
-    { given: `${base}\\CON`, answer: `${base}\\CON`, opened: `\\\\?\\${base}\\CON`, reads: { file: "file \"CON\"" } },
     {
+      given: `${base}\\CON`,
+      byRelease: true,
+      answer: `${base}\\CON`,
+      opened: `\\\\?\\${base}\\CON`,
+      reads: { file: "file \"CON\"" }
+    },
+    {
+      byRelease: true,
       given: `${base}\\LPT1`,
       answer: `${base}\\LPT1`,
       opened: `\\\\?\\${base}\\LPT1`,
@@ -244,6 +275,7 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
     { given: `${base}\\nul.`, answer: `\\\\.\\nul`, refused: "noDisk" },
     { given: `${base}\\NUL `, answer: `\\\\.\\NUL`, refused: "noDisk" },
     {
+      byRelease: true,
       given: `${base}\\AUX  .json`,
       answer: `${base}\\AUX  .json`,
       opened: `\\\\?\\${base}\\AUX  .json`,

@@ -67,7 +67,7 @@ describe("A client", () => {
           "node:fs",
           "node:fs/promises",
           "node:os",
-          ...(onWindows ? ["node:ffi", "node:path"] : [])
+          ...(onWindows ? ["node:ffi"] : [])
         ])
         assert.isTrue(
           loaded.every(({ by }) => by.endsWith(join("src", "KeyFile.ts")) || (onWindows && by.endsWith(windowsRead))),
