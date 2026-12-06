@@ -332,7 +332,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, "Access denied")
         }))
 
-      // A 300 is no redirect Chrome follows, so its headers are the site's answer as a 200's are.
+      // A 300 is no redirect Chrome follows, even with a Location, so its headers are the site's answer as a 200's
+      // are.
       for (const status of [200, 300]) {
         it.effect(`fails with Timeout when a retry of a refused page in http got a ${status}'s headers and not the bytes its hold waits for`, () =>
           Effect.gen(function*() {
@@ -340,7 +341,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // receives its headers before that.
             const site = yield* answeringInTurn([
               refusedWithPage,
-              (response) => response.writeHead(status, { "content-type": "text/plain" }).write("Not yet")
+              (response) =>
+                response.writeHead(status, { "content-type": "text/plain", location: "/elsewhere" }).write("Not yet")
             ])
             const fetcher = yield* Fetcher.Fetcher
             const failed = yield* Effect.flip(fetcher.fetch(
@@ -378,23 +380,37 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(failed.message, "did not answer in time")
         }))
 
-      it.effect("says a retry did not answer when it got only a redirect to a page that never answers", () =>
-        Effect.gen(function*() {
-          // The retry's redirect is an answer for the Retry Rules, so its Timeout stands; but the page it led to
-          // gave none, which the message says rather than that headers came.
-          const site = yield* answeringInTurn([
-            refusedWithoutBody,
-            (response) => response.writeHead(302, { location: "/never-answered" }).end()
-          ])
-          const fetcher = yield* Fetcher.Fetcher
-          const failed = yield* Effect.flip(
-            fetcher.fetch(yield* request({ url: `${site.origin}/refused-then-moved`, timeoutMs: 5_000 * timeScale }))
-          )
-          assert.strictEqual(site.asked(), 3)
-          assert.strictEqual(failed._tag, "Timeout")
-          assert.include(failed.message, "did not answer in time")
-          assert.notInclude(failed.message, "answered, but")
-        }))
+      // In a browser Mode, from the responses the browser reports, and in http, from those the network receives.
+      const redirectModes = [
+        ["in a browser Mode", {}],
+        ["in http", { mode: "http", retryRules: { blocked: ["new-session"] } }]
+      ] as const
+      for (const [name, fields] of redirectModes) {
+        it.effect(`says which page did not answer when a retry ${name} got only redirects, naming the last of the chain`, () =>
+          Effect.gen(function*() {
+            // The retry's redirects are an answer for the Retry Rules, so its Timeout stands; but the page they led to
+            // gave none, which the message names, rather than saying that headers came or that the URL asked for gave
+            // no answer.
+            const site = yield* answeringInTurn([
+              refusedWithoutBody,
+              (response) => response.writeHead(302, { location: "/moved-once" }).end(),
+              (response) => response.writeHead(302, { location: "/never-answered" }).end()
+            ])
+            const fetcher = yield* Fetcher.Fetcher
+            const failed = yield* Effect.flip(
+              fetcher.fetch(
+                yield* request({ url: `${site.origin}/refused-then-moved`, timeoutMs: 5_000 * timeScale, ...fields })
+              )
+            )
+            assert.strictEqual(site.asked(), 4)
+            assert.strictEqual(failed._tag, "Timeout")
+            assert.include(
+              failed.message,
+              `${site.origin}/refused-then-moved redirected to ${site.origin}/never-answered, which did not answer in time`
+            )
+            assert.notInclude(failed.message, "answered, but")
+          }))
+      }
 
       it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
         Effect.gen(function*() {
@@ -436,14 +452,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       // A plain text response's document is shown only once the browser has
       // sniffed 1,024 bytes of its body, or its end, which a body that stalls
       // short of them never brings: an error's headers are told to the Site's
-      // limits as they arrive, and any other's are not. A 300 is no redirect
-      // Chrome follows, so its headers are the site's answer too.
+      // limits as they arrive, and any other's are not. Each names a Location,
+      // which makes none of them a redirect Chrome follows, a 300 among them.
       for (const status of [404, 200, 300]) {
         it.effect(`fails with Timeout when a retry of a refused page got a ${status}'s headers and not its document in time`, () =>
           Effect.gen(function*() {
             const site = yield* answeringInTurn([
               refusedWithoutBody,
-              (response) => response.writeHead(status, { "content-type": "text/plain" }).write("Not yet")
+              (response) =>
+                response.writeHead(status, { "content-type": "text/plain", location: "/elsewhere" }).write("Not yet")
             ])
             const fetcher = yield* Fetcher.Fetcher
             const failed = yield* Effect.flip(
@@ -472,8 +489,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             }
           ])
           // The browser's reports of the retry's response, which carry its headers, are held until the Engine stops
-          // the navigation at the page's deadline, and passed on within a fraction of a millisecond of that, read
-          // from the pipe as it comes rather than by line, so that they reach the Engine as it ends the attempt.
+          // the navigation at the page's deadline. While it holds them, the filter waits for the browser's next
+          // message at most 0.2 ms at a time and then looks for the stop's mark, since a buffered read would block
+          // until that message came; so they are passed on soon after the stop, as the Engine ends the attempt.
           const wrapper = yield* browserReadingThrough(
             directory,
             [
