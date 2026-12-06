@@ -866,22 +866,24 @@ describe("ReleaseList", () => {
     () =>
       Effect.gen(function*() {
         const body = signedList(list)
-        // Begun at 600 ms and ended 600 ms later, past one wait of 1 second in all and within each of the two.
-        const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 600, endsAfterMs: 600 }))
-        assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "1 second")).list, list)
-        // Begun at once and ended after its wait, or never, or ended late while it sends a little every 300 ms:
+        // Begun at 2 seconds and ended 2 seconds later: past one wait of 3 seconds in all, and within each of the two
+        // by a second, so that a request slow to reach the server on a loaded machine still begins in time.
+        const { origin } = yield* serveReleases(() => ({ body, beginsAfterMs: 2_000, endsAfterMs: 2_000 }))
+        assert.deepStrictEqual((yield* ReleaseList.read(urlOf(`${origin}/releases.json`), "3 seconds")).list, list)
+        // Begun at once and ended after its wait, or never, or ended late while it sends a little every 900 ms:
         // given up when its wait to end is over, which counts from its start, not from the last that came.
-        const late = [{ endsAfterMs: 1_500 }, { endsAfterMs: "never" }, { endsAfterMs: 1_500, everyMs: 300 }] as const
+        const late = [{ endsAfterMs: 4_500 }, { endsAfterMs: "never" }, { endsAfterMs: 4_500, everyMs: 900 }] as const
         for (const answer of late) {
           assert.strictEqual(
-            yield* refusal({ body, beginsAfterMs: 0, ...answer }, "1 second"),
+            yield* refusal({ body, beginsAfterMs: 0, ...answer }, "3 seconds"),
             "its answer did not end in time"
           )
         }
         // The default: 30 seconds, for each of the two.
         assert.strictEqual(Duration.toMillis(Duration.fromInputUnsafe(ReleaseList.defaultMaxWait)), 30_000)
       }).pipe(Effect.scoped, trusting()),
-    { timeout: 15_000 }
+    // About 4 seconds for the answer taken and 3 for each of the three given up.
+    { timeout: 30_000 }
   )
 
   // On the live clock: a client that gives up before an answer begins leaves the server none of its timers.
