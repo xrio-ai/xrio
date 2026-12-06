@@ -254,6 +254,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             [refused._tag, refused._tag === "Blocked" ? refused.verdict : undefined],
             ["Blocked", "blocked"]
           )
+          if (refused._tag !== "Blocked") return
+          // The refusing attempt's status, and every attempt counted, to the last that began, as the meta counts.
+          assert.strictEqual(refused.status, 403)
+          assert.isAtLeast(refused.attempts, 2)
+          assert.strictEqual(refused.meta?.attempts, refused.attempts)
         }))
 
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>

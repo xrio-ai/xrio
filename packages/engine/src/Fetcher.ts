@@ -3134,6 +3134,17 @@ const failedVerdictOf = (cause: Cause.Cause<{ readonly _tag: string }>): Verdict
 }
 
 /**
+ * Whether an attempt's time ran out before the site answered its page at all
+ * (`NoAnswer` without `headersOnly`), so that it learned nothing of the page
+ * and a block an earlier attempt read stands (`underRetryRules`). An attempt
+ * whose response's headers came was answered, though its body did not come.
+ */
+const unansweredAttempt = (exit: Exit.Exit<unknown, unknown>): boolean => {
+  const error = Option.getOrUndefined(Exit.findErrorOption(exit))
+  return error instanceof NoAnswer && error.headersOnly === undefined
+}
+
+/**
  * The Verdict of a page an attempt judged, or none for a PDF with no text:
  * every Mode reads a PDF the same way, from its bytes, so such a PDF reads the
  * same whichever Mode loads it.
@@ -3681,7 +3692,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * cannot be prepared in that time, as when the browser fails to launch,
    * leaves the attempt before it as the last; an attempt whose request's
    * input has begun (`plan`'s `inputBegins`) is the last, whatever it ends
-   * with. After an attempt the browser failed (`browserFailureOfExit`), a
+   * with. A last attempt that the site had not answered when its time ran
+   * out (`unanswered`) gives way to the latest attempt the site answered,
+   * when that one read the page as a block: the Fetch ends with that block,
+   * since the time cut the retry off before it learned anything of the page,
+   * and the attempts made are counted as they are, the last included. After
+   * an attempt the browser failed (`browserFailureOfExit`), a
    * new Session takes the next, whatever the rules say. `plan` tells `load`
    * how the rules shape the attempt: when its `wait` ends, and how long its
    * page may take to answer. Each Fresh
@@ -3708,6 +3724,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ) => (session: Session, turn: Turn, plan: AttemptPlan) => Effect.Effect<A, E, Scope.Scope>,
       retryVerdict: (exit: Exit.Exit<A, NoInfer<E>>) => VerdictName | undefined,
       browserFailureOfExit: (exit: Exit.Exit<A, NoInfer<E>>) => string | undefined,
+      unanswered: (exit: Exit.Exit<A, NoInfer<E>>) => boolean,
       limit: TimeLimit.TimeLimit,
       progress: Progress
     ) {
@@ -3781,6 +3798,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // The Session an escalation keeps for the next attempt.
       let kept: KeptSession | undefined
       let before: Omit<Ended<A, E>, "retried"> | undefined
+      // The latest attempt the site answered, of those that ended before the current one.
+      let lastAnswered: Omit<Ended<A, E>, "retried"> | undefined
+      // How the request ends once `last` is its last attempt: as `last` ended, unless the site had not answered it
+      // when its time ran out and the latest attempt it did answer read the page as a block, which is then the end,
+      // with the attempts counted to `last`. A block is the page it is, so its outcome is a success here.
+      const endingWith = (last: Omit<Ended<A, E>, "retried">) => {
+        const answered = lastAnswered
+        return answered === undefined || !unanswered(last.outcome) || !Exit.isSuccess(answered.outcome) ||
+            !isBlock(answered.outcome.value.verdict)
+          ? Effect.succeed(last)
+          : Effect.logInfo(
+            "The last attempt had no answer when its time ran out, so the request ends with the block before it"
+          ).pipe(
+            Effect.annotateLogs({ attempt: last.attempts, blockedAttempt: answered.attempts }),
+            Effect.as({ ...answered, attempts: last.attempts })
+          )
+      }
       for (let attempts = 1;; attempts++) {
         const mode = modes[rung]!
         const attemptTook = yield* Stopwatch.start
@@ -3987,7 +4021,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           else yield* close(kept !== undefined)
           const last = retried.at(-1)
           if (last !== undefined) retried[retried.length - 1] = { ...last, notBegun: whyNotBegun }
-          const ended: Ended<A, E> = { ...before, retried }
+          const ended: Ended<A, E> = { ...(yield* endingWith(before)), retried }
           return ended
         }
         if (Exit.isFailure(begun)) {
@@ -4068,13 +4102,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // browser's to their closing turns the failure into the Fetch's
           // timeout. A page that loaded stays open, for the Fetch to read.
           if (Exit.isFailure(outcome)) yield* close(false)
-          const last: Ended<A, E> = {
-            outcome,
-            session,
-            mode,
-            attempts,
-            retried
-          }
+          const last: Ended<A, E> = { ...(yield* endingWith({ outcome, session, mode, attempts })), retried }
           return last
         }
         const tookMs = Math.round(yield* attemptTook)
@@ -4144,6 +4172,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           takenInMode.add(retryAction)
         }
         before = { outcome, session, mode, attempts }
+        if (!unanswered(outcome)) lastAnswered = before
       }
     }
   )
@@ -5114,6 +5143,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           load,
           retryVerdictOf,
           failedAttemptInTheBrowser,
+          unansweredAttempt,
           limit,
           progress
         )
@@ -5802,6 +5832,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             () => diagnoseIn,
             diagnosticRetryVerdictOf,
             (exit) => Exit.isSuccess(exit) ? exit.value.browserFailure : failedAttemptInTheBrowser(exit),
+            // A diagnosis reports what its last attempt captured, whether the site answered it or not.
+            () => false,
             limit,
             noProgress()
           )
