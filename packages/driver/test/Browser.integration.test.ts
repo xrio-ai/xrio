@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Logger, Option, References, Schedule, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Option, References, Result, Schedule, Scope, Stream } from "effect"
 import { spawnSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { userInfo } from "node:os"
@@ -388,13 +388,18 @@ const checkedLaunchOnMac = Effect.fn("Browser.checkedLaunchOnMac")(function*(pat
  * when each started, then by id. Each says whether it is still the handler
  * listed, which a process the system gave its id to later never is: on Linux
  * by its start (`stillStarted`); on macOS by its command line, which names the
- * launch's crash database, and its parent, the system's. On macOS a start is
- * read to the second, and macOS gives ids in order up to 99,999 and then from
- * 100 again, so of two handlers started in one second, the earlier has the
- * lower id unless the ids wrapped between them: a stated limit.
+ * launch's crash database, and its parent, the system's, or, when `ps`
+ * cannot read them, fails with `ProcessUnread`. On macOS a start is read to
+ * the second, and macOS gives ids in order up to 99,999 and then from 100
+ * again, so of two handlers started in one second, the earlier has the lower
+ * id unless the ids wrapped between them: a stated limit.
  */
 const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(userDataDir: string) {
-  const handlers = process.platform === "darwin"
+  const handlers: ReadonlyArray<{
+    readonly id: number
+    readonly started: number
+    readonly isStill: () => Result.Result<boolean, Launcher.ProcessUnread>
+  }> = process.platform === "darwin"
     ? listedOnMac(realpathSync(executablePath ?? ""), userDataDir)
       .filter(({ type }) => type === "crashpad-handler")
       .map(({ commandLine, id }) => ({
@@ -406,21 +411,28 @@ const crashpadHandlersOf = Effect.fn("Browser.crashpadHandlersOf")(function*(use
             env: { ...process.env, LC_ALL: "C" }
           }).stdout
         ).getTime(),
-        isStill: () => Launcher.processField(id, "ppid") === "1" && Launcher.processField(id, "command") === commandLine
+        isStill: () =>
+          Result.flatMap(
+            Launcher.processField(id, "ppid"),
+            (parent) =>
+              parent === "1"
+                ? Result.map(Launcher.processField(id, "command"), (command) => command === commandLine)
+                : Result.succeed(false)
+          )
       }))
     : (yield* processesOf(userDataDir))
       .filter(({ type }) => type === "crashpad-handler")
-      .map(({ id, started }) => ({ id, started, isStill: () => stillStarted(id, String(started)) }))
+      .map(({ id, started }) => ({ id, started, isStill: () => Result.succeed(stillStarted(id, String(started))) }))
   return handlers.toSorted((first, second) => first.started - second.started || first.id - second.id)
 })
 
 /**
  * Waits until `isStill`, which reads whether a process is still the one a
  * case found, says it no longer is, as once the process has ended. Fails
- * after 10 seconds.
+ * with what `isStill` fails with, and after 10 seconds.
  */
-const untilNoLonger = (isStill: () => boolean) =>
-  Effect.sync(isStill).pipe(
+const untilNoLonger = (isStill: () => Result.Result<boolean, Launcher.ProcessUnread>) =>
+  Effect.suspend(() => Effect.fromResult(isStill())).pipe(
     Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (still) => !still }),
     Effect.timeout("10 seconds")
   )
@@ -585,10 +597,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // may give its ID to another process. On macOS by SIGABRT: on Apple silicon a SIGSEGV sent by another process
         // reads as a hardware fault, so the handler's own signal handler returns to let the fault recur, and the
         // handler goes on.
-        const signalled = yield* Effect.try(() => {
-          if (!handler.isStill()) return false
-          process.kill(handler.id, process.platform === "darwin" ? "SIGABRT" : "SIGSEGV")
-          return true
+        const signalled = yield* Effect.suspend(() => {
+          const still = handler.isStill()
+          if (Result.isFailure(still)) return Effect.fail(still.failure)
+          if (still.success) process.kill(handler.id, process.platform === "darwin" ? "SIGABRT" : "SIGSEGV")
+          return Effect.succeed(still.success)
         })
         assert.isTrue(signalled, "Crashpad's handler is the one read")
         yield* Effect.forEach(crashpadHandlers, ({ id, isStill }) =>
@@ -648,15 +661,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
         // Every process of the launch ends with it, each read by its command
         // line, which no process that takes its id later has.
         yield* Effect.forEach(launched, ({ commandLine, id }) =>
-          untilNoLonger(() => Launcher.processField(id, "command") === commandLine))
+          untilNoLonger(() =>
+            Result.map(Launcher.processField(id, "command"), (command) => command === commandLine)
+          ))
 
         // A helper's executable is named after the app's, as "Chromium Helper"
         // is after "Chromium".
         const name = basename(executable)
         const reported = yield* reports.pipe(
-          Effect.map((names) =>
-            names.filter((report) => !before.has(report) && report.startsWith(name))
-          ),
+          Effect.map((names) => names.filter((report) => !before.has(report) && report.startsWith(name))),
           Effect.repeat({ schedule: Schedule.spaced("1 second"), times: 60, until: (found) => found.length > 0 })
         )
         assert.deepStrictEqual(reported, [])

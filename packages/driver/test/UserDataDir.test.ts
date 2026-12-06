@@ -90,7 +90,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* Launcher.temporaryDirectory
         const launched = yield* Launcher.start(yield* standInBrowser("forever"), environment)
-        yield* Effect.addFinalizer(() => Effect.ignore(Launcher.killBrowser(launched)))
+        // A `ps` that could not be read is not ignored with the rest: it fails the case.
+        yield* Effect.addFinalizer(() =>
+          Launcher.killBrowser(launched).pipe(Effect.catchTag("ProcessUnread", Effect.die), Effect.ignore)
+        )
         yield* Launcher.killLauncher(launched)
         yield* UserDataDir.removeAbandoned(directory)
         assert.isTrue(yield* fileSystem.exists(launched.launchDirectory), "kept while its browser runs")
@@ -108,7 +111,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("removeAbandoned", (it)
         const fileSystem = yield* FileSystem.FileSystem
         const { directory, environment } = yield* Launcher.temporaryDirectory
         const launched = yield* Launcher.start(yield* standInBrowser("writes late"), environment)
-        yield* Effect.addFinalizer(() => Effect.ignore(Launcher.killBrowser(launched)))
+        // A `ps` that could not be read is not ignored with the rest: it fails the case.
+        yield* Effect.addFinalizer(() =>
+          Launcher.killBrowser(launched).pipe(Effect.catchTag("ProcessUnread", Effect.die), Effect.ignore)
+        )
         yield* Launcher.killLauncher(launched)
         // As a launch in another container on this kernel reads a record:
         // its browser runs where this process cannot see it.

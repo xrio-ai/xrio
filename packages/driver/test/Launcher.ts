@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Console, Duration, Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect"
+import { Console, Duration, Effect, FileSystem, Option, Result, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnSync } from "node:child_process"
 import { basename, dirname, join } from "node:path"
@@ -140,14 +140,34 @@ export type Started = typeof Launched.Type & {
 }
 
 /**
- * What `ps` gives of process `processId` in `field`, at any width, or nothing
- * when no process has that ID. The `ps` run here can itself be given the ID
- * once its process has gone, and would then list itself: it is not taken for
- * that process.
+ * A `ps` that says nothing of process `processId`: it could not be started, a
+ * signal ended it, or it exited with a status that is neither "found" nor
+ * "none found".
  */
-export const processField = (processId: number, field: "ppid" | "command") => {
+export class ProcessUnread extends Schema.TaggedError<ProcessUnread>()("ProcessUnread", {
+  processId: Schema.Number,
+  reason: Schema.String
+}) {}
+
+/**
+ * What `ps` gives of process `processId` in `field`, at any width, or nothing
+ * when `ps` ran and found no process with that ID, which it says by exiting
+ * with 1, on Linux and on macOS. The `ps` run here can itself be given the ID
+ * once its process has gone, and would then list itself: it is not taken for
+ * that process. Any other `ps` is `ProcessUnread`, never nothing, so that a
+ * wait for a process to end does not pass on a `ps` that did not run.
+ */
+export const processField = (
+  processId: number,
+  field: "ppid" | "command"
+): Result.Result<string | undefined, ProcessUnread> => {
   const ran = spawnSync("ps", ["-ww", "-o", `${field}=`, "-p", String(processId)], { encoding: "utf8" })
-  return ran.status === 0 && ran.pid !== processId ? ran.stdout.trim() : undefined
+  const unread = (reason: string) => Result.fail(new ProcessUnread({ processId, reason }))
+  if (ran.error !== undefined) return unread(`ps did not start: ${ran.error.message}`)
+  if (ran.signal !== null) return unread(`ps was ended by ${ran.signal}`)
+  if (ran.status === 1 || ran.pid === processId) return Result.succeed(undefined)
+  if (ran.status !== 0) return unread(`ps exited with ${ran.status}: ${ran.stderr.trim()}`)
+  return Result.succeed(ran.stdout.trim())
 }
 
 /**
@@ -159,14 +179,17 @@ export const processField = (processId: number, field: "ppid" | "command") => {
  * that the launcher keeps its ID until the signal; or, for one that
  * `neverCollected`, the shell, which never collects it. So an ID the system
  * has given another process since the launcher was collected is not
- * signalled.
+ * signalled. A parent that cannot be read fails with `ProcessUnread`.
  */
 const signalLauncher = Effect.fn("Launcher.signalLauncher")(function*(launched: Started, signal: NodeJS.Signals) {
-  yield* Effect.sync(() => {
+  yield* Effect.suspend(() => {
+    const parent = processField(launched.launcher, "ppid")
+    if (Result.isFailure(parent)) return Effect.fail(parent.failure)
     if (
-      Number(processField(launched.launcher, "ppid")) === launched.parent
+      Number(parent.success) === launched.parent
       && stillStarted(launched.launcher, launched.launcherStarted)
     ) process.kill(launched.launcher, signal)
+    return Effect.void
   })
 })
 
@@ -188,17 +211,24 @@ export const untilEnded = (processId: number, within: Duration.Input = "10 secon
  * word of the command line `ps` gives as one line, where an argument holding
  * that text would pass too. Either way, the browser could end, and its number
  * be given again, between that read and the signal, the window any signal
- * sent by a process's number leaves.
+ * sent by a process's number leaves. A command line that cannot be read
+ * fails with `ProcessUnread`; the signal's own failure, as for a group that
+ * has ended since, is ignored.
  */
 export const killBrowser = Effect.fn("Launcher.killBrowser")(function*(launched: Started) {
-  yield* Effect.try(() => {
-    const command = process.platform === "linux" ? undefined : processField(launched.browser, "command")
+  yield* Effect.suspend(() => {
     const isLaunchBrowser = process.platform === "linux"
-      ? stillStarted(launched.browser, launched.browserStarted)
-      // The switch as a whole word, so that a directory whose name merely starts with this one's does not match.
-      : command !== undefined && ` ${command} `.includes(` --user-data-dir=${launched.userDataDir} `)
-    if (isLaunchBrowser) process.kill(-launched.browser, "SIGKILL")
-  }).pipe(Effect.ignore)
+      ? Result.succeed(stillStarted(launched.browser, launched.browserStarted))
+      : Result.map(
+        processField(launched.browser, "command"),
+        // The switch as a whole word, so that a directory whose name merely starts with this one's does not match.
+        (command) => command !== undefined && ` ${command} `.includes(` --user-data-dir=${launched.userDataDir} `)
+      )
+    if (Result.isFailure(isLaunchBrowser)) return Effect.fail(isLaunchBrowser.failure)
+    return isLaunchBrowser.success
+      ? Effect.ignore(Effect.try(() => process.kill(-launched.browser, "SIGKILL")))
+      : Effect.void
+  })
   yield* untilEnded(launched.browser)
 })
 
