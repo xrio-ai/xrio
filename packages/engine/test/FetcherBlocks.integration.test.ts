@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Duration, Effect, Exit, Fiber, Logger, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Schema } from "effect"
+import { writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import {
+  browserReadingThrough,
+  engineLayer,
   executablePath,
   fetcherDiagnose,
   fetcherLayer,
@@ -289,9 +292,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect("keeps the refusal and its page past an attempt that got no response, when the time is up during a later one", () =>
         Effect.gen(function*() {
-          // The second attempt's connection is closed with no response, which the
-          // browser fails, and the third is never answered.
-          const site = yield* answeringInTurn([refusedWithPage, (response) => response.socket?.destroy()])
+          // The second attempt gets bytes that are no HTTP response, which the
+          // browser fails without sending the request again, as it would after a
+          // connection closed with nothing; and the third is never answered.
+          const site = yield* answeringInTurn([refusedWithPage, (response) => response.socket?.end("Not HTTP\r\n\r\n")])
           const fetcher = yield* Fetcher.Fetcher
           const refused = yield* Effect.flip(fetcher.fetch(
             yield* request({
@@ -304,6 +308,43 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(site.asked(), 3)
           assertRefused(refused, 3)
           assert.include(refused._tag === "Blocked" ? refused.page?.markdown : undefined, "Access denied")
+        }))
+
+      it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          // A refusal that marks, as it is served, that the browser's next start of interception goes unanswered, so
+          // that the retry's hold gives up at its time without sending its request.
+          const site = yield* answeringInTurn([(response) => {
+            writeFileSync(refused, "")
+            refusedWithPage(response)
+          }])
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $dropped = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  if (!$dropped && -e $ARGV[0] && $message =~ /"method":"Fetch\.enable"/) {`,
+            "    $dropped = 1;",
+            "    next;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-not-sent`,
+                mode: "http",
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 1)
+          assertRefused(error, 1)
         }))
 
       // A plain text response's document is shown only once the browser has
