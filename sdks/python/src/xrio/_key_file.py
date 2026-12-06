@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
+from xrio._windows_access import Calls, problem_of, profile_folder, read_file, windows_calls
 
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
@@ -205,50 +206,6 @@ def _as_written(platform: str, base: str, *parts: str) -> str:
     return separator.join([base.removesuffix(separator), *parts])
 
 
-if sys.platform == "win32":
-
-    def _profile_folder() -> str | None:
-        """The profile's folder of the account this process runs as, as Node finds it without ``USERPROFILE``.
-
-        Node's ``os.homedir`` asks Windows then, through ``GetUserProfileDirectoryW``
-        with the process's own token: so does the client, where Python's own
-        lookup would read ``HOMEDRIVE`` and ``HOMEPATH``, which may name
-        another folder. ``None`` when Windows gives none.
-        """
-        import ctypes  # noqa: PLC0415 (Windows' own libraries, loaded on Windows alone)
-        from ctypes import wintypes  # noqa: PLC0415
-
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        userenv = ctypes.WinDLL("userenv", use_last_error=True)
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-        advapi32.OpenProcessToken.restype = wintypes.BOOL
-        userenv.GetUserProfileDirectoryW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        userenv.GetUserProfileDirectoryW.restype = wintypes.BOOL
-        token_query = 0x0008
-        token = wintypes.HANDLE()
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
-            return None
-        try:
-            size = wintypes.DWORD(0)
-            # The first call gives the size the folder's name needs, as Node's does.
-            userenv.GetUserProfileDirectoryW(token, None, ctypes.byref(size))
-            if size.value == 0:
-                return None
-            name = ctypes.create_unicode_buffer(size.value)
-            return name.value if userenv.GetUserProfileDirectoryW(token, name, ctypes.byref(size)) else None
-        finally:
-            kernel32.CloseHandle(token)
-
-else:
-
-    def _profile_folder() -> str | None:
-        """None: off Windows there is no profile's folder, and the account database gives the home folder."""
-        return None
-
-
 def _on_windows(home: str, local_app_data: str | None) -> StateDirectoryMade | RelativeHome | UnreadableFolder:
     r"""The default state directory on Windows, the contract's: ``xrio\State`` in its ``localAppDataFolder``.
 
@@ -331,7 +288,7 @@ def default_state_directory() -> str:
     home = os.environ.get(home_variable)
     if home is None and sys.platform == "win32":
         # With no USERPROFILE, the folder Windows gives for the account's profile, as Node's lookup takes it.
-        home = _profile_folder()
+        home = profile_folder()
     elif home is None:
         # With no HOME, the account's own home folder, as Node's and Python's lookups both take it.
         try:
@@ -359,7 +316,8 @@ def default_state_directory() -> str:
         )
         raise KeyFileError(message)
     if home is None:
-        # The Engine cannot find its default either.
+        # Windows gives no profile's folder, or the account database no home folder, to the Engine either, which
+        # asks the same; a client that cannot ask Windows is refused before this (read_key).
         unfound = (
             "the account database has no home folder for this user"
             if made.variable == "HOME"
@@ -610,19 +568,30 @@ def _resolved(state_directory: str | os.PathLike[str]) -> str:
     return resolved
 
 
-def read_key(state_directory: str | os.PathLike[str]) -> str:
-    """The key in the key file of ``state_directory``, read as the Engine reads it.
+def read_key(state_directory: str | os.PathLike[str] | None) -> str:
+    """The key in the key file of ``state_directory``, or of the default one for ``None``, read as the Engine reads it.
 
+    On Windows, where only Windows' own calls read who may read the file, a
+    Python that cannot make them, as one built without libffi, is refused
+    first, before any state directory is looked for, since no key file could
+    be checked there and only a key given leads on.
     The state directory is read as the system reads it, every link in it
-    followed, as the Engine opens it. The file is opened without following a symbolic link and without waiting,
-    so that one put in its place cannot name another file, and a named pipe
-    there cannot hold the read. It must be a regular file, and, where the
-    system has users, this user's and open to no other, as the Engine
-    requires. It is read as UTF-8, and whitespace and a byte-order mark
-    around the key are taken, as the Engine takes them.
+    followed, as the Engine opens it. The file is then opened once, with no
+    link at its name followed, and what it is, who may read it and its bytes
+    are all read through that one open, so that what is judged is the file
+    whose key is used. It must be a regular file, and private as the Engine
+    requires: on Windows, by its access list, which only this user, the system
+    and the Administrators group may read or change by, with an OWNER RIGHTS
+    entry that keeps another owner from changing it (``_read_on_windows``); on
+    any other system, this user's and with no right for the group or other
+    users by its mode, opened without waiting, so that a named pipe there
+    cannot hold the read (``_read_elsewhere``). It is read as UTF-8, and
+    whitespace and a byte-order mark around the key are taken, as the Engine
+    takes them.
 
     Args:
-        state_directory: The Engine's state directory.
+        state_directory: The Engine's state directory, or ``None`` for the
+            default one (``default_state_directory``).
 
     Returns:
         The key.
@@ -634,19 +603,27 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
             directory that cannot be found, or whose name holds U+FFFD or
             bytes that are not UTF-8; or it does not exist or cannot be read,
             or resolves to a name that is not UTF-8; or the file is missing or
-            cannot be read, holds no key, or is one the Engine would refuse.
-            Its message names the state directory or the file, never what the
-            file holds.
+            cannot be read, holds no key, or is one the Engine would refuse;
+            or, on Windows, Python here cannot call Windows' own functions, or
+            cannot read the account it runs as, so that the file cannot be
+            checked; or no default state directory can be found or made.
+            Its message names the state directory, the file, or the variable
+            the default is made from, where there is one, never what the file
+            holds.
     """
-    path = os.path.join(_resolved(state_directory), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
-    descriptor = _opened(path)
-    refusal = _refusal(os.fstat(descriptor))
-    if refusal is not None:
-        os.close(descriptor)
-        message = f"No key was given, and the Engine's key file {path} {refusal}"
-        raise KeyFileError(message)
-    with os.fdopen(descriptor, "rb") as file:
-        content = file.read(_MAX_BYTES + 1)
+    if sys.platform == "win32":
+        calls = windows_calls()
+        if calls is None:
+            message = (
+                "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own "
+                "functions through ctypes, so the file's access list cannot be read. Give the client its key"
+            )
+            raise KeyFileError(message)
+        path = _key_file_of(state_directory)
+        content = _read_on_windows(calls, path)
+    else:
+        path = _key_file_of(state_directory)
+        content = _read_elsewhere(path)
     key = _AROUND.sub("", content.decode("utf-8", errors="replace")) if len(content) <= _MAX_BYTES else ""
     if not is_engine_key(key):
         message = f"No key was given, and the Engine's key file {path} holds no key, which is {KEY_FORM}"
@@ -654,33 +631,91 @@ def read_key(state_directory: str | os.PathLike[str]) -> str:
     return key
 
 
-def _opened(path: str) -> int:
-    """``path`` opened for reading, with no symbolic link followed and without waiting."""
-    # Where no file can be opened without following a link, as on Windows, the link is looked for first.
-    if not hasattr(os, "O_NOFOLLOW") and Path(path).is_symlink():
-        message = f"No key was given, and the Engine's key file {path} cannot be read: it is a symbolic link"
+def _missing(path: str) -> KeyFileError:
+    """The refusal of a key file that is not there."""
+    message = f"No key was given, and the Engine's key file {path} does not exist: start the Engine with xrio serve"
+    return KeyFileError(message)
+
+
+def _key_file_of(state_directory: str | os.PathLike[str] | None) -> str:
+    """The key file's path in ``state_directory``, or in the default one for ``None``, read as the Engine opens it."""
+    named = default_state_directory() if state_directory is None else state_directory
+    return os.path.join(_resolved(named), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
+
+
+def _read_on_windows(calls: Calls, path: str) -> bytes:
+    """The bytes of the key file at ``path``, up to one past the most it holds, once its access list is judged.
+
+    Read through one handle on the entry at ``path`` itself, by Windows' own
+    calls (``_windows_access.read_file``): a symbolic link or a junction
+    there is refused and never followed, a folder is no regular file, and the
+    list judged (``_windows_access.problem_of``) is that of the file whose
+    bytes are given, by ``calls``.
+    """
+    try:
+        found = read_file(calls, path, _MAX_BYTES)
+    except OSError as error:
+        message = f"No key was given, and the Engine's key file {path} cannot be read: {error.strerror}"
+        raise KeyFileError(message) from None
+    if found is None:
+        raise _missing(path)
+    if found.kind == "Link":
+        message = (
+            f"No key was given, and the Engine's key file {path} cannot be read: it is a symbolic link or a junction"
+        )
+        raise KeyFileError(message)
+    if found.kind == "Folder":
+        message = f"No key was given, and the Engine's key file {path} is not a regular file"
         raise KeyFileError(message)
     try:
-        return os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        message = f"No key was given, and the Engine's key file {path} does not exist: start the Engine with xrio serve"
-        raise KeyFileError(message) from None
+        user = calls.user()
     except OSError as error:
-        # O_NOFOLLOW refuses a symbolic link with ELOOP.
-        reason = "it is a symbolic link" if error.errno == errno.ELOOP else error.strerror
-        message = f"No key was given, and the Engine's key file {path} cannot be read: {reason}"
+        message = (
+            f"No key was given, and the Engine's key file {path} cannot be checked: the account this program runs as "
+            f"cannot be read from Windows ({error.strerror}). Give the client its key"
+        )
         raise KeyFileError(message) from None
+    problem = problem_of(found.access_list, user)
+    if problem is not None:
+        message = f"No key was given, and the Engine's key file {path} is one the Engine refuses: {problem}"
+        raise KeyFileError(message)
+    return found.contents
 
 
-def _refusal(status: os.stat_result) -> str | None:
-    """Why the Engine would refuse a key file of ``status``, in words after its path, or ``None``."""
-    if not stat.S_ISREG(status.st_mode):
-        return "is not a regular file"
-    if not hasattr(os, "geteuid"):
-        # A system with no uids, as Windows, where the Engine checks none either.
+if sys.platform != "win32":
+
+    def _read_elsewhere(path: str) -> bytes:
+        """The key file's bytes at ``path``, up to one past the most it holds, once its owner and mode are judged."""
+        descriptor = _opened(path)
+        refusal = _refusal(os.fstat(descriptor))
+        if refusal is not None:
+            os.close(descriptor)
+            message = f"No key was given, and the Engine's key file {path} {refusal}"
+            raise KeyFileError(message)
+        with os.fdopen(descriptor, "rb") as file:
+            return file.read(_MAX_BYTES + 1)
+
+    def _opened(path: str) -> int:
+        """``path`` opened for reading, with no symbolic link followed and without waiting."""
+        try:
+            return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            raise _missing(path) from None
+        except OSError as error:
+            # O_NOFOLLOW refuses a symbolic link with ELOOP.
+            reason = "it is a symbolic link" if error.errno == errno.ELOOP else error.strerror
+            message = f"No key was given, and the Engine's key file {path} cannot be read: {reason}"
+            raise KeyFileError(message) from None
+
+    def _refusal(status: os.stat_result) -> str | None:
+        """Why the Engine would refuse a key file of ``status``, in words after its path, or ``None``.
+
+        Off Windows, where a file's owner and mode say who may read it.
+        """
+        if not stat.S_ISREG(status.st_mode):
+            return "is not a regular file"
+        if status.st_uid != os.geteuid():
+            return "belongs to another user, and the Engine refuses it"
+        if status.st_mode & 0o077:
+            return "has a mode that gives the group or other users rights to it, and the Engine refuses it"
         return None
-    if status.st_uid != os.geteuid():
-        return "belongs to another user, and the Engine refuses it"
-    if status.st_mode & 0o077:
-        return "has a mode that gives the group or other users rights to it, and the Engine refuses it"
-    return None

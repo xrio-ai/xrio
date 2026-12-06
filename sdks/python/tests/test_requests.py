@@ -13,6 +13,7 @@ from unittest import mock
 
 import httpx
 import pytest
+from conftest import write_key
 from pydantic import ValidationError
 
 from xrio import (
@@ -397,8 +398,7 @@ def test_takes_no_proxy_from_the_environment_for_this_machine() -> None:
 @pytest.mark.parametrize("client", [Xrio, AsyncXrio])
 def test_reads_the_key_file_for_a_loopback_address_alone(client: type[Xrio | AsyncXrio], tmp_path: Path) -> None:
     # A key file there would hold this machine's Engine's key, which another Engine must never be sent.
-    (tmp_path / "engine.key").write_text(KEY)
-    (tmp_path / "engine.key").chmod(0o600)
+    write_key(tmp_path, KEY)
     for base_url in ["https://engine.example.com", "http://localhost:41231", "http://0.0.0.0:41231"]:
         # Neither a name, localhost included, nor an address off loopback is known to be this machine.
         with pytest.raises(KeyFileError, match="not a loopback address: give its api_key"):

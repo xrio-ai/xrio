@@ -22,7 +22,7 @@ from pydantic_core import PydanticCustomError
 from typing_extensions import Self, Unpack
 
 from xrio._errors import EngineConnectionError, KeyFileError, UnexpectedResponseError, XrioError, error_from
-from xrio._key_file import KEY_FORM, default_state_directory, is_engine_key, read_key
+from xrio._key_file import KEY_FORM, is_engine_key, read_key
 from xrio._models import (
     SITE_BYTES,
     BatchPage,
@@ -462,7 +462,7 @@ class _Engine:
         if api_key is None:
             # The key file's key, which read_key holds to the one form.
             # A state directory given empty is refused as the Engine refuses one, not taken as none given.
-            key = read_key(state_directory if state_directory is not None else default_state_directory())
+            key = read_key(state_directory)
         else:
             # The key's own text, read once, is the one checked and the one sent, whatever its class writes.
             key = _text("api_key", api_key)

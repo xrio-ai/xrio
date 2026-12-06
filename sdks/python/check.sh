@@ -60,7 +60,7 @@ version=$(uv version --short)
 # The SDK's own modules, named one by one, so that a module copied into the
 # package, as a dependency's would be, is no module of its own: add a module
 # here when the package gains one.
-modules=$(printf 'xrio/%s\n' __init__.py _client.py _errors.py _key_file.py _models.py _server_events.py py.typed)
+modules=$(printf 'xrio/%s\n' __init__.py _client.py _errors.py _key_file.py _models.py _server_events.py _windows_access.py py.typed)
 expected_wheel=$(
   echo "$modules"
   printf '%s\n' "xrio-$version.dist-info/"{licenses/LICENSE,licenses/NOTICE,METADATA,RECORD,WHEEL}

@@ -127,6 +127,47 @@ describe("AccessList.problemOf, for every user", () => {
   )
 })
 
+/**
+ * The table of key files' access lists, the contract's
+ * `FileAccess.cases.json`: each list as Windows keeps its entries, with the
+ * user it is judged for and the Engine's verdict. The file is plain data, kept
+ * beside the other table the clients share, so that the Python SDK's tests
+ * hold its own judge of a key file's list to the same cases.
+ */
+const FileAccessCases = Schema.Struct({
+  description: Schema.String,
+  user: Schema.String,
+  cases: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    entries: Schema.NullOr(Schema.Array(Schema.Struct({
+      type: Schema.Int,
+      flags: Schema.Int,
+      rights: Schema.Int,
+      account: Schema.NullOr(Schema.String)
+    }))),
+    problem: Schema.NullOr(Schema.String)
+  }))
+})
+
+describe("AccessList.problemOf, of a key file, by the table the Python client reads too", () => {
+  it("judges each list in the table as the table says, in its exact words", () => {
+    const table = Schema.decodeUnknownSync(FileAccessCases)(
+      JSON.parse(
+        readFileSync(join(import.meta.dirname, "..", "..", "contract", "test", "FileAccess.cases.json"), "utf8")
+      )
+    )
+    // More than 20, so that a table that moved or lost its cases fails here rather than checking none.
+    assert.isAbove(table.cases.length, 20)
+    for (const { name, entries, problem } of table.cases) {
+      const list = AccessList.fromWindows({
+        protected: true,
+        entries: entries?.map((entry) => ({ ...entry, account: entry.account ?? undefined }))
+      })
+      assert.strictEqual(AccessList.problemOf(list, table.user) ?? null, problem, name)
+    }
+  })
+})
+
 describe("AccessList.problemOf", () => {
   it("takes the list it sets for a folder, and what a file in it gets, for private", () => {
     const list = parsed(AccessList.privateList(user))
