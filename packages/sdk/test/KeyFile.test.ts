@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
-import { execFileSync } from "node:child_process"
+import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { readFileSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
-import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
+import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
 import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
 import { firstFfiRelease, pathProblem } from "xrio-contract/windows"
@@ -42,6 +42,43 @@ const noSuchFile = "there is no such file; xrio serve writes it as it starts"
 /** Why reading the key file of `stateDirectory` was refused, or the key where it was not. */
 const refusedIn = (stateDirectory: string) =>
   Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
+
+/** A Node program that serves a named pipe at its first argument, answering each connection with its second and ending it, and prints a line as it listens and at each connection. */
+const pipeServer = `
+const [name, line] = process.argv.slice(1)
+const server = require("node:net").createServer((socket) => {
+  process.stdout.write("connected\\n")
+  socket.on("error", () => undefined)
+  socket.end(line)
+})
+server.listen(name, () => process.stdout.write("listening\\n"))
+`
+
+/**
+ * A named pipe of the test's own at `name`, which answers whatever connects
+ * with a key, served by a Node process of its own, so that a read this
+ * process makes on its own thread, as the client's read on Windows is, cannot
+ * hold its server; with how many connections it has printed. The process is
+ * ended as the test's scope closes.
+ */
+const servedPipe = (name: string) =>
+  Effect.acquireRelease(
+    Effect.callback<{ readonly server: ChildProcess; readonly connections: () => number }>((resume) => {
+      const server = spawn(process.execPath, ["-e", pipeServer, name, key], { stdio: ["ignore", "pipe", "inherit"] })
+      let connections = 0
+      server.stdout.setEncoding("utf8")
+      server.stdout.on("data", (text: string) => {
+        for (const line of text.split("\n")) {
+          if (line === "connected") connections++
+          if (line === "listening") resume(Effect.succeed({ server, connections: () => connections }))
+        }
+      })
+    }),
+    ({ server }) => Effect.sync(() => server.kill())
+  )
+
+/** Time for the pipe's server to print a line a read connected it with, in real time whatever clock the test runs. */
+const lineTime = Effect.promise(() => setTimeout(1_000))
 
 /** What reading a key file of `mode`, in a state directory of the test's own, gives: the key, or why there is none. */
 const readWith = (mode: number) =>
@@ -624,27 +661,27 @@ describe("KeyFile.read", () => {
     "refuses on Windows a state directory in the pipe namespace, connecting to no pipe served there",
     () =>
       Effect.gen(function*() {
-        // A pipe of the test's own at the key file's name, which answers whatever connects with a key.
         const stateDirectory = `\\\\.\\pipe\\xrio-sdk-${randomBytes(6).toString("hex")}`
-        let connections = 0
-        const server = createServer((socket) => {
-          connections++
-          socket.on("error", () => undefined)
-          socket.end(key)
-        })
-        yield* Effect.acquireRelease(
-          Effect.callback<void>((resume) => {
-            server.listen(`${stateDirectory}\\engine.key`, () => resume(Effect.void))
-          }),
-          () =>
-            Effect.callback<void>((resume) => {
-              server.close(() => resume(Effect.void))
-            })
-        )
+        const pipe = yield* servedPipe(`${stateDirectory}\\engine.key`)
         const reason = yield* refusedIn(stateDirectory)
-        assert.strictEqual(connections, 0)
+        yield* lineTime
+        assert.strictEqual(pipe.connections(), 0)
         assert.include(reason, "it names no drive and no share")
         assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.runIf(onWindows)(
+    "refuses on Windows a pipe reached through a share on this machine, from its handle, before reading it",
+    () =>
+      Effect.gen(function*() {
+        // A share's path names a share, so it is opened; the handle is a pipe's, and is refused by its type.
+        const name = `xrio-sdk-${randomBytes(6).toString("hex")}`
+        yield* servedPipe(`\\\\.\\pipe\\${name}\\engine.key`)
+        assert.strictEqual(
+          yield* refusedIn(`\\\\localhost\\pipe\\${name}`),
+          "it is no file or folder on a disk, as a pipe or another device is"
+        )
       }).pipe(Effect.scoped)
   )
 })
