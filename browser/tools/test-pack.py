@@ -1568,6 +1568,13 @@ class MacPackTest(unittest.TestCase):
                 self.fixture.pack()
             path.unlink()
 
+    def test_refuses_a_malformed_mach_o_file_in_the_bundle_by_its_path_there(self):
+        (self.fixture.out / VERSIONED / "Resources/cut").write_bytes(mach_o(1)[:20])
+        with self.assertRaisesRegex(
+            pack.PackError, f"^{re.escape(VERSIONED)}/Resources/cut is a Mach-O file whose header is cut short$"
+        ):
+            self.fixture.pack()
+
     def test_refuses_anything_in_the_bundle_but_a_file_a_folder_or_a_link(self):
         os.mkfifo(self.fixture.out / VERSIONED / "Resources/pipe")
         with self.assertRaisesRegex(
@@ -2342,6 +2349,17 @@ class SymbolTableTest(unittest.TestCase):
                     with self.assertRaisesRegex(pack.PackError, f"^binary{refusal}"):
                         pack.check(archive, ["binary"])
 
+    def test_both_readers_refuse_a_64_bit_header_cut_short(self):
+        data = b"\x7fELF\x02\x01" + bytes(54)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "binary"
+            path.write_bytes(data)
+            with self.assertRaisesRegex(pack.PackError, f"^{re.escape(str(path))} is an ELF file whose header is cut short$"):
+                pack.has_symbol_table_in(path)
+            archive = archive_of(Path(folder) / "binary.tar.xz", {"binary": data})
+            with self.assertRaisesRegex(pack.PackError, "^binary is an ELF file whose header is cut short$"):
+                pack.check(archive, ["binary"])
+
     def test_a_file_that_is_not_elf_is_none(self):
         chance = random.Random(56)
         with tempfile.TemporaryDirectory() as folder:
@@ -2520,9 +2538,14 @@ class LocalSymbolsTest(unittest.TestCase):
         whole = mach_o(1)
         past = bytearray(whole)
         struct.pack_into("<I", past, 20, pack.MOST_COMMAND_BYTES + 1)
+        # One command more than mach_o() writes, so that the count runs past
+        # the commands' size before a command's own header.
+        counted = bytearray(whole)
+        struct.pack_into("<I", counted, 16, 5)
         with tempfile.TemporaryDirectory() as folder:
             for data, refusal in (
                 (whole[:20], " is a Mach-O file whose header is cut short$"),
+                (bytes(counted), " is a Mach-O file whose load commands run past their size$"),
                 (bytes(past), f" is a Mach-O file that gives {pack.MOST_COMMAND_BYTES + 1} bytes of load commands, "
                               f"more than {pack.MOST_COMMAND_BYTES}$"),
             ):
