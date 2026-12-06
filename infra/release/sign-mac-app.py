@@ -6,6 +6,7 @@ and check every part's signature. sign-mac.sh runs it.
     sign-mac-app.py check ad-hoc INPUT SIGNED
     sign-mac-app.py check developer-id --team TEAM INPUT SIGNED
     sign-mac-app.py staple INPUT SIGNED
+    sign-mac-app.py executable APP
 
 INPUT is the folder the build's archive unpacks to: the app, and beside it
 the packaging folder the build writes for it, `<product> Packaging`, which
@@ -84,6 +85,12 @@ another team. A part that is not signed at all is refused by name.
 staple staples the notarization ticket to the app in SIGNED, as signed
 above, and to each app inside it, innermost first, as Chromium's pipeline
 does after notarizing.
+
+executable prints the path of APP's executable, the file in Contents/MacOS
+its Info.plist names, and refuses a name that is missing, empty, holds a
+separator, or is `.` or `..`, and a file that is not there or is a link.
+check, with the Developer ID, reads each app part's executable by the same
+rule, and check-mac-archive.sh takes the path it prints.
 """
 
 import argparse
@@ -358,19 +365,45 @@ def mach_o_files(app):
                     yield path
 
 
+def executable_name(app):
+    """The name APP's Info.plist gives its executable, a file in
+    Contents/MacOS: refused where it gives none, or one that is empty,
+    holds a separator, or is `.` or `..`, which would name a folder or a
+    file outside Contents/MacOS. The one reader of that name, for this
+    script and for check-mac-archive.sh, so that both hold it to one rule."""
+    info = app / "Contents" / "Info.plist"
+    with open(info, "rb") as file:
+        name = plistlib.load(file).get("CFBundleExecutable")
+    if not isinstance(name, str):
+        raise Refused(f"{info} names no executable")
+    if name in ("", ".", "..") or "/" in name:
+        raise Refused(f"{info} names the executable {name!r}, not a file's name in Contents/MacOS")
+    return name
+
+
+def executable(app):
+    """APP's executable, as executable_name() names it, refused where
+    Contents/MacOS holds no file of that name, or a link by it, which could
+    lead to a file elsewhere in the app and so keep that file from the
+    check of every Mach-O file as the app's own."""
+    found = app / "Contents" / "MacOS" / executable_name(app)
+    if found.is_symlink():
+        raise Refused(f"{app}'s executable {found.name} is a link, not a file")
+    if not found.is_file():
+        raise Refused(f"{app} holds no executable {found.name}")
+    return found
+
+
 def main_executable(path):
     """The file whose signature is the signature of the part at PATH: the
-    file itself, an app's executable as its Info.plist names it, or a
-    framework's binary; None where there is none."""
+    file itself; an app's executable, as executable() gives it, refused
+    where executable() refuses it; or a framework's binary, None where it
+    has none."""
     if path.is_file():
         return path.resolve()
-    info = path / "Contents" / "Info.plist"
-    if info.is_file():
-        with open(info, "rb") as file:
-            name = plistlib.load(file).get("CFBundleExecutable")
-        found = path / "Contents" / "MacOS" / name if isinstance(name, str) and name else None
-    else:
-        found = path / path.stem if path.suffix == ".framework" else None
+    if (path / "Contents" / "Info.plist").is_file():
+        return executable(path).resolve()
+    found = path / path.stem if path.suffix == ".framework" else None
     return found.resolve() if found is not None and found.is_file() else None
 
 
@@ -448,8 +481,13 @@ def check_signatures(chromium, config, root, ad_hoc, team=None):
         if team is not None and (named := team_of(details)) != team:
             problems.append(f"{name} names the team {named}, not {team}")
     if not ad_hoc:
-        read = {main_executable(root / part.path) for part in products.values()} - {None}
-        problems += check_every_mach_o(root, config.app_dir, team, read)
+        read = set()
+        for part in products.values():
+            try:
+                read.add(main_executable(root / part.path))
+            except Refused as refusal:
+                problems.append(str(refusal))
+        problems += check_every_mach_o(root, config.app_dir, team, read - {None})
     if problems:
         raise Refused("; ".join(problems))
     print(f"sign-mac-app.py: {len(products)} parts signed {'ad hoc' if ad_hoc else 'with the Developer ID'}, as recorded")
@@ -519,8 +557,16 @@ def main():
     stapling = commands.add_parser("staple")
     stapling.add_argument("input", type=Path)
     stapling.add_argument("signed", type=Path)
+    naming = commands.add_parser("executable")
+    naming.add_argument("app", type=Path)
     arguments = parser.parse_args()
     try:
+        # It reads the Info.plist and Contents/MacOS alone, so it needs
+        # neither the Python that Chromium's scripts need nor a folder for
+        # them.
+        if arguments.command == "executable":
+            print(executable(arguments.app.absolute()))
+            return
         # Chromium's pipeline runs its signing in an asyncio.TaskGroup, which Python has from 3.11 on.
         if sys.version_info < (3, 11):
             raise Refused(f"Chromium's signing scripts need Python 3.11 or later, and this is {sys.version.split()[0]}")

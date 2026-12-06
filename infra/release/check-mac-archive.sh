@@ -33,7 +33,11 @@
 #    refuses. An ad-hoc app, a rehearsal's, has no ticket and Gatekeeper
 #    refuses it by design, so ad-hoc says it skipped both.
 # Then it prints the absolute path of the app's executable, which
-# XRIO_BROWSER_PATH takes for the browser's checks from any folder.
+# XRIO_BROWSER_PATH takes for the browser's checks from any folder, as
+# `sign-mac-app.py executable` reads it: a file in Contents/MacOS that the
+# Info.plist names by a plain name, not empty, `.` or `..`, nor holding a
+# separator, and that is not a link. That script's check, with the
+# Developer ID, reads each app part's executable by the same rule.
 #
 # The unsigned archive is unpacked into a folder of its own, removed on
 # every exit. It runs under the bash macOS ships, 3.2, as under a newer one,
@@ -106,14 +110,4 @@ if [[ $mode == developer-id ]]; then
 else
   echo "check-mac-archive.sh: ad-hoc: the ticket and Gatekeeper's assessment are not checked, since an ad-hoc app has no ticket and Gatekeeper refuses it" >&2
 fi
-executable=$(python3 -I -c '
-import plistlib, sys
-name = plistlib.load(open(sys.argv[1], "rb")).get("CFBundleExecutable")
-if not isinstance(name, str) or not name or "/" in name:
-    sys.exit(1)
-print(name)
-' "$app/Contents/Info.plist") || die "$app's Info.plist names no executable"
-if [[ ! -f $app/Contents/MacOS/$executable || -L $app/Contents/MacOS/$executable ]]; then
-  die "$app holds no executable $executable"
-fi
-echo "$app/Contents/MacOS/$executable"
+python3 -I "$here/sign-mac-app.py" executable "$app" || die "$app has no executable to print"
