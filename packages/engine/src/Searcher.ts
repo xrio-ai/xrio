@@ -108,13 +108,12 @@ export class Searcher extends Context.Service<Searcher, {
    * in Xrio Browser and from no page in any other browser, with the actions
    * its backend asks for, given how many results the Search still wants, as
    * a page that shows more results as a button is pressed needs, and within
-   * the Search's time left, on the
-   * monotonic clock: it is given the least a Fetch takes when less is left,
-   * and the Search's time ends it all the same, the Search answering then
-   * while the stopped Fetch finishes closing what it opened. A page the
-   * backend reads as one that did not answer the query asked is fetched once
-   * more, in a new Session, and a second such page ends the Search with
-   * `Blocked`.
+   * the Search's time left, on the monotonic clock: it is given the least a
+   * Fetch takes when less is left, and the Search's time ends it all the
+   * same, the Search answering then while the stopped Fetch finishes closing
+   * what it opened. A page the backend reads as one that did not answer the
+   * query asked is fetched once more, in a new Session, and a second such
+   * page ends the Search with `Blocked`.
    *
    * A page the site refused ends the Search on its backend with `Blocked`,
    * as its Fetch does, whatever earlier pages found: a block is never a
@@ -361,9 +360,9 @@ export const make = Effect.fn("Searcher.make")(function*(fetch: FetchPage, setti
             // No referer named, so that the page arrives as the Fetcher has
             // any page reached for the first time arrive. As measured on
             // Bing, a results page asked from no page, or from the engine's
-            // start page in a Session that never loaded it, was redirected
-            // away from the query asked far more often than one that
-            // arrived so.
+            // start page in a Session that never loaded it, came back
+            // redirected, its URL marked `rdr=1`, far more often than one
+            // that arrived so.
             ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),
