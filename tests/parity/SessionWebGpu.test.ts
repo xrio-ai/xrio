@@ -591,6 +591,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
 
   it.effect("a device gets what it requests and fails as out of memory beyond the host", (test) =>
     Effect.gen(function*() {
+      // Past the host's reading, the case opens a Session with a Persona.
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const host = yield* evaluate(yield* openRegularPage(connection, url), readHostLimits, HostLimits)

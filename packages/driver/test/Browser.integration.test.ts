@@ -557,7 +557,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
     "starts every process with a core size limit of 1 byte",
     (test) =>
       Effect.gen(function*() {
-        if (!limitsReadable) test.skip(unattachable)
+        test.skip(!limitsReadable, unattachable)
         const userDataDir = yield* userDataDirOfLaunch(executablePath ?? "")
         const processes: ReadonlyArray<{ readonly type: string; readonly core: string }> = process.platform === "darwin"
           ? yield* processesOnMac(userDataDir)
@@ -581,7 +581,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Browser", (it) => {
     "starts every Aperitif helper with a core size limit of 1 byte",
     (test) =>
       Effect.gen(function*() {
-        if (!limitsReadable) test.skip(unattachable)
+        test.skip(!limitsReadable, unattachable)
         const features = [...Browser.requestSettings.enabledFeatures, "AperitifHelpers"].join(",")
         const withAperitif = yield* browserScript(
           `exec '${(executablePath ?? "").replaceAll("'", "'\\''")}' "$@" '--enable-features=${features}'`

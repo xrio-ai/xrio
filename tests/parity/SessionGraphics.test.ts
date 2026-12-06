@@ -617,6 +617,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session graphics", (it
 
   it.effect("only an image a GPU could run out of memory on fails as out of memory", (test) =>
     Effect.gen(function*() {
+      // Past the host's reading, the case opens a Session with a Persona.
+      test.skip(!personasHere, withoutPersonas)
       const connection = yield* launch()
       const url = yield* serveBlankPage()
       const regular = yield* openRegularPage(connection, url)

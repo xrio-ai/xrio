@@ -86,11 +86,10 @@ describe.skipIf(process.env["XRIO_BROWSER_PATH"] === undefined)("WebRTC policy",
     // repository's tests.
     it.effect("the default policy reaches the UDP endpoint", (test) =>
       Effect.gen(function*() {
-        if (process.platform !== "linux" && process.env["XRIO_TEST_HOST_WEBRTC"] !== "allowed") {
-          test.skip(
-            "off Linux, WebRTC's default policy opens UDP sockets on the machine's own network, which XRIO_TEST_HOST_WEBRTC has not allowed"
-          )
-        }
+        test.skip(
+          process.platform !== "linux" && process.env["XRIO_TEST_HOST_WEBRTC"] !== "allowed",
+          "off Linux, WebRTC's default policy opens UDP sockets on the machine's own network, which XRIO_TEST_HOST_WEBRTC has not allowed"
+        )
         assert.isAbove(yield* probe("default"), 0)
       }))
     it.effect("the configured policy sends no non-proxied UDP", () =>

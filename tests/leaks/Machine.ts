@@ -158,6 +158,10 @@ export const machineRunsHere = process.platform === "linux" ||
 export const webRtcControlsRunHere = process.platform === "linux" ||
   process.env["XRIO_TEST_HOST_WEBRTC"] === "allowed"
 
+/** Why a control without the WebRTC policy skips where `webRtcControlsRunHere` is false. */
+export const withoutHostWebRtc =
+  "off Linux, WebRTC's default policy opens UDP sockets on the machine's own network, which XRIO_TEST_HOST_WEBRTC has not allowed"
+
 /** Each line of `lines` once, with how many times it was there. */
 const tallied = (lines: ReadonlyArray<string>) => {
   const times = new Map<string, number>()
