@@ -289,29 +289,26 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
 
 /**
  * The bytes of the key file at `path` on Windows, up to one past
- * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads
- * its own. The file is read through
- * `node:ffi`, by the contract's Windows read
- * (`xrio-contract/windows`), loaded only here, from one handle on the entry
- * at `path`, opened as itself, which gives its kind, its access list and its
- * bytes (`entryWith`), so that the list judged is that of the file whose
- * bytes are used, and no entry put at the name between two reads of it can
- * be. A path that Windows and the form the read opens it by would read as
- * different entries, or that names no drive or share, as a pipe's does, is
- * refused before anything is opened (the contract's `pathProblem`, not
- * this module's), and a handle on a pipe or another device before any byte
- * is read. A symbolic link or a junction at the name is refused and never
- * followed; so is anything else but a regular file. The list must keep the
- * file private
- * to the account this process runs as (`userWith`), as the Engine's
- * judge holds it (`problemOf`), and is judged before any of the bytes is
- * used. Where the runtime has no `node:ffi`, or one without what the read
- * calls, nothing of the file can be checked, and it is refused, naming the
- * Node release that has it (`firstFfiRelease`). The calls are synchronous,
- * on the caller's thread, once, as a client is made: they block the program
- * for as long as Windows takes to open and read the file, which may wait on
- * another process, as on one that holds a lock on the file. A client given
- * its key reads no file.
+ * `maxKeyFileBytes`, or why they cannot be taken, read as the Engine reads its
+ * own. The file is read through `node:ffi`, by the contract's Windows read
+ * (`xrio-contract/windows`), loaded only here, from one handle on the entry at
+ * `path`, opened as itself, which gives its kind, its access list and its bytes
+ * (`entryWith`), so that the list judged is that of the file whose bytes are
+ * used, and no entry put at the name between two reads of it can be. A path
+ * that Windows and the form the read opens it by would read as different
+ * entries, or that names no drive or share, as a pipe's does, is refused before
+ * anything is opened (the contract's `pathProblem`, not this module's), and a
+ * handle on a pipe or another device before any byte is read. A symbolic link
+ * or a junction at the name is refused and never followed; so is anything else
+ * but a regular file. The list must keep the file private to the account this
+ * process runs as (`userWith`), as the Engine's judge holds it (`problemOf`),
+ * and is judged before any of the bytes is used. Where the runtime has no
+ * `node:ffi`, or one without what the read calls, nothing of the file can be
+ * checked, and it is refused, naming the Node release that has it
+ * (`firstFfiRelease`). The calls are synchronous, on the caller's thread, once,
+ * as a client is made: they block the program for as long as Windows takes to
+ * open and read the file, which may wait on another process, as on one that
+ * holds a lock on the file. A client given its key reads no file.
  */
 const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   path: string,

@@ -426,11 +426,12 @@ export const readAsAnotherName = (name: string) => /[. ]$/u.test(name)
 
 /**
  * The names Windows reads, as an ordinary path's last part, as one of its
- * devices: the console and its two sides, the printer, the auxiliary
- * device, the null device, and each serial and parallel port, in any case;
- * `pathProblem` reads a name up to its first period, without the spaces
- * before it, the ASCII space alone, as Windows' rule names it. On a hosted `windows-2025` runner, `<folder>\NUL` opened the
- * null device, and `\\?\<folder>\NUL` a file of that name.
+ * devices: the console and its two sides, the printer, the auxiliary device,
+ * the null device, and each serial and parallel port, in any case;
+ * `pathProblem` reads a name up to its first period, without the spaces before
+ * it, the ASCII space alone, as Windows' rule names it. On a hosted
+ * `windows-2025` runner, `<folder>\NUL` opened the null device, and
+ * `\\?\<folder>\NUL` a file of that name.
  */
 const deviceName = /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])$/iu
 
@@ -520,39 +521,37 @@ const contentsOf = (kernel: EntryFunctions["kernel"], handle: bigint, limit: num
 
 /**
  * What the entry at `path`, absolute, is, read through `functions` from one
- * handle opened for its security and attributes, and for its data where
- * `limit` is given, by any sharing, so that no other process's open is
- * refused meanwhile; with no link or junction at `path` followed, so that
- * what is read is the entry's own; and by its extended path, `\\?\` before
- * it, which Windows does not normalize. A path that Windows and that form
- * would read as different entries, or that names no drive or share, is
- * refused before anything is opened (`pathProblem`); and a handle that is not
- * on a disk's file or folder, as a pipe's or a device's, which has no
- * directory bit either, is refused before anything else is read of it. The
- * open asks that whatever serves what it reaches may act for this process
- * only as an anonymous account (`SECURITY_ANONYMOUS`), so that a pipe's
- * server reached by a spelling the path's rule does not know can neither act
- * as this user nor read its account by acting as it, though a local pipe's
- * server can still read the client's process and session from its own
- * handle. With no such request, a pipe's server cannot act as a client that
- * wrote nothing, which this read never writes; with one for identification
- * alone, it learns the client's account at once, as a hosted runner showed.
- * A file or a folder on a disk opens as before, through a share too. Its
- * owner and its list come from one `GetSecurityInfo` on that handle, so
- * that they are one entry's. A file is
+ * handle opened for its security and attributes, and for its data where `limit`
+ * is given, by any sharing, so that no other process's open is refused
+ * meanwhile; with no link or junction at `path` followed, so that what is read
+ * is the entry's own; and by its extended path, `\\?\` before it, which Windows
+ * does not normalize. A path that Windows and that form would read as different
+ * entries, or that names no drive or share, is refused before anything is
+ * opened (`pathProblem`); and a handle that is not on a disk's file or folder,
+ * as a pipe's or a device's, which has no directory bit either, is refused
+ * before anything else is read of it. The open asks that whatever serves what
+ * it reaches may act for this process only as an anonymous account
+ * (`SECURITY_ANONYMOUS`), so that a pipe's server reached by a spelling the
+ * path's rule does not know can neither act as this user nor read its account
+ * by acting as it, though a local pipe's server can still read the client's
+ * process and session from its own handle. With no such request, a pipe's
+ * server cannot act as a client that wrote nothing, which this read never
+ * writes; with one for identification alone, it learns the client's account at
+ * once, as a hosted runner showed. A file or a folder on a disk opens as
+ * before, through a share too. Its owner and its list come from one
+ * `GetSecurityInfo` on that handle, so that they are one entry's. A file is
  * opened as any account opens one, so that a deny of reading its list holds
- * against this user; a folder can only be opened with backup semantics,
- * which for an account whose backup privilege is enabled, as an
- * administrator's elevated process may have, reads its list whatever it
- * says. A file that opens only so is refused, as one whose list this user
- * may not read, or, where its contents were asked for, whose list or
- * contents, as either may be what is denied. Where `limit` is given, the
- * handle also reads data, and a regular file's bytes come from it
- * (`contentsOf`), so that what is judged of the entry and what is read of it
- * are one file's. `undefined` where nothing is there: an entry that could
- * not be opened and that the system says is not there (`missing`); one that
- * could not be opened and is still there, or of which that cannot be read,
- * is refused.
+ * against this user; a folder can only be opened with backup semantics, which
+ * for an account whose backup privilege is enabled, as an administrator's
+ * elevated process may have, reads its list whatever it says. A file that opens
+ * only so is refused, as one whose list this user may not read, or, where its
+ * contents were asked for, whose list or contents, as either may be what is
+ * denied. Where `limit` is given, the handle also reads data, and a regular
+ * file's bytes come from it (`contentsOf`), so that what is judged of the entry
+ * and what is read of it are one file's. `undefined` where nothing is there: an
+ * entry that could not be opened and that the system says is not there
+ * (`missing`); one that could not be opened and is still there, or of which
+ * that cannot be read, is refused.
  */
 export const entryWith = Effect.fn("EntrySecurity.entryWith")(function*(
   functions: EntryFunctions,
