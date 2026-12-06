@@ -271,6 +271,12 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
             continue
           }
           assert.strictEqual(opened[0], spelling.opened, given)
+          if (spelling.reads === "Unread") {
+            // Nothing is read, and the read refuses, since whether anything is there cannot be read.
+            assert.isTrue(Result.isFailure(read), given)
+            if (Result.isFailure(read)) assert.include(read.failure.reason, "whether it is there c", given)
+            continue
+          }
           assert.isTrue(Result.isSuccess(read), `${given}: ${Result.isFailure(read) ? read.failure.reason : ""}`)
           const found = Result.isSuccess(read) ? read.success : undefined
           if (spelling.reads === "Nothing") assert.isUndefined(found, given)

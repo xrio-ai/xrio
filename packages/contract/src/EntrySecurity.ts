@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { Effect, Schema } from "effect"
 import { lstat } from "node:fs/promises"
+import { win32 } from "node:path"
 import { isFullyQualifiedOn } from "./StateDirectory.ts"
 
 // On Windows, through `node:ffi`, with no program started:
@@ -171,7 +172,7 @@ export interface Functions {
   /** The address of a buffer's first byte, which does not move while the buffer lives. */
   readonly getRawPointer: (buffer: Buffer) => bigint
   /** Reads the entry at `path` as itself, failing with the system's error code, as `node:fs/promises` does. */
-  readonly lstat: (path: Buffer) => Promise<unknown>
+  readonly lstat: (path: string) => Promise<unknown>
 }
 
 /** What `entryWith` calls of the functions, to read an entry. */
@@ -380,15 +381,27 @@ const isMissing = (cause: unknown) => cause instanceof Error && "code" in cause 
  * the extended form, read through `functions`' `lstat`: only where the
  * system says there is no such entry (`ENOENT`, `isMissing`). Any other
  * failure is the read's, with the system's error, since an entry still
- * there would otherwise go unread. The name is given as its bytes, which
- * Node passes to the system as they are: given as a string, Node rewrites a
- * path in the extended form, reading its `.` and `..` parts, and would look
- * at another entry than the one opened.
+ * there would otherwise go unread. Node rewrites a name in the extended form
+ * before the system reads it, as its path module reads `.`, `..`, `/` and
+ * doubled separators, and does so given its bytes as well, as a hosted
+ * runner showed; so where it would read `name` as another, which only a path
+ * given in that form with such a part can be, `lstat` would look at another
+ * entry than the one opened, and the read is refused, saying so.
  */
-const missing = (functions: EntryFunctions, path: string, name: string) =>
-  Effect.tryPromise({
+const missing = (functions: EntryFunctions, path: string, name: string) => {
+  const nodeReads = win32.toNamespacedPath(name)
+  if (nodeReads !== name) {
+    return Effect.fail(
+      new SecurityCallFailed({
+        path,
+        reason: `it could not be opened to read its owner and access list, and whether it is there cannot be read: `
+          + `Node reads its name as ${nodeReads}, another entry, where Windows reads it as written`
+      })
+    )
+  }
+  return Effect.tryPromise({
     try: () =>
-      functions.lstat(Buffer.from(name)).then(
+      functions.lstat(name).then(
         () => false,
         (cause: unknown) => (isMissing(cause) ? true : Promise.reject(cause))
       ),
@@ -400,6 +413,7 @@ const missing = (functions: EntryFunctions, path: string, name: string) =>
         }`
       })
   })
+}
 
 /**
  * Why an entry still there is refused when neither open gave a handle: that

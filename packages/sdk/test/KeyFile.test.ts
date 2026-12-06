@@ -641,7 +641,7 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "reads on Windows a state directory in its extended form as written, as Windows opens it, and no key through a . or .. part",
+    "reads on Windows a state directory in its extended form as written, as Windows opens it, and refuses one with a . or .. part",
     () =>
       Effect.gen(function*() {
         const stateDirectory = yield* directory
@@ -649,9 +649,12 @@ describe("KeyFile.read", () => {
         yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
         const extended = `\\\\?\\${stateDirectory}`
         // Node's path module would read each as this state directory, where Windows opens it as written and finds no
-        // such file. The key file's name is joined as written, as the client joins it.
+        // such file; so whether anything is there cannot be read by Node, and the key file is refused. The key file's
+        // name is joined as written, as the client joins it.
         for (const given of [`${extended}\\inner\\..`, `${extended}\\.`]) {
-          assert.strictEqual(yield* refusedIn(given), noSuchFile, given)
+          const reason = yield* refusedIn(given)
+          assert.include(reason, "whether it is there cannot be read: Node reads its name as", given)
+          assert.notStrictEqual(reason, key, given)
         }
         assert.strictEqual(yield* refusedIn(extended), key)
       }).pipe(Effect.scoped)

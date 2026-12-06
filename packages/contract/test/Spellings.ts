@@ -60,8 +60,15 @@ export const recordedRelease = "10.0.26100"
 /** The place the answers were recorded at, on the runner. */
 export const recorded = placeOf("D:\\a\\_temp\\norm", "xrio-norm-312174522")
 
-/** What an opened name reads: a file's bytes, a folder, or nothing, where Windows' open of it finds nothing. */
-export type Reads = { readonly file: string } | "Folder" | "Nothing"
+/**
+ * What an opened name reads: a file's bytes, a folder, or nothing, where
+ * Windows' open of it finds nothing and nothing is there; or nothing, and a
+ * refusal, where the open finds nothing and whether anything is there
+ * cannot be read: by Node, which rewrites a name given in the extended form
+ * with a `.`, `..`, `/` or doubled separator, or through a share that is not
+ * there.
+ */
+export type Reads = { readonly file: string } | "Folder" | "Nothing" | "Unread"
 
 /** Why a spelling is refused, before anything is opened. */
 export type Refusal =
@@ -304,13 +311,13 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       given: `\\\\localhost\\pipe.\\${pipe}`,
       answer: `\\\\localhost\\pipe.\\${pipe}`,
       opened: `\\\\?\\UNC\\localhost\\pipe.\\${pipe}`,
-      reads: "Nothing"
+      reads: "Unread"
     },
     {
       given: `\\\\localhost\\pipe \\${pipe}`,
       answer: `\\\\localhost\\pipe \\${pipe}`,
       opened: `\\\\?\\UNC\\localhost\\pipe \\${pipe}`,
-      reads: "Nothing"
+      reads: "Unread"
     },
     { given: `\\\\127.0.0.1\\pipe\\${pipe}`, answer: `\\\\127.0.0.1\\pipe\\${pipe}`, refused: "share", share: "pipe" },
     {
@@ -373,7 +380,7 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       answer: `\\\\?\\${base}\\y`,
       asked: false,
       opened: `\\\\?\\${base}\\x\\..\\y`,
-      reads: "Nothing"
+      reads: "Unread"
     },
     { given: `\\\\?\\${slashed}/y`, answer: `\\\\?\\${base}\\y`, asked: false, refused: "noDisk" },
     {
@@ -381,14 +388,14 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       answer: `\\\\?\\${base}\\y`,
       asked: false,
       opened: `\\\\?\\${base}\\\\y`,
-      reads: "Nothing"
+      reads: "Unread"
     },
     {
       given: `\\\\?\\${base}\\.\\y`,
       answer: `\\\\?\\${base}\\y`,
       asked: false,
       opened: `\\\\?\\${base}\\.\\y`,
-      reads: "Nothing"
+      reads: "Unread"
     },
     {
       given: `\\\\.\\${base}\\x\\..\\y`,

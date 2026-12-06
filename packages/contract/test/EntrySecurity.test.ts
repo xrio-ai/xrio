@@ -216,9 +216,7 @@ const standIns = (
       return (memory ?? Buffer.alloc(0)).subarray(0, length)
     },
     lstat: (path) => {
-      // Given as bytes, which Node passes to the system as they are.
-      assert.isTrue(Buffer.isBuffer(path))
-      calls.statted.push(path.toString("utf8"))
+      calls.statted.push(path)
       return steps.lstat === undefined ? Promise.resolve({}) : Promise.reject(steps.lstat)
     }
   }
@@ -425,6 +423,30 @@ describe("EntrySecurity.entryWith", () => {
             + "system says",
           code
         )
+      }
+    }))
+
+  it.effect("refuses, not reading whether it is there, a name given in the extended form that neither open reached and Node would read as another", () =>
+    Effect.gen(function*() {
+      const shut = { plain: false, backup: false, lstat: systemError("ENOENT") }
+      for (
+        const [given, nodeReads] of [
+          ["\\\\?\\C:\\state\\x\\..\\engine.key", "\\\\?\\C:\\state\\engine.key"],
+          ["\\\\?\\C:\\state\\.\\engine.key", "\\\\?\\C:\\state\\engine.key"],
+          ["\\\\?\\C:\\state\\\\engine.key", "\\\\?\\C:\\state\\engine.key"]
+        ] as const
+      ) {
+        const calls = newCalls()
+        const failed = yield* Effect.flip(EntrySecurity.entryWith(standIns(calls, undefined, shut), given))
+        assert.strictEqual(
+          failed.reason,
+          "it could not be opened to read its owner and access list, and whether it is there cannot be read: Node "
+            + `reads its name as ${nodeReads}, another entry, where Windows reads it as written`,
+          given
+        )
+        // Opened as written, and nothing read of another entry.
+        assert.deepStrictEqual(calls.opened.map((open) => open.path), [`${given}\0`, `${given}\0`], given)
+        assert.deepStrictEqual(calls.statted, [], given)
       }
     }))
 
