@@ -350,9 +350,9 @@ const rowOf = (address: Schema.Schema<ReadonlyArray<number>>) =>
     made: uint64
   })
 
-describe("SocketCalls.parseConnections", () => {
+describe("SocketCalls.connectionsIn", () => {
   it.prop(
-    "reads back every row of either family, and no more rows than the table holds",
+    "reads back every row of either family by its two ports, and no more rows than the table holds",
     [
       Schema.Union([
         Schema.Struct({ family: Schema.Literal("IPv4"), rows: Schema.Array(rowOf(ipv4)).check(Schema.isMaxLength(8)) }),
@@ -369,15 +369,22 @@ describe("SocketCalls.parseConnections", () => {
         pid: row.pid,
         made: row.made
       }))
-      assert.deepStrictEqual(SocketCalls.parseConnections(tcpTable(family, rows, rows.length, fill), family), expected)
+      // The rows with each row's two ports, and with two ports no row has.
+      const asked = [...expected.map((row) => [row.local.port, row.remote.port] as const), [0, 0] as const]
+      const readBack = (table: Uint8Array, listed: typeof expected) => {
+        const connections = SocketCalls.connectionsIn(table, family)
+        for (const [localPort, remotePort] of asked) {
+          assert.deepStrictEqual(
+            connections.rowsWithPorts(localPort, remotePort),
+            listed.filter((row) => row.local.port === localPort && row.remote.port === remotePort)
+          )
+        }
+      }
+      readBack(tcpTable(family, rows, rows.length, fill), expected)
       // A count past the rows it holds gives those it holds; one short of them, that many.
-      const counted = tcpTable(family, rows, rows.length + extra, fill)
-      assert.deepStrictEqual(SocketCalls.parseConnections(counted, family), expected)
+      readBack(tcpTable(family, rows, rows.length + extra, fill), expected)
       const fewer = Math.max(rows.length - extra, 0)
-      assert.deepStrictEqual(
-        SocketCalls.parseConnections(tcpTable(family, rows, fewer, fill), family),
-        expected.slice(0, fewer)
-      )
+      readBack(tcpTable(family, rows, fewer, fill), expected.slice(0, fewer))
     }
   )
 
@@ -389,8 +396,15 @@ describe("SocketCalls.parseConnections", () => {
     ],
     ([bytes, offset]) => {
       const table = Uint8Array.from(bytes).subarray(Math.min(offset, bytes.length))
-      SocketCalls.parseConnections(table, "IPv4")
-      SocketCalls.parseConnections(table, "IPv6")
+      // The ports the first row would hold, so that its row is made too.
+      const view = new DataView(table.buffer, table.byteOffset, table.byteLength)
+      const portAt = (at: number) => at + 2 <= table.byteLength ? view.getUint16(at) : 0
+      for (const family of ["IPv4", "IPv6"] as const) {
+        const layout = rowLayouts[family]
+        const connections = SocketCalls.connectionsIn(table, family)
+        connections.rowsWithPorts(0, 0)
+        connections.rowsWithPorts(portAt(8 + layout.local[1]), portAt(8 + layout.remote[1]))
+      }
       SocketCalls.sidText(table)
       SocketCalls.tokenUserAccount(table, 0n)
     }
@@ -485,6 +499,15 @@ const throwing = () => {
   throw new Error("the call could not be made")
 }
 
+/** A row of an established IPv4 loopback connection from `port` to port 443. */
+const loopbackRow = (port: number): WrittenRow => ({
+  local: [[127, 0, 0, 1], port],
+  remote: [[127, 0, 0, 1], 443],
+  state: 5,
+  pid: 10,
+  made: 1_000n
+})
+
 describe("SocketCalls.windowsOf", () => {
   for (
     const [name, standIn] of [
@@ -506,6 +529,38 @@ describe("SocketCalls.windowsOf", () => {
         assert.include(failed.reason, "the call could not be made")
       }))
   }
+
+  // `GetExtendedTcpTable` writes each table into the buffer it is given, and
+  // the calls give every read of a family the same one; a read is still
+  // asked by the lookups that waited for it after the next has begun.
+  it.effect("keeps each read's rows as they were read, though the table is read again into the same buffer", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const windows = yield* SocketCalls.windowsOf({
+        ...windowsFunctions,
+        ipHelper: {
+          GetExtendedTcpTable: (table) => {
+            reads += 1
+            table.set(tcpTable("IPv4", [loopbackRow(50000 + reads)], 1, 0))
+            return 0
+          }
+        },
+        // A TOKEN_USER whose pointer, at the buffer's address, 0 here, plus 16, leads to an identifier.
+        security: {
+          ...windowsFunctions.security,
+          GetTokenInformation: (_token, _class, information) => {
+            information.writeBigUInt64LE(16n, 0)
+            information.set(sidBytes(5n, [21, 1, 2, 3, 1001]), 16)
+            return 1
+          }
+        }
+      })
+      const first = windows.connectionsOf("IPv4")
+      const second = windows.connectionsOf("IPv4")
+      assert.deepStrictEqual(first?.rowsWithPorts(50001, 443).map((found) => found.local.port), [50001])
+      assert.deepStrictEqual(first?.rowsWithPorts(50002, 443), [])
+      assert.deepStrictEqual(second?.rowsWithPorts(50002, 443).map((found) => found.local.port), [50002])
+    }))
 })
 
 // The system's own records, which only Windows writes.
@@ -531,8 +586,8 @@ describe.runIf(process.platform === "win32")("SocketCalls.windows on Windows", (
         const here = yield* connectFromHere(server.port, host)
         const after = fileTimeNow()
         yield* server.acceptedFrom(here.localPort ?? 0)
-        const rows = windows.connectionsOf(family) ?? []
-        const clientEnd = rows.find((row) => row.local.port === here.localPort && row.remote.port === server.port)
+        const connections = windows.connectionsOf(family)
+        const [clientEnd] = connections?.rowsWithPorts(here.localPort ?? 0, server.port) ?? []
         assert.deepInclude(clientEnd, {
           local: { host, port: here.localPort ?? 0 },
           remote: { host, port: server.port },
@@ -543,7 +598,7 @@ describe.runIf(process.platform === "win32")("SocketCalls.windows on Windows", (
         // window is widened by 100 ms either side.
         const made = clientEnd?.made ?? 0n
         assert.isTrue(made >= before - 1_000_000n && made <= after + 1_000_000n, `${before} ${made} ${after}`)
-        assert.isTrue(rows.some((row) => row.local.port === server.port && row.remote.port === here.localPort))
+        assert.lengthOf(connections?.rowsWithPorts(server.port, here.localPort ?? 0) ?? [], 1)
       }))
   }
 
@@ -556,9 +611,7 @@ describe.runIf(process.platform === "win32")("SocketCalls.windows on Windows", (
       const server = yield* holdingServer
       const handed = yield* handedSocket(server.port)
       yield* server.acceptedFrom(handed.port)
-      const row = windows.connectionsOf("IPv4")?.find((found) =>
-        found.local.port === handed.port && found.remote.port === server.port
-      )
+      const [row] = windows.connectionsOf("IPv4")?.rowsWithPorts(handed.port, server.port) ?? []
       assert.strictEqual(row?.pid, handed.maker)
       assert.notStrictEqual(handed.holder, handed.maker)
       // Made within 100 ms of the time read just before, and half a second or
@@ -592,9 +645,11 @@ describe.runIf(process.platform === "win32")("SocketCalls.windows on Windows", (
       const server = yield* holdingServer
       const here = yield* connectFromHere(server.port, "::ffff:127.0.0.1")
       yield* server.acceptedFrom(here.localPort ?? 0)
-      const rows = [...windows.connectionsOf("IPv4") ?? [], ...windows.connectionsOf("IPv6") ?? []]
+      const rows = (["IPv4", "IPv6"] as const).flatMap((family) =>
+        windows.connectionsOf(family)?.rowsWithPorts(here.localPort ?? 0, server.port) ?? []
+      )
       assert.deepInclude(
-        rows.find((row) => row.local.port === here.localPort && row.remote.port === server.port),
+        rows[0],
         { local: { host: "127.0.0.1", port: here.localPort ?? 0 }, remote: { host: "127.0.0.1", port: server.port } }
       )
     }))

@@ -4,6 +4,7 @@ import type { Endpoint } from "./Address.ts"
 import {
   type NodeWithoutFfi,
   type SocketCallsUnavailable,
+  type TcpConnections,
   type TcpTableRow,
   type WindowsCalls,
   WindowsTcpState
@@ -18,12 +19,12 @@ import {
   sharedRead
 } from "./SocketOwners.ts"
 
-/** The rows of the ends at `local` of connections to `remote`, among `rows`. */
+/** The rows of the ends at `local` of connections to `remote`, among a table's `connections`. */
 export const rowsOf = (
-  rows: ReadonlyArray<TcpTableRow>,
+  connections: TcpConnections,
   local: Endpoint,
   remote: Endpoint
-): ReadonlyArray<TcpTableRow> => rows.filter(isEndOf(local, remote))
+): ReadonlyArray<TcpTableRow> => connections.rowsWithPorts(local.port, remote.port).filter(isEndOf(local, remote))
 
 /** The states of a connecting client's socket: established, or closed at its end and waiting for the other's. */
 const clientStates: ReadonlySet<number> = new Set([
@@ -115,7 +116,8 @@ interface AccountCheck {
  *
  * Each read of a table takes most of a lookup, and grows with the
  * connections closed in the last minutes, which wait in TIME_WAIT, so each is
- * read once for every lookup waiting when the read starts. A socket of either
+ * read once for every lookup waiting when the read starts, and a lookup makes
+ * only the rows with its connection's ports. A socket of either
  * family connected to an IPv4 address is listed in the IPv4 table or in the
  * IPv6 one, so the IPv4 table is read first, and the IPv6 one when the first
  * does not list both ends.
@@ -131,20 +133,21 @@ export const makeOwners = Effect.fn("TcpTable.makeOwners")(
     const windows = loaded.success
     const tableOf = (family: "IPv4" | "IPv6") =>
       sharedRead(
-        Effect.flatMap(attempt(() => windows.connectionsOf(family)), (rows) =>
-          rows === undefined
+        Effect.flatMap(attempt(() => windows.connectionsOf(family)), (connections) =>
+          connections === undefined
             ? Effect.fail(new OwnerUnknown({ reason: `the system's ${family} TCP table could not be read` }))
-            : Effect.succeed(rows)),
+            : Effect.succeed(connections)),
         "TcpTable.read",
         own
       )
     const tables = { IPv4: tableOf("IPv4"), IPv6: tableOf("IPv6") }
     const ownerOf = Effect.fn("TcpTable.ownerOf")(function*(client: Endpoint, server: Endpoint) {
       const ipv4 = yield* tables.IPv4
-      const listedInIpv4 = rowsOf(ipv4, client, server).length > 0 && rowsOf(ipv4, server, client).length > 0
-      const rows = listedInIpv4 ? ipv4 : [...ipv4, ...yield* tables.IPv6]
-      const clientRows = rowsOf(rows, client, server)
-      const ownRows = rowsOf(rows, server, client)
+      const clientRowsInIpv4 = rowsOf(ipv4, client, server)
+      const ownRowsInIpv4 = rowsOf(ipv4, server, client)
+      const ipv6 = clientRowsInIpv4.length > 0 && ownRowsInIpv4.length > 0 ? undefined : yield* tables.IPv6
+      const clientRows = ipv6 === undefined ? clientRowsInIpv4 : [...clientRowsInIpv4, ...rowsOf(ipv6, client, server)]
+      const ownRows = ipv6 === undefined ? ownRowsInIpv4 : [...ownRowsInIpv4, ...rowsOf(ipv6, server, client)]
       // A connection reset leaves neither of its ends listed, where one
       // closed leaves its ends in the table until they time out.
       if (clientRows.length === 0 && ownRows.length === 0) return yield* new ConnectionClosed()

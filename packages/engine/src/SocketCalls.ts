@@ -130,6 +130,18 @@ export interface TcpTableRow {
   readonly made: bigint
 }
 
+/**
+ * On Windows, a TCP table's connections as one read of the table listed
+ * them, whose rows are made only when asked for: the table holds a row for
+ * each connection closed in the last minutes as well as the open ones, about
+ * 4,800 at the rate a Batch of 8 Fetches makes on a hosted runner, and making
+ * every row took two thirds of a lookup.
+ */
+export interface TcpConnections {
+  /** The rows whose own end's port is `localPort` and other end's `remotePort`, in the table's order. */
+  readonly rowsWithPorts: (localPort: number, remotePort: number) => ReadonlyArray<TcpTableRow>
+}
+
 /** On Windows, the account a process runs as, and when it started. */
 export interface ProcessAccount {
   /** The account's security identifier, written as Windows writes it, as `S-1-5-21-...`. */
@@ -141,7 +153,7 @@ export interface ProcessAccount {
 /** On Windows, the calls of the IP Helper, process and security interfaces that tell who made a TCP socket. */
 export interface WindowsCalls {
   /** The TCP table's connections, of IPv4 or of IPv6, or undefined when the system does not answer. */
-  readonly connectionsOf: (family: "IPv4" | "IPv6") => ReadonlyArray<TcpTableRow> | undefined
+  readonly connectionsOf: (family: "IPv4" | "IPv6") => TcpConnections | undefined
   /**
    * The account that the process `pid` runs as, and when it started; or
    * undefined when no process has that id, or its records are closed to
@@ -462,29 +474,44 @@ const rowLayouts = {
 } as const
 
 /**
- * The rows of a TCP table of `family`, as `GetExtendedTcpTable` writes it
- * with TCP_TABLE_OWNER_MODULE_CONNECTIONS. A table whose count names more
- * rows than it holds gives the rows it holds.
+ * A TCP table of `family`, as `GetExtendedTcpTable` writes it with
+ * TCP_TABLE_OWNER_MODULE_CONNECTIONS, in a copy of its own, so that the
+ * buffer it was read into can take the next read while this one is still
+ * asked. A table whose count names more rows than it holds gives the rows it
+ * holds.
  */
-export const parseConnections = (table: Uint8Array, family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> => {
-  if (table.byteLength < TABLE_ROWS) return []
-  const view = viewOf(table)
+export const connectionsIn = (table: Uint8Array, family: "IPv4" | "IPv6"): TcpConnections => {
   const layout = rowLayouts[family]
-  const count = Math.min(view.getUint32(0, true), Math.floor((table.byteLength - TABLE_ROWS) / layout.size))
+  const count = table.byteLength < TABLE_ROWS
+    ? 0
+    : Math.min(viewOf(table).getUint32(0, true), Math.floor((table.byteLength - TABLE_ROWS) / layout.size))
+  // A copy, made by the typed array's constructor: a Buffer's own `slice`
+  // makes none.
+  const rows = new Uint8Array(table.subarray(TABLE_ROWS, TABLE_ROWS + count * layout.size))
+  const view = viewOf(rows)
   const endAt = (row: number, [address, port]: readonly [number, number]): Endpoint => ({
-    host: addressOfBytes(table.subarray(row + address, row + address + layout.addressLength)),
+    host: addressOfBytes(rows.subarray(row + address, row + address + layout.addressLength)),
     port: view.getUint16(row + port)
   })
-  return Array.from({ length: count }, (_, index) => {
-    const row = TABLE_ROWS + index * layout.size
-    return {
-      local: endAt(row, layout.local),
-      remote: endAt(row, layout.remote),
-      state: view.getUint32(row + layout.state, true),
-      pid: view.getUint32(row + layout.pid, true),
-      made: view.getBigUint64(row + layout.made, true)
+  const rowsWithPorts = (localPort: number, remotePort: number): ReadonlyArray<TcpTableRow> => {
+    const found: Array<TcpTableRow> = []
+    for (let row = 0; row < rows.byteLength; row += layout.size) {
+      if (
+        view.getUint16(row + layout.local[1]) !== localPort || view.getUint16(row + layout.remote[1]) !== remotePort
+      ) {
+        continue
+      }
+      found.push({
+        local: endAt(row, layout.local),
+        remote: endAt(row, layout.remote),
+        state: view.getUint32(row + layout.state, true),
+        pid: view.getUint32(row + layout.pid, true),
+        made: view.getBigUint64(row + layout.made, true)
+      })
     }
-  })
+    return found
+  }
+  return { rowsWithPorts }
 }
 
 /**
@@ -570,7 +597,7 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
   const tokenUser = Buffer.alloc(128)
   const tokenUserAddress = yield* starting("the address of a buffer could not be read", () => getRawPointer(tokenUser))
 
-  const connectionsOf = (family: "IPv4" | "IPv6"): ReadonlyArray<TcpTableRow> | undefined => {
+  const connectionsOf = (family: "IPv4" | "IPv6"): TcpConnections | undefined => {
     for (;;) {
       size.writeUInt32LE(tables[family].length, 0)
       const result = ipHelper.GetExtendedTcpTable(
@@ -581,7 +608,7 @@ export const windowsOf = Effect.fn("SocketCalls.windowsOf")(function*(functions:
         TCP_TABLE_OWNER_MODULE_CONNECTIONS,
         0
       )
-      if (result === NO_ERROR) return parseConnections(tables[family], family)
+      if (result === NO_ERROR) return connectionsIn(tables[family], family)
       if (result !== ERROR_INSUFFICIENT_BUFFER) return undefined
       // Room for the rows made before the next call, too.
       tables[family] = Buffer.alloc(size.readUInt32LE(0) * 2)

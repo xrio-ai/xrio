@@ -6,6 +6,7 @@ import {
   NodeWithoutFfi,
   type ProcessAccount,
   SocketCallsUnavailable,
+  type TcpConnections,
   type TcpTableRow,
   type WindowsCalls,
   WindowsTcpState
@@ -45,6 +46,12 @@ const connectionRows = (port: number, pid: number, made = 1_000n): ReadonlyArray
   engineEnd(port)
 ]
 
+/** A table's connections, listing `rows`, as a read of the system's table gives them. */
+const listing = (rows: ReadonlyArray<TcpTableRow>): TcpConnections => ({
+  rowsWithPorts: (localPort, remotePort) =>
+    rows.filter((row) => row.local.port === localPort && row.remote.port === remotePort)
+})
+
 /**
  * Calls whose tables list `tables`' rows, or refuse when a family's are
  * undefined, and whose processes run as `accounts` says, started at time
@@ -58,7 +65,8 @@ const standIn = (
   const calls: WindowsCalls = {
     connectionsOf: (family) => {
       reads[family] += 1
-      return family in tables ? tables[family] : []
+      const rows = family in tables ? tables[family] : []
+      return rows === undefined ? undefined : listing(rows)
     },
     accountOf: (pid) => accounts[pid],
     ownAccount
@@ -78,9 +86,9 @@ describe("TcpTable.rowsOf", () => {
       engineEnd(50001),
       held
     ]
-    assert.deepStrictEqual(TcpTable.rowsOf(rows, client(50001), relay), [held])
-    assert.deepStrictEqual(TcpTable.rowsOf(rows, relay, client(50001)), [engineEnd(50001)])
-    assert.deepStrictEqual(TcpTable.rowsOf(rows.slice(0, 2), client(50001), relay), [])
+    assert.deepStrictEqual(TcpTable.rowsOf(listing(rows), client(50001), relay), [held])
+    assert.deepStrictEqual(TcpTable.rowsOf(listing(rows), relay, client(50001)), [engineEnd(50001)])
+    assert.deepStrictEqual(TcpTable.rowsOf(listing(rows.slice(0, 2)), client(50001), relay), [])
   })
 })
 
