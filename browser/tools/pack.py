@@ -95,10 +95,13 @@ file below TOOLCHAIN, the folder the machine that packs it keeps
 Microsoft's toolchain in, whatever either's name, signed or not, binary or
 not; an empty file holds nothing, and is not compared. To them it adds
 xrio-tests.json, which gives the version, the variant, the inputs and
-each binary's path in the bundle. It is written and read back as an
-archive is, below, but for what check() refuses of its files: a signed
-binary, rather than symbols, which a Windows build's binaries keep in
-files the bundle leaves out.
+each binary's path in the bundle. It holds no file of the browser's that
+the dependencies do not name: a test that reads one beside its binary, as
+SessionContextTest reads chrome's locale packs (browser/unit_tests.txt),
+needs the browser's archive of the same inputs unpacked there too. It is
+written and read back as an archive is, below, but for what check()
+refuses of its files: a signed binary, rather than symbols, which a
+Windows build's binaries keep in files the bundle leaves out.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT
