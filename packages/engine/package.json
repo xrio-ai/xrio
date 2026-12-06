@@ -14,6 +14,7 @@
     "./test/BuildFolder": "./test/BuildFolder.ts",
     "./test/Collector": "./test/Collector.ts",
     "./test/CrawlWebhooks": "./test/CrawlWebhooks.ts",
+    "./test/Icacls": "./test/Icacls.ts",
     "./test/MaxMindDb": "./test/MaxMindDb.ts",
     "./test/NewerEngine": "./test/NewerEngine.ts",
     "./test/OsRefusals": "./test/OsRefusals.ts",

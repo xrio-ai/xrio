@@ -2,9 +2,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { AccessList, Storage } from "@xrio-dev/engine"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { ConfigProvider, Effect, FileSystem, Layer, type Path, Redacted } from "effect"
-import { execFileSync } from "node:child_process"
 import {
   chmodSync,
   linkSync,
@@ -38,13 +38,6 @@ const users = "S-1-5-32-545"
 
 /** LocalService, an account of Windows' own that is neither this user, the system nor an administrator. */
 const localService = "S-1-5-19"
-
-/** Runs Windows' own `icacls` with `args`. */
-const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
-    windowsHide: true,
-    stdio: "ignore"
-  })
 
 /**
  * Gives every user of the machine `rights` on `path`, and on what a folder

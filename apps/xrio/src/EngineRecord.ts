@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-dev/engine"
+import { Storage, SystemErrors } from "@xrio-dev/engine"
 import { Duration, Effect, FileSystem, Option, Path, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
@@ -392,7 +392,7 @@ const takeLock = Effect.fnUntraced(function*(stateDirectory: string, options: Re
         ).then((handle) => ({ handle })),
       // A lock file already there is no failure: it is checked below, as any is.
       catch: (cause) =>
-        PrivateFile.hasCode(cause, "EEXIST")
+        SystemErrors.hasCode(cause, "EEXIST")
           ? new LockFileExists()
           : unavailable(reasonOf(cause))
     }).pipe(Effect.catchTag("LockFileExists", () => Effect.succeed(undefined))),

@@ -2,9 +2,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { AccessList, Storage } from "@xrio-dev/engine"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
-import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
@@ -264,11 +264,7 @@ describe.runIf(process.platform === "win32")("PrivateFile.read on Windows, of a 
         // otherwise always read it, so that the read of its list fails while the file stays as it was.
         opens.afterOpen = (path) => {
           if (path !== file) return
-          execFileSync(
-            join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"),
-            [file, "/deny", `*${identifier}:(RC)`, "*S-1-3-4:(RC)"],
-            { windowsHide: true, stdio: "ignore" }
-          )
+          icacls(file, "/deny", `*${identifier}:(RC)`, "*S-1-3-4:(RC)")
         }
         yield* Effect.addFinalizer(() => Effect.sync(() => (opens.afterOpen = undefined)))
         opens.reset()

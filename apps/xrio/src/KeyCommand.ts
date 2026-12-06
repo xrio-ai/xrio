@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-dev/engine"
+import { Storage, SystemErrors } from "@xrio-dev/engine"
 import { Context, Effect, Exit, Redacted, Result, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
 import { type BigIntStats, constants } from "node:fs"
@@ -17,7 +17,7 @@ import {
   workingDirectory
 } from "./FolderLookup.ts"
 import { warn } from "./Output.ts"
-import { codeOf, sameEntry } from "./PrivateFile.ts"
+import { sameEntry } from "./PrivateFile.ts"
 
 /** Something is at the path named already, a symbolic link included: `xrio key new` writes a new file only. */
 class PathTaken extends Schema.TaggedError<PathTaken>()("PathTaken", {}) {}
@@ -39,7 +39,7 @@ type Step = "look" | "open" | "mode" | "write" | "close" | "link"
  * code where there are none for it, and never the runtime's message, which
  * repeats the path.
  */
-const systemReason = (cause: unknown, step: Step): string => reasonOf(codeOf(cause), step)
+const systemReason = (cause: unknown, step: Step): string => reasonOf(SystemErrors.codeOf(cause), step)
 
 /** Why the system refused a step of the writing with its error `code`, in words, as `systemReason` gives it. */
 const reasonOf = (code: string | undefined, step: Step): string => {
@@ -112,7 +112,7 @@ const attempt = <A>(step: Step, effect: () => Promise<A>) =>
 
 /** `effect`, a removal, giving whether what it removes is still there: not for one gone already. */
 const stays = (effect: () => Promise<void>) =>
-  Effect.tryPromise({ try: effect, catch: (cause) => ({ code: codeOf(cause) }) }).pipe(
+  Effect.tryPromise({ try: effect, catch: (cause) => ({ code: SystemErrors.codeOf(cause) }) }).pipe(
     Effect.as(false),
     Effect.catch(({ code }) => Effect.succeed(code !== "ENOENT"))
   )
@@ -281,7 +281,10 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
       // Nothing there, or a path the file system refuses to look up, refused as it refuses it.
       const taken = yield* Effect.tryPromise({
         try: () =>
-          files.lstat(target).then(() => true, (cause) => codeOf(cause) === "ENOENT" ? false : Promise.reject(cause)),
+          files.lstat(target).then(
+            () => true,
+            (cause) => SystemErrors.codeOf(cause) === "ENOENT" ? false : Promise.reject(cause)
+          ),
         catch: (cause) => new KeyNotWritten({ reason: systemReason(cause, "look") })
       })
       if (taken) return yield* new PathTaken()
@@ -361,12 +364,14 @@ const write = Effect.fn("KeyCommand.writeKeyToNewFile")(
           yield* Effect.tryPromise({
             try: () => files.link(staged, placedAt),
             catch: (cause) =>
-              codeOf(cause) === "EEXIST" ? new PathTaken() : new KeyNotWritten({ reason: systemReason(cause, "link") })
+              SystemErrors.codeOf(cause) === "EEXIST"
+                ? new PathTaken()
+                : new KeyNotWritten({ reason: systemReason(cause, "link") })
           })
           const placed = yield* Effect.tryPromise({
             try: () => files.lstat(placedAt),
             catch: (cause) => {
-              const code = codeOf(cause)
+              const code = SystemErrors.codeOf(cause)
               return new KeyNotChecked({ reason: `it could not be read back${code === undefined ? "" : ` (${code})`}` })
             }
           })

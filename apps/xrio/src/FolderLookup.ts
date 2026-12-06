@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { SystemErrors } from "@xrio-dev/engine"
 import { Effect, Schema } from "effect"
 import type { BigIntStats } from "node:fs"
 import { dirname, isAbsolute } from "node:path"
-import { codeOf, sameEntry } from "./PrivateFile.ts"
+import { sameEntry } from "./PrivateFile.ts"
 
 // The rule a command that writes a file holds the path to it to: the path
 // is looked up as the kernel looks it up, and refused where another user
@@ -64,7 +65,7 @@ const namesOf = (path: string) => path.split("/").filter((name) => name !== "" &
 
 /** `effect`, a call of the file system's, failing with `LookupFailed` and the system's error code. */
 const looking = <A>(effect: () => Promise<A>) =>
-  Effect.tryPromise({ try: effect, catch: (cause) => new LookupFailed({ code: codeOf(cause) }) })
+  Effect.tryPromise({ try: effect, catch: (cause) => new LookupFailed({ code: SystemErrors.codeOf(cause) }) })
 
 /** The rule's own refusal of a path, for `reason`, in words. */
 const refused = (reason: string) => new PathRefused({ reason })
@@ -219,7 +220,7 @@ export const workingDirectory = Effect.fn("FolderLookup.workingDirectory")(funct
   const named = yield* Effect.try({
     try: () => files.cwd(),
     // A working directory that was removed, which the system can no longer name.
-    catch: (cause) => new LookupFailed({ code: codeOf(cause) })
+    catch: (cause) => new LookupFailed({ code: SystemErrors.codeOf(cause) })
   })
   const here = yield* looking(() => files.lstat("."))
   return (yield* reaches(named, here, files)) ? named : yield* new WorkingDirectoryNotNamed()

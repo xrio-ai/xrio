@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool, Storage } from "@xrio-dev/engine"
 import { type EntryJson, forVersion, libraryInto } from "@xrio-dev/engine/test/BuildFolder"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { buildEpoch, maxMindDb } from "@xrio-dev/engine/test/MaxMindDb"
 import { migrateAsNewer, refusal } from "@xrio-dev/engine/test/NewerEngine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
@@ -3688,13 +3689,6 @@ const skipLines: {
       + "meanwhile, in place of the build this update installed\n"
   }
 }
-
-/** Runs Windows' own `icacls` with `args`, as a user would, to give an entry a list `xrio` did not set. */
-const icacls = (...args: Array<string>) =>
-  execFileSync(win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), args, {
-    windowsHide: true,
-    stdio: "ignore"
-  })
 
 describe.runIf(process.platform === "win32")("the browser directory's own files on Windows", () => {
   it.effect("refuses a default file that is a link, to a file outside or to the very file that was there, or has a list of its own", () =>

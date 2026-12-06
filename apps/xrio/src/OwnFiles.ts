@@ -13,7 +13,6 @@ import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { joinedAsWritten } from "./Folders.ts"
-import { codeOf } from "./PrivateFile.ts"
 
 /** One of these files cannot be read or made, or a lock cannot be had, and why. */
 class OwnFileProblem extends Schema.TaggedError<OwnFileProblem>()("OwnFileProblem", { message: Schema.String }) {}
@@ -79,7 +78,7 @@ export const readOwnFile = Effect.fn("OwnFiles.readOwnFile")(function*(file: str
         Option.some,
         (error: unknown) => SystemErrors.isMissing(error) ? Option.none() : Promise.reject(error)
       ),
-    catch: (error) => problem(codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
+    catch: (error) => problem(SystemErrors.codeOf(error) === "ELOOP" ? "it is a link" : reasonOf(error))
   })
   if (Option.isNone(opened)) return Option.none<OwnFile>()
   const handle = opened.value
@@ -186,7 +185,7 @@ const made = Effect.fn("OwnFiles.made")(function*(file: string, text: string) {
     try: () =>
       open(file, "wx", 0o600).then(
         Option.some,
-        (error: unknown) => codeOf(error) === "EEXIST" ? Option.none() : Promise.reject(error)
+        (error: unknown) => SystemErrors.codeOf(error) === "EEXIST" ? Option.none() : Promise.reject(error)
       ),
     catch: (error) => problem(`${file} could not be made: ${reasonOf(error)}`)
   })
