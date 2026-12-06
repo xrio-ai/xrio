@@ -4,9 +4,11 @@
 // while the worker holds it for a minute, then nothing more, so that the
 // process ends only if a worker with no read waiting lets its event loop end.
 // The stand-in holds the second read in `Atomics.wait`, which Node cuts short
-// as the process ends; a worker held in a call through `node:ffi` that has
-// not returned holds the process until it returns, which no test can make on
-// cue. Prints what the first read gave and how the second ended.
+// as the process ends. A worker held in a call through `node:ffi` that has
+// not returned holds the process until the call returns, so a case of that
+// would hold its own process for as long as it held the call; that is
+// measured once, not tested here. Prints what the first read gave and how
+// the second ended.
 import { Effect } from "effect"
 import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 
