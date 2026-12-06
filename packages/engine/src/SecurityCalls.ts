@@ -218,7 +218,8 @@ const ntPath = (path: string) => {
  * returns: a buffer reached only by an address written into another is not
  * kept alive by it, and could be collected before Windows reads it. No test
  * can make a collection fall between the two on cue; the stand-in case holds
- * that every address the structure holds points inside the buffer passed.
+ * that the two addresses that lead to the name point inside the buffer
+ * passed. The descriptor's address is Windows' own, freed after the calls.
  */
 const objectAttributes = (name: string, descriptor: bigint, getRawPointer: (buffer: Buffer) => bigint) => {
   const length = Buffer.byteLength(name, "utf16le")
@@ -257,9 +258,8 @@ type Making = { readonly _tag: "Made" | "There" } | { readonly _tag: "Failed"; r
  * name is there already, a folder or a file, which it leaves as it is. Any
  * other failure of the making fails with Windows' own status, and a failed
  * marking with Windows' error, leaving the folder private, unmarked and
- * empty. A descriptor whose text gives no
- * access list, which would leave the folder open to every account, makes
- * nothing.
+ * empty. A descriptor whose text gives no access list, which would leave the
+ * folder open to every account, makes nothing.
  */
 export const makeFolderWith = Effect.fn("SecurityCalls.makeFolderWith")(function*(
   functions: SecurityFunctions,
