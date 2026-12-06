@@ -11,8 +11,15 @@ export { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
 /** Whether this is Linux, whose own facilities some cases read. */
 export const onLinux = process.platform === "linux"
 
+/** Whether this is macOS, whose own facilities some cases read. */
+export const onMac = process.platform === "darwin"
+
 /** Why a case that reads the browser's seccomp-BPF filter skips off Linux. */
 export const withoutSeccomp = "the system call filter this case reads, seccomp-BPF, is Linux's"
+
+/** Why a case that reads macOS's sandbox skips elsewhere. */
+export const withoutSeatbelt =
+  "the sandbox this case reads, Seatbelt, is macOS's; other systems' sandboxes have cases of their own"
 
 /** Why a case that starts PulseAudio and the host's speech service skips off Linux. */
 export const withoutHostSpeech =

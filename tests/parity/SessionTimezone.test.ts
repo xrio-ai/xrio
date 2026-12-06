@@ -4,11 +4,10 @@ import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, Page } from "@xrio-dev/driver"
 import { Duration, Effect, Schema } from "effect"
 import { createServer } from "node:http"
-import { windowsSession } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserExitBound, launch } from "./Launch.ts"
 import { listen } from "./Server.ts"
-import { personasHere, withoutPersonas } from "./Skips.ts"
+import { sessionForms } from "./SessionForms.ts"
 
 const DateReading = Schema.Struct({
   timezone: Schema.String,
@@ -161,8 +160,10 @@ const assertNewYork = (report: typeof Report.Type) => {
     assert.strictEqual(reading.timezone, "America/New_York", scope)
     assert.deepStrictEqual(reading.offsets, [300, 240, 300, 240, 240, 240], scope)
     assert.strictEqual(reading.midnight, "2025-01-01T05:00:00.000Z", scope)
-    assert.include(reading.strings[0]!, "GMT-0500 (Eastern Standard Time)", scope)
-    assert.include(reading.strings[1]!, "GMT-0400 (Eastern Daylight Time)", scope)
+    // Date's own string names the zone in the page's language, so it is held
+    // by its offset alone, and the zone's names by the en-US formatter.
+    assert.include(reading.strings[0]!, "GMT-0500", scope)
+    assert.include(reading.strings[1]!, "GMT-0400", scope)
     assert.include(reading.formatted[0]!, "Eastern Standard Time", scope)
     assert.include(reading.formatted[1]!, "Eastern Daylight Time", scope)
     assert.strictEqual(reading.explicitUtc, "12", scope)
@@ -187,73 +188,6 @@ const close = Effect.fn("SessionTimezone.close")(function*(
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it) => {
-  for (const lazy of [false, true]) {
-    it.effect(`clearing and detaching temporary overrides restore the Session zone (${lazy ? "lazy" : "eager"})`, (test) =>
-      Effect.gen(function*() {
-        test.skip(!personasHere, withoutPersonas)
-        const connection = yield* launch([], undefined, { TZ: "UTC" }, {
-          ...Browser.requestSettings,
-          enabledFeatures: [...Browser.requestSettings.enabledFeatures, ...(lazy ? ["LazyBlinkTimezoneInit"] : [])],
-          disabledFeatures: [...Browser.requestSettings.disabledFeatures, ...(!lazy ? ["LazyBlinkTimezoneInit"] : [])]
-        })
-        const site = yield* serve()
-        const { product } = yield* connection.send("Browser.getVersion", {})
-        const session = windowsSession(product.replace(/^[^/]*\//, ""))
-        const context = yield* BrowserContext.make(connection, {
-          session: { ...session, timezone: "America/New_York" }
-        })
-        const peer = yield* BrowserContext.make(connection, { session: { ...session, timezone: "Europe/Berlin" } })
-        const page = yield* Page.open(context)
-        const peerPage = yield* Page.open(peer)
-        yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
-        yield* Page.navigate(peerPage, site.url, { maxWait: "15 seconds" })
-        const regular = yield* openRegularPage(connection, site.url)
-        const before = yield* readPageDates(page)
-        const peerBefore = yield* readPageDates(peerPage)
-        const regularBefore = yield* readPageDates(regular)
-        assert.strictEqual(before.timezone, "America/New_York")
-        assert.strictEqual(peerBefore.timezone, "Europe/Berlin")
-        assert.strictEqual(regularBefore.timezone, "UTC")
-
-        yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
-        const temporary = yield* readPageDates(page)
-        assert.strictEqual(temporary.timezone, "Asia/Tokyo")
-        assert.deepStrictEqual(temporary.offsets, Array.from({ length: 6 }, () => -540))
-        yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "" })
-        assert.deepStrictEqual(yield* readPageDates(page), before)
-
-        const { sessionId } = yield* connection.send("Target.attachToTarget", {
-          targetId: page.targetId,
-          flatten: true
-        })
-        yield* connection.attached(sessionId).send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
-        assert.deepStrictEqual(yield* readPageDates(page), temporary)
-        yield* connection.send("Target.detachFromTarget", { sessionId })
-        assert.deepStrictEqual(yield* readPageDates(page), before)
-        assert.deepStrictEqual(yield* readPageDates(peerPage), peerBefore)
-        assert.deepStrictEqual(yield* readPageDates(regular), regularBefore)
-        yield* close(connection)
-      }).pipe(Effect.scoped))
-  }
-
-  it.effect("refuses unknown and non-IANA zones before allocating a context", (test) =>
-    Effect.gen(function*() {
-      test.skip(!personasHere, withoutPersonas)
-      const connection = yield* launch()
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      const session = windowsSession(product.replace(/^[^/]*\//, ""))
-      const peer = yield* BrowserContext.make(connection, { session })
-      for (const timezone of ["", "Nowhere/Missing", "GMT+02:00", "Etc/Unknown", "Pacific Standard Time"]) {
-        const error = yield* connection.send("Xrio.createSessionContext", { persona: session.persona, timezone }).pipe(
-          Effect.flip
-        )
-        assert.include(error.message, "timezone", timezone)
-        const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
-        assert.deepStrictEqual([...browserContextIds], [peer.id], timezone)
-      }
-      yield* close(connection)
-    }).pipe(Effect.scoped))
-
   // Calibrate the probe against stock Chrome and guard the unassigned path.
   // A process-default TZ needs a separate browser for each native zone.
   it.effect("native browser timezone drives Date in every scope", () =>
@@ -271,56 +205,125 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session timezone", (it
       }
     }).pipe(Effect.scoped))
 
-  it.effect("accepts IANA aliases and fixed-offset zones with native Date behavior", (test) =>
-    Effect.gen(function*() {
-      test.skip(!personasHere, withoutPersonas)
-      const connection = yield* launch([], undefined, { TZ: "UTC" })
-      const site = yield* serve()
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      // Keep the native Date name controls in the language they assert.
-      const session = { ...windowsSession(product.replace(/^[^/]*\//, "")), languages: ["en-US", "en"] }
-      const alias = yield* BrowserContext.make(connection, { session: { ...session, timezone: "US/Eastern" } })
-      assertNewYork(yield* readContext(alias, site))
-      for (const zone of fixedZones) {
-        const context = yield* BrowserContext.make(connection, { session: { ...session, timezone: zone.timezone } })
-        assertFixedZone(yield* readContext(context, site), zone)
-      }
-      yield* close(connection)
-    }).pipe(Effect.scoped))
+  for (const form of sessionForms) {
+    for (const lazy of [false, true]) {
+      it.effect(
+        `clearing and detaching temporary overrides restore the Session zone (${
+          lazy ? "lazy" : "eager"
+        }), ${form.name}`,
+        (test) =>
+          Effect.gen(function*() {
+            test.skip(form.skip !== undefined, form.skip)
+            const connection = yield* launch([], undefined, { TZ: "UTC" }, {
+              ...Browser.requestSettings,
+              enabledFeatures: [
+                ...Browser.requestSettings.enabledFeatures,
+                ...(lazy ? ["LazyBlinkTimezoneInit"] : [])
+              ],
+              disabledFeatures: [
+                ...Browser.requestSettings.disabledFeatures,
+                ...(!lazy ? ["LazyBlinkTimezoneInit"] : [])
+              ]
+            })
+            const site = yield* serve()
+            const context = yield* form.make(connection, { timezone: "America/New_York" })
+            const peer = yield* form.make(connection, { timezone: "Europe/Berlin" })
+            const page = yield* Page.open(context)
+            const peerPage = yield* Page.open(peer)
+            yield* Page.navigate(page, site.url, { maxWait: "15 seconds" })
+            yield* Page.navigate(peerPage, site.url, { maxWait: "15 seconds" })
+            const regular = yield* openRegularPage(connection, site.url)
+            const before = yield* readPageDates(page)
+            const peerBefore = yield* readPageDates(peerPage)
+            const regularBefore = yield* readPageDates(regular)
+            assert.strictEqual(before.timezone, "America/New_York")
+            assert.strictEqual(peerBefore.timezone, "Europe/Berlin")
+            assert.strictEqual(regularBefore.timezone, "UTC")
 
-  it.effect("assigned Date calculations stay separate from peers and the browser default", (test) =>
-    Effect.gen(function*() {
-      test.skip(!personasHere, withoutPersonas)
-      const connection = yield* launch([], undefined, { TZ: "UTC" })
-      const site = yield* serve()
-      const regular = yield* openRegularPage(connection, site.url)
-      const regularBefore = yield* readPage(regular)
-      const { product } = yield* connection.send("Browser.getVersion", {})
-      // Keep the native Date name controls in the language they assert.
-      const session = { ...windowsSession(product.replace(/^[^/]*\//, "")), languages: ["en-US", "en"] }
-      const berlin = yield* BrowserContext.make(connection, { session: { ...session, timezone: "Europe/Berlin" } })
-      const newYork = yield* BrowserContext.make(connection, { session: { ...session, timezone: "America/New_York" } })
-      const unassigned = yield* BrowserContext.make(connection, { session: { persona: session.persona } })
-      const native = yield* BrowserContext.make(connection)
-      const [berlinReport, newYorkReport, unassignedReport, nativeReport] = yield* Effect.all([
-        readContext(berlin, site),
-        readContext(newYork, site),
-        readContext(unassigned, site),
-        readContext(native, site)
-      ], { concurrency: "unbounded" })
-      assertNewYork(newYorkReport)
-      for (const scope of scopes) {
-        const reading = berlinReport[scope]
-        assert.strictEqual(reading.timezone, "Europe/Berlin", scope)
-        assert.deepStrictEqual(reading.offsets, [-60, -120, -60, -60, -60, -120], scope)
-        assert.strictEqual(reading.midnight, "2024-12-31T23:00:00.000Z", scope)
-        assert.include(reading.formatted[0]!, "Central European Standard Time", scope)
-        assert.include(reading.formatted[1]!, "Central European Summer Time", scope)
-        assert.deepStrictEqual(unassignedReport[scope], regularBefore[scope], scope)
-        assert.deepStrictEqual(nativeReport[scope], regularBefore[scope], scope)
-      }
-      assert.deepStrictEqual(yield* readPage(regular), regularBefore)
-      assertNewYork(yield* readContext(newYork, site))
-      yield* close(connection)
-    }).pipe(Effect.scoped))
+            yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
+            const temporary = yield* readPageDates(page)
+            assert.strictEqual(temporary.timezone, "Asia/Tokyo")
+            assert.deepStrictEqual(temporary.offsets, Array.from({ length: 6 }, () => -540))
+            yield* page.send("Emulation.setTimezoneOverride", { timezoneId: "" })
+            assert.deepStrictEqual(yield* readPageDates(page), before)
+
+            const { sessionId } = yield* connection.send("Target.attachToTarget", {
+              targetId: page.targetId,
+              flatten: true
+            })
+            yield* connection.attached(sessionId).send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" })
+            assert.deepStrictEqual(yield* readPageDates(page), temporary)
+            yield* connection.send("Target.detachFromTarget", { sessionId })
+            assert.deepStrictEqual(yield* readPageDates(page), before)
+            assert.deepStrictEqual(yield* readPageDates(peerPage), peerBefore)
+            assert.deepStrictEqual(yield* readPageDates(regular), regularBefore)
+            yield* close(connection)
+          }).pipe(Effect.scoped)
+      )
+    }
+
+    it.effect(`refuses unknown and non-IANA zones before allocating a context, ${form.name}`, (test) =>
+      Effect.gen(function*() {
+        test.skip(form.skip !== undefined, form.skip)
+        const connection = yield* launch()
+        const peer = yield* form.make(connection)
+        const persona = yield* form.personaParameters(connection)
+        for (const timezone of ["", "Nowhere/Missing", "GMT+02:00", "Etc/Unknown", "Pacific Standard Time"]) {
+          const error = yield* connection.send("Xrio.createSessionContext", { ...persona, timezone }).pipe(
+            Effect.flip
+          )
+          assert.include(error.message, "timezone", timezone)
+          const { browserContextIds } = yield* connection.send("Target.getBrowserContexts", {})
+          assert.deepStrictEqual([...browserContextIds], [peer.id], timezone)
+        }
+        yield* close(connection)
+      }).pipe(Effect.scoped))
+
+    it.effect(`accepts IANA aliases and fixed-offset zones with native Date behavior, ${form.name}`, (test) =>
+      Effect.gen(function*() {
+        test.skip(form.skip !== undefined, form.skip)
+        const connection = yield* launch([], undefined, { TZ: "UTC" })
+        const site = yield* serve()
+        const alias = yield* form.make(connection, { timezone: "US/Eastern" })
+        assertNewYork(yield* readContext(alias, site))
+        for (const zone of fixedZones) {
+          const context = yield* form.make(connection, { timezone: zone.timezone })
+          assertFixedZone(yield* readContext(context, site), zone)
+        }
+        yield* close(connection)
+      }).pipe(Effect.scoped))
+
+    it.effect(`assigned Date calculations stay separate from peers and the browser default, ${form.name}`, (test) =>
+      Effect.gen(function*() {
+        test.skip(form.skip !== undefined, form.skip)
+        const connection = yield* launch([], undefined, { TZ: "UTC" })
+        const site = yield* serve()
+        const regular = yield* openRegularPage(connection, site.url)
+        const regularBefore = yield* readPage(regular)
+        const berlin = yield* form.make(connection, { timezone: "Europe/Berlin" })
+        const newYork = yield* form.make(connection, { timezone: "America/New_York" })
+        const unassigned = yield* form.make(connection, { personaAlone: true })
+        const native = yield* BrowserContext.make(connection)
+        const [berlinReport, newYorkReport, unassignedReport, nativeReport] = yield* Effect.all([
+          readContext(berlin, site),
+          readContext(newYork, site),
+          readContext(unassigned, site),
+          readContext(native, site)
+        ], { concurrency: "unbounded" })
+        assertNewYork(newYorkReport)
+        for (const scope of scopes) {
+          const reading = berlinReport[scope]
+          assert.strictEqual(reading.timezone, "Europe/Berlin", scope)
+          assert.deepStrictEqual(reading.offsets, [-60, -120, -60, -60, -60, -120], scope)
+          assert.strictEqual(reading.midnight, "2024-12-31T23:00:00.000Z", scope)
+          assert.include(reading.formatted[0]!, "Central European Standard Time", scope)
+          assert.include(reading.formatted[1]!, "Central European Summer Time", scope)
+          assert.deepStrictEqual(unassignedReport[scope], regularBefore[scope], scope)
+          assert.deepStrictEqual(nativeReport[scope], regularBefore[scope], scope)
+        }
+        assert.deepStrictEqual(yield* readPage(regular), regularBefore)
+        assertNewYork(yield* readContext(newYork, site))
+        yield* close(connection)
+      }).pipe(Effect.scoped))
+  }
 })

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { Connection, Page } from "@xrio-dev/driver"
 import { Clock, Effect, Schema } from "effect"
+import { createHash, X509Certificate } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
@@ -11,9 +12,7 @@ import { openSessionPage } from "../SessionPage.ts"
 import { closeBrowser, launchWithPreferences } from "./Launch.ts"
 import { listen } from "./Server.ts"
 import { callSettings } from "./SettingsPage.ts"
-import { onLinux, withoutTrustStore } from "./Skips.ts"
 import { click, clickAndType, type ListCounts, listCounts, type Offering, openList, press } from "./SuggestionLists.ts"
-import { trustDirectory } from "./Trust.ts"
 
 /** A text field at a fixed place, so that a click can find it. */
 const textField = (top: number, attributes: string) =>
@@ -41,8 +40,14 @@ const pages: Record<string, string> = {
     `<datalist id="fruits"><option value="apple"><option value="apricot"><option value="banana"></datalist>`
 }
 
+// This certificate and key belong only to the loopback fixture, and the
+// browser accepts the certificate by its public key alone, on every system,
+// without a trust store: the key protects nothing.
 const key = readFileSync(new URL("./fixtures/network-time-key.pem", import.meta.url))
 const certificate = readFileSync(new URL("./fixtures/network-time-valid.pem", import.meta.url))
+const publicKeyHash = createHash("sha256")
+  .update(new X509Certificate(certificate).publicKey.export({ type: "spki", format: "der" }))
+  .digest("base64")
 
 const serveForm = (request: IncomingMessage, response: ServerResponse) => {
   const form = pages[new URL(request.url ?? "/", "http://127.0.0.1").pathname]
@@ -58,8 +63,8 @@ const forms = Effect.fn("SessionAutofill.forms")(function*() {
 
 /**
  * Serves the forms over HTTPS, with a certificate the browser trusts when it
- * runs with `trustDirectory()`'s store: Chromium lists cards only on a secure
- * page with a valid certificate.
+ * runs with `--ignore-certificate-errors-spki-list` of its key: Chromium lists
+ * cards only on an HTTPS page whose security level is not dangerous.
  */
 const secureForms = Effect.fn("SessionAutofill.secureForms")(function*() {
   return `https://127.0.0.1:${yield* listen(createHttpsServer({ key, cert: certificate }, serveForm))}`
@@ -227,11 +232,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session autofill", (it
       yield* closeBrowser(connection)
     }).pipe(Effect.scoped))
 
-  it.effect("a regular profile's saved address, card and typed values reach no Session page, even through input", (test) =>
+  it.effect("a regular profile's saved address, card and typed values reach no Session page, even through input", () =>
     Effect.gen(function*() {
-      test.skip(!onLinux, withoutTrustStore)
       const site = yield* secureForms()
-      const connection = yield* launchWithPreferences({}, { XDG_DATA_HOME: yield* trustDirectory() })
+      const connection = yield* launchWithPreferences({}, [
+        `--ignore-certificate-errors-spki-list=${publicKeyHash}`
+      ])
       yield* seedAutofill(connection, site)
       // In the regular profile, each is listed under its field and previewed
       // in the form when input moves to it: the fields it would fill match
