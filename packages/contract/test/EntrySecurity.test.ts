@@ -630,6 +630,10 @@ describe("EntrySecurity.entryWith", () => {
         const [given, reason] of [
           ["\\\\?\\Volume{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}\\state", "names no drive and no share"],
           ["\\\\?\\GLOBALROOT\\Device\\Null", "names no drive and no share"],
+          // A `/` in the extended form is part of a name, so neither is a share's root, nor a share's path.
+          ["\\\\?\\UNC\\server\\share/file/", "names no drive and no share"],
+          ["\\\\?\\UNC\\server/share\\x", "names no drive and no share"],
+          ["\\\\?\\UNC\\server\\pipe/x", "names no drive and no share"],
           // A server alone is no share's, and is not fully qualified.
           ["\\\\?\\UNC\\server", "it is not fully qualified"],
           ["\\\\server", "it is not fully qualified"]
@@ -723,15 +727,20 @@ describe("EntrySecurity.nameOf, for every answer", () => {
 
   it("names a folder as nameOf does, a separator at its end its own, and refuses a volume's device given as one", () => {
     for (
-      const [given, name] of [
-        ["C:\\state", "\\\\?\\C:\\state"],
-        ["C:\\state\\", "\\\\?\\C:\\state\\"],
-        ["C:\\", "\\\\?\\C:\\"],
-        ["\\\\?\\C:\\", "\\\\?\\C:\\"],
-        ["\\\\server\\share\\state\\", "\\\\?\\UNC\\server\\share\\state\\"]
+      const [given, name, root] of [
+        ["C:\\state", "\\\\?\\C:\\state", "\\\\?\\C:\\"],
+        ["C:\\state\\", "\\\\?\\C:\\state\\", "\\\\?\\C:\\"],
+        ["C:\\", "\\\\?\\C:\\", "\\\\?\\C:\\"],
+        ["\\\\?\\C:\\", "\\\\?\\C:\\", "\\\\?\\C:\\"],
+        ["\\\\server\\share\\state\\", "\\\\?\\UNC\\server\\share\\state\\", "\\\\?\\UNC\\server\\share\\"]
       ] as const
     ) {
-      assert.deepStrictEqual(EntrySecurity.folderNameOf(given, windowsAs()), { _tag: "Open", name }, given)
+      // Windows' answer is the path itself, so a refusal would name it as "it".
+      assert.deepStrictEqual(
+        EntrySecurity.folderNameOf(given, windowsAs()),
+        { _tag: "Open", name, root, read: "it" },
+        given
+      )
     }
     // A volume's device, a pipe and a share of pipes, each refused as nameOf refuses it.
     for (const given of ["\\\\?\\C:", "\\\\.\\C:", "\\\\.\\pipe\\xrio", "\\\\server\\pipe\\xrio"]) {
@@ -764,7 +773,12 @@ describe("EntrySecurity.nameOf, for every answer", () => {
             + "so Windows would read it from this process's current folder or drive: name it in full"
         })
       } else if (!extended) {
-        assert.deepStrictEqual(named, { _tag: "Open", name: "\\\\?\\C:\\answer" }, path)
+        assert.deepStrictEqual(named, {
+          _tag: "Open",
+          name: "\\\\?\\C:\\answer",
+          root: "\\\\?\\C:\\",
+          read: "Windows reads it as C:\\answer, which"
+        }, path)
       } else {
         // Taken as written, `\\?\` and one name, which names no drive and no share.
         assert.deepStrictEqual(named, {

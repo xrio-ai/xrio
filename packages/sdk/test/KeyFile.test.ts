@@ -43,6 +43,9 @@ const noSuchFile = "there is no such file; xrio serve writes it as it starts"
 const refusedIn = (stateDirectory: string) =>
   Effect.map(readIn(stateDirectory), (read) => (read instanceof KeyUnavailable ? read.reason : read))
 
+/** The text of a string Windows takes, as UTF-16 with its NUL at the end. */
+const wideText = (buffer: Buffer) => buffer.toString("utf16le").replace(/\0$/u, "")
+
 /** A Node program that serves a named pipe at its first argument, answering each connection with its second and ending it, and prints a line as it listens and at each connection. */
 const pipeServer = `
 const [name, line] = process.argv.slice(1)
@@ -686,32 +689,77 @@ describe("KeyFile.read", () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect.runIf(onWindows)(
-    "refuses on Windows a volume's device given as the state directory before any open, and reads the drive's root",
+  it.effect(
+    "refuses on Windows a volume's device given as the state directory by the folder's rule, opening nothing, and opens the key file at a drive's root",
     () =>
       Effect.gen(function*() {
-        const drive = tmpdir().slice(0, 2)
-        // The volume itself, by either form of its device's name, is refused as the folder it would be, by the words
-        // of the rule on the folder, which comes before the key file is opened.
-        for (const volume of [`\\\\?\\${drive}`, `\\\\.\\${drive}`]) {
-          const reason = yield* refusedIn(volume)
+        // A node:ffi whose Windows functions read every path as Windows would read these, find nothing at any open,
+        // and record each name opened; the account is one of a stand-in's own.
+        const opened: Array<string> = []
+        const account = Buffer.alloc(8 + 4 * 5)
+        account.writeUInt8(1, 0)
+        account.writeUInt8(5, 1)
+        account.writeUInt8(5, 7)
+        for (const [index, part] of [21, 1, 2, 3, 1001].entries()) account.writeUInt32LE(part, 8 + 4 * index)
+        const at = 0x1000n
+        const ffi = {
+          dlopen: (library: string) => ({
+            functions: library === "kernel32.dll"
+              ? {
+                GetCurrentProcess: () => 1n,
+                CloseHandle: () => 1,
+                GetFullPathNameW: (path: Buffer, _size: number, answer: Buffer) => {
+                  const read = wideText(path).replaceAll("/", "\\")
+                  answer.write(`${read}\0`, "utf16le")
+                  return read.length
+                },
+                CompareStringOrdinal: () => 1,
+                CreateFileW: (path: Buffer) => {
+                  opened.push(wideText(path))
+                  return 0xffffffffffffffffn
+                }
+              }
+              : {
+                OpenProcessToken: (_process: bigint, _access: number, token: Buffer) => {
+                  token.writeBigUInt64LE(2n, 0)
+                  return 1
+                },
+                GetTokenInformation: (_token: bigint, _kind: number, record: Buffer) => {
+                  record.writeBigUInt64LE(at + 16n, 0)
+                  account.copy(record, 16)
+                  return 1
+                }
+              }
+          }),
+          toBuffer: () => Buffer.alloc(0),
+          getRawPointer: () => at
+        }
+        const onWindowsWith = Effect.provideService(KeyFile.FfiHost, {
+          windows: true,
+          load: () => Promise.resolve(ffi)
+        })
+        // The volume itself, by either form of its device's name, is refused by the folder's rule, with nothing opened.
+        for (const volume of ["\\\\?\\Q:", "\\\\.\\Q:"]) {
+          opened.length = 0
+          const reason = yield* refusedIn(volume).pipe(onWindowsWith)
           assert.include(reason, `the folder it is in, ${volume}, is not read:`, volume)
           assert.include(reason, "names no drive and no share", volume)
+          assert.deepStrictEqual(opened, [], volume)
         }
-        // The drive's root, which holds no key file, is read and found to hold none, the refusal naming the key file by
-        // Windows' reading of the folder: as written in the extended form, and the root itself for `C:/` too.
+        // The drive's root, in each form, opens the key file there, plainly and then with backup semantics, and a
+        // refusal names it by Windows' reading: as written in the extended form, and the root itself for `Q:/` too.
         for (
           const [root, named] of [
-            [`\\\\?\\${drive}\\`, `\\\\?\\${drive}\\engine.key`],
-            [`${drive}\\`, `${drive}\\engine.key`],
-            [`${drive}/`, `${drive}\\engine.key`]
+            ["\\\\?\\Q:\\", "\\\\?\\Q:\\engine.key"],
+            ["Q:\\", "Q:\\engine.key"],
+            ["Q:/", "Q:\\engine.key"]
           ] as const
         ) {
-          const read = yield* readIn(root)
+          opened.length = 0
+          const read = yield* readIn(root).pipe(onWindowsWith)
           assert.instanceOf(read, KeyUnavailable, root)
-          if (!(read instanceof KeyUnavailable)) continue
-          assert.strictEqual(read.reason, noSuchFile, root)
-          assert.strictEqual(read.path, named, root)
+          assert.strictEqual(read instanceof KeyUnavailable ? read.path : "", named, root)
+          assert.deepStrictEqual(opened, ["\\\\?\\Q:\\engine.key", "\\\\?\\Q:\\engine.key"], root)
         }
       })
   )

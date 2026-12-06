@@ -437,13 +437,16 @@ const unopened = (contents: boolean) =>
 /**
  * The start of a name in Windows' extended form that names a drive, as
  * `\\?\C:\`, or a share, as `\\?\UNC\server\share`, with the share as its
- * group, and the separator after the share where there is one. Any other name
- * in that form starts at a device by its device's name, as a pipe, a console,
- * the null device, a volume or a drive's device itself (`\\?\C:`), whose
- * handle Windows calls a disk's for a volume; it is refused even where it
- * leads to a file or a folder on a disk, as a volume's own name does.
+ * group, and the separator after the share where there is one. The server's and
+ * the share's names hold no `/`, which the extended form reads as part of a
+ * name, so that `\\?\UNC\server\share/file/` is not taken for the root of a
+ * share named `share/file/`. Any other name in that form starts at a device by
+ * its device's name, as a pipe, a console, the null device, a volume or a
+ * drive's device itself (`\\?\C:`), whose handle Windows calls a disk's for a
+ * volume; it is refused even where it leads to a file or a folder on a disk, as
+ * a volume's own name does.
  */
-const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\]+\\([^\\]+)(?:\\|$))/iu
+const diskRoot = /^\\\\\?\\(?:[a-z]:\\|unc\\[^\\/]+\\([^\\/]+)(?:\\|$))/iu
 
 /**
  * The shares through which a server gives its named pipes and mailslots, and
@@ -512,9 +515,14 @@ const fullPathOf = (kernel: Pick<Functions["kernel"], "GetFullPathNameW">, path:
 const readingOf = (kernel: Pick<Functions["kernel"], "GetFullPathNameW">, path: string): string | undefined =>
   path.startsWith("\\\\?\\") ? path : fullPathOf(kernel, path)
 
-/** What `nameOf` gives: the one name `entryWith` opens, or why it opens none. */
+/**
+ * What `nameOf` or `folderNameOf` gives for a path: the name, in the extended
+ * form, it is opened by or that a name is joined to, with the root of drive
+ * or share it starts with and how a refusal names what Windows read; or why
+ * it gives none.
+ */
 export type NameToOpen =
-  | { readonly _tag: "Open"; readonly name: string }
+  | { readonly _tag: "Open"; readonly name: string; readonly root: string; readonly read: string }
   | { readonly _tag: "Refused"; readonly reason: string }
 
 /** How Windows reads a path and a share's name, as `nameOf` asks it (`windowsReadingOf`). */
@@ -561,19 +569,10 @@ const refused = (reason: string): NameToOpen => ({ _tag: "Refused", reason })
  * either, which Windows opens as written, so that nothing is read again
  * between the answer and the open.
  */
-export const folderNameOf = (path: string, windows: WindowsReading): NameToOpen => ruledName(path, windows).named
-
-/**
- * The name `folderNameOf` gives `path`, with the root of drive or share it
- * starts with, and how a refusal names what Windows read.
- */
-const ruledName = (
-  path: string,
-  windows: WindowsReading
-): { readonly named: NameToOpen; readonly root?: string; readonly read?: string } => {
-  if (!isFullyQualifiedOn("win32", path)) return { named: refused(notFullyQualified) }
+export const folderNameOf = (path: string, windows: WindowsReading): NameToOpen => {
+  if (!isFullyQualifiedOn("win32", path)) return refused(notFullyQualified)
   const answer = windows.fullPath(path)
-  if (answer === undefined) return { named: refused("Windows could not read it as a path") }
+  if (answer === undefined) return refused("Windows could not read it as a path")
   const name = /^[a-z]:\\/iu.test(answer)
     ? `\\\\?\\${answer}`
     : /^\\\\[?.]\\/u.test(answer)
@@ -584,24 +583,20 @@ const ruledName = (
   const read = answer === path ? "it" : `Windows reads it as ${answer}, which`
   const root = diskRoot.exec(name)
   if (root === null) {
-    return {
-      named: refused(
-        `${read} names no drive and no share, as a pipe's or another device's name does, and only a file or a `
-          + "folder on a drive or a share is read"
-      )
-    }
+    return refused(
+      `${read} names no drive and no share, as a pipe's or another device's name does, and only a file or a folder `
+        + "on a drive or a share is read"
+    )
   }
   const share = root[1]
   if (share !== undefined && windows.isPipeShare(share)) {
-    return {
-      named: refused(
-        `${read} is in the share ${
-          JSON.stringify(share)
-        }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
-      )
-    }
+    return refused(
+      `${read} is in the share ${
+        JSON.stringify(share)
+      }, through which a server gives its pipes and mailslots, not files, and only a file or a folder is read`
+    )
   }
-  return { named: { _tag: "Open", name }, root: root[0], read }
+  return { _tag: "Open", name, root: root[0], read }
 }
 
 /**
@@ -614,12 +609,11 @@ const ruledName = (
  * Windows opens a file by such a name, though it asks for a folder.
  */
 export const nameOf = (path: string, windows: WindowsReading): NameToOpen => {
-  const { named, root, read } = ruledName(path, windows)
-  if (named._tag === "Refused" || root === undefined) return named
-  return /[\\/]$/u.test(named.name) && named.name !== root
+  const named = folderNameOf(path, windows)
+  return named._tag === "Open" && /[\\/]$/u.test(named.name) && named.name !== named.root
     ? refused(
-      `${read} ends in a separator, which asks for a folder, though through a share Windows opens a file by such a `
-        + "name: name it without that end"
+      `${named.read} ends in a separator, which asks for a folder, though through a share Windows opens a file by `
+        + "such a name: name it without that end"
     )
     : named
 }

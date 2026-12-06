@@ -324,7 +324,7 @@ const readOpened = Effect.fn("KeyFile.readOpened")(function*(
  * reads no file.
  */
 const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(directory: string) {
-  // Named as written until the folder is read as Windows reads it, and then by the path that is read.
+  // Named as written until the folder is read as Windows reads it, and then by Windows' reading of it.
   const written = joinedAsWrittenOn("win32", directory, fileName)
   const refusedAt = (path: string) =>
     Effect.mapError((failure: SecurityCallFailed) => unavailableAt(path)(failure.reason))
@@ -345,7 +345,9 @@ const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(directory: st
   // The state directory as Windows reads it, a relative one from this process's working directory, held to the read's
   // rule as a folder, and then its key file's name joined to it: so a volume given as the folder is refused, and an
   // ordinary path is the folder the Engine resolves, whatever ends its name. The key file is read by the folder's name
-  // in the extended form, and named by Windows' reading, as a user would write it.
+  // in the extended form, and named by Windows' reading, as a user would write it. `folderNameOf` asks Windows again,
+  // of that reading, and gets it back as it is, since Windows reads its own answer as itself, as each answer the
+  // read's 80 spellings record does; so the folder named and the folder read are one.
   const windows = Windows.windowsReadingOf(functions.kernel)
   const folder = yield* Effect.try({
     try: () => {
