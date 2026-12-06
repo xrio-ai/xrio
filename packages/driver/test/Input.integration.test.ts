@@ -991,7 +991,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const world = yield* IsolatedWorld.make(page)
         const hand = yield* instant(page)
         // The page's listener keeps each notch's event from the driver's, and nothing scrolls: the driver hears no
-        // notch, judges the first by the page's frame half a second on, and turns all five.
+        // notch, judges each by the page's second frame after it, and turns all five.
         yield* Input.scroll(hand, world, {
           x: Input.ScrollDistance.make(0),
           y: Input.ScrollDistance.make(600),
@@ -1020,7 +1020,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         const world = yield* IsolatedWorld.make(page)
         const hand = yield* instant(page)
         // Each notch goes into the frame of the other site, which scrolls where the driver cannot see, and the driver
-        // hears none: half a second on, the page's frame judges the notch as over a frame it can read, which ends the
+        // hears none: the page's second frame after it judges the notch as over a frame it can read, which ends the
         // axis after its first notch, and the scroll goes on to its other axis.
         yield* Input.scroll(hand, world, {
           x: Input.ScrollDistance.make(240),
