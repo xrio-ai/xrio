@@ -397,46 +397,69 @@ class _Windows(NamedTuple):
     calls: Calls
 
 
-def _holder_refusal(path: str, windows: _Windows) -> str | None:
-    """Why ``path``, a state directory as given, is refused by the folder that holds it, or ``None`` where it is not.
+def _folder_above(name: str, root: str) -> str | None:
+    r"""The folder above ``name``, a name in the extended form as ``_folder_named`` gives it, within ``root``.
 
-    The folder that holds it, or, where that is not there, the nearest folder
-    above it that is, must let no account but this user, the system and the
-    Administrators group add, rename or delete what it holds, and be owned by
-    one of them, as the Engine holds it (``parent_problem_of``), by its owner
-    and access list read from one handle (``read_entry``) before anything
-    resolves the path: such an account could put a link to a pipe of its own
-    at the path between the client's read of it and its resolve, which opens
-    the path by its name again. A drive's or a share's root, which no folder
-    holds, has none to read. No folder above that one is read: an account that
-    can change one of those can move the whole path, as the Engine says too.
+    ``root`` is the root of the drive or the share ``name`` starts with. By
+    Windows' reading, which splits such a name at ``\`` alone, without the
+    separators a doubled one leaves at its end, and never above ``root``,
+    which no folder holds; ``None`` where ``name`` is that root.
+    """
+    bare = root.rstrip("\\")
+    trimmed = name.rstrip("\\")
+    if len(trimmed) <= len(bare):
+        return None
+    above = trimmed[: trimmed.rindex("\\")].rstrip("\\")
+    return root if len(above) <= len(bare) else above
+
+
+def _holder_refusal(path: str, windows: _Windows) -> str | None:
+    r"""Why ``path``, a state directory as given, is refused by the folder that holds it, or ``None`` where it is not.
+
+    The folder that holds it is the one above Windows' reading of it
+    (``_folder_named``), not above its text, so that the folder that holds
+    ``<folder>\state\.`` is the one ``<folder>`` is in; it is named in the
+    extended form, which Windows opens as written. That folder, or, where it
+    is not there, the nearest folder above it that is, must let no account but
+    this user, the system and the Administrators group add, rename or delete
+    what it holds, and be owned by one of them, as the Engine holds it
+    (``parent_problem_of``), by its owner and access list read from one handle
+    (``read_entry``) before anything resolves the path: such an account could
+    put a link to a pipe of its own at the path between the client's read of
+    it and its resolve, which opens the path by its name again. A folder there
+    that is a link or a junction is refused, failing closed, since the folder
+    the path is then in is the one it leads to, which is not read. A drive's
+    or a share's root, which no folder holds, has none to read. No folder
+    above that one is read: an account that can change one of those can move
+    the whole path, as the Engine says too.
 
     Raises:
         OSError: The folder or the account this process runs as could not be read.
     """
     named = _folder_named(path, windows.reading)
-    if isinstance(named, str) or named.name.rstrip("\\") == named.root.rstrip("\\"):
-        return None
-    holder = ntpath.dirname(path)
-    while True:
-        held = _folder_named(holder, windows.reading)
-        if isinstance(held, str):
-            return f"the folder it is in, {holder}, is not read: {held}"
-        entry = read_entry(windows.calls, held.name)
+    if isinstance(named, str):
+        # ``_windows_refusal`` holds the same rule and refuses first; refused here too, failing closed.
+        return named
+    holder = _folder_above(named.name, named.root)
+    while holder is not None:
+        entry = read_entry(windows.calls, holder)
         if entry is not None:
-            break
-        above = ntpath.dirname(holder)
-        if above == holder:
-            return "no folder above it is there"
-        holder = above
-    problem = parent_problem_of(entry.access_list, entry.owner, windows.calls.user())
-    if problem is None:
-        return None
-    return (
-        f"the folder it is in, {holder}: {problem}, so another account could put a link to a pipe of its own in its "
-        "place before the client resolves it: choose a folder within one only this user may change, as one under this "
-        "user's profile, or give the client its key"
-    )
+            if entry.kind == "Link":
+                return (
+                    f"the folder it is in, {holder}, is a link or a junction, so the folder that holds it is the one "
+                    "that leads to, which is not read before the client resolves it: name the path through the folder "
+                    "it leads to, or give the client its key"
+                )
+            problem = parent_problem_of(entry.access_list, entry.owner, windows.calls.user())
+            if problem is None:
+                return None
+            return (
+                f"the folder it is in, {holder}: {problem}, so another account could put a link to a pipe of its own "
+                "in its place before the client resolves it: choose a folder within one only this user may change, as "
+                "one under this user's profile, or give the client its key"
+            )
+        holder = _folder_above(holder, named.root)
+    return None if named.name.rstrip("\\") == named.root.rstrip("\\") else "no folder above it is there"
 
 
 def _windows_door(path: str, windows: _Windows) -> str | None:

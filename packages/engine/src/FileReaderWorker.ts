@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The worker thread that reads files of the Engine's own, and the folders
+ * Storage judges, on Windows, and makes the folders Storage makes private
+ * there (`WindowsFileReads.throughWorker`): for each request,
+ * `AccessList.readFile`, `AccessList.readEntry` where it asks for no bytes,
+ * or `AccessList.makePrivateFolder`, whose calls through `node:ffi` hold
+ * this thread, and not the one that asked, for as long as the file system
+ * takes; then its answer, what it read or made or why it could not, by the
+ * request's number: a read of a name with nothing there ends after Node's
+ * own `lstat`, so a later request's answer may come first. It imports
+ * `AccessList` alone, so that a worker loads no more of the Engine than the
+ * calls need.
+ */
+import { Effect } from "effect"
+import { parentPort } from "node:worker_threads"
+import * as AccessList from "./AccessList.ts"
+import type { Answer, Request } from "./WindowsFileReads.ts"
+
+/** What `request` asks of Windows, made here, as its answer. */
+const answerTo = (request: Request): Effect.Effect<Answer, AccessList.AccessListUnavailable> => {
+  const { id, path } = request
+  if (request.kind === "Make") return Effect.map(AccessList.makePrivateFolder(path), (made) => ({ id, made }))
+  const found = request.limit === undefined
+    ? AccessList.readEntry(path).pipe(
+      Effect.map((entry) => (entry === undefined ? undefined : { ...entry, contents: undefined }))
+    )
+    : AccessList.readFile(path, request.limit)
+  return Effect.map(found, (read) => ({ id, found: read }))
+}
+
+parentPort?.on("message", (request: Request) => {
+  const answer = answerTo(request).pipe(
+    Effect.catch((error) =>
+      Effect.succeed<Answer>({ id: request.id, failure: { path: error.path, reason: error.reason } })
+    )
+  )
+  // Asynchronous where nothing is at the name: whether anything is there is then read by Node's own `lstat`.
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
+  void Effect.runPromise(answer).then((answered) => parentPort?.postMessage(answered))
+})

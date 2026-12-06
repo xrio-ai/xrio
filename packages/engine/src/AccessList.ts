@@ -383,6 +383,14 @@ export const readEntry = Effect.fn("AccessList.readEntry")(function*(path: strin
   return found === undefined ? undefined : { ...found, list: fromWindows(found.list) } satisfies Read
 })
 
+/**
+ * A read of what the entry at a path is, as `readEntry` gives it: that
+ * function, or the same read made elsewhere, as on a worker thread, where a
+ * file system that stalls holds that thread and not the caller's
+ * (`WindowsFileReads`).
+ */
+export type EntryRead = (path: string) => Effect.Effect<Read | undefined, AccessListUnavailable>
+
 /** What the file at `path` is, as `readEntry` gives it, with its bytes, read from the same handle. */
 export interface ReadFile extends Read {
   /** Its bytes, up to one past the limit asked for; none where it is no regular file, or a link or a junction. */
@@ -403,9 +411,9 @@ export const readFile = Effect.fn("AccessList.readFile")(function*(path: string,
   return { ...entry, list: fromWindows(found.list), contents } satisfies ReadFile
 })
 
-/** The access list of the file or folder at `path` (`readEntry`), or a failure where nothing is there. */
-export const read = Effect.fn("AccessList.read")(function*(path: string) {
-  const found = yield* readEntry(path)
+/** The access list of the file or folder at `path`, read by `readAt` (`readEntry`), or a failure where nothing is there. */
+export const read = Effect.fn("AccessList.read")(function*(path: string, readAt: EntryRead = readEntry) {
+  const found = yield* readAt(path)
   if (found === undefined) return yield* new AccessListUnavailable({ path, reason: "there is no file or folder there" })
   return found.list
 })
@@ -482,9 +490,10 @@ const heldProblem = Effect.fn("AccessList.heldProblem")(function*(
   path: string,
   depth: number,
   passing: (depth: number, kind: EntryKind) => ReadonlyArray<Entry>,
-  identifier: string
+  identifier: string,
+  readAt: EntryRead
 ) {
-  const found = yield* readEntry(path).pipe(
+  const found = yield* readAt(path).pipe(
     Effect.map((entry) => ({ entry })),
     Effect.catch((error) => Effect.succeed({ failure: `${path} within it: ${error.reason}` }))
   )
@@ -520,10 +529,16 @@ const entryJudgment = (path: string, entry: Read, passed: ReadonlyArray<Entry>, 
  * (`nameOrLinkProblem`); then each is read through one handle on it, and held
  * to exactly the list the folder's own passes on to it at its depth
  * (`heldProblem`, `passedOn`), the folder's own list read once, or given as
- * `own` where the caller read it with the folder's owner. An entry made after
- * the listing is not read; one gone meanwhile is passed over.
+ * `own` where the caller read it with the folder's owner. Each read is made
+ * by `readAt`, `readEntry` unless the caller gives the same read made
+ * elsewhere (`EntryRead`). An entry made after the listing is not read; one
+ * gone meanwhile is passed over.
  */
-export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(folder: string, own?: AccessList) {
+export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(
+  folder: string,
+  own?: AccessList,
+  readAt: EntryRead = readEntry
+) {
   const extended = win32.toNamespacedPath(folder)
   const entries = yield* Effect.tryPromise({
     try: () => readdir(extended, { recursive: true, withFileTypes: true }),
@@ -543,9 +558,9 @@ export const problemWithin = Effect.fn("AccessList.problemWithin")(function*(fol
   }
   if (paths.length === 0) return undefined
   const identifier = yield* user
-  const passing = passedAtDepth((own ?? (yield* read(folder))).entries ?? [])
+  const passing = passedAtDepth((own ?? (yield* read(folder, readAt))).entries ?? [])
   for (const { path, depth } of paths) {
-    const problem = yield* heldProblem(path, depth, passing, identifier)
+    const problem = yield* heldProblem(path, depth, passing, identifier, readAt)
     if (problem !== undefined) return problem
   }
   return undefined
@@ -564,11 +579,16 @@ const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message : S
  * already have been read or changed; and changing a list passes it on to
  * what the folder holds, a hard link's other name and an entry another
  * account owns among it. `own` is the folder's own list where the caller
- * read it with the folder's owner, from one handle (`readEntry`).
+ * read it with the folder's owner, from one handle (`readEntry`); `readAt`
+ * makes each read, as `problemWithin` says.
  */
-export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(folder: string, own?: AccessList) {
-  const list = own ?? (yield* read(folder))
-  const problem = refusalOf(list, yield* user) ?? (yield* problemWithin(folder, list))
+export const requirePrivate = Effect.fn("AccessList.requirePrivate")(function*(
+  folder: string,
+  own?: AccessList,
+  readAt: EntryRead = readEntry
+) {
+  const list = own ?? (yield* read(folder, readAt))
+  const problem = refusalOf(list, yield* user) ?? (yield* problemWithin(folder, list, readAt))
   return problem === undefined ? undefined : yield* new AccessListUnavailable({ path: folder, reason: problem })
 })
 
@@ -601,7 +621,8 @@ export const heldEntryJudgment = Effect.fn("AccessList.heldEntryJudgment")(funct
  * (`problemWithin`).
  */
 export const heldFolderProblem = Effect.fn("AccessList.heldFolderProblem")(function*(folder: string) {
-  return (yield* heldProblem(folder, 1, yield* passingAbove(folder), yield* user)) ?? (yield* problemWithin(folder))
+  return (yield* heldProblem(folder, 1, yield* passingAbove(folder), yield* user, readEntry))
+    ?? (yield* problemWithin(folder))
 })
 
 /**

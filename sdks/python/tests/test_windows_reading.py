@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from conftest import SPELLINGS, place_of, reason_of, spellings_at
+from conftest import place_of, reason_of, spellings_at, spellings_table
 from hypothesis import given
 from hypothesis import strategies as st
 from test_windows_access import acl_bytes
@@ -59,6 +59,9 @@ def rewritten(opened: str) -> str:
         "so that the two would reach different entries: name it in the ordinary form, as C:\\folder"
     )
 
+
+SPELLINGS = spellings_table()
+"""The table of spellings, which this module reads throughout."""
 
 RECORDED = place_of(SPELLINGS["recorded"]["base"], SPELLINGS["recorded"]["pipe"])
 """The place the answers were recorded at, on the runner."""
@@ -305,18 +308,22 @@ def test_on_windows_reads_each_spelling_as_the_table_records_it_and_holds_it_to_
 
 
 class _Folders:
-    """Windows' entry calls as stand-ins: every name opened is a folder whose list is ``acl``, owned by ``owner``."""
+    """Windows' entry calls as stand-ins: every name opened is a folder whose list is ``acl``, owned by ``owner``.
 
-    def __init__(self, acl: bytes, owner: str) -> None:
-        self.acl, self.owner_account = acl, owner
+    A name in ``links`` reads as a link or a junction, by its attributes.
+    """
+
+    def __init__(self, acl: bytes, owner: str, links: frozenset[str] = frozenset()) -> None:
+        self.acl, self.owner_account, self.links = acl, owner, links
         self.opened: list[str] = []
 
     def open(self, name: str, _backup: bool) -> int:  # noqa: FBT001 (as Calls.open takes it)
         self.opened.append(name)
-        return 7
+        # One handle for each open, by which the stand-in tells the name opened.
+        return len(self.opened)
 
-    def attributes(self, _handle: int) -> int:
-        return 0x10
+    def attributes(self, handle: int) -> int:
+        return 0x410 if self.opened[handle - 1] in self.links else 0x10
 
     def access_list(self, _handle: int) -> bytes:
         return self.acl
@@ -353,16 +360,40 @@ def test_refuses_a_state_directory_whose_holding_folder_another_account_may_chan
     why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), shared.as_calls()))
     assert why is not None
     assert why.startswith(
-        "the folder it is in, C:\\a: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+        "the folder it is in, \\\\?\\C:\\a: its access list lets S-1-5-32-545 (Users) add, rename or delete what it "
+        "holds"
     )
     assert shared.opened == ["\\\\?\\C:\\a"]
+
+
+def test_takes_the_holding_folder_above_windows_reading_of_the_path_not_above_its_text() -> None:
+    # Windows reads `C:\a\state\.` as `C:\a\state`, so the folder that holds it is `C:\a`, not `C:\a\state` itself,
+    # which the path's text would give.
+    shared = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18"), (0x2, "S-1-5-32-545")), USER)
+    reading = stand_in({"C:\\a\\state\\.": "C:\\a\\state"}, [])
+    why = _holder_refusal("C:\\a\\state\\.", _Windows(reading, shared.as_calls()))
+    assert why is not None
+    assert why.startswith("the folder it is in, \\\\?\\C:\\a: its access list lets S-1-5-32-545 (Users) add")
+    assert shared.opened == ["\\\\?\\C:\\a"]
+
+
+def test_refuses_a_holding_folder_that_is_a_link_or_a_junction_opening_nothing_beyond_it() -> None:
+    # Its own list is private, but the folder the path is in is the one it leads to, which is not read.
+    linked = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), USER, frozenset({"\\\\?\\C:\\a"}))
+    why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), linked.as_calls()))
+    assert why == (
+        "the folder it is in, \\\\?\\C:\\a, is a link or a junction, so the folder that holds it is the one that "
+        "leads to, which is not read before the client resolves it: name the path through the folder it leads to, or "
+        "give the client its key"
+    )
+    assert linked.opened == ["\\\\?\\C:\\a"]
 
 
 def test_refuses_a_state_directory_whose_holding_folder_another_account_owns() -> None:
     owned = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), "S-1-5-19")
     why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), owned.as_calls()))
     assert why is not None
-    assert why.startswith("the folder it is in, C:\\a: it is owned by S-1-5-19, another account")
+    assert why.startswith("the folder it is in, \\\\?\\C:\\a: it is owned by S-1-5-19, another account")
     assert owned.opened == ["\\\\?\\C:\\a"]
 
 

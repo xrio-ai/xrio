@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -16,6 +16,7 @@ import {
   type Spelling,
   spellingsAt
 } from "xrio-contract/test/Spellings"
+import * as AccessList from "../src/AccessList.ts"
 import * as Storage from "../src/Storage.ts"
 import * as WindowsPaths from "../src/WindowsPaths.ts"
 import * as WindowsSecurity from "../src/WindowsSecurity.ts"
@@ -41,6 +42,13 @@ const waysIn = {
   findOwnFolder: (path: string) => Effect.asVoid(Storage.findOwnFolder(path)),
   openStateDirectory: (path: string) => Effect.asVoid(Storage.openStateDirectory(path)),
   systemPath: (path: string) => Effect.asVoid(Storage.systemPath(path))
+}
+
+/** The ways in that open a folder, and so read the folder that holds it before anything resolves the path. */
+const foldersOpened = {
+  findStateDirectory: waysIn.findStateDirectory,
+  findOwnFolder: waysIn.findOwnFolder,
+  openStateDirectory: waysIn.openStateDirectory
 }
 
 /** Whether `spelling` is one the folder's rule refuses: all the read refuses but a separator at the end, which a folder may have. */
@@ -200,23 +208,74 @@ describe.runIf(onWindows)(
           icacls(holder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
           const given = join(holder, "state")
           symlinkSync(`\\\\.\\pipe\\${pipe}`, given, "file")
-          for (
-            const [name, wayIn] of Object.entries({
-              findStateDirectory: waysIn.findStateDirectory,
-              findOwnFolder: waysIn.findOwnFolder,
-              openStateDirectory: waysIn.openStateDirectory
-            })
-          ) {
+          for (const [name, wayIn] of Object.entries(foldersOpened)) {
             const refused = yield* Effect.flip(wayIn(given))
             assert.strictEqual(refused.path, given, name)
             assert.include(
               refused.reason,
-              `the folder it is in, ${holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what `,
+              `the folder it is in, ${
+                win32.toNamespacedPath(holder)
+              }: its access list lets S-1-5-32-545 (Users) add, rename or delete what `,
               name
             )
           }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes the holding folder above Windows' reading of the path, not above its text, at each way in that opens a folder",
+      () =>
+        Effect.gen(function*() {
+          // Windows reads `<holder>\state\.` as `<holder>\state`, so the folder that holds it is `<holder>`, which Users
+          // may change, and not `state` itself, which the path's text would give.
+          const holder = join(yield* folder, "shared")
+          mkdirSync(holder)
+          icacls(holder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+          mkdirSync(join(holder, "state"))
+          const given = `${holder}\\state\\.`
+          for (const [name, wayIn] of Object.entries(foldersOpened)) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.strictEqual(refused.path, given, name)
+            assert.include(
+              refused.reason,
+              `the folder it is in, ${
+                win32.toNamespacedPath(holder)
+              }: its access list lets S-1-5-32-545 (Users) add, rename or delete what `,
+              name
+            )
+          }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a folder whose holding folder is a junction, to a folder Users may change, at each way in that opens a folder, making nothing",
+      () =>
+        Effect.gen(function*() {
+          // The junction's own list is this user's, but the folder the path is then in is the one it leads to.
+          const parent = yield* folder
+          const shared = join(parent, "shared")
+          mkdirSync(shared)
+          icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+          const junction = join(parent, "junction")
+          symlinkSync(shared, junction, "junction")
+          const given = join(junction, "state")
+          for (const [name, wayIn] of Object.entries(foldersOpened)) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.deepStrictEqual(
+              [refused.path, refused.reason],
+              [
+                given,
+                `the folder it is in, ${
+                  win32.toNamespacedPath(junction)
+                }, is a link or a junction, so the folder that holds it is the one that leads to, which is not read `
+                + "before the path is resolved: name the path through the folder it leads to"
+              ],
+              name
+            )
+          }
+          assert.isFalse(existsSync(join(shared, "state")))
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 
@@ -245,15 +304,13 @@ describe.runIf(onWindows)(
           const device = join(yield* folder, "NUL")
           const given = join(device, "state")
           const reason = reasonOf({ given: device, answer: "\\\\.\\NUL", refused: "noDisk" })
-          // As the folder that holds it, read before anything resolves the path, where a way in opens a folder; as a
-          // part of the walk to the missing folder, at `systemPath`.
-          const opened = yield* Effect.flip(waysIn.openStateDirectory(given))
-          assert.deepStrictEqual(
-            [opened.path, opened.reason],
-            [given, `the folder it is in, ${device}, cannot be read: ${reason}`]
-          )
-          const walked = yield* Effect.flip(waysIn.systemPath(given))
-          assert.deepStrictEqual([walked.path, walked.reason], [device, reason])
+          // Windows reads the folder that holds it, by the full path, as the entry named `NUL`, which is missing, so
+          // the folder above is read in its place; then each way in refuses the part by Windows' reading of it alone,
+          // as the walk to the missing folder reaches it.
+          for (const wayIn of [waysIn.openStateDirectory, waysIn.systemPath]) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.deepStrictEqual([refused.path, refused.reason], [device, reason])
+          }
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 
@@ -310,6 +367,15 @@ describe.runIf(onWindows)(
             // resolved path, as one not private or no folder is; nothing there is none; and Node's failure is the look's.
             const reached = yield* resolvedByNode(given)
             if ("resolved" in reached) {
+              // A file is refused as no folder, by its resolved path, once resolved: nothing before the resolve refused it.
+              if (lstatSync(win32.toNamespacedPath(reached.resolved)).isFile()) {
+                assert.deepStrictEqual(
+                  [refusal?.path, refusal?.reason],
+                  [reached.resolved, "it is not a folder"],
+                  given
+                )
+                continue
+              }
               if (Result.isSuccess(found)) assert.strictEqual(found.success, reached.resolved, given)
               else assert.strictEqual(refusal?.path, reached.resolved, `${given}: ${refusal?.reason}`)
               // Where the path resolved is the path given, its refusal is not one of those that come before the resolve.
@@ -322,6 +388,10 @@ describe.runIf(onWindows)(
               assert.deepStrictEqual([refusal?.path, refusal?.reason], [given, reached.message], given)
             }
           }
+          // A private folder beside them, made as `xrio` makes one, is taken by the look whole.
+          const made = join(base, "private")
+          assert.isTrue(yield* AccessList.makePrivateFolder(made))
+          assert.strictEqual(yield* Storage.findStateDirectory(made), yield* Effect.promise(() => realpath(made)))
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

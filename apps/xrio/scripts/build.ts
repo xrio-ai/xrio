@@ -37,12 +37,12 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as WorkspaceFiles from "@xrio-dev/content/Files"
 import { personaLibraryFolder } from "@xrio-dev/engine/Files"
+import * as WorkspaceScripts from "@xrio-dev/engine/Scripts"
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 import { fileURLToPath } from "node:url"
 import { type Plugin, rolldown } from "rolldown"
 import { pinFileName } from "../src/PinnedBuild.ts"
-import * as WorkspaceScripts from "../src/Scripts.ts"
 import * as BundledFiles from "./BundledFiles.ts"
 import * as BundledScripts from "./BundledScripts.ts"
 import { pinOfListFile, writePin } from "./PinnedBuildWriter.ts"
@@ -61,7 +61,7 @@ const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as c
 /**
  * Each workspace module of where scripts the bundle starts are, with the
  * bundle's module in its place: the content package's (`Files.ts`, and
- * `BundledFiles.ts` in its place) and `xrio`'s own (`Scripts.ts`, and
+ * `BundledFiles.ts` in its place) and the Engine's (`Scripts.ts`, and
  * `BundledScripts.ts`).
  */
 const bundledInPlace: ReadonlyMap<string, string> = new Map([
@@ -70,7 +70,7 @@ const bundledInPlace: ReadonlyMap<string, string> = new Map([
     fileURLToPath(new URL("./BundledFiles.ts", import.meta.url))
   ],
   [
-    fileURLToPath(new URL("../src/Scripts.ts", import.meta.url)),
+    fileURLToPath(import.meta.resolve("@xrio-dev/engine/Scripts")),
     fileURLToPath(new URL("./BundledScripts.ts", import.meta.url))
   ]
 ])

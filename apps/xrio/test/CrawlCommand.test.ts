@@ -82,7 +82,8 @@ const settingsAsRead = Effect.gen(function*() {
     "probe",
     { settings: settingsFlags },
     ({ settings }) =>
-      Effect.map(readSettings(Option.none(), settings), ({ reads }) => {
+      // No default build looked for, which would read the stand-in place's home on this host's file system.
+      Effect.map(readSettings(Option.none(), settings, { resolveDefault: false }), ({ reads }) => {
         found.push(reads)
       })
   )

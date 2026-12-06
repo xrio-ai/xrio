@@ -10,14 +10,16 @@
 // - `throw`: throws, uncaught, which ends the worker with an error and then
 //   an exit;
 // - any other: answers a file whose bytes are the path's text, with an empty
-//   access list.
+//   access list, or, for a read that asks for no bytes, the file alone; and
+//   to a request to make a folder, that it made it.
 import { parentPort } from "node:worker_threads"
 import type { Answer, Request } from "../src/WindowsFileReads.ts"
 
 // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
 const answer = (given: Answer) => parentPort?.postMessage(given)
 
-parentPort?.on("message", ({ id, path }: Request) => {
+parentPort?.on("message", (request: Request) => {
+  const { id, path } = request
   if (path.startsWith("hold:")) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(path.slice("hold:".length)))
     answer({ id, found: undefined })
@@ -27,6 +29,8 @@ parentPort?.on("message", ({ id, path }: Request) => {
     process.exit(3)
   } else if (path === "throw") {
     throw new Error("a stand-in's uncaught error")
+  } else if (request.kind === "Make") {
+    answer({ id, made: true })
   } else {
     answer({
       id,
@@ -36,7 +40,7 @@ parentPort?.on("message", ({ id, path }: Request) => {
         links: 1,
         owner: "S-1-5-18",
         list: { entries: [], protected: true },
-        contents: Buffer.from(path)
+        contents: request.limit === undefined ? undefined : Buffer.from(path)
       }
     })
   }

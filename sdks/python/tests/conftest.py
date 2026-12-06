@@ -178,11 +178,18 @@ else:
         pytest.skip("only Windows keeps a link's target as its object manager names it")
 
 
-SPELLINGS: dict[str, Any] = json.loads(
-    (REPOSITORY / "packages" / "contract" / "test" / "Spellings.cases.json").read_text(encoding="utf-8")
-)
-"""The spellings of a path, each with Windows' answer for it and the read's verdict, which the contract's tests read
-too, each written by the names of a place's parts in braces, as ``{base}``."""
+@functools.cache
+def spellings_table() -> dict[str, Any]:
+    """The spellings of a path, each with Windows' answer for it and the read's verdict, which the contract's tests read
+    too, each written by the names of a place's parts in braces, as ``{base}``.
+
+    Read from the repository at the first call, not as this module loads, so that a run of the package's tests from a
+    copy of the SDK alone, which ``test-check.sh`` makes, collects them.
+    """
+    table: dict[str, Any] = json.loads(
+        (REPOSITORY / "packages" / "contract" / "test" / "Spellings.cases.json").read_text(encoding="utf-8")
+    )
+    return table
 
 
 def place_of(base: str, pipe: str) -> dict[str, str]:
@@ -211,7 +218,7 @@ def spellings_at(place: dict[str, str]) -> list[dict[str, Any]]:
             value = value.replace("{" + part + "}", text)
         return value
 
-    return [{key: at(value) for key, value in spelling.items()} for spelling in SPELLINGS["spellings"]]
+    return [{key: at(value) for key, value in spelling.items()} for spelling in spellings_table()["spellings"]]
 
 
 def reason_of(spelling: dict[str, Any]) -> str | None:

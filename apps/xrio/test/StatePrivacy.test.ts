@@ -265,7 +265,7 @@ describe("the Engine's private files", () => {
       if (onWindows) {
         // Another account could make it first, or put a folder of its own in its place.
         const refused = yield* Effect.flip(Storage.openStateDirectory(given, { refuseShared: true }))
-        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `the folder it is in, ${win32.toNamespacedPath(parent)}: `)
         assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
         assert.deepStrictEqual(readdirSync(parent), [])
         return
@@ -285,7 +285,7 @@ describe("the Engine's private files", () => {
         yield* AccessList.requirePrivate(directory)
         const refused = yield* Effect.flip(Storage.findStateDirectory(directory))
         assert.strictEqual(refused.path, directory)
-        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `the folder it is in, ${win32.toNamespacedPath(parent)}: `)
         assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -300,7 +300,7 @@ describe("the Engine's private files", () => {
         yield* AccessList.requirePrivate(browsers)
         const refused = yield* Effect.flip(Storage.findOwnFolder(browsers))
         assert.strictEqual(refused.path, browsers)
-        assert.include(refused.reason, `the folder it is in, ${parent}`)
+        assert.include(refused.reason, `the folder it is in, ${win32.toNamespacedPath(parent)}: `)
         assert.include(refused.reason, `${users} (Users) add, rename or delete what it holds`)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
@@ -339,7 +339,9 @@ describe("the Engine's private files", () => {
           const refused = yield* Effect.flip(refusal)
           assert.include(
             refused.reason,
-            `the folder it is in, ${owned}: it is owned by ${localService}, another account, which may change its `
+            `the folder it is in, ${
+              win32.toNamespacedPath(owned)
+            }: it is owned by ${localService}, another account, which may change its `
               + "access list whatever the list says"
           )
         }
@@ -577,15 +579,14 @@ describe("the Engine's private files", () => {
       Effect.gen(function*() {
         const parent = yield* folder
         // Each ends, refused, well before the case's limit.
-        // Written with either separator, as the path module splits on both.
+        // Written with either separator, as the path module splits on both. Refused first by the rule on Windows'
+        // reading and Node's, which the open holds the path to before it reads the folder that holds it, in words that
+        // name Node's reading, without the part.
         for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
           const given = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}state`
           const refused = yield* Effect.flip(Storage.openStateDirectory(given))
           assert.strictEqual(refused.path, given)
-          assert.include(
-            refused.reason,
-            `its part ${JSON.stringify(part)} is not read in a path given in its extended form`
-          )
+          assert.include(refused.reason, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, part)
           assert.deepStrictEqual(readdirSync(parent), [], part)
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

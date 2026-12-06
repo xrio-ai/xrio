@@ -649,8 +649,45 @@ def test_on_windows_refuses_a_state_directory_whose_holding_folder_another_accou
         read_key(state_directory)
     assert str(refused.value).startswith(
         f"No key was given, and the Engine's state directory {str(state_directory)!r} is not read: the folder it is "
-        f"in, {holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds, so another "
-        "account could put a link to a pipe of its own in its place"
+        f"in, \\\\?\\{holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds, so "
+        "another account could put a link to a pipe of its own in its place"
+    )
+
+
+@ON_WINDOWS
+def test_on_windows_takes_the_holding_folder_above_windows_reading_of_the_state_directory(tmp_path: Path) -> None:
+    # Windows reads `<holder>\state\.` as `<holder>\state`, so the folder that holds it is `<holder>`, which Users may
+    # change, and not `state` itself, which the path's text would give.
+    holder = tmp_path / "shared"
+    holder.mkdir()
+    icacls(holder, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+    (holder / "state").mkdir()
+    state_directory = f"{holder}\\state\\."
+    with pytest.raises(KeyFileError) as refused:
+        read_key(state_directory)
+    assert str(refused.value).startswith(
+        f"No key was given, and the Engine's state directory {state_directory!r} is not read: the folder it is in, "
+        f"\\\\?\\{holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    )
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_state_directory_whose_holding_folder_is_a_junction(tmp_path: Path) -> None:
+    # The junction's own list is this user's, but the folder the state directory is then in is the one it leads to,
+    # which Users may change and which is not read before the resolve.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+    junction = tmp_path / "junction"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(shared)], check=True, capture_output=True)
+    state_directory = junction / "state"
+    with pytest.raises(KeyFileError) as refused:
+        read_key(state_directory)
+    assert str(refused.value) == (
+        f"No key was given, and the Engine's state directory {str(state_directory)!r} is not read: the folder it is "
+        f"in, \\\\?\\{junction}, is a link or a junction, so the folder that holds it is the one that leads to, which "
+        "is not read before the client resolves it: name the path through the folder it leads to, or give the client "
+        "its key. Give the client its key or another state directory"
     )
 
 

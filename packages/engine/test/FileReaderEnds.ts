@@ -13,7 +13,7 @@
 import { Effect } from "effect"
 import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 
-const read = WindowsFileReads.throughWorker(new URL("./FileReaderStandIn.ts", import.meta.url))
+const read = WindowsFileReads.throughWorker(new URL("./FileReaderStandIn.ts", import.meta.url)).read
 const found = await Effect.runPromise(read("answered", 1_024))
 process.stdout.write(`${found?.contents?.toString("utf8")}\n`)
 const ended = await Effect.runPromise(
