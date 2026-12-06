@@ -539,11 +539,18 @@ build_record_head() {
 
 # Identifies the listed native test binaries. build.sh writes this record only
 # after every listed executable was requested and the inputs stayed unchanged.
+# A Windows build's record also gives the folder it set Microsoft's toolchain
+# up from, by its real path, so that pack.py --tests compares the test
+# bundle's files with that toolchain and no other folder a caller names.
 browser_native_tests_record() {
-  local src=$1 out=$2 variant=$3 target_os=${4:-} binary
+  local src=$1 out=$2 variant=$3 target_os=${4:-} toolchain=${5:-} binary
   local filter extra exe
   exe=$(executable_suffix "$target_os")
   build_record_head "$src" "$variant" "$target_os" || return
+  if [[ $target_os == win ]]; then
+    [[ $toolchain == /* ]] || die "a Windows build's native tests record needs the toolchain's folder"
+    echo "toolchain $toolchain"
+  fi
   # shellcheck disable=SC2034
   while read -r binary filter extra || [[ -n ${binary:-} ]]; do
     [[ -z $binary || $binary == \#* ]] && continue

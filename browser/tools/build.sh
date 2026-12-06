@@ -266,7 +266,7 @@ if $persona_requested; then
   mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
 fi
 if $native_requested; then
-  browser_native_tests_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
+  browser_native_tests_record "$src" "$src/$out" "$variant" "$target_os" "${win_toolchain_root:-}" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
   mv "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
