@@ -14,9 +14,8 @@ import { vi } from "vitest"
 import { makeEngineKey } from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as Finder from "../src/Finder.ts"
-import * as SteadyClock from "../src/SteadyClock.ts"
 import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
-import { lateClock } from "./LateClock.ts"
+import { handClock, lateClock } from "./LateClock.ts"
 import { withVariable } from "./ProcessVariable.ts"
 
 /** A state directory of the test's own, opened as an Engine opens it, and resolved as Storage resolves one. */
@@ -411,17 +410,32 @@ describe("Finder.findOrStart", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 30_000)
 })
 
-/** How long, in milliseconds, `Finder.pauseBefore` pauses before `deadline`. */
-const pauseTaken = (deadline: number) =>
-  Effect.map(Effect.timed(Finder.pauseBefore(deadline)), ([took]) => Duration.toMillis(took))
+/**
+ * How long, in milliseconds, `Finder.pauseBefore` pauses before `deadline`,
+ * at `now` on a clock of the test's own whose every sleep moves its time by
+ * as much as was asked: the pause asked for, and not how late the machine's
+ * timer ends it.
+ */
+const pauseTaken = (now: number, deadline: number) =>
+  Effect.gen(function*() {
+    const { clock, time } = handClock((time) => (duration) =>
+      Effect.sync(() => {
+        time.millis += Duration.toMillis(duration)
+      })
+    )
+    time.millis = now
+    yield* Finder.pauseBefore(deadline).pipe(Effect.provideService(Clock.Clock, clock))
+    return time.millis - now
+  })
 
 describe("Finder.pauseBefore", () => {
-  it.live("pauses a look's interval, or only the time left before the deadline, and not at all once it has passed", () =>
+  it.effect("pauses a look's interval, or only the time left before the deadline, and not at all once it has passed", () =>
     Effect.gen(function*() {
       const every = Duration.toMillis(Finder.lookEvery)
-      assert.isAtLeast(yield* pauseTaken((yield* SteadyClock.now) + 10 * every), every - 5)
-      assert.isBelow(yield* pauseTaken((yield* SteadyClock.now) + 20), every / 2)
-      assert.isBelow(yield* pauseTaken((yield* SteadyClock.now) - 1_000), every / 4)
+      assert.strictEqual(yield* pauseTaken(5_000, 5_000 + 10 * every), every)
+      assert.strictEqual(yield* pauseTaken(5_000, 5_020), 20)
+      assert.strictEqual(yield* pauseTaken(5_000, 5_000), 0)
+      assert.strictEqual(yield* pauseTaken(5_000, 4_000), 0)
     }))
 })
 
