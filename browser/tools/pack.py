@@ -77,14 +77,24 @@ folder they name that history does not, as the data a hook of Chromium's
 DEPS downloads there, is not in the bundle: a test that reads it fails
 where the bundle runs. The bundle lays them out as the checkout does, OUT
 at its path in SRC, which must be two folders deep, as a Chromium test
-binary on Windows finds the source tree two folders above itself; a link
-leads only to what the bundle holds. It
-leaves out the files of OUT that LEFT_OUT_OF_TESTS names, each with why,
-and the files MICROSOFT_FILES names, which the dependencies name and which
-no bundle holds, as no archive does: a test binary loads Windows's own
-copy where Windows has one. To them it adds xrio-tests.json, which gives the
-version, the variant, the inputs and each binary's path in the bundle. It is
-written and read back as an archive is, below, through the same check.
+binary on Windows finds the source tree two folders above itself. A link of
+the source tree must lead, as the system resolves it once unpacked, through
+any other link, to a file or a folder the bundle holds; a link of OUT, on a
+named path or in a named folder, is refused, and a dependency named as a
+folder must be one, and one named as a file a file. The bundle leaves out
+the files of OUT that LEFT_OUT_OF_TESTS names, each with why, and the files
+MICROSOFT_FILES names, which the dependencies name and which no bundle
+holds, as no archive does, whether or not OUT holds them: a test binary
+loads Windows's own copy where Windows has one. Since a test binary's
+dependencies are no list Chromium keeps, as its installer's is, the bundle
+also refuses, whatever its name, any signed binary, one whose PE header
+gives it a certificate table: no build of Xrio Browser signs its binaries,
+and every binary of Microsoft's that Chromium's build copies into a Windows
+output is signed. To them it adds xrio-tests.json, which gives the version,
+the variant, the inputs and each binary's path in the bundle. It is written
+and read back as an archive is, below, but for what check() refuses of its
+files: a signed binary, rather than symbols, which a Windows build's
+binaries keep in files the bundle leaves out.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT
@@ -1331,9 +1341,61 @@ def same_but_signature(built, signed, name):
     return True
 
 
+# A PE file's optional header's magic, PE32's and PE32+'s, with where its
+# data directories start in it; the certificate table, where an Authenticode
+# signature is, is the fifth of them, each eight bytes.
+PE_DIRECTORIES = {0x10B: 96, 0x20B: 112}
+CERTIFICATE_TABLE = 4
+
+
+def has_signature(read, name):
+    """Whether the PE file NAME, whose bytes READ(offset, length) gives, is
+    signed: whether its header gives it a certificate table, where Windows
+    reads an Authenticode signature from. None for a file that is not PE,
+    and False for one whose header is cut short or of no kind Windows runs:
+    what Windows would not load as signed. A build of Xrio Browser signs
+    none of its binaries, and every binary of Microsoft's that Chromium's
+    build copies into a Windows output is signed, so a signed binary in an
+    output directory is one the build copied from another."""
+    dos = read(0, 64)
+    if len(dos) < 64 or dos[:2] != b"MZ":
+        return None
+    at, = struct.unpack_from("<I", dos, 0x3C)
+    head = read(at, 24 + 2)
+    if len(head) < 26 or head[:4] != b"PE\0\0":
+        return None
+    directories = PE_DIRECTORIES.get(struct.unpack_from("<H", head, 24)[0])
+    if directories is None:
+        return False
+    optional = read(at + 24, directories + 8 * (CERTIFICATE_TABLE + 1))
+    if len(optional) < directories + 8 * (CERTIFICATE_TABLE + 1):
+        return False
+    count, = struct.unpack_from("<I", optional, directories - 4)
+    offset, size = struct.unpack_from("<II", optional, directories + 8 * CERTIFICATE_TABLE)
+    return count > CERTIFICATE_TABLE and offset != 0 and size != 0
+
+
+class Refusing(NamedTuple):
+    """What check() refuses of an archive's files: those READER, a reader of
+    a file's bytes as has_symbol_table is, gives True of, which its refusal
+    calls WHAT."""
+
+    reader: Callable
+    what: str
+
+
+# An archive's binaries are stripped; a test bundle's are a Windows build's,
+# whose symbols are in files it leaves out, and none of them is signed.
+ARCHIVE_REFUSALS = (
+    Refusing(has_symbol_table, "binaries with a symbol table"),
+    Refusing(has_local_symbols, "Mach-O files with local symbols"),
+)
+TESTS_REFUSALS = (Refusing(has_signature, "signed binaries, which no build of Xrio Browser makes"),)
+
+
 def read_with(reader, path, name):
-    """What READER, has_symbol_table or has_local_symbols, gives of the file
-    at PATH, which a refusal names as NAME."""
+    """What READER, a reader of a file's bytes as has_symbol_table is, gives
+    of the file at PATH, which a refusal names as NAME."""
     with open(path, "rb") as file:
         def read(offset, length):
             file.seek(offset)
@@ -1590,16 +1652,17 @@ def write(archive, tree, modes, links):
 HEAD = 64
 
 
-def check(archive, expected, links=None):
+def check(archive, expected, links=None, refusing=ARCHIVE_REFUSALS):
     """Refuses ARCHIVE unless it holds no file MICROSOFT_FILES names and no
     file named as a profile or that begins as one, its files are EXPECTED's
     paths and its symbolic links those LINKS gives the targets of, no more
-    and no fewer, it holds nothing but files, folders and links, none of its
-    ELF files has a symbol table and none of its Mach-O files has local
-    symbols: the archive's file sizes by path."""
+    and no fewer, it holds nothing but files, folders and links, and none of
+    its files is one a reader of REFUSING gives True of, by default an ELF
+    file with a symbol table or a Mach-O file with local symbols: the
+    archive's file sizes by path."""
     links = links or {}
-    sizes, found = {}, {}
-    unstripped, local, profiles = [], [], []
+    sizes, found, profiles = {}, {}, []
+    refused = {refusal: [] for refusal in refusing}
     with tarfile.open(archive, "r:xz") as tar:
         for member in tar:
             if member.isdir():
@@ -1638,10 +1701,9 @@ def check(archive, expected, links=None):
                 position += len(data)
                 return data
 
-            if has_symbol_table(read, member.name):
-                unstripped.append(member.name)
-            if has_local_symbols(read, member.name):
-                local.append(member.name)
+            for refusal, names in refused.items():
+                if refusal.reader(read, member.name):
+                    names.append(member.name)
     microsoft = sorted(name for name in sizes if PurePosixPath(name).name.lower() in MICROSOFT_FILES)
     if microsoft:
         raise PackError(f"{archive} holds files of Microsoft's toolchain: {microsoft}")
@@ -1653,10 +1715,9 @@ def check(archive, expected, links=None):
     other = sorted(name for name in {*found, *links} if found.get(name) != links.get(name))
     if other:
         raise PackError(f"{archive} holds links other than the list's, or misses ones it names: {other}")
-    if unstripped:
-        raise PackError(f"{archive} holds binaries with a symbol table: {unstripped}")
-    if local:
-        raise PackError(f"{archive} holds Mach-O files with local symbols: {local}")
+    for refusal, names in refused.items():
+        if names:
+            raise PackError(f"{archive} holds {refusal.what}: {names}")
     return sizes
 
 
@@ -1831,28 +1892,40 @@ def left_out_of_tests(name):
 
 def made_tests_files(out, folder, named):
     """The files of OUT, whose path in the bundle is FOLDER, that NAMED, paths
-    in the bundle, names, a folder's every file below it, less what
-    left_out_of_tests() leaves out: each File by its path in the bundle, a
-    binary or a library EXECUTABLE, and why each file left out is, by its
-    path in OUT. Refused: a named file OUT lacks, and a link, which a build
-    writes in no folder a test binary needs."""
+    in the bundle, a folder's with a trailing /, names, a folder's every file
+    below it, less what left_out_of_tests() leaves out, whether or not OUT
+    holds it: each File by its path in the bundle, a binary or a library
+    EXECUTABLE, and why each file left out is, by its path in OUT. Refused:
+    a named file OUT lacks, a file named as a folder or a folder as a file,
+    and a symbolic link anywhere below OUT on a named path or in a named
+    folder, which a build writes in no folder a test binary needs and which
+    could lead outside OUT."""
     files, left = {}, {}
     for name in named:
-        path = out / name[len(folder) + 1 :].rstrip("/")
-        if path.is_symlink():
-            raise PackError(f"{path} is a symbolic link, which the test bundle does not take from a build")
-        found = [path] if path.is_file() else list(below(path)) if path.is_dir() else None
-        if found is None:
-            raise PackError(f"{out} has no {name[len(folder) + 1 :]}, which a test binary's runtime dependencies name")
-        for file in found:
+        relative = name[len(folder) + 1 :].rstrip("/")
+        why = left_out_of_tests(relative)
+        if why is not None and not name.endswith("/"):
+            left[relative] = why
+            continue
+        path = out
+        for part in PurePosixPath(relative).parts:
+            path = path / part
+            if path.is_symlink():
+                raise PackError(f"{path} is a symbolic link, which the test bundle does not take from a build")
+        if name.endswith("/") != path.is_dir() or not (path.is_dir() or path.is_file()):
+            if not path.exists():
+                raise PackError(f"{out} has no {relative}, which a test binary's runtime dependencies name")
+            kind = "a folder" if path.is_dir() else "a file" if path.is_file() else "neither a file nor a folder"
+            raise PackError(f"a test binary's runtime dependencies name {name[len(folder) + 1 :]}, which {out} holds as {kind}")
+        for file in below(path) if path.is_dir() else [path]:
             if file.is_symlink():
                 raise PackError(f"{file} is a symbolic link, which the test bundle does not take from a build")
-            relative = file.relative_to(out).as_posix()
-            why = left_out_of_tests(relative)
+            inside = file.relative_to(out).as_posix()
+            why = left_out_of_tests(inside)
             if why is not None:
-                left[relative] = why
+                left[inside] = why
                 continue
-            files[f"{folder}/{relative}"] = File(file, EXECUTABLE if relative.endswith((".exe", ".dll")) else REGULAR)
+            files[f"{folder}/{inside}"] = File(file, EXECUTABLE if inside.endswith((".exe", ".dll")) else REGULAR)
     return files, left
 
 
@@ -1887,7 +1960,7 @@ def source_tests_files(src, record, named):
     entries = {}
     for line in listed.split(b"\0"):
         if line:
-            fields, _, path = line.decode().partition("\t")
+            fields, _, path = os.fsdecode(line).partition("\t")
             mode, kind, name = fields.split(" ")
             entries[path] = (mode, kind, name)
     files, links, left = {}, {}, {}
@@ -1944,18 +2017,54 @@ def blobs(src, names):
     return found
 
 
+# How many links one path may pass through before the system gives up on it,
+# as Linux's ELOOP and Windows's own bound do.
+MOST_LINK_HOPS = 40
+
+
+def reached_by(files, name):
+    """What the link NAME of FILES, the test bundle's entries by their paths
+    in it, leads to as the system resolves it once the bundle is unpacked:
+    a path of the bundle, or None where its target, or that of a link it
+    passes through, is absolute, leads outside the bundle, passes through a
+    file or nothing the bundle holds, or passes through more than
+    MOST_LINK_HOPS links, as a cycle does."""
+    current = list(PurePosixPath(name).parent.parts)
+    pending = files[name].target.split("/")
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not current:
+                return None
+            current.pop()
+            continue
+        path = "/".join([*current, part])
+        entry = files.get(path)
+        if isinstance(entry, Link):
+            hops += 1
+            if hops > MOST_LINK_HOPS or posixpath.isabs(entry.target):
+                return None
+            pending = entry.target.split("/") + pending
+            continue
+        if entry is not None and any(rest not in ("", ".") for rest in pending):
+            return None
+        current.append(part)
+    return "/".join(current)
+
+
 def check_links(files):
     """Refuses a link of FILES, the test bundle's entries by their paths in
-    it, whose target is absolute or leads, from the link's folder, outside
-    the bundle or to nothing it holds."""
-    folders = {str(parent) for name in files for parent in PurePosixPath(name).parents}
+    it, unless it leads, as reached_by() resolves it, to a file or a folder
+    the bundle holds."""
+    folders = {str(parent) for name in files for parent in PurePosixPath(name).parents} - {"."}
     for name, entry in sorted(files.items()):
         if isinstance(entry, Link):
-            reached = posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.target))
-            if posixpath.isabs(entry.target) or reached == ".." or reached.startswith("../") or (
-                reached not in files and reached not in folders
-            ):
-                raise PackError(f"{name} links to {entry.target}, which is nothing the test bundle holds")
+            reached = reached_by(files, name)
+            if reached is None or not (isinstance(files.get(reached), (File, Blob)) or reached in folders):
+                raise PackError(f"{name} links to {entry.target}, which leads to nothing the test bundle holds")
 
 
 def tests_plan(src, out, record):
@@ -2003,6 +2112,14 @@ def copy_tests(files, tree, src, out, record, folder):
                 written.write(read[blobs_named[name].object])
     if read_tests_record(out, variant=None) != record:
         raise PackError(f"{out}'s native tests record changed while it was packed: pack once no build runs there")
+    signed = sorted(
+        name for name, entry in files.items() if not isinstance(entry, Link) and read_with(has_signature, tree / name, name)
+    )
+    if signed:
+        raise PackError(
+            f"the test bundle would take signed binaries, which no build of Xrio Browser makes, so the build copied "
+            f"them from another, as it copies Microsoft's toolchain files: {signed}"
+        )
     for binary, sha256 in sorted(record.binaries.items()):
         if hashes.get(f"{folder}/{binary}.exe") != sha256:
             raise PackError(f"{binary}.exe is not the one build.sh recorded: build the native tests with build.sh")
@@ -2036,7 +2153,7 @@ def pack_tests(src, repo, out, bundle, variant="release"):
         modes[TESTS_FILE] = REGULAR
         partial = Path(scratch) / "bundle.tar.xz"
         write(partial, tree, modes, links)
-        sizes = check(partial, modes, links)
+        sizes = check(partial, modes, links, TESTS_REFUSALS)
         publish(partial, bundle)
     return sizes, left
 
