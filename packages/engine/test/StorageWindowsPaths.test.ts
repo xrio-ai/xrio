@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { realpath } from "node:fs/promises"
+import { lstat, realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
@@ -66,12 +66,23 @@ const refusedAtEachWayIn = (given: string, reasonAt: (wayIn: string) => string |
     }
   })
 
-/** What Node's own `realpath` gives for `path`: the path it resolves to, or the error it fails with. */
+/**
+ * What Node's own calls give for `path`, as the look makes them: `lstat`,
+ * which reads a link at its end without following it, and then `realpath`;
+ * the path it resolves to, or the error the first that fails fails with, but
+ * for `lstat` finding nothing, after which `realpath` is still asked.
+ */
 const resolvedByNode = (path: string) =>
   Effect.promise(() =>
-    realpath(path).then(
-      (resolved) => ({ resolved }),
-      (error: NodeJS.ErrnoException) => ({ code: error.code, message: error.message })
+    lstat(path).then(
+      () => undefined,
+      (error: NodeJS.ErrnoException) =>
+        error.code === "ENOENT" ? undefined : { code: error.code, message: error.message }
+    ).then((failed) =>
+      failed ?? realpath(path).then(
+        (resolved) => ({ resolved }),
+        (error: NodeJS.ErrnoException) => ({ code: error.code, message: error.message })
+      )
     )
   )
 
@@ -209,7 +220,7 @@ describe.runIf(onWindows)(
               }
               continue
             }
-            // Taken: the look reaches what Node's own realpath reaches. A folder found is given, or refused by its
+            // Taken: the look reaches what Node's own lstat and realpath reach. A folder found is given, or refused by its
             // resolved path, as one not private or no folder is; nothing there is none; and Node's failure is the look's.
             const reached = yield* resolvedByNode(given)
             if ("resolved" in reached) {

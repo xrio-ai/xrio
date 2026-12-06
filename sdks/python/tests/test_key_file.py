@@ -39,7 +39,6 @@ from xrio._key_file import (
     RelativeHome,
     StateDirectoryMade,
     UnreadableFolder,
-    _followed,
     default_state_directory,
     default_state_directory_of,
     is_engine_key,
@@ -582,7 +581,10 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
     for link_name, target in (("by-name", f"\\\\.\\pipe\\{name}"), ("by-share", f"\\\\localhost\\pipe\\{name}")):
         link = tmp_path / link_name
         link_or_skip(link, Path(target))
-        reached = _followed(str(link), os.readlink(link))  # noqa: PTH115 (the target as text, as the client reads it)
+        # As Windows follows it: a target in the object manager's form, with \??\ before it, names its object in the
+        # extended form.
+        written = os.readlink(link)  # noqa: PTH115 (the target as text, as the client reads it)
+        reached = "\\\\?\\" + written[4:] if written.startswith("\\??\\") else written
         assert reason_of(rows[reached]) is not None, reached
         with pytest.raises(KeyFileError) as refused:
             read_key(link)
