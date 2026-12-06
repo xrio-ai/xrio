@@ -820,6 +820,31 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
+  it.effect("takes a folder made with the private list in one call alone, and what is made in it, at the next open too", () =>
+    withFolder((parent) =>
+      Effect.gen(function*() {
+        const identifier = yield* AccessList.user
+        // Made by .NET's CreateDirectory with the private form's descriptor and nothing set after, so that its list
+        // lacks the mark Windows gives a list passed on automatically: what is made in it still takes the folder's
+        // entries as inherited, which is what the walk judges.
+        const folder = join(parent, "described")
+        powershell(
+          [
+            "$ErrorActionPreference = 'Stop'",
+            "$security = New-Object System.Security.AccessControl.DirectorySecurity",
+            `$security.SetSecurityDescriptorSddlForm('${AccessList.privateList(identifier)}')`,
+            `[void][System.IO.Directory]::CreateDirectory('${folder}', $security)`
+          ].join("\n")
+        )
+        yield* AccessList.requirePrivate(folder)
+        writeFileSync(join(folder, "file"), "x")
+        mkdirSync(join(folder, "folder"))
+        writeFileSync(join(folder, "folder", "file"), "x")
+        yield* AccessList.requirePrivate(folder)
+        assert.isTrue(((yield* AccessList.read(join(folder, "file"))).entries ?? []).every((entry) => entry.inherited))
+      })
+    ))
+
   it.effect("makes a folder private in the one call that makes it, whatever its name holds, and leaves nothing beside it", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
