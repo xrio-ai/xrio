@@ -240,10 +240,10 @@ const untrusted = (
   options: RecordOptions
 ): string | undefined => {
   if (info.type !== "File") return `it is ${PrivateFile.kindWords[info.type]}, not a file: ${remedy}`
-  const problem = PrivateFile.accessProblem({ uid: Option.getOrUndefined(info.uid), mode: info.mode, windows }, {
-    owner: options.owner,
-    othersMayRead: true
-  })
+  const access: PrivateFile.Access = windows === undefined
+    ? { uid: Option.getOrUndefined(info.uid), mode: info.mode }
+    : { windows }
+  const problem = PrivateFile.accessProblem(access, { owner: options.owner, othersMayRead: true })
   return problem === undefined ? undefined : `${problem}: ${remedy}`
 }
 
