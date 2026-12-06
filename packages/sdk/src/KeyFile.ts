@@ -297,8 +297,10 @@ const readOpened = (
  * judge holds it (`problemOf`), and is judged before any of the bytes is
  * used. Where the runtime has no `node:ffi`, or one without what the read
  * calls, nothing of the file can be checked, and it is refused, naming the
- * Node release that has it (`firstFfiRelease`). The calls are synchronous:
- * the program waits on the open, which a client given its key never makes.
+ * Node release that has it (`firstFfiRelease`). The calls are synchronous,
+ * on the caller's thread, once, as a client is made: they block the program
+ * for as long as Windows takes to open and read the file. A client given its
+ * key reads no file.
  */
 const readOnWindows = Effect.fn("KeyFile.readOnWindows")(function*(
   path: string,
