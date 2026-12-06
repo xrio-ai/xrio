@@ -1485,6 +1485,18 @@ class WindowsTestsPackTest(unittest.TestCase):
                         self.assertEqual(member.mode, 0o755 if built.endswith((".exe", ".dll")) else 0o644)
                     self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
 
+    def test_holds_nothing_of_the_toolchains_path(self):
+        # The record gives the folder the build set the toolchain up from,
+        # a path of the machine that builds, which no file of the bundle,
+        # xrio-tests.json among them, names.
+        bundle, _, _ = self.fixture.pack_tests()
+        path = str(self.fixture.toolchain).encode()
+        self.assertIn(path, (self.fixture.out / "XRIO_NATIVE_TESTS_BUILD.txt").read_bytes())
+        with tarfile.open(bundle, "r:xz") as tar:
+            held = {member.name: tar.extractfile(member).read() for member in tar if member.isfile()}
+        self.assertIn("xrio-tests.json", held)
+        self.assertEqual([name for name, data in held.items() if path in data], [])
+
     def test_two_packings_of_one_build_are_the_same_byte_for_byte(self):
         first, _, _ = self.fixture.pack_tests("first.tar.xz")
         second, _, _ = self.fixture.pack_tests("second.tar.xz")
@@ -1671,6 +1683,16 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.assertEqual(set(pack.check(bundle, modes, {}, pack.TESTS_REFUSALS)), set(modes))
         with self.assertRaisesRegex(pack.PackError, "holds binaries with a symbol table"):
             pack.check(bundle, modes, {})
+        # A profile a build is optimized with, which no archive of ours holds,
+        # by its name or by how it begins, whichever refusals it is checked by.
+        for name, data in (("data/chrome.profdata", b"any"), ("data/x64.txt", b"block_count,1\n")):
+            with self.subTest(profile=name):
+                profiled = self.root / f"profiled-{len(name)}.tar.xz"
+                Fixture.write(tree / name, data)
+                pack.write(profiled, tree, {**modes, name: pack.REGULAR}, {})
+                (tree / name).unlink()
+                with self.assertRaisesRegex(pack.PackError, re.escape(f"holds profiles for profile-guided optimization: ['{name}']")):
+                    pack.check(profiled, {**modes, name: pack.REGULAR}, {}, pack.TESTS_REFUSALS)
         # A link, which a test bundle names none of.
         linked = self.root / "linked.tar.xz"
         pack.write(linked, tree, modes, {"data/link": "symbols.so"})
