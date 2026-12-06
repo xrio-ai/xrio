@@ -345,9 +345,10 @@ export const watch = (key: string, point: Point) =>
  * reaches the page, and the page's next frame may have begun before the
  * page had the notch, its callbacks running after the notch's wheel event
  * with the boxes still where they were. So the read takes the first frame
- * in which a box `relevant` counts has moved, or that began after the page
- * had the notch's wheel event, as the world heard it in a listener of its
- * own; never one that began before. The notch's event is the first trusted
+ * in which a box `relevant` counts has moved, the notch's own evidence
+ * whenever the frame began, or that began after the page had the notch's
+ * wheel event, as the world heard it in a listener of its own. It never
+ * calls a box stopped by a frame that began before the page had the notch. The notch's event is the first trusted
  * one the browser made after the last read, or the watch, ended, since the
  * driver sends a notch only then: one made before is an earlier notch's
  * that came late, along this axis or the last. Over an element that may hold
@@ -386,17 +387,19 @@ export const watch = (key: string, point: Point) =>
  *   whose boxes all count, so that one coming under the pointer changes
  *   nothing it can see, it stops after that first notch.
  * - The half second, on the page's own clock from the read's start, ends
- *   the wait in one of two ways. When the page drew no frame within it, as
- *   a hidden one, or none after a notch the world heard within it, the read
- *   answers `unseen`, and calls no box stopped. When the page drew frames
- *   but the world heard no notch within it, the page had the notch where
+ *   the wait in one of two ways. The read answers `unseen`, and calls no box
+ *   stopped, when the page drew no frame within it, as a hidden one; when
+ *   the world heard the notch, within it or after it, and no frame came
+ *   after the notch in time; and when the page's frames stopped more than
+ *   100 ms before it ended, as when a long task of the page's held them,
+ *   and with them the notch's scroll. When the page drew frames through the
+ *   half second and the world heard no notch, the page had the notch where
  *   the world cannot hear: a page's own listener on its window that comes
  *   first kept the event from the world's, or the element at the point is a
- *   frame the world cannot read inside one it can. Then the frame at the
- *   half second judges the notch, as each frame did before the world heard
- *   notches, half a second after the notch was sent, far past the frame a
- *   notch's scroll may come late by, and the rest of the axis takes the
- *   frame that came.
+ *   frame the world cannot read inside one it can. Then the page as it is
+ *   at the half second, read afresh, judges the notch, half a second after
+ *   it was sent, far past the frame a notch's scroll may come late by, and
+ *   the rest of the axis takes the frame that came.
  *
  * Each read starts the watch again from where the boxes are. It forgets the
  * watch, and its listener, when it ends the axis, and when `last`, the
@@ -450,29 +453,33 @@ export const goesOn = (key: string, point: Point, axis: "x" | "y", last: boolean
     }).map(([box]) => box)
     return { hit, now, replaced, moved }
   }
-  // The notch's wheel event is the first the browser made after the last read ended, since the driver sends a notch
-  // only then; one made before is a notch's before it, which came late. When it came, if within the half second.
-  // Both times are on this world's clock, the main frame's: Chromium gives an event's \`timeStamp\` on the clock of
-  // the window whose script reads it, not of the frame it was fired in.
-  const heardAt = () => {
-    const came = kept.notched.find(([made]) => made > kept.readAt)?.[1]
-    return came !== undefined && came - started <= 500 ? came : undefined
-  }
+  // When the page had the notch's wheel event: the first the browser made after the last read ended, since the
+  // driver sends a notch only then; one made before is a notch's before it, which came late. Both times are on this
+  // world's clock, the main frame's: Chromium gives an event's \`timeStamp\` on the clock of the window whose script
+  // reads it, not of the frame it was fired in.
+  const heardAt = () => kept.notched.find(([made]) => made > kept.readAt)?.[1]
   let reading
+  // When the last frame the read took began.
+  let lastBegan
   for (;;) {
     if (began === false) {
       clearTimeout(timer)
-      // No frame within the half second, as on a hidden page; or none after the notch the world heard in it.
-      if (reading === undefined || heardAt() !== undefined) {
+      // No frame within the half second, as on a hidden page; a notch the world heard, within it or after, with no
+      // frame after it in time, never judged by one that began before it; or frames that stopped well before the
+      // half second ended, as when a long task of the page's held them, and with them the notch's scroll.
+      if (reading === undefined || heardAt() !== undefined || lastBegan < started + 400) {
         forget(name)
         return "unseen"
       }
-      // Frames came and the world heard no notch: the page had it where the world cannot hear, as in a frame it
-      // cannot read inside one it can, or a page's own listener kept the event from the world's. The last frame,
-      // half a second after the notch was sent, judges it, and the rest of the axis takes the frame that came.
+      // Frames came through the half second and the world heard no notch: the page had it where the world cannot
+      // hear, as in a frame it cannot read inside one it can, or a page's own listener kept the event from the
+      // world's. The page as it is now, half a second after the notch was sent, judges it, read afresh so that no
+      // window read before the wait is used after it, and the rest of the axis takes the frame that came.
       kept.unheard = true
+      reading = readFrame()
       break
     }
+    lastBegan = began
     reading = readFrame()
     // The frame holds the notch's scroll once a box has moved with it, or once the frame began after the page had
     // the notch's wheel event: a frame that began before has the boxes as they were, though its callbacks run after
