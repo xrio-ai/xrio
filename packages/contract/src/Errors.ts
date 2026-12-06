@@ -132,9 +132,10 @@ export const blockedDescription =
   "no response to ended the Fetch, its time running out during that attempt, or the attempt after it getting no time " +
   "or turn among the Site's requests; attempts, and the meta beside the error, count to the last " +
   "attempt that began. An attempt the site sent nothing to, as one the network or the browser failed before any " +
-  "response came, does not count as answered; one that got a response, a redirect's included, does, however it " +
-  "ended. A Search whose results page, fetched twice, did not answer its query ends with blocked too: its " +
-  "status is the second page's, and its attempts those of both"
+  "response came, or one that got only redirects the browser made itself or took from its cache, does not count " +
+  "as answered; one that got a response of the site's, a redirect's included, does, however it ended. A Search " +
+  "whose results page, fetched twice, did not answer its query ends with blocked too: its status is the second " +
+  "page's, and its attempts those of both"
 
 /**
  * The site refused the page: the last attempt the site sent a response to
