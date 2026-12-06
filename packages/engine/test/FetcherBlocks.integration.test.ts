@@ -290,24 +290,44 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assertRefused(refused, 2)
         }))
 
-      it.effect("keeps the refusal and its page past an attempt that got no response, when the time is up during a later one", () =>
+      it.effect("keeps the refusal and its page past an attempt the site never saw, when the time is up during a later one", () =>
         Effect.gen(function*() {
-          // The second attempt gets bytes that are no HTTP response, which the
-          // browser fails without sending the request again, as it would after a
-          // connection closed with nothing; and the third is never answered.
-          const site = yield* answeringInTurn([refusedWithPage, (response) => response.socket?.end("Not HTTP\r\n\r\n")])
-          const fetcher = yield* Fetcher.Fetcher
-          const refused = yield* Effect.flip(fetcher.fetch(
-            yield* request({
-              url: `${site.origin}/refused-then-dropped`,
-              timeoutMs: 5_000 * timeScale,
-              blockedPage: true,
-              retryRules: { blocked: ["new-session"], error: ["new-session"], timeout: [] }
-            })
-          ))
-          assert.strictEqual(site.asked(), 3)
-          assertRefused(refused, 3)
-          assert.include(refused._tag === "Blocked" ? refused.page?.markdown : undefined, "Access denied")
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          // The refusal marks, as it is served, that the browser's next navigation goes to a port it refuses, so that
+          // the second attempt fails in the browser and sends the site nothing, which a server cannot stage: Chrome
+          // sends a request again after a connection that gave no response. The third is never answered.
+          const site = yield* answeringInTurn([(response) => {
+            writeFileSync(refused, "")
+            refusedWithPage(response)
+          }])
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $moved = 0;",
+            "while (my $message = <STDIN>) {",
+            // The page's own navigation alone, not a fresh Session's Exit IP check, which navigates too.
+            String.raw`  if (!$moved && -e $ARGV[0] && $message =~ /"method":"Page\.navigate"/) {`,
+            String
+              .raw`    $moved = $message =~ s{"url":"http://127\.0\.0\.1:\d+/refused-then-not-seen"}{"url":"http://127.0.0.1:1/refused-then-not-seen"};`,
+            "  }",
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-not-seen`,
+                timeoutMs: 5_000 * timeScale,
+                blockedPage: true,
+                retryRules: { blocked: ["new-session"], error: ["new-session"], timeout: [] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 2)
+          assertRefused(error, 3)
+          assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, "Access denied")
         }))
 
       it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
