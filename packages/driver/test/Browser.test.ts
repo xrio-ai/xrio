@@ -106,11 +106,15 @@ describe("switches", () => {
 })
 
 describe("temporaryEnvironment", () => {
-  it.effect("gives the browser the launch's temporary directory, on Linux only", () =>
+  it.effect("gives the browser the launch's temporary directory in the variable its Chromium reads, on Linux and macOS", () =>
     Effect.gen(function*() {
       const directory = "/tmp/xrio-browser-AbCdEf/tmp"
       assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "linux"), { TMPDIR: directory })
-      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "darwin"), {})
+      // Chromium on macOS reads no `TMPDIR`: without this, it keeps the
+      // system's per-user temporary directory.
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "darwin"), {
+        MAC_CHROMIUM_TMPDIR: directory
+      })
       assert.deepStrictEqual(yield* Browser.temporaryEnvironment(directory, "win32"), {})
     }))
 
@@ -124,6 +128,21 @@ describe("temporaryEnvironment", () => {
       assert.deepStrictEqual(yield* Browser.temporaryEnvironment(`${longest}d`, "linux"), {})
       // Counted in bytes: 62 characters, 63 bytes.
       assert.deepStrictEqual(yield* Browser.temporaryEnvironment(`/${"d".repeat(60)}é`, "linux"), {})
+    }))
+
+  it.effect("leaves the browser its own on macOS only past the longer socket path Chromium binds there", () =>
+    Effect.gen(function*() {
+      // `<directory>/com.google.chrome.for.testing.XXXXXX/SingletonSocket`
+      // takes 53 more bytes, and the socket's path on macOS 253 at most, as
+      // Chromium's `process_singleton_posix.cc` binds it.
+      const longest = `/${"d".repeat(199)}`
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(longest, "darwin"), { MAC_CHROMIUM_TMPDIR: longest })
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(`${longest}d`, "darwin"), {})
+      // A launch's directory in the per-user temporary directory, too long
+      // for Linux's socket, fits.
+      const perUser = `/var/folders/dd/${"d".repeat(30)}/T/xrio-browser-AbCdEf/tmp`
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(perUser, "linux"), {})
+      assert.deepStrictEqual(yield* Browser.temporaryEnvironment(perUser, "darwin"), { MAC_CHROMIUM_TMPDIR: perUser })
     }))
 })
 
@@ -503,21 +522,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("launch", (it) => {
       assert.strictEqual(preferences.savefile.default_directory, preferences.download.default_directory)
     }))
 
-  it.effect.skipIf(process.platform !== "linux")(
-    "gives the browser a temporary directory beside its user data directory, on Linux",
+  it.effect.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+    "gives the browser a temporary directory beside its user data directory, on Linux and macOS",
     () =>
       Effect.gen(function*() {
+        // The variable the browser's Chromium reads here.
+        const name = process.platform === "darwin" ? "MAC_CHROMIUM_TMPDIR" : "TMPDIR"
         const executablePath = yield* browserScript([
           "for argument; do case $argument in --user-data-dir=*) directory=${argument#--user-data-dir=} ;; esac; done",
-          "test -d \"$TMPDIR\" && printf '%s\\n%s\\n' \"$TMPDIR\" \"$directory\" >&2",
+          `test -d "$${name}" && printf '%s\\n%s\\n' "$${name}" "$directory" >&2`,
           "exit 1"
         ].join("\n"))
-        const environment = { ...options.environment, TMPDIR: tmpdir() }
+        const environment = { ...options.environment, [name]: tmpdir() }
         const error = yield* Effect.flip(Browser.launch({ ...options, environment, executablePath }))
         const [given, userDataDir] = error.stderr.split("\n")
         // Unless this host's temporary directory is too long for one.
-        const own = yield* Browser.temporaryEnvironment(join(dirname(userDataDir ?? ""), "tmp"), "linux")
-        assert.strictEqual(given, own.TMPDIR ?? environment.TMPDIR)
+        const own = yield* Browser.temporaryEnvironment(join(dirname(userDataDir ?? ""), "tmp"))
+        assert.strictEqual(given, own[name] ?? environment[name])
       })
   )
 

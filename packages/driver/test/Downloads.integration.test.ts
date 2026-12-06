@@ -49,11 +49,11 @@ const containsDownload = Effect.fn("Downloads.containsDownload")(function*(direc
  * of a launch directory's name alone, without the warning a launch logs.
  */
 const launchTemporaryFits = () =>
-  Effect.runSync(
-    Browser.temporaryEnvironment(join(tmpdir(), "xrio-browser-XXXXXX", "tmp"), "linux").pipe(
+  Object.keys(Effect.runSync(
+    Browser.temporaryEnvironment(join(tmpdir(), "xrio-browser-XXXXXX", "tmp")).pipe(
       Effect.provideService(References.MinimumLogLevel, "None")
     )
-  ).TMPDIR !== undefined
+  )).length > 0
 
 /** What `/download` serves, and so what its download's first file starts with. */
 const payload = "a,b\n1,2\n"
@@ -195,52 +195,55 @@ layer(NodeServices.layer, { excludeTestServices: true })("Downloads", (it) => {
   // read-only; as root they could. Where this process's temporary directory
   // is too long for the launch's to take the browser's socket, the browser
   // keeps the inherited one, as `Browser.temporaryEnvironment` says, and the
-  // case has nothing to check. On Linux alone, where the launch gives the
-  // browser a temporary directory of its own. In Xrio Browser alone, which
+  // case has nothing to check. On Linux and macOS, where the launch gives the
+  // browser a temporary directory of its own, and in Xrio Browser alone, which
   // keeps a Session's storage, and its downloads, in a directory of the
   // Session's own: Chrome keeps a Session's storage in memory and writes its
   // downloads to the browser's Downloads directory.
   it.effect.skipIf(!xrioBrowser || process.getuid?.() === 0)(
-    "keeps a download's first file in the launch's directory when its Session's storage cannot take it",
+    "keeps a download's first file in the launch's directory when its Session's storage cannot take it, and removes it with the launch",
     (test) =>
       Effect.gen(function*() {
-        test.skip(
-          process.platform !== "linux",
-          "the launch gives the browser a temporary directory of its own on Linux alone"
-        )
         test.skip(
           !launchTemporaryFits(),
           "this process's temporary directory is too long for the launch's to take the browser's socket"
         )
         const fileSystem = yield* FileSystem.FileSystem
         // The temporary directory the launch inherits, where Chromium would
-        // otherwise create the file.
+        // otherwise create the file, given in the variable each system's
+        // Chromium reads.
         const inherited = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-download-tmp-" })
         const server = yield* makeTestServer
+        const browserScope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(browserScope, Exit.void))
         const browser = yield* Browser.launch({
           executablePath: executablePath ?? "",
           headless: true,
           screen: { width: 1920, height: 1080 },
           webRtcPolicy: "disable_non_proxied_udp",
-          environment: { ...Browser.environmentFrom(process.env), TMPDIR: inherited }
-        })
-        const context = yield* BrowserContext.make(browser.connection)
-        const page = yield* Page.open(context)
+          environment: { ...Browser.environmentFrom(process.env), TMPDIR: inherited, MAC_CHROMIUM_TMPDIR: inherited }
+        }).pipe(Scope.provide(browserScope))
+        const context = yield* BrowserContext.make(browser.connection).pipe(Scope.provide(browserScope))
+        const page = yield* Page.open(context).pipe(Scope.provide(browserScope))
         // Read-only, standing for a destination that cannot take the file,
-        // until the test ends, so that the Session's cleanup can remove it.
+        // until the browser closes, so that the Session's cleanup can remove it.
         const directory = `${browser.userDataDir}/Xrio Sessions/${context.id}`
         yield* Effect.acquireRelease(
           fileSystem.chmod(directory, 0o500),
           () => Effect.ignore(fileSystem.chmod(directory, 0o700))
-        )
+        ).pipe(Scope.provide(browserScope))
         const launchDirectory = dirname(browser.userDataDir)
-        const firstFiles = yield* watchFirstFiles([inherited, join(launchDirectory, "tmp")])
-        const held = yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+        const held = yield* Effect.scoped(Effect.gen(function*() {
+          const firstFiles = yield* watchFirstFiles([inherited, join(launchDirectory, "tmp")])
+          return yield* downloadUntilFirstFileHeld(page, server.origin, firstFiles)
+        }))
         assert.deepStrictEqual(
           [...new Set(held.map((path) => dirname(path)))],
           [join(launchDirectory, "tmp")],
           held.join(", ")
         )
+        yield* Scope.close(browserScope, Exit.void)
+        assert.isFalse(yield* fileSystem.exists(launchDirectory))
       })
   )
 
