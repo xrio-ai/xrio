@@ -106,3 +106,22 @@ describe("WindowsPaths.problemOf", () => {
     }
   )
 })
+
+describe("WindowsPaths.followed", () => {
+  it("reads a link's target as Windows follows it: the object manager's form as the extended one, the extended one as written, and any other from the link's folder", () => {
+    for (
+      const [link, target, reached] of [
+        ["C:\\a\\link", "\\??\\pipe\\xrio", "\\\\?\\pipe\\xrio"],
+        ["C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"],
+        ["C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"],
+        ["C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"],
+        ["C:\\a\\link", "D:\\x", "D:\\x"],
+        ["C:\\a\\link", "..\\y", "C:\\y"],
+        ["C:\\a\\link", "\\x", "C:\\x"],
+        ["\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"]
+      ] as const
+    ) {
+      assert.strictEqual(WindowsPaths.followed(link, target), reached, `${link} -> ${target}`)
+    }
+  })
+})

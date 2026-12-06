@@ -44,3 +44,16 @@ export const problemOf = (path: string, windows: WindowsReading): string | undef
     + `${asWindows.name}: name it in full, without a ".." part`
   )
 }
+
+/**
+ * The path Windows follows the link at `link` to, whose target, as
+ * `readlink` gives it, is `target`: one in the object manager's form,
+ * `\??\` before it, as a symbolic link to a device's or a pipe's name holds
+ * it, in the extended form, which names the same; one in the extended form as
+ * written; and any other read from the folder the link is in, as Windows
+ * reads a relative target, by the text in place of the link's own name.
+ */
+export const followed = (link: string, target: string): string => {
+  const named = target.startsWith("\\??\\") ? `\\\\?\\${target.slice(4)}` : target
+  return named.startsWith("\\\\?\\") ? named : win32.resolve(win32.dirname(link), named)
+}

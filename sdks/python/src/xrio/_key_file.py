@@ -322,6 +322,73 @@ def _windows_refusal(path: str, reading: Reading) -> str | None:
     return None
 
 
+_MAX_LINKS: Final = 63
+"""The most links ``_windows_door`` follows from one path, as Windows follows at most 63."""
+
+_LINK_TAGS: Final = (0xA000000C, 0xA0000003)
+"""The reparse tags of a symbolic link and of a junction, ``IO_REPARSE_TAG_SYMLINK`` and ``..._MOUNT_POINT``."""
+
+
+def _followed(link: str, target: str) -> str:
+    r"""The path Windows follows the link at ``link`` to, whose target, as ``os.readlink`` gives it, is ``target``.
+
+    One in the object manager's form, ``\??\`` before it, as a symbolic link to
+    a device's or a pipe's name holds it, in the extended form, which names the
+    same; one in the extended form as written; and any other read from the
+    folder the link is in, as Windows reads a relative target, by the text in
+    place of the link's own name.
+    """
+    named = _EXTENDED + target[4:] if target.startswith("\\??\\") else target
+    return named if named.startswith(_EXTENDED) else ntpath.normpath(ntpath.join(ntpath.dirname(link), named))
+
+
+def _link_target(path: str) -> str | None:
+    """The target of the link or junction at ``path``, or ``None`` where nothing is there or it is neither.
+
+    Read by ``os.lstat`` and ``os.readlink``, which open the link itself and
+    follow nothing, as a hosted runner showed of a link to a pipe, which
+    neither connected to.
+
+    Raises:
+        OSError: The entry could not be read for another reason than that nothing is there.
+    """
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISLNK(found.st_mode) and getattr(found, "st_reparse_tag", 0) not in _LINK_TAGS:
+        return None
+    return os.readlink(path)  # noqa: PTH115 (the target as text: a Path would parse it)
+
+
+def _windows_door(path: str, reading: Reading) -> str | None:
+    """Why ``path``, a state directory, is refused on Windows before anything opens it, or ``None`` where it is taken.
+
+    By the rule on Windows' reading and the client's (``_windows_refusal``),
+    for the path and, since ``os.path.realpath`` opens a link at the path as
+    what it leads to and a link to a pipe's name connects as the name itself
+    does, for each link the path leads through at its end, read without
+    following it (``_link_target``), as Windows follows it (``_followed``), up
+    to ``_MAX_LINKS`` of them. A link within the path, before its end, is opened
+    as a folder, which a pipe is not: no part of a path beyond it reaches one.
+
+    Raises:
+        OSError: A link on the way could not be read.
+    """
+    current = path
+    for links in range(_MAX_LINKS + 1):
+        why = _windows_refusal(current, reading)
+        if why is not None:
+            return why if current == path else f"it leads by a link to {current}, which is refused: {why}"
+        target = _link_target(current)
+        if target is None:
+            return None
+        if links == _MAX_LINKS:
+            break
+        current = _followed(current, target)
+    return f"it leads through more than {_MAX_LINKS} links"
+
+
 def _as_written(platform: str, base: str, *parts: str) -> str:
     """``base`` and ``parts`` joined with ``platform``'s separator as written, not normalized, as the contract joins.
 
@@ -665,24 +732,30 @@ def _resolved(state_directory: str | os.PathLike[str], reading: Reading | None) 
 
     So a ``..`` after a link goes up from where the link leads, and two
     spellings of one state directory find one key file. On Windows, where
-    ``reading`` is how Windows reads a path, the name is first held to the
-    rule the Engine holds its state directory to (``_windows_refusal``),
-    before anything opens it: the resolve opens the name, and opening a
-    pipe's name connects to whatever process serves it.
+    ``reading`` is how Windows reads a path, the name, and each link it
+    leads through at its end, is first held to the rule the Engine holds its
+    state directory to (``_windows_door``), before anything opens it: the
+    resolve opens the name, and opening a pipe's name connects to whatever
+    process serves it.
 
     Raises:
         KeyFileError: It is empty or holds a NUL character, U+FFFD, bytes that are not UTF-8 or an unpaired
             surrogate that stands for no byte, as the Engine refuses a state directory that does, or it is relative
             and read from a working directory that cannot be found, or whose name holds U+FFFD or bytes that are
-            not UTF-8; or, on Windows, it is not fully qualified, or Windows reads it as naming no drive and no
-            share, or as in a share of pipes; or it does not exist or cannot be read, as the Engine reads it, or
-            its resolved name is not UTF-8, which the Engine refuses too.
+            not UTF-8; or, on Windows, it is not fully qualified, or it, or a link it leads to, is read by Windows
+            or by the client as naming no drive and no share, or as in a share of pipes, or elsewhere than Windows
+            reads it; or it does not exist or cannot be read, as the Engine reads it, or its resolved name is not
+            UTF-8, which the Engine refuses too.
     """
     # The name's own text, read once by str's own method: a subclass's methods, which os.path would call, could
     # name another directory than the one checked.
     written = str.__str__(os.fspath(state_directory))
     named = _checked_name(written, sys.platform)
-    why = None if reading is None else _windows_refusal(named, reading)
+    try:
+        why = None if reading is None else _windows_door(named, reading)
+    except OSError as error:
+        message = f"No key was given, and the Engine's state directory {written!r} cannot be read: {error.strerror}"
+        raise KeyFileError(message) from None
     if why is not None:
         message = (
             f"No key was given, and the Engine's state directory {written!r} is not read: {why}. Give the client its "

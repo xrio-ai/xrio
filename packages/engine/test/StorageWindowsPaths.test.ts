@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -54,16 +54,15 @@ const folder = Effect.acquireRelease(
 /** Time for the pipe's server to take a connection any way in made. */
 const connectionTime = Effect.promise(() => setTimeout(1_000))
 
-/** Each path of `refusals` refused at each of Storage's ways in, by its path and with its reason. */
-const refusedAtEachWayIn = (refusals: ReadonlyArray<readonly [string, string | undefined]>) =>
+/** `given` refused at each of Storage's ways in, by its path and with the reason `reasonAt` gives for that way in. */
+const refusedAtEachWayIn = (given: string, reasonAt: (wayIn: string) => string | undefined) =>
   Effect.gen(function*() {
-    for (const [given, reason] of refusals) {
-      assert.isDefined(reason, given)
-      for (const [name, wayIn] of Object.entries(waysIn)) {
-        const refused = yield* Effect.flip(wayIn(given))
-        assert.strictEqual(refused.path, given, name)
-        assert.strictEqual(refused.reason, reason, `${name}: ${given}`)
-      }
+    for (const [name, wayIn] of Object.entries(waysIn)) {
+      const reason = reasonAt(name)
+      assert.isDefined(reason, `${name}: ${given}`)
+      const refused = yield* Effect.flip(wayIn(given))
+      assert.strictEqual(refused.path, given, name)
+      assert.strictEqual(refused.reason, reason, `${name}: ${given}`)
     }
   })
 
@@ -91,7 +90,7 @@ describe.runIf(onWindows)(
             [`\\\\.\\pipe\\${pipe}`, `\\\\localhost\\pipe\\${pipe}`].includes(spelling.given)
           )
           assert.strictEqual(pipes.length, 2)
-          yield* refusedAtEachWayIn(pipes.map((spelling) => [spelling.given, reasonOf(spelling)] as const))
+          for (const spelling of pipes) yield* refusedAtEachWayIn(spelling.given, () => reasonOf(spelling))
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -108,13 +107,54 @@ describe.runIf(onWindows)(
             `\\\\?\\${place.drive}\\..\\pipe\\${pipe}`,
             `\\\\?\\UNC\\localhost\\${place.shareName}\\..\\pipe\\${pipe}`
           ]
-          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of the path.
+          // Where the path is read whole, refused in the words of the rule (`WindowsPaths.problemOf`), which name
+          // Node's own reading of it; where the walk to a missing folder reads it, by the walk's own refusal of a `..`
+          // in the extended form, which comes first. Either way before anything opens it.
           const reading = yield* WindowsSecurity.reading(place.base)
-          const reasons = byNode.map((given) => [given, WindowsPaths.problemOf(given, reading)] as const)
-          for (const [given, reason] of reasons) {
-            assert.include(reason, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
+          const walked = "its part \"..\" is not read in a path given in its extended form, where Windows and the path "
+            + "module may read it otherwise: name the folder without it"
+          for (const given of byNode) {
+            const rule = WindowsPaths.problemOf(given, reading)
+            assert.include(rule, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
+            yield* refusedAtEachWayIn(
+              given,
+              (name) => (name === "openStateDirectory" || name === "systemPath" ? walked : rule)
+            )
           }
-          yield* refusedAtEachWayIn(reasons)
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a link at the folder's path that leads to a pipe, by its name or through this machine's share of pipes, at each way in, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const pipe = `xrio-storage-link-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          const parent = yield* folder
+          const rows = new Map(
+            spellingsAt(placeOf(join(parent, "norm"), pipe)).filter(refusedAsFolder).map((row) => [row.given, row])
+          )
+          // A symbolic link to a file's name, which `realpath` opens as the pipe it names, as a hosted runner showed.
+          // Each target as Windows follows it, a row of the contract's table: Node's `readlink` gives the first as
+          // `\??\pipe\<name>`, which names it in the extended form.
+          for (
+            const [name, target, reached] of [
+              ["by-name", `\\\\.\\pipe\\${pipe}`, `\\\\?\\pipe\\${pipe}`],
+              ["by-share", `\\\\localhost\\pipe\\${pipe}`, `\\\\localhost\\pipe\\${pipe}`]
+            ] as const
+          ) {
+            const link = join(parent, name)
+            symlinkSync(target, link, "file")
+            const row = rows.get(reached)
+            assert.isDefined(row, reached)
+            if (row === undefined) continue
+            yield* refusedAtEachWayIn(
+              link,
+              () => `it leads by a link to ${reached}, which is refused: ${reasonOf(row)}`
+            )
+          }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

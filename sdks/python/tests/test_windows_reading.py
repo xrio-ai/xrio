@@ -19,7 +19,7 @@ from conftest import SPELLINGS, place_of, reason_of, spellings_at
 from hypothesis import given
 from hypothesis import strategies as st
 
-from xrio._key_file import _windows_refusal
+from xrio._key_file import _followed, _windows_refusal
 from xrio._windows_access import Reading, windows_reading
 
 ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows reads a path as Windows does")
@@ -169,6 +169,25 @@ def test_refuses_a_device_path_python_reads_into_the_pipes_where_windows_reads_a
             f"Python, which opens it, reads it as {ntpath.normpath(path)}, and it names no drive and no share, as a "
             "pipe's or another device's name does, and only a file or a folder on a drive or a share is read"
         )
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "reached"),
+    [
+        ("C:\\a\\link", "\\??\\pipe\\xrio", "\\\\?\\pipe\\xrio"),
+        ("C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"),
+        ("C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"),
+        ("C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"),
+        ("C:\\a\\link", "D:\\x", "D:\\x"),
+        ("C:\\a\\link", "..\\y", "C:\\y"),
+        ("C:\\a\\link", "\\x", "C:\\x"),
+        ("\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"),
+    ],
+)
+def test_reads_a_links_target_as_windows_follows_it(link: str, target: str, reached: str) -> None:
+    # The object manager's form as the extended one, the extended one as written, and any other from the link's
+    # folder, as the Engine reads it (`WindowsPaths.followed`).
+    assert _followed(link, target) == reached
 
 
 ROOTS = ["C:\\", "\\\\server\\share\\", "\\\\?\\C:\\", "\\\\.\\C:\\", "\\\\?\\UNC\\server\\share\\"]

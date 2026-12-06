@@ -39,6 +39,7 @@ from xrio._key_file import (
     RelativeHome,
     StateDirectoryMade,
     UnreadableFolder,
+    _followed,
     default_state_directory,
     default_state_directory_of,
     is_engine_key,
@@ -558,7 +559,7 @@ def served_pipe() -> Iterator[tuple[str, Callable[[], int]]]:
 
 @ON_WINDOWS
 def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_none(
-    served_pipe: tuple[str, Callable[[], int]],
+    served_pipe: tuple[str, Callable[[], int]], tmp_path: Path
 ) -> None:
     # In the pipe namespace and through this machine's share of pipes, the table's two: the state directory is refused
     # by how Windows reads it, before the resolve, which would open the name and so connect to the pipe.
@@ -576,6 +577,20 @@ def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_no
     for state_directory in (f"\\\\?\\C:\\..\\pipe\\{name}", f"\\\\?\\UNC\\localhost\\C$\\..\\pipe\\{name}"):
         with pytest.raises(KeyFileError):
             read_key(state_directory)
+    # And a link at the state directory's name that leads to the pipe, by its name or through the share, which the
+    # resolve would open as the pipe: refused by the target's own refusal in the table, Windows' reading of it.
+    for link_name, target in (("by-name", f"\\\\.\\pipe\\{name}"), ("by-share", f"\\\\localhost\\pipe\\{name}")):
+        link = tmp_path / link_name
+        link_or_skip(link, Path(target))
+        reached = _followed(str(link), os.readlink(link))  # noqa: PTH115 (the target as text, as the client reads it)
+        assert reason_of(rows[reached]) is not None, reached
+        with pytest.raises(KeyFileError) as refused:
+            read_key(link)
+        assert str(refused.value) == (
+            f"No key was given, and the Engine's state directory {str(link)!r} is not read: it leads by a link to "
+            f"{reached}, which is refused: {reason_of(rows[reached])}. Give the client its key or another state "
+            "directory"
+        )
     # Time for the pipe's server to take a connection any read made.
     time.sleep(1)
     assert connections() == 0

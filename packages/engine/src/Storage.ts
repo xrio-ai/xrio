@@ -24,7 +24,7 @@ import type * as Connection from "effect/sql/SqlConnection"
 import { LockTimeoutError, SqlError, UnknownError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
-import { realpath } from "node:fs/promises"
+import { lstat, readlink, realpath } from "node:fs/promises"
 import { join, win32 } from "node:path"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -1794,6 +1794,25 @@ export interface StateDirectoryOptions {
   readonly refuseShared?: boolean | undefined
 }
 
+/** The most links `heldToWindowsReading` follows from one path, as Windows follows at most 63. */
+const maxLinks = 63
+
+/**
+ * On Windows, the target of the link at `path`, as `readlink` gives it, or
+ * `undefined` where nothing is there or it is no link or junction: read by
+ * `lstat` and `readlink`, which open the link itself and follow nothing,
+ * as a hosted runner showed of a link to a pipe, which neither connected to.
+ */
+const linkTargetOf = (path: string) =>
+  Effect.tryPromise({
+    try: () =>
+      lstat(path).then(
+        (found) => (found.isSymbolicLink() ? readlink(path) : undefined),
+        (cause: unknown) => (SystemErrors.isMissing(cause) ? undefined : Promise.reject(cause))
+      ),
+    catch: (cause) => new StorageUnavailable({ path, reason: cause instanceof Error ? cause.message : String(cause) })
+  })
+
 /**
  * On Windows, refuses `path`, a state directory, a browser directory or a
  * part of one's path, before anything opens, stats or resolves it, where
@@ -1803,20 +1822,41 @@ export interface StateDirectoryOptions {
  * pipe's, a mailslot's, the null device's or a volume's name does, one in a
  * share of pipes, and one Node would open elsewhere than Windows reads it.
  * On Windows `realpath` and `readlink` open the path, and opening a pipe's
- * name connects to whatever process serves it. Elsewhere nothing is refused
- * here.
+ * name connects to whatever process serves it. A link or a junction at the
+ * path is opened by `realpath` as what it leads to, and a link to a pipe's
+ * name connects as the name itself does, so each link the path leads
+ * through at its end, read without following it (`linkTargetOf`), is held
+ * to the same rule as Windows follows it (`WindowsPaths.followed`), up to
+ * `maxLinks` of them. A link within the path, before its end, is opened as
+ * a folder, which a pipe is not: no part of a path beyond it reaches one.
+ * Elsewhere nothing is refused here.
  */
 const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*(path: string) {
   if (!onWindows) return undefined
   const windows = yield* WindowsSecurity.reading(path).pipe(
     Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
   )
-  const problem = yield* Effect.try({
-    try: () => WindowsPaths.problemOf(path, windows),
-    catch: (cause) =>
-      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
-  })
-  return problem === undefined ? undefined : yield* new StorageUnavailable({ path, reason: problem })
+  let reached = path
+  for (let links = 0;; links++) {
+    const current = reached
+    const problem = yield* Effect.try({
+      try: () => WindowsPaths.problemOf(current, windows),
+      catch: (cause) =>
+        new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+    })
+    if (problem !== undefined) {
+      return yield* new StorageUnavailable({
+        path,
+        reason: current === path ? problem : `it leads by a link to ${current}, which is refused: ${problem}`
+      })
+    }
+    const target = yield* linkTargetOf(current)
+    if (target === undefined) return undefined
+    if (links === maxLinks) {
+      return yield* new StorageUnavailable({ path, reason: `it leads through more than ${maxLinks} links` })
+    }
+    reached = WindowsPaths.followed(current, target)
+  }
 })
 
 /**
