@@ -2247,11 +2247,11 @@ const countSent = (sent: Map<string, number>, page: Page, params: Network.Reques
  * request was sent before the one the response answers (`sentBefore`), which
  * names the response among its request's: a response as the network received
  * it, by its status, headers and the URL it answered (`Network`); a redirect
- * the browser followed that answers the site's response, by its status and
- * the URL it answered, as the browser sends the request again, when the
- * network had not reported its headers by then (`Redirected`), its status the
- * browser's own where it sends the request again for a client hint the site
- * asked for; or the response the page got (`Page`).
+ * the network received that the browser followed, by its status and the URL
+ * it answered, as the browser sends the request again, when the network had
+ * not reported its headers by then (`Redirected`), its status the browser's
+ * own where it sends the request again for a client hint the site asked for;
+ * or the response the page got (`Page`).
  */
 export type DocumentResponse =
   | {
@@ -2277,24 +2277,6 @@ export type DocumentResponse =
   }
 
 /**
- * Whether a redirect the browser reports as it sends a request again is one
- * the browser made itself, which no site sent, by its marks alone; its caller
- * asks it only of a redirect the network did not receive. Chromium marks each
- * so, with the status text "Internal Redirect", as to send a request again
- * with a client hint it was asked for or to keep to a site's HSTS rule, or
- * with a `Non-Authoritative-Reason` header, as to upgrade a request to HTTPS.
- * A site can send either mark itself, so it is read only of a redirect the
- * network did not receive, which Chromium's report tells apart
- * (`redirectHasExtraInfo`): one the network received is the site's, whatever
- * it carries. A site's redirect from the browser's cache that carries a mark
- * is taken for the browser's own, since nothing else in the report tells the
- * two apart.
- */
-const madeByBrowser = (response: Network.Response): boolean =>
-  response.statusText === "Internal Redirect" ||
-  Object.keys(response.headers).some((name) => name.toLowerCase() === "non-authoritative-reason")
-
-/**
  * What the browser reports of the responses to the page's documents, from now
  * until the calling scope closes, in the order it reports them; start
  * watching before navigating: for the navigation and for every document the
@@ -2309,18 +2291,18 @@ const madeByBrowser = (response: Network.Response): boolean =>
  * response, before or after the page's response. Chrome 156 reports no
  * headers of the response to a request it sent again for a client hint.
  *
- * A redirect of the site's whose headers the network has not reported when
+ * A redirect the network received whose headers it has not reported when
  * the browser sends the request again comes then too, as `Redirected`, from
- * the browser's report of the redirect: one taken from the browser's cache,
- * whose headers never come, and one whose headers come later, as `Network`,
- * so that a redirect followed is never missed while they are awaited. A
- * redirect the browser made itself with no response of the site's before it
- * is not reported. The browser reports headers as the network received them
- * only of a request it sent over the network, which none of its own redirects
- * is, so a redirect whose headers it says it will report answers the site's
- * response: the network received it, or, for a request the browser sends
- * again with a client hint the site asked for, the site's response that
- * asked, its status then the browser's 307.
+ * the browser's report of the redirect, and its headers later, as `Network`,
+ * so that a redirect followed is never missed while they are awaited. The
+ * browser says which redirects the network received: it reports headers as
+ * the network received them only of a request it sent over the network
+ * (`redirectHasExtraInfo`). One it says it will report none of is not
+ * reported, as one the browser made itself, as to upgrade a request to
+ * HTTPS, or took from its cache: the site sent nothing for it in this
+ * request. A request the browser sends again with a client hint the site's
+ * response asked for comes as `Redirected` when that response's headers are
+ * still owed, its status then the browser's 307.
  *
  * The response the page gets comes as `Page`: a text one only once the
  * browser has sniffed its first 1,024 bytes, or its end, so that one whose
@@ -2366,12 +2348,13 @@ export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses
           })
           return Result.failVoid
         }
+        // A redirect the network received whose headers have not come: owed, and told now.
         const redirect = { url: request.url, sentBefore: before ?? 0 }
-        const unreported = !request.reported
-        if (params.redirectHasExtraInfo && unreported) request.owed.push(redirect)
+        const owed = params.redirectHasExtraInfo && !request.reported
+        if (owed) request.owed.push(redirect)
         request.url = params.request.url
         request.reported = false
-        return unreported && (params.redirectHasExtraInfo || !madeByBrowser(params.redirectResponse))
+        return owed
           ? Result.succeed({
             _tag: "Redirected",
             loaderId: request.loaderId,
