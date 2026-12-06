@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inspect } from "node:util"
@@ -331,6 +331,56 @@ describe("KeyFile.read", () => {
         if (text !== "") assert.notInclude(read.message, text.trim())
       }
     }).pipe(Effect.scoped))
+
+  // Windows keeps no such mode, and gives every file the same uid.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a key file the group or other users have any right to, as the Engine does, and takes this user's alone",
+    () =>
+      Effect.gen(function*() {
+        /** What reading a key file of `mode` gives. */
+        const readWith = (mode: number) =>
+          Effect.gen(function*() {
+            const stateDirectory = yield* directory
+            const file = join(stateDirectory, "engine.key")
+            yield* Effect.promise(() => writeFile(file, key, { mode: 0o600 }))
+            yield* Effect.promise(() => chmod(file, mode))
+            return yield* readIn(stateDirectory)
+          })
+        // Each right of the group's and of other users' alone, and the usual modes of a file left open to them.
+        for (const mode of [0o601, 0o602, 0o604, 0o610, 0o620, 0o640, 0o644, 0o664, 0o666]) {
+          const text = mode.toString(8).padStart(4, "0")
+          const read = yield* readWith(mode)
+          assert.instanceOf(read, KeyUnavailable, text)
+          assert.strictEqual(
+            read instanceof KeyUnavailable ? read.reason : "",
+            `other users may read or change it (mode ${text}), and the Engine refuses such a key file`
+          )
+          assert.notInclude(read instanceof KeyUnavailable ? read.message : "", key)
+        }
+        for (const mode of [0o600, 0o400, 0o700]) {
+          assert.strictEqual(yield* readWith(mode), key, mode.toString(8))
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a key file that belongs to another user, as the Engine does, read from the handle its key is read through",
+    () =>
+      Effect.gen(function*() {
+        const stateDirectory = yield* directory
+        yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key, { mode: 0o600 }))
+        // Its own file, taken for another user's, since a test cannot make a file of another user's.
+        const uid = process.geteuid?.() ?? 0
+        const refused = yield* Effect.flip(KeyFile.read(stateDirectory, { owner: uid + 1 }))
+        assert.instanceOf(refused, KeyUnavailable)
+        assert.strictEqual(
+          refused instanceof KeyUnavailable ? refused.reason : "",
+          `it belongs to another user (uid ${uid}), and the Engine refuses such a key file`
+        )
+        assert.notInclude(refused.message, key)
+        assert.strictEqual(Redacted.value(yield* KeyFile.read(stateDirectory, { owner: uid })), key)
+      }).pipe(Effect.scoped)
+  )
 
   it.effect("refuses what is not a file, without following a link or waiting on a pipe", () =>
     Effect.gen(function*() {

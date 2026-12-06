@@ -186,6 +186,16 @@ export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: stri
   return joinedAsWrittenOn(process.platform, directory, fileName)
 })
 
+/** How `read` checks a key file. */
+export interface ReadOptions {
+  /**
+   * The user, by uid, the key file must belong to: this process's effective
+   * user unless given, as a test gives another to see its own file taken for
+   * another user's.
+   */
+  readonly owner?: number
+}
+
 /**
  * Reads the key in the key file of `stateDirectory`, or of the default state
  * directory when it is not given (`pathOf`). The file is
@@ -193,11 +203,16 @@ export const pathOf = Effect.fn("KeyFile.pathOf")(function*(stateDirectory: stri
  * pipe, where the system has those flags, which Windows has not, and only
  * a regular file of at most `maxKeyFileBytes` that holds a
  * key, with space around it, is taken, so that a read never waits on
- * another process and nothing but a key is sent to the Engine. The key
- * comes back redacted, so that logging it, or the client that holds it,
- * shows no key.
+ * another process and nothing but a key is sent to the Engine. Except on
+ * Windows, where a file's mode says nothing of who may read it, the file
+ * must also be one the Engine takes as its own: this user's, and one no
+ * other user may read or change by its mode (`ownerProblem`), read from the
+ * handle its bytes are read through and judged before any of them is read,
+ * since a key that another user may have read is one that user may send.
+ * The key comes back redacted, so that logging it, or the client that
+ * holds it, shows no key.
  */
-export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string | undefined) {
+export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string | undefined, options: ReadOptions = {}) {
   const path = yield* pathOf(stateDirectory)
   const unavailable = (reason: string) => new KeyUnavailable({ path, reason })
   const system = <A>(use: () => Promise<A>) =>
@@ -207,7 +222,12 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
     system(() => open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))),
     (handle) =>
       Effect.gen(function*() {
-        if (!(yield* system(() => handle.stat())).isFile()) return yield* unavailable("it is not a file")
+        const status = yield* system(() => handle.stat())
+        if (!status.isFile()) return yield* unavailable("it is not a file")
+        const problem = process.platform === "win32"
+          ? undefined
+          : ownerProblem(status, options.owner ?? process.geteuid?.())
+        if (problem !== undefined) return yield* unavailable(problem)
         const bytes = Buffer.alloc(maxKeyFileBytes + 1)
         let length = 0
         while (length < bytes.length) {
@@ -224,6 +244,22 @@ export const read = Effect.fn("KeyFile.read")(function*(stateDirectory: string |
   }
   return Redacted.make(text)
 })
+
+/**
+ * Why the Engine would not take a key file with `status` as its own, in words
+ * after "cannot be used:", or nothing when it would: one whose owner is not
+ * `owner`, when there is one to compare, or one whose mode gives the group or
+ * other users any right, to read, to write or to run it.
+ */
+const ownerProblem = (status: { readonly uid: number; readonly mode: number }, owner: number | undefined) => {
+  if (owner !== undefined && status.uid !== owner) {
+    return `it belongs to another user (uid ${status.uid}), and the Engine refuses such a key file`
+  }
+  const othersBits = 0o077
+  if ((status.mode & othersBits) === 0) return undefined
+  const mode = (status.mode & 0o777).toString(8).padStart(4, "0")
+  return `other users may read or change it (mode ${mode}), and the Engine refuses such a key file`
+}
 
 /**
  * Why the system refused to open or read the key file, in words, with the
