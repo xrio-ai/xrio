@@ -29,7 +29,7 @@ import { MaxOpsBeforeYield } from "effect/Scheduler"
 import * as SqlClient from "effect/sql/SqlClient"
 import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
-import { mkdirSync, statSync } from "node:fs"
+import { statSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { maxBatchPageRequestBytes, maxBatchPageResultBytes } from "xrio-contract"
@@ -4549,15 +4549,10 @@ describe("JobQueue", () => {
 
   it.effect("writes no more of a job's inputs, to the log or the database's pages, than a submit counts, at any size of input", () =>
     Effect.gen(function*() {
-      // Each size's database in a folder of its own, made private as the
-      // state directory they are in, which is made private once: on Windows
-      // that takes a start of Windows PowerShell, seconds on a slow runner.
-      const states = yield* Effect.flatMap(newStateDirectory, Storage.openStateDirectory)
       // Inputs of 12 bytes, as JSON, where each row's own bytes are most of
       // it, and of about half a page, each of which takes a page of its own.
       for (const [length, count] of [[10, 2_000], [1_997, 2_000], [2_030, 1_000]] as const) {
-        const directory = join(states, `inputs-${length}`)
-        mkdirSync(directory, { mode: 0o700 })
+        const directory = yield* newStateDirectory
         const storage = yield* diskStorage(directory)
         const queue = yield* openQueue<never>(storage, { handlers: [], concurrency: 0 })
         yield* queue.submit(Echo, ["first"])
