@@ -91,6 +91,20 @@ const doorWords = [
 ]
 
 /**
+ * The refusal the look gives a file at `resolved`, a path as the system
+ * resolves it, once it has resolved it: by the first part of the path that
+ * ends in a period or a space, which comes first, or as no folder.
+ */
+const afterResolve = (resolved: string) => {
+  const part = resolved.slice(win32.parse(resolved).root.length).split(win32.sep).find((name) => /[. ]$/u.test(name))
+  return part === undefined
+    ? "it is not a folder"
+    : `its part ${JSON.stringify(part)} ends in a period or a space, which Windows drops from a name it reads by an `
+      + "ordinary path, so that its access list could be read of another folder: name a folder whose path has no such "
+      + "part"
+}
+
+/**
  * What Node's own calls give for `path`, as the look makes them: `lstat`,
  * which reads a link at its end without following it, and then `realpath`;
  * the path it resolves to, or the error the first that fails fails with, but
@@ -367,11 +381,12 @@ describe.runIf(onWindows)(
             // resolved path, as one not private or no folder is; nothing there is none; and Node's failure is the look's.
             const reached = yield* resolvedByNode(given)
             if ("resolved" in reached) {
-              // A file is refused as no folder, by its resolved path, once resolved: nothing before the resolve refused it.
+              // A file is refused by its resolved path, once resolved, as no folder, or first by a part of that path that
+              // ends in a period or a space: either way nothing before the resolve refused it.
               if (lstatSync(win32.toNamespacedPath(reached.resolved)).isFile()) {
                 assert.deepStrictEqual(
                   [refusal?.path, refusal?.reason],
-                  [reached.resolved, "it is not a folder"],
+                  [reached.resolved, afterResolve(reached.resolved)],
                   given
                 )
                 continue
