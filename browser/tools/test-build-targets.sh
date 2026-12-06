@@ -42,13 +42,9 @@ git -C "$src" switch -q -c xrio
 python3 "$browser_dir/tools/fixtures/profiles.py" "$src" "$work/browser"
 export XRIO_TEST_PROFILE_FETCHES=$work/profile-fetches.txt
 
-# gn gen writes what the generated build reads of the profiles, as the
-# profile fixture's stand-in does (fixtures/profiles.py).
-cat >"$work/bin/gn" <<EOF
-#!/usr/bin/env bash
-[[ \$1 == gen ]] || exit 0
-exec python3 "$browser_dir/tools/fixtures/profiles.py" ninja . "\${!#}"
-EOF
+# A stand-in gn, whose gen writes what the generated build reads of the
+# profiles (fixtures/profiles.py).
+python3 "$browser_dir/tools/fixtures/profiles.py" gn "$work/bin"
 # The selected Xcode's SDK, XRIO_TEST_SDK or the release's.
 cat >"$work/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash

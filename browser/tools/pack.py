@@ -1525,11 +1525,11 @@ HEAD = 64
 
 def check(archive, expected, links=None):
     """Refuses ARCHIVE unless it holds no file MICROSOFT_FILES names and no
-    file named as a profile or that begins as one, its
-    files are EXPECTED's paths and its symbolic links those LINKS gives the
-    targets of, no more and no fewer, it holds nothing but files, folders
-    and links, none of its ELF files has a symbol table and none of its
-    Mach-O files has local symbols: the archive's file sizes by path."""
+    file named as a profile or that begins as one, its files are EXPECTED's
+    paths and its symbolic links those LINKS gives the targets of, no more
+    and no fewer, it holds nothing but files, folders and links, none of its
+    ELF files has a symbol table and none of its Mach-O files has local
+    symbols: the archive's file sizes by path."""
     links = links or {}
     sizes, found = {}, {}
     unstripped, local, profiles = [], [], []

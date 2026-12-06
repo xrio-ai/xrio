@@ -13,17 +13,23 @@
 # chrome/build/<target>.pgo.txt gives, by tools/update_pgo_profiles.py, into
 # chrome/build/pgo_profiles/; V8's builtins profile by V8's own download
 # script, which checks that the profile was made for the V8 revision Chromium's
-# DEPS pins, into v8/tools/builtins-pgo/profiles/. Both scripts download
-# nothing for a file the checkout already holds, so the build machine fetches
-# each profile once. They need depot_tools, which the checkout carries, and
-# Google's public storage.
+# DEPS pins, into v8/tools/builtins-pgo/profiles/. They need depot_tools, which
+# the checkout carries, and Google's public storage, and the build machine
+# fetches each profile once, since each script decides by a file whether to
+# download at all. Chromium's downloads nothing when the profile's own file
+# exists, whatever it holds. V8's downloads nothing when that folder's
+# meta.json names the checkout's V8 version, whatever the profiles beside it
+# hold; when meta.json is missing, cannot be read or names another version, it
+# empties the folder, but for files whose names start with a dot, and downloads
+# every profile again.
 #
 # It refuses, with the reason: a list written for another Chromium version
 # than the pinned one; a .pgo.txt that names another file than the list; and a
 # profile that is missing after the fetch, or whose size or SHA-256 is not the
 # list's, or, for Chromium's, whose SHA-1 is not the one its name gives. A
 # profile that does not match is left where it is, for whoever reads why: the
-# refusal says which file to remove so that the next build fetches it again.
+# refusal names the file its script decides by, the profile for Chromium's and
+# meta.json for V8's, to remove so that the next build fetches it again.
 #
 # It prints the path of each profile it checked, relative to CHROMIUM_SRC, one
 # per line, and nothing else on its standard output, so that build.sh can hold
@@ -84,14 +90,15 @@ listed() {
   echo "$file $size $sha256"
 }
 
-# Refuses PATH unless it is the file the list's line for TARGET describes.
+# Refuses PATH unless it is the file the list's line for TARGET describes;
+# REFETCH is the file whose removal makes the next build fetch it again.
 check_profile() {
-  local target=$1 path=$2 entry size sha256
+  local target=$1 path=$2 refetch=$3 entry size sha256
   entry=$(listed "$target")
   read -r _ size sha256 <<<"$entry"
   [[ -f $path ]] || die "no profile $path after the fetch"
   [[ $(wc -c <"$path" | tr -d ' ') == "$size" && $(digest 256 "$path") == "$sha256" ]] ||
-    die "$path is not the profile optimization_profiles.txt lists for $target: remove it and build again to fetch it again"
+    die "$path is not the profile optimization_profiles.txt lists for $target: remove $refetch and build again to fetch it again"
 }
 
 version=$(pinned_version)
@@ -109,22 +116,28 @@ if $chromium; then
   # one more hash.
   [[ $name =~ -([0-9a-f]{40})-[0-9a-f]{40}\.profdata$ ]] || die "$name does not give its profile's SHA-1"
   sha1=${BASH_REMATCH[1]}
+  # The arguments of Chromium's own fetch hook for this script, in DEPS at the
+  # pinned version; a version that changes them fails here with the script's
+  # own error.
   python3 "$src/tools/update_pgo_profiles.py" --target="$target" update \
     --gs-url-base=chromium-optimization-profiles/pgo_profiles >&2
   profile=$src/chrome/build/pgo_profiles/$name
-  check_profile "$target" "$profile"
+  check_profile "$target" "$profile" "$profile"
   [[ $(digest 1 "$profile") == "$sha1" ]] ||
-    die "$profile's SHA-1 is not the one its name gives: remove it and build again to fetch it again"
+    die "$profile's SHA-1 is not the one its name gives: remove $profile and build again to fetch it again"
   echo "Chromium's profile for $target is the listed one" >&2
   echo "chrome/build/pgo_profiles/$name"
 fi
 
 if $v8; then
+  # The arguments of V8's fetch hook in Chromium's DEPS, as for Chromium's
+  # script above.
   python3 "$src/v8/tools/builtins-pgo/download_profiles.py" download \
     --depot-tools "$src/third_party/depot_tools" --check-v8-revision --quiet >&2
   entry=$(listed v8)
   read -r v8_name _ <<<"$entry"
-  check_profile v8 "$src/v8/tools/builtins-pgo/profiles/$v8_name"
+  v8_profiles=$src/v8/tools/builtins-pgo/profiles
+  check_profile v8 "$v8_profiles/$v8_name" "$v8_profiles/meta.json"
   echo "V8's builtins profile is the listed one" >&2
   echo "v8/tools/builtins-pgo/profiles/$v8_name"
 fi

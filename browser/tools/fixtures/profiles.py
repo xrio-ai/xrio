@@ -14,22 +14,30 @@ has OUT/build.ninja reach that file by subninja:
 
     python3 profiles.py ninja SRC OUT
 
+or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
+is given last, from the folder it runs in, and which does nothing else:
+
+    python3 profiles.py gn BIN
+
 Chromium's tools/update_pgo_profiles.py, given --target and update, writes the
 profile chrome/build/<target>.pgo.txt names into chrome/build/pgo_profiles/,
-and V8's tools/builtins-pgo/download_profiles.py, given download, writes
-x64.profile into v8/tools/builtins-pgo/profiles/: as the real scripts do, each
-writes nothing where its file exists, and prints a line on its standard
-output, as a real one may. Each appends its target, or v8, to the file
-XRIO_TEST_PROFILE_FETCHES names, when it names one, and writes nothing when
-XRIO_TEST_FETCH_NOTHING is set. A profile's content is "profile for
-<target>", and Chromium's name gives its SHA-1 as Chromium's names do. SRC's
-.gitignore leaves out the folders they fetch into, as Chromium's does. The
-tests of build.sh, of fetch-profiles.sh, of dependency patches and of staging
-use them."""
+unless that file exists, as the real script does. V8's
+tools/builtins-pgo/download_profiles.py, given download, decides as the real
+script does, by v8/tools/builtins-pgo/profiles/meta.json: unless it exists and
+names the stand-in's version, it removes the folder's files, but for those
+whose names start with a dot, and writes x64.profile and meta.json there. Each
+prints a line on its standard output, as a real one may, appends its target,
+or v8, to the file XRIO_TEST_PROFILE_FETCHES names, when it names one, and
+writes nothing when XRIO_TEST_FETCH_NOTHING is set. A profile's content is
+"profile for <target>", and Chromium's name gives its SHA-1 as Chromium's
+names do. SRC's .gitignore leaves out the folders they fetch into, as
+Chromium's does. The tests of build.sh, of fetch-profiles.sh, of dependency
+patches and of staging use them."""
 
 import hashlib
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -55,20 +63,37 @@ print(f"stand-in update_pgo_profiles.py: {name}")
 '''
 
 DOWNLOAD_PROFILES = '''\
+import json
 import os
 import pathlib
 import sys
 
 assert sys.argv[1] == "download" and "--check-v8-revision" in sys.argv
-profile = pathlib.Path(__file__).resolve().parent / "profiles" / "x64.profile"
+profiles = pathlib.Path(__file__).resolve().parent / "profiles"
+meta = profiles / "meta.json"
 if os.environ.get("XRIO_TEST_PROFILE_FETCHES"):
     with open(os.environ["XRIO_TEST_PROFILE_FETCHES"], "a") as fetches:
         fetches.write("v8\\n")
-if not profile.exists() and not os.environ.get("XRIO_TEST_FETCH_NOTHING"):
-    profile.parent.mkdir(parents=True, exist_ok=True)
-    profile.write_text("profile for v8\\n")
+try:
+    current = json.loads(meta.read_text())["version"] == "stand-in"
+except (OSError, ValueError, KeyError, TypeError):
+    current = False
+if not current and not os.environ.get("XRIO_TEST_FETCH_NOTHING"):
+    profiles.mkdir(parents=True, exist_ok=True)
+    for file in profiles.iterdir():
+        if not file.name.startswith("."):
+            file.unlink()
+    (profiles / "x64.profile").write_text("profile for v8\\n")
+    meta.write_text(json.dumps({"version": "stand-in"}))
 print("stand-in download_profiles.py: x64.profile")
 '''
+
+GN = """\
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+[[ $1 == gen ]] || exit 0
+exec python3 {profiles} ninja . "${{!#}}"
+"""
 
 
 def content(target):
@@ -133,8 +158,17 @@ def ninja(src, out):
         build.write_text(text + "subninja obj/profiles.ninja\n")
 
 
+def gn(bin):
+    path = pathlib.Path(bin) / "gn"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(GN.format(profiles=shlex.quote(str(pathlib.Path(__file__).resolve()))))
+    path.chmod(0o755)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "ninja":
         ninja(*sys.argv[2:])
+    elif sys.argv[1] == "gn":
+        gn(*sys.argv[2:])
     else:
         main(*sys.argv[1:])

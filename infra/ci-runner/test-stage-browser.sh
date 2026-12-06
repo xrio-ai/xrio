@@ -309,14 +309,9 @@ with Path(os.environ['XRIO_FIXTURE_SOURCE']).open('a') as source:
     source.write('\n// Concurrent source-only fixture change.\n')
 PY
 printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/tools/autoninja"
-# gn gen writes what the generated build reads of the profiles, as the
-# profile fixture's stand-in does.
-cat >"$work/tools/gn" <<SH
-#!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
-[[ \$1 == gen ]] || exit 0
-exec python3 "$repo/browser/tools/fixtures/profiles.py" ninja . "\${!#}"
-SH
+# A stand-in gn, whose gen writes what the generated build reads of the
+# profiles (fixtures/profiles.py).
+python3 "$repo/browser/tools/fixtures/profiles.py" gn "$work/tools"
 chmod +x "$work/tools/rsync" "$work/tools/gn" "$work/tools/autoninja"
 (
   # shellcheck source-path=SCRIPTDIR/../..

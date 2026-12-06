@@ -123,6 +123,20 @@ echo changed >>"$(listed_path linux)"
 refused "is not the profile optimization_profiles.txt lists for linux" linux chromium
 echo changed >>"$(listed_path v8)"
 refused "is not the profile optimization_profiles.txt lists for v8" linux v8
+# Removing the file a refusal names makes the next fetch fetch the profile
+# again, and pass: for V8's, whose script decides by meta.json and not by the
+# profile, removing the profile alone would leave the build refused.
+for profile in linux v8; do
+  fresh
+  fetched linux chromium v8
+  echo changed >>"$(listed_path "$profile")"
+  refused "is not the profile optimization_profiles.txt lists for $profile" linux chromium v8
+  named=$(sed -n 's/.*: remove \(.*\) and build again to fetch it again$/\1/p' "$work/fetch.log")
+  [[ -n $named ]] || die "the refusal for $profile names no file to remove"
+  rm "$named"
+  fetched linux chromium v8
+done
+
 # A change that keeps the size, which only the SHA-256 catches.
 fresh
 fetched linux v8

@@ -91,14 +91,9 @@ for name in dep other; do
 done
 SH
 printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 0\n' >"$work/bin/autoninja"
-# gn gen writes what the generated build reads of the profiles, as the
-# profile fixture's stand-in does.
-cat >"$work/bin/gn" <<SH
-#!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
-[[ \$1 == gen ]] || exit 0
-exec python3 "$browser_dir/tools/fixtures/profiles.py" ninja . "\${!#}"
-SH
+# A stand-in gn, whose gen writes what the generated build reads of the
+# profiles (fixtures/profiles.py).
+python3 "$browser_dir/tools/fixtures/profiles.py" gn "$work/bin"
 # On macOS, build.sh checks the selected Xcode's SDK against the release's.
 printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n%s\necho 26.5\n' \
   '[[ $* == "--sdk macosx --show-sdk-version" ]] || exit 1' >"$work/bin/xcrun"
