@@ -975,6 +975,10 @@ const redirectStatuses: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 const isRedirectTarget = (headers: ReadonlyArray<Fetch.HeaderEntry>) =>
   headers.some((header) => header.name.toLowerCase() === "location" && header.value !== "")
 
+/** Whether a response is a redirect Chrome follows: one of `redirectStatuses`, naming where it leads. */
+const followsAsRedirect = (status: number | undefined, headers: ReadonlyArray<Fetch.HeaderEntry>) =>
+  status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
+
 /**
  * Where a redirect response at `url` leads: its first `Location` header that
  * is not empty, resolved against `url` as a browser resolves it; the header
@@ -1141,7 +1145,7 @@ export const navigateHeld = Effect.fn("Page.navigateHeld")(function*(page: Page,
         const status = event.responseStatusCode
         const headers = event.responseHeaders ?? []
         const own = event.frameId === page.targetId && event.responseErrorReason === undefined
-        const redirect = status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
+        const redirect = followsAsRedirect(status, headers)
         if (own && event.redirectedRequestId === undefined) redirects = 0
         const followed = redirect && redirects < (options.maxRedirects ?? Number.POSITIVE_INFINITY)
         const goOn = page.send("Fetch.continueRequest", { requestId: event.requestId }).pipe(Effect.as(undefined))
@@ -1689,7 +1693,7 @@ export const readDocumentBodies = Effect.fn("Page.readDocumentBodies")(function*
       const headers = event.responseHeaders ?? []
       const url = event.request.url
       const own = event.frameId === page.targetId && event.responseErrorReason === undefined
-      const redirect = status !== undefined && redirectStatuses.has(status) && isRedirectTarget(headers)
+      const redirect = followsAsRedirect(status, headers)
       const reading = own && status !== undefined && networkId !== undefined && !redirect
         ? options.decide({ url, status, headers })
         : "unread"
@@ -2260,6 +2264,20 @@ export type DocumentResponse =
     readonly sentBefore: number
     readonly response: Network.Response
   }
+
+/**
+ * Whether a response to one of the page's documents, as
+ * {@link observeDocumentResponses} reports it, is a redirect Chrome follows,
+ * by the rule the hold follows: a 301, 302, 303, 307 or 308 that names where
+ * it leads. A 300 is not one, nor a redirect status with no `Location`:
+ * Chrome shows either as the page. The response the page gets never is one.
+ */
+export const isRedirect = (response: DocumentResponse): boolean =>
+  response._tag === "Network" &&
+  followsAsRedirect(
+    response.status,
+    Object.entries(response.headers).flatMap(([name, value]) => typeof value === "string" ? [{ name, value }] : [])
+  )
 
 /**
  * What the browser reports of the responses to the page's documents, from now

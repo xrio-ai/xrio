@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util"
 import {
   Action,
   BatchRequest,
+  blockedDescription,
   CrawlRequest,
   CrawlWebhook,
   engineKeyForm,
@@ -179,6 +180,12 @@ describe("RestApi", () => {
     const schema = spec.components.schemas["EngineOutdatedError"]
     assert.strictEqual(schema?.description, engineOutdatedDescription)
     assert.include(engineOutdatedDescription, "Stop this older xrio, or start it again on the newer release")
+  })
+
+  it("says which attempt a blocked error's details are of, when the time ran out during one the site had not answered", () => {
+    assert.strictEqual(spec.components.schemas["BlockedError"]?.description, blockedDescription)
+    assert.include(blockedDescription, "the last attempt the site sent a response to")
+    assert.include(blockedDescription, "count to the last attempt that began")
   })
 
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {

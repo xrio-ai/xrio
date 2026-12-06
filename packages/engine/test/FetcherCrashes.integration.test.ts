@@ -200,7 +200,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           assert.include(
             messages,
-            "The next attempt's Session could not be prepared, so the Fetch ends with the attempt before it"
+            "The next attempt's Session could not be prepared, so the Fetch ends without it"
           )
         })
     )

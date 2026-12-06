@@ -26,6 +26,7 @@ import {
   maxEngineRequestBytes
 } from "./EngineProof.ts"
 import {
+  blockedDescription,
   carriesMeta,
   engineOutdatedDescription,
   ErrorBody,
@@ -66,8 +67,12 @@ const makeErrorResponse = (tag: XrioError["_tag"]) => {
   )
 }
 
-/** What the document says of a kind of error whose type alone does not say what its caller is to do. */
+/**
+ * What the document says of a kind of error whose type alone does not say
+ * what its caller is to do, or which attempt its details are of.
+ */
 const errorDescriptions: { readonly [Tag in XrioError["_tag"]]?: string } = {
+  Blocked: blockedDescription,
   EngineOutdated: engineOutdatedDescription
 }
 

@@ -92,7 +92,11 @@ const waitMsByDefault = 15_000
  * A new attempt starts only within `maxAttempts`, while the request has
  * time left for its page and a turn among its Site's requests, and once its
  * Session is prepared in that time; otherwise, as when its browser fails to
- * launch, the Fetch ends with the attempt before it.
+ * launch, the Fetch ends with the attempt before it. An attempt the site
+ * sent no response to before the request's time ran out learns nothing of
+ * the page: when the Fetch would end with one, and the last attempt the site
+ * sent a response to was a block, the Fetch ends `Blocked` as that attempt
+ * read it, its attempts counted to the last that began.
  *
  * An attempt the browser failed, its renderer crashed, a target of its
  * Session was not set up in time, its page went away or the browser's

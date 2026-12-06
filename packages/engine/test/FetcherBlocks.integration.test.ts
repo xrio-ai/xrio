@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Duration, Effect, Exit, Fiber, Logger, Schema } from "effect"
-import { createServer } from "node:http"
+import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Schema } from "effect"
+import { existsSync, writeFileSync } from "node:fs"
+import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
 import { blockPages, makeBlockSite, page } from "./BlockSite.ts"
 import {
+  browserReadingThrough,
+  engineLayer,
   executablePath,
   fetcherDiagnose,
   fetcherLayer,
@@ -96,6 +99,47 @@ const makeWaitingSite = Effect.gen(function*() {
   })
   return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received }
 })
+
+/**
+ * A site that answers its first requests for pages, one each, as `answers`
+ * says, in the order they come, and leaves every request after them
+ * unanswered, its connection open; with how many it was asked. The favicon
+ * Chrome asks for once it shows a page is not found, and not counted.
+ */
+const answeringInTurn = (answers: ReadonlyArray<(response: ServerResponse) => void>) =>
+  Effect.gen(function*() {
+    let asked = 0
+    const server = createServer((incoming, response) => {
+      if (incoming.url === "/favicon.ico") response.writeHead(404).end()
+      else answers[asked++]?.(response)
+    })
+    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, asked: () => asked }
+  })
+
+/**
+ * A refusal without a body, which Chrome shows as its own error page, so
+ * that the Retry Rules try again at once, rather than waiting on the
+ * refusal's own document.
+ */
+const refusedWithoutBody = (response: ServerResponse) => response.writeHead(403).end()
+
+/** A refusal whose page says so, thin, as a site's refusal is. */
+const refusedWithPage = (response: ServerResponse) =>
+  response.writeHead(403, { "content-type": "text/html; charset=utf-8" }).end(page("<h1>Access denied</h1>"))
+
+/**
+ * Asserts that a Fetch failed with `Blocked` for a 403 read as `blocked`,
+ * its attempts and its `meta`'s both `attempts`, the last attempt that
+ * began.
+ */
+const assertRefused = (error: Fetcher.FetchError, attempts: number) => {
+  assert.deepStrictEqual(
+    error._tag === "Blocked"
+      ? [error._tag, error.verdict, error.status, error.attempts, error.meta?.attempts]
+      : [error._tag, error.message],
+    ["Blocked", "blocked", 403, attempts, attempts]
+  )
+}
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
@@ -232,6 +276,271 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const bodiless = yield* Effect.flip(fetcher.fetch(bodilessRequest))
           assert.strictEqual(bodiless._tag, "Blocked")
           assert.isBelow((yield* Clock.currentTimeMillis) - bodilessStartedAt, 10_000 * timeScale)
+        }))
+
+      it.effect("fails with Blocked, not Timeout, when the time is up during a retry of a refused page that has not answered", () =>
+        Effect.gen(function*() {
+          // No answer at all to the retry, so that its request is still open when
+          // the page's time ends. With Direct Sessions the default `timeout` rule's
+          // `new-exit` is skipped, so the retry is the last attempt.
+          const site = yield* answeringInTurn([refusedWithoutBody])
+          const fetcher = yield* Fetcher.Fetcher
+          const refused = yield* Effect.flip(
+            fetcher.fetch(yield* request({ url: `${site.origin}/refused-once`, timeoutMs: 5_000 * timeScale }))
+          )
+          assert.strictEqual(site.asked(), 2)
+          assertRefused(refused, 2)
+        }))
+
+      it.effect("keeps the refusal and its page past an attempt the site never saw, when the time is up during a later one", () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          // The refusal marks, as it is served, that the browser's next navigation goes to a port it refuses, so that
+          // the second attempt fails in the browser and sends the site nothing, which a server cannot stage: Chrome
+          // sends a request again after a connection that gave no response. The third is never answered.
+          const site = yield* answeringInTurn([(response) => {
+            writeFileSync(refused, "")
+            refusedWithPage(response)
+          }])
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $moved = 0;",
+            "while (my $message = <STDIN>) {",
+            // The page's own navigation alone, not a fresh Session's Exit IP check, which navigates too.
+            String.raw`  if (!$moved && -e $ARGV[0] && $message =~ /"method":"Page\.navigate"/) {`,
+            String
+              .raw`    $moved = $message =~ s{"url":"http://127\.0\.0\.1:\d+/refused-then-not-seen"}{"url":"http://127.0.0.1:1/refused-then-not-seen"};`,
+            "  }",
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-not-seen`,
+                timeoutMs: 5_000 * timeScale,
+                blockedPage: true,
+                retryRules: { blocked: ["new-session"], error: ["new-session"], timeout: [] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 2)
+          assertRefused(error, 3)
+          assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, "Access denied")
+        }))
+
+      // A 300 is no redirect Chrome follows, even with a Location: its headers are the site's answer, as a 200's.
+      for (const status of [200, 300]) {
+        it.effect(`fails with Timeout when a retry of a refused page in http got a ${status}'s headers and not the bytes its hold waits for`, () =>
+          Effect.gen(function*() {
+            // The hold gets a text response only once 1,024 bytes of its body, or its end, have come; the network
+            // receives its headers before that.
+            const site = yield* answeringInTurn([
+              refusedWithPage,
+              (response) =>
+                response.writeHead(status, { "content-type": "text/plain", location: "/elsewhere" }).write("Not yet")
+            ])
+            const fetcher = yield* Fetcher.Fetcher
+            const failed = yield* Effect.flip(fetcher.fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-stalled-held`,
+                mode: "http",
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"] }
+              })
+            ))
+            assert.strictEqual(site.asked(), 2)
+            assert.strictEqual(failed._tag, "Timeout")
+            assert.include(failed.message, "answered, but its body did not come in time")
+          }))
+      }
+
+      it.effect("fails with Timeout when an attempt after the refusal got a redirect that failed, and a later one no answer", () =>
+        Effect.gen(function*() {
+          // The second attempt's redirect leads to a port the browser refuses, which it fails with ERR_UNSAFE_PORT
+          // after the site answered; the third is never answered.
+          const site = yield* answeringInTurn([
+            refusedWithPage,
+            (response) => response.writeHead(302, { location: "http://127.0.0.1:1/moved" }).end()
+          ])
+          const fetcher = yield* Fetcher.Fetcher
+          const failed = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${site.origin}/refused-then-redirected`,
+              timeoutMs: 5_000 * timeScale,
+              retryRules: { blocked: ["new-session"], error: ["new-session"], timeout: [] }
+            })
+          ))
+          assert.strictEqual(site.asked(), 3)
+          assert.strictEqual(failed._tag, "Timeout")
+          assert.include(failed.message, "did not answer in time")
+        }))
+
+      // In a browser Mode, from the responses the browser reports, and in http, from those the network receives; the
+      // page the redirects led to either never answers or sends a 200's headers and stalls.
+      const redirectModes = [
+        ["in a browser Mode", {}],
+        ["in http", { mode: "http", retryRules: { blocked: ["new-session"] } }]
+      ] as const
+      const redirectEnds = [
+        ["never answers", () => {}],
+        [
+          "sends headers and stalls",
+          (response: ServerResponse) => response.writeHead(200, { "content-type": "text/plain" }).write("Not yet")
+        ]
+      ] as const
+      for (const [mode, fields] of redirectModes) {
+        for (const [end, ending] of redirectEnds) {
+          it.effect(`fails with Timeout when a retry of a refused page ${mode} was redirected to a page that ${end}`, () =>
+            Effect.gen(function*() {
+              // The retry's redirects are the site's answer for the Retry Rules, so its Timeout stands.
+              const site = yield* answeringInTurn([
+                refusedWithoutBody,
+                (response) => response.writeHead(302, { location: "/moved-once" }).end(),
+                (response) => response.writeHead(302, { location: "/moved-twice" }).end(),
+                ending
+              ])
+              const fetcher = yield* Fetcher.Fetcher
+              const failed = yield* Effect.flip(
+                fetcher.fetch(
+                  yield* request({ url: `${site.origin}/refused-then-moved`, timeoutMs: 5_000 * timeScale, ...fields })
+                )
+              )
+              assert.strictEqual(site.asked(), 4)
+              assert.strictEqual(failed._tag, "Timeout")
+            }))
+        }
+      }
+
+      it.effect("counts a Fetch's attempts to the last that began when it keeps a refusal past an http retry that sent nothing", () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const refused = `${directory}/refused`
+          // A refusal that marks, as it is served, that the browser's next start of interception goes unanswered, so
+          // that the retry's hold gives up at its time without sending its request.
+          const site = yield* answeringInTurn([(response) => {
+            writeFileSync(refused, "")
+            refusedWithPage(response)
+          }])
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $dropped = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  if (!$dropped && -e $ARGV[0] && $message =~ /"method":"Fetch\.enable"/) {`,
+            "    $dropped = 1;",
+            "    next;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], refused)
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-not-sent`,
+                mode: "http",
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 1)
+          assertRefused(error, 1)
+        }))
+
+      // A plain text response's document is shown only once the browser has
+      // sniffed 1,024 bytes of its body, or its end, which a body that stalls
+      // short of them never brings: an error's headers are told to the Site's
+      // limits as they arrive, and any other's are not. Each names a Location,
+      // which makes none of them a redirect Chrome follows, a 300 among them.
+      for (const status of [404, 200, 300]) {
+        it.effect(`fails with Timeout when a retry of a refused page got a ${status}'s headers and not its document in time`, () =>
+          Effect.gen(function*() {
+            const site = yield* answeringInTurn([
+              refusedWithoutBody,
+              (response) =>
+                response.writeHead(status, { "content-type": "text/plain", location: "/elsewhere" }).write("Not yet")
+            ])
+            const fetcher = yield* Fetcher.Fetcher
+            const failed = yield* Effect.flip(
+              fetcher.fetch(
+                yield* request({ url: `${site.origin}/refused-then-stalled`, timeoutMs: 5_000 * timeScale })
+              )
+            )
+            assert.strictEqual(site.asked(), 2)
+            assert.strictEqual(failed._tag, "Timeout")
+            assert.include(failed.message, "answered, but its body did not come in time")
+          }))
+      }
+
+      it.effect("fails with Blocked when the browser reports a retry's headers only after its time ran out", () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const { origin } = yield* LocalSite
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const stalled = `${directory}/stalled`
+          // The retry gets a 200's headers and stalls, marking as it is served that its page is the retry's.
+          const site = yield* answeringInTurn([
+            refusedWithoutBody,
+            (response) => {
+              writeFileSync(stalled, "")
+              response.writeHead(200, { "content-type": "text/plain", "x-held": "late" }).write("Not yet")
+            }
+          ])
+          // The browser's reports of the retry's response, which carry its headers, are held until the Engine stops
+          // the navigation at the page's deadline. While it holds them, the filter waits for the browser's next
+          // message at most 0.2 ms at a time and then looks for the stop's mark, since a buffered read would block
+          // until that message came; so they are passed on soon after the stop, as the Engine ends the attempt.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "while (my $message = <STDIN>) {",
+              String.raw`  mark("$ARGV[0].stopped") if -e $ARGV[0] && $message =~ /"method":"Page\.stopLoading"/;`,
+              "  print $message;",
+              "}"
+            ],
+            stalled,
+            executablePath,
+            [
+              "use IO::Select;",
+              "my $input = IO::Select->new(\\*STDIN);",
+              "my ($buffer, @held, $released) = (\"\");",
+              "while (1) {",
+              "  if (!$released && @held && -e \"$ARGV[0].stopped\") {",
+              "    $released = 1;",
+              "    mark(\"$ARGV[0].released\");",
+              "    print @held;",
+              "  }",
+              "  next unless $input->can_read($released || !@held ? undef : 0.0002);",
+              "  last unless sysread(STDIN, $buffer, 65536, length $buffer);",
+              "  while ((my $end = index($buffer, \"\\0\")) >= 0) {",
+              "    my $message = substr($buffer, 0, $end + 1, \"\");",
+              String.raw`    if (!$released && $message =~ /"x-held"/) {`,
+              "      push @held, $message;",
+              "      next;",
+              "    }",
+              "    print $message;",
+              "  }",
+              "}"
+            ]
+          )
+          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          const error = yield* Effect.flip(
+            Context.get(engine, Fetcher.Fetcher).fetch(
+              yield* request({
+                url: `${site.origin}/refused-then-told-late`,
+                timeoutMs: 5_000 * timeScale,
+                retryRules: { blocked: ["new-session"], timeout: [] }
+              })
+            )
+          )
+          assert.strictEqual(site.asked(), 2)
+          assert.isTrue(existsSync(`${stalled}.released`))
+          assertRefused(error, 2)
         }))
 
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
@@ -597,4 +906,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }))
     }
   )
+
+  // The Site's requests start at least `intervalMs` apart: the second attempt
+  // starts well before the page's deadline, and the third could start only
+  // after it, so it never begins.
+  const intervalMs = 5_500 * timeScale
+  layer(
+    fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), {
+      siteLimits: { maxInFlight: 1_000, intervalMs, backoffMs: 0, maxBackoffMs: 0 }
+    }),
+    { excludeTestServices: true }
+  )("and a Site whose requests start far apart", (it) => {
+    it.effect("fails with Blocked when a retry with no answer is followed by one its Site gives no turn in time", () =>
+      Effect.gen(function*() {
+        // The second attempt is not answered within its share of the time, which
+        // its `timeout` rule's `new-session` leaves for a third; that third gets
+        // no turn before the deadline, so the second is the last that began.
+        const site = yield* answeringInTurn([refusedWithoutBody])
+        const fetcher = yield* Fetcher.Fetcher
+        const refused = yield* Effect.flip(fetcher.fetch(
+          yield* request({
+            url: `${site.origin}/refused-then-held`,
+            timeoutMs: 10_000 * timeScale,
+            retryRules: { blocked: ["new-session"], timeout: ["new-session"] }
+          })
+        ))
+        assert.strictEqual(site.asked(), 2)
+        assertRefused(refused, 2)
+      }))
+  })
 })

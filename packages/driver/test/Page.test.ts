@@ -3071,6 +3071,52 @@ describe("Page.redirectTarget", () => {
   })
 })
 
+/** A response to a page's document as the network reports it, to `https://a.test/dir/page`. */
+const networkResponse = (status: number, headers: Readonly<Record<string, unknown>>): Page.DocumentResponse => ({
+  _tag: "Network",
+  loaderId: "L1",
+  sentBefore: 0,
+  url: "https://a.test/dir/page",
+  status,
+  headers
+})
+
+describe("Page.isRedirect", () => {
+  it("is a redirect Chrome follows: one of its five statuses with a Location that is not empty, as the network reports it", () => {
+    const cases: ReadonlyArray<readonly [Page.DocumentResponse, boolean, string]> = [
+      ...[301, 302, 303, 307, 308].map((status) =>
+        [networkResponse(status, { Location: "next" }), true, `${status} with a Location`] as const
+      ),
+      [networkResponse(302, {}), false, "302 with no Location"],
+      [networkResponse(302, { location: "" }), false, "302 with an empty Location"],
+      [networkResponse(300, { location: "/choices" }), false, "300 with a Location"],
+      [networkResponse(304, { location: "/next" }), false, "304 with a Location"],
+      [
+        {
+          _tag: "Page",
+          loaderId: "L1",
+          sentBefore: 0,
+          response: {
+            url: "https://a.test/",
+            status: 302,
+            statusText: "Found",
+            headers: { location: "/next" },
+            mimeType: "text/html",
+            charset: "utf-8",
+            connectionReused: false,
+            connectionId: 1,
+            encodedDataLength: 0,
+            securityState: "neutral"
+          }
+        },
+        false,
+        "the response the page got"
+      ]
+    ]
+    for (const [response, redirect, name] of cases) assert.strictEqual(Page.isRedirect(response), redirect, name)
+  })
+})
+
 describe("Page.readDocumentBodies", () => {
   it.effect("names each response it reads by the times its document's request was sent before it", () =>
     Effect.gen(function*() {
