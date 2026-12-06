@@ -159,7 +159,10 @@ const stateOnMac = (id: number, commandLine: string): "running" | "stopped" | "g
  * process read just before as running, and, attached, calls nothing unless
  * its command line is still `commandLine`. It ends by `deadline`, and once
  * that has passed starts no `lldb`. A process a signal had stopped before is
- * left as it is, read as unread, and `foundRunning` is false for it.
+ * left as it is, read as unread. `attaching` is called right before `lldb`
+ * starts, so the caller knows of every process it may attach to, however the
+ * reading ends. An `lldb` that cannot be started, or that its time ends, reads
+ * as unread.
  *
  * Attaching sends the process SIGSTOP, which a thread waiting in the kernel
  * takes only once it wakes, and that can be after `lldb` has let go: the
@@ -169,12 +172,13 @@ const stateOnMac = (id: number, commandLine: string): "running" | "stopped" | "g
  * sent SIGCONT once `lldb` has ended, while it is still the process read,
  * which discards a stop still pending; one whose stop comes later anyway,
  * as one renderer's did in three launches on a Mac, is the caller's to send
- * on (`processesOnMac`), by `foundRunning`.
+ * on (`goOn`).
  */
-const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
-  if (Date.now() >= deadline) return { core: "unread: the reading's time ran out", foundRunning: false }
+const coreLimitOnMac = (id: number, commandLine: string, deadline: number, attaching: () => void) => {
+  if (Date.now() >= deadline) return "unread: the reading's time ran out"
   const before = stateOnMac(id, commandLine)
-  if (before !== "running") return { core: `unread: it was ${before} before its reading`, foundRunning: false }
+  if (before !== "running") return `unread: it was ${before} before its reading`
+  attaching()
   const getrlimit =
     "expression -l c -- unsigned long long limit[2] = {0, 0}; ((int (*)(int, void *))getrlimit)(4, limit); limit"
   const read = spawnSync("sudo", [
@@ -194,12 +198,10 @@ const coreLimitOnMac = (id: number, commandLine: string, deadline: number) => {
   ], { encoding: "utf8", timeout: Math.max(1, deadline - Date.now()) })
   const after = stateOnMac(id, commandLine)
   if (after === "running" || after === "stopped") process.kill(id, "SIGCONT")
+  if (read.error !== undefined) return `unread: lldb did not end: ${read.error.message}`
   const limit = /\(\[0\] = (\d+), \[1\] = (\d+)\)/.exec(read.stdout)
-  if (limit !== null) return { core: `${limit[1]} ${limit[2]}`, foundRunning: true }
-  return {
-    core: after === "gone" ? "unread: it was gone after its reading" : `unread: ${read.stderr.trim()}`,
-    foundRunning: true
-  }
+  if (limit !== null) return `${limit[1]} ${limit[2]}`
+  return after === "gone" ? "unread: it was gone after its reading" : `unread: ${read.stderr.trim()}`
 }
 
 /**
@@ -259,11 +261,29 @@ const listedOnMac = (executable: string, userDataDir: string) => {
 }
 
 /**
- * On macOS, what `listedOnMac` gives of the launch's processes, each with its
- * core size limit, soft then hard (`coreLimitOnMac`); its state as `ps`
- * reads it (`stateOnMac`); and `goOn`, which sends SIGCONT to one the
- * reading found running and that is now stopped, a stop that is the
- * reading's. The reading attaches to each process as root, so no process's
+ * A process of a launch on macOS as `listedOnMac` lists it, with its core size
+ * limit, soft then hard, as `coreLimitOnMac` read it, and whether the reading
+ * found it running and so may have attached to it, which only such a process
+ * is sent on for (`goOn`).
+ */
+type ReadOnMac = ReturnType<typeof listedOnMac>[number] & { core: string; foundRunning: boolean }
+
+/** A process's state, as `stateOnMac` reads it of the process listed. */
+const stateOf = ({ commandLine, id }: ReadOnMac) => stateOnMac(id, commandLine)
+
+/**
+ * Sends SIGCONT to a process the reading found running and that is now
+ * stopped, a stop that is the reading's.
+ */
+const goOn = (found: ReadOnMac) => {
+  if (found.foundRunning && stateOf(found) === "stopped") process.kill(found.id, "SIGCONT")
+}
+
+/**
+ * On macOS, what `listedOnMac` gives of the launch's processes, each added to
+ * `into` before its reading, so that whoever waits for them has every process
+ * the reading may have attached to, however the reading ends, and then given
+ * its core size limit (`coreLimitOnMac`). The reading attaches to each process as root, so no process's
  * id may pass to another process while it runs. All of it is one synchronous
  * step, in which this process, which started the browser, collects no child,
  * so the browser keeps its id. The browser is read first, then, found
@@ -278,33 +298,29 @@ const listedOnMac = (executable: string, userDataDir: string) => {
  * from 100 again, does only after some 99,000 other processes have started:
  * a stated limit.
  */
-const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string) {
-  return yield* Effect.try(() => {
+const processesOnMac = Effect.fn("Browser.processesOnMac")(function*(userDataDir: string, into: Array<ReadOnMac>) {
+  yield* Effect.try(() => {
     const deadline = Date.now() + readingBudgetOnMac
     const executable = realpathSync(executablePath ?? "")
+    const read = (listed: ReturnType<typeof listedOnMac>[number]) => {
+      const found: ReadOnMac = { ...listed, core: "unread: its reading did not end", foundRunning: false }
+      into.push(found)
+      found.core = coreLimitOnMac(found.id, found.commandLine, deadline, () => {
+        found.foundRunning = true
+      })
+      return found
+    }
     const [browser] = listedOnMac(executable, userDataDir)
-    if (browser === undefined) return []
-    const browserRead = coreLimitOnMac(browser.id, browser.commandLine, deadline)
+    if (browser === undefined) return
     const others = () =>
-      listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).map((found) =>
-        [found, coreLimitOnMac(found.id, found.commandLine, deadline)] as const
-      )
-    const read = (() => {
-      if (!browserRead.foundRunning) return [[browser, browserRead] as const, ...others()]
-      process.kill(browser.id, "SIGSTOP")
-      try {
-        return [[browser, browserRead] as const, ...others()]
-      } finally {
-        process.kill(browser.id, "SIGCONT")
-      }
-    })()
-    return read.map(([{ aperitif, commandLine, id, type }, { core, foundRunning }]) => {
-      const state = () => stateOnMac(id, commandLine)
-      const goOn = () => {
-        if (foundRunning && state() === "stopped") process.kill(id, "SIGCONT")
-      }
-      return { id, type, aperitif, core, foundRunning, state, goOn }
-    })
+      listedOnMac(executable, userDataDir).filter(({ id }) => id !== browser.id).forEach((listed) => read(listed))
+    if (!read(browser).foundRunning) return others()
+    process.kill(browser.id, "SIGSTOP")
+    try {
+      others()
+    } finally {
+      process.kill(browser.id, "SIGCONT")
+    }
   })
 })
 
@@ -316,39 +332,46 @@ const named = ({ id, type }: { readonly id: number; readonly type: string }) => 
  * `processesOnMac` reads them while the launch is open, checked for having
  * been left as the reading found them. For a second after the reading, each
  * one it left stopped goes on (`goOn`). Once the launch has closed, however
- * the case ends, every process is waited for at once, for 10 seconds from
+ * the case ends, a reading that failed partway included, every process the
+ * reading listed is waited for at once, until one deadline 10 seconds after
  * the close, going on as it waits should its browser's end wake it into a
- * stop, as a crash handler's does. The case then fails, by each one's type
- * and id, for one the reading found running that is still stopped, or not
- * read, after that second, and for one not gone by the end of the wait.
+ * stop, as a crash handler's does. A process counts as gone only when it is
+ * read as gone by that deadline: the readings are synchronous, so one can
+ * come after it. The case then fails, by each one's type and id, for one the
+ * reading found running that is still stopped, or not read, after that
+ * second, and for one not read as gone by the deadline.
  */
 const checkedLaunchOnMac = Effect.fn("Browser.checkedLaunchOnMac")(function*(path: string) {
-  const read: Array<Effect.Success<ReturnType<typeof processesOnMac>>[number]> = []
+  const read: Array<ReadOnMac> = []
   const left: Array<string> = []
   const stillStopped = yield* Effect.scoped(Effect.gen(function*() {
     // Added before the launch, so that it runs once the launch has closed.
     yield* Effect.addFinalizer(() =>
-      Effect.forEach(read, (found) =>
-        Effect.sync(() => {
-          found.goOn()
-          return found.state()
-        }).pipe(
-          Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (state) => state === "gone" }),
-          Effect.timeout("10 seconds"),
-          Effect.exit,
-          Effect.map((ended) => {
-            if (Exit.isFailure(ended)) left.push(named(found))
-          })
-        ), { concurrency: "unbounded", discard: true })
+      Effect.suspend(() => {
+        const deadline = Date.now() + 10_000
+        return Effect.forEach(read, (found) =>
+          Effect.sync(() => {
+            goOn(found)
+            return { state: stateOf(found), at: Date.now() }
+          }).pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced("50 millis"),
+              until: ({ at, state }) => state === "gone" || at > deadline
+            }),
+            Effect.map(({ at, state }) => {
+              if (state !== "gone" || at > deadline) left.push(named(found))
+            })
+          ), { concurrency: "unbounded", discard: true })
+      })
     )
-    read.push(...(yield* processesOnMac(yield* userDataDirOfLaunch(path))))
-    yield* Effect.sync(() => read.forEach((found) => found.goOn())).pipe(
+    yield* processesOnMac(yield* userDataDirOfLaunch(path), read)
+    yield* Effect.sync(() => read.forEach(goOn)).pipe(
       Effect.repeat({ schedule: Schedule.spaced("50 millis"), times: 20 })
     )
-    return read.filter((found) => found.foundRunning && !["running", "gone"].includes(found.state())).map(named)
+    return read.filter((found) => found.foundRunning && !["running", "gone"].includes(stateOf(found))).map(named)
   }))
   assert.deepStrictEqual(stillStopped, [], "stopped or not read a second after the reading, after SIGCONT")
-  assert.deepStrictEqual(left, [], "not gone 10 seconds after the launch closed")
+  assert.deepStrictEqual(left, [], "not read as gone 10 seconds after the launch closed")
   return read
 })
 

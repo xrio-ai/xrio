@@ -863,10 +863,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         }))
         // The page's unload report, which says whether it was frozen first.
         // The whole integration project's load on a Mac delayed it to 473 ms
-        // after the close, so it is waited for, for at most `maxWait`.
-        const unloaded = () => lifecycleReports(received).find((report) => report.when === "pagehide")
-        yield* Effect.ignore(eventually(() => unloaded() !== undefined, maxWait))
-        const report = unloaded()
+        // after the close, so it is waited for, for at most `maxWait`, and only
+        // a report found within that time counts.
+        const report = yield* Effect.sync(() => lifecycleReports(received).find(({ when }) => when === "pagehide"))
+          .pipe(
+            Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (found) => found !== undefined }),
+            Effect.timeoutOption(maxWait),
+            Effect.map(Option.getOrUndefined)
+          )
         assert.isDefined(report, `${session.os}: no pagehide report within ${maxWait}`)
         assert.strictEqual(report?.froze, session.personaId === undefined, session.os)
       })
