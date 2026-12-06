@@ -7,8 +7,8 @@ import { Storage } from "@xrio-dev/engine"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { withWallTime } from "@xrio-dev/engine/test/WallClock"
 import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
-import { execFile } from "node:child_process"
-import { writeFileSync } from "node:fs"
+import { execFile, spawn } from "node:child_process"
+import { rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inspect, promisify } from "node:util"
 import { vi } from "vitest"
@@ -57,21 +57,21 @@ const exited = (child: { readonly pid: number }) =>
 
 /**
  * A stand-in for `xrio`, as `standIn` is, that exits with 2 once a file is at
- * `file`: the test orders its exit by writing the file. The file is written as
- * the case's scope closes too, so that a stand-in a failed case left waiting
- * ends with it.
+ * `file`, which the test writes (`exitNow`) to order its exit, or with 3 once
+ * `folder`, the case's own folder that `file` goes in, is gone: as the case's
+ * scope closes, so that a stand-in a failed case left waiting ends with it.
  */
 const exitsOnFile = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
-  const file = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
+  const folder = yield* fileSystem.makeTempDirectoryScoped()
+  const file = join(folder, "exit")
   const exitNow = Effect.sync(() => writeFileSync(file, ""))
-  yield* Effect.addFinalizer(() => exitNow)
   const xrio = standIn(
-    `const { existsSync } = require("node:fs"); setInterval(() => existsSync(${
+    `const { existsSync } = require("node:fs"); setInterval(() => { if (existsSync(${
       JSON.stringify(file)
-    }) && process.exit(2), 5)`
+    })) process.exit(2); if (!existsSync(${JSON.stringify(folder)})) process.exit(3) }, 5)`
   )
-  return { xrio, exitNow }
+  return { xrio, exitNow, folder }
 })
 
 /**
@@ -470,6 +470,28 @@ const pauseTaken = (now: number, deadline: number) =>
     yield* Finder.pauseBefore(deadline).pipe(Effect.provideService(Clock.Clock, clock))
     return time.millis - now
   })
+
+describe("a stand-in told to exit by a file", () => {
+  it.live(
+    "exits once the folder that file goes in is gone, so that none a failed case started is left waiting",
+    () =>
+      Effect.gen(function*() {
+        const { folder, xrio } = yield* exitsOnFile
+        const [command = process.execPath, ...args] = xrio
+        const child = spawn(command, [...args, "serve"], { stdio: "ignore" })
+        yield* Effect.addFinalizer(() => Effect.sync(() => child.kill("SIGKILL")))
+        rmSync(folder, { recursive: true, force: true })
+        yield* EngineRecordProcess.exited(child).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.seconds(20),
+            orElse: () => Effect.sync(() => assert.fail("the stand-in's exit: not within 20 s"))
+          })
+        )
+        assert.strictEqual(child.exitCode, 3)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    30_000
+  )
+})
 
 describe("Finder.pauseBefore", () => {
   it.effect("pauses a look's interval, or only the time left before the deadline, and not at all once it has passed", () =>

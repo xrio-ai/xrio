@@ -1125,10 +1125,12 @@ describe("Mapper", () => {
       const made = Buffer.from.bind(Buffer)
       const response = yield* Effect.acquireUseRelease(
         Effect.sync(() =>
-          vi.spyOn(Buffer, "from").mockImplementation(((...args: Parameters<typeof made>) => {
-            const buffer = made(...args)
-            return args[0] === body.buffer ? counted(buffer) : buffer
-          }) as typeof Buffer.from)
+          vi.spyOn(Buffer, "from").mockImplementation(
+            ((...args: Parameters<typeof made>) => {
+              const buffer = made(...args)
+              return args[0] === body.buffer ? counted(buffer) : buffer
+            }) as typeof Buffer.from
+          )
         ),
         () => mapWith(holding, { sources: "sitemaps", timeoutMs }).pipe(Effect.provideService(Clock.Clock, clock)),
         (spy) => Effect.sync(() => spy.mockRestore())

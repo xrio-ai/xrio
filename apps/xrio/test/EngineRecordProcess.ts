@@ -65,16 +65,17 @@ const main = Effect.gen(function*() {
 export const path = fileURLToPath(import.meta.url)
 
 /**
- * Starts this process on `stateDirectory`, and gives it once it has printed
+ * Starts this process on `stateDirectory`, with `url` and `exits` as its
+ * second and third arguments when given, and gives it once it has printed
  * its first line, with that line. It is killed by SIGKILL when the scope
  * closes, if it still runs.
  */
-export const start = (stateDirectory: string, url?: string) =>
+export const start = (stateDirectory: string, url?: string, exits?: string) =>
   Effect.acquireRelease(
     Effect.callback<{ readonly child: ChildProcess; readonly line: string }>((resume) => {
       const child = spawn(
         process.execPath,
-        [path, stateDirectory, ...(url === undefined ? [] : [url])],
+        [path, stateDirectory, ...(url === undefined ? [] : [url]), ...(exits === undefined ? [] : [exits])],
         { stdio: ["ignore", "pipe", "inherit"] }
       )
       const lines = createInterface({ input: child.stdout })
