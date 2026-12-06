@@ -371,9 +371,9 @@ export const watch = (key: string, point: Point) =>
  * as a frame of another site or an `embed`, where the world hears none of
  * the notches and sees nothing move, the notches asked go to that document
  * while it takes them, and past its end to the box around it, which the
- * wheel then keeps to as the scroll's box, to that box's end or the notches
- * asked, where a read of the next frame alone would stop at the first notch
- * that moves a box outside it.
+ * wheel then keeps to as the scroll's box, where no notch had chosen one, to
+ * that box's end or the notches asked, where a read of the next frame alone
+ * would stop at the first notch that moves a box outside it.
  *
  * Only boxes `relevant` counts: one that has scrolled along the scroll's
  * axis, the only one a notch moves, since the last read, or one that has
@@ -396,14 +396,18 @@ export const watch = (key: string, point: Point) =>
  *   a box that held the element at the point has gone, as one the page
  *   replaced, or a frame's viewport there now shows another document, as
  *   after a refresh, whose offsets are not the old one's.
- * - When the first notch moved no box, as for a page that scrolls on the
- *   wheel itself, or a box the world cannot see, the wheel turns while none
+ * - When the first notch judged moved no box, the world having heard its
+ *   event, as for a page that scrolls on the wheel itself, or a box the
+ *   world cannot see, as in a closed shadow root, the wheel turns while none
  *   moves and the boxes that hold the element at the point stay the same,
  *   and stops once one moves or they change: a box the page put back and
  *   kept the event of from the world, then put another under the pointer,
  *   leaves where the notch went unknown. Over a frame the world can read,
  *   whose boxes all count, so that one coming under the pointer changes
- *   nothing it can see, it stops after that first notch.
+ *   nothing it can see, it stops after that first notch. Notches the world
+ *   does not hear are not judged, as above, so that over a page that keeps
+ *   the wheel's events from it, or a frame it cannot read, the first box
+ *   seen to move becomes the scroll's box.
  * - The half second, on the page's own clock from the read's start, bounds
  *   all of the read's frames together. When it is up, the read answers
  *   `unseen` and calls no box stopped: the page drew no frame within it, as

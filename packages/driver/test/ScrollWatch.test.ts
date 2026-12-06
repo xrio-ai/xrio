@@ -18,7 +18,6 @@ interface Box {
   clientWidth: number
   namespaceURI?: string
   contentDocument?: FakeDocument
-  contentWindow?: object
   shadowRoot?: FakeRoot
 }
 
@@ -123,12 +122,6 @@ function frameType() {
       const fields = real.get(this) ?? this
       if (Reflect.get(fields, "namespaceURI") !== html) throw new TypeError("Illegal invocation")
       const value: unknown = Reflect.get(fields, "contentDocument")
-      return value ?? null
-    }
-  })
-  Object.defineProperty(prototype, "contentWindow", {
-    get(this: object) {
-      const value: unknown = Reflect.get(real.get(this) ?? this, "contentWindow")
       return value ?? null
     }
   })
@@ -919,7 +912,7 @@ describe("ScrollWatch", () => {
       assert.strictEqual(frame, 2)
     }))
 
-  it.effect("waits for the notch over an object that shows an image itself, whose wheel events it hears", () =>
+  it.effect("waits out the notch's wheel event over an object element, which it hears in the page", () =>
     Effect.gen(function*() {
       const { page, view, viewport } = makePage()
       // An object element with no document of its own and no window: the wheel's events target it, in the page.
@@ -1034,7 +1027,6 @@ describe("ScrollWatch", () => {
       // A frame of another site inside the scroll's box is at the point at the first notch's read.
       const { element } = addFrame(page, inner, "iframe")
       delete element.contentDocument
-      element.contentWindow = {}
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))
@@ -1063,7 +1055,6 @@ describe("ScrollWatch", () => {
       // A frame of another site inside the scroll's box, which the page puts under the pointer after the first notch.
       const { element } = addFrame(page, inner, "iframe")
       delete element.contentDocument
-      element.contentWindow = {}
       page.hit = target
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
@@ -1249,7 +1240,6 @@ describe("ScrollWatch", () => {
       const { element } = addFrame(page, viewport, "iframe")
       // A frame of another site: its document cannot be read, and the notches go into it.
       delete element.contentDocument
-      element.contentWindow = {}
       const run = makeWorld(page, "drawn", unchanged, "unheard")
       yield* run(ScrollWatch.watch("k", point))
       // The frame's own box takes the notches, which the world cannot see: one frame each, and the wheel turns on.
@@ -1304,7 +1294,6 @@ describe("ScrollWatch", () => {
       // A frame of another site inside the scroll's box comes under the pointer for one notch.
       const { element } = addFrame(page, inner, "iframe")
       delete element.contentDocument
-      element.contentWindow = {}
       let onFrame = unchanged
       const run = makeWorld(page, "drawn", () => onFrame(), "unheard")
       yield* run(ScrollWatch.watch("k", point))

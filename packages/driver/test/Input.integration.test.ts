@@ -973,8 +973,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.strictEqual(yield* last("upright"), "scrolled upright 100 0")
         assert.isUndefined(yield* last("page"))
         assert.deepStrictEqual(yield* scrolledTo(page), { x: 0, y: 0 })
-        // A frame of the other site, whose document the world cannot read: it scrolls to its end, and then at most
-        // one notch reaches the page.
+        // A frame of the other site, whose document the world cannot read: it scrolls to its end. Past it a notch
+        // moves the page, which the wheel then keeps to as the scroll's box, and that move brings the box laid out
+        // from its bottom under the pointer, which the next notch moves: another box, so the wheel stops, one notch
+        // having reached the page.
         yield* scroll("#other-frame", 0, 1_200)
         assert.strictEqual(yield* last("other-frame"), "scrolled other-frame 200")
         assert.isAtMost((yield* scrolledTo(page)).y, 120)
