@@ -111,7 +111,7 @@ export const entriesAt = (place: Place) => {
  * The words the read refuses `spelling` with: what Windows reads it as named
  * where the read asked and the answer differs from the path given.
  */
-export const reasonOf = (spelling: Spelling & Refusal) => {
+export const reasonOf = (spelling: Spelling & Refusal): string => {
   const read = spelling.asked === false || spelling.answer === spelling.given
     ? "it"
     : `Windows reads it as ${spelling.answer}, which`
@@ -129,6 +129,8 @@ export const reasonOf = (spelling: Spelling & Refusal) => {
     case "separator":
       return `${read} ends in a separator, which asks for a folder, though through a share Windows opens a file by `
         + "such a name: name it without that end"
+    default:
+      return spelling satisfies never
   }
 }
 
@@ -385,7 +387,7 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       reads: "Folder"
     },
     { given: `\\\\.\\${drive}\\`, answer: `\\\\.\\${drive}\\`, opened: `\\\\?\\${drive}\\`, reads: "Folder" },
-    { given: `${share}`, answer: `${share}`, opened: `\\\\?\\UNC\\localhost\\${shareName}`, reads: "Folder" },
+    { given: share, answer: share, opened: `\\\\?\\UNC\\localhost\\${shareName}`, reads: "Folder" },
     { given: `${share}\\`, answer: `${share}\\`, opened: `\\\\?\\UNC\\localhost\\${shareName}\\`, reads: "Folder" },
     {
       given: `\\\\?\\UNC\\localhost\\${shareName}`,

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Option } from "effect"
+import { Effect, Option, Result } from "effect"
 import { execFileSync } from "node:child_process"
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
+import { setTimeout } from "node:timers/promises"
+import { entriesAt, placeOf, reasonOf, spellingsAt } from "xrio-contract/test/Spellings"
 import { addressBook, user } from "xrio-contract/test/StandIns"
 import { type EntryFunctions, entryWith, SecurityCallFailed } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
@@ -17,6 +20,13 @@ import * as OwnerProcess from "./OwnerProcess.ts"
 
 /** Where a stand-in says Windows made a security descriptor. */
 const descriptor = 0x7000n
+
+/** The full path Windows reads `path` as, asked of its own `GetFullPathNameW` through `functions`. */
+const fullPathOf = (functions: EntryFunctions, path: string) => {
+  const buffer = Buffer.alloc(2 * 1024)
+  const length = functions.kernel.GetFullPathNameW(Buffer.from(`${path}\0`, "utf16le"), 1024, buffer, 0n)
+  return length === 0 || length >= 1024 ? undefined : buffer.subarray(0, 2 * length).toString("utf16le")
+}
 
 describe("WindowsSecurity.functionsOf", () => {
   it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>
@@ -177,12 +187,83 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
       for (const given of [`${file}\\`, `${file}/`]) {
         const refused = yield* Effect.flip(entryWith(counted, given, 64))
         assert.strictEqual(refused.path, given)
-        assert.include(refused.reason, "it ends in a separator, which Windows reads as asking for a folder")
+        assert.include(refused.reason, "ends in a separator, which asks for a folder")
       }
       assert.strictEqual(opens, 0)
       // The file by its own name is read.
       assert.strictEqual((yield* entryWith(counted, file, 64))?.contents?.toString("utf8"), "a key")
     }).pipe(Effect.scoped))
+
+  it.effect(
+    "reads each spelling as this Windows reads it, through Windows' own functions, connecting to no pipe",
+    () =>
+      Effect.gen(function*() {
+        const parent = mkdtempSync(join(tmpdir(), "entry-security-"))
+        const pipe = `xrio-spellings-${process.pid}-${Date.now()}`
+        const place = placeOf(join(parent, "norm"), pipe)
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => rmSync(win32.toNamespacedPath(parent), { recursive: true, force: true }))
+        )
+        // Made by the extended form, which keeps every name as written.
+        const entries = entriesAt(place)
+        for (const folder of entries.folders) mkdirSync(win32.toNamespacedPath(folder))
+        for (const [file, text] of entries.files) writeFileSync(win32.toNamespacedPath(file), text)
+        // A pipe of the test's own at the name the spellings give, counting each connection.
+        let connections = 0
+        const server = createServer((socket) => {
+          connections++
+          socket.on("error", () => undefined)
+          socket.end()
+        })
+        yield* Effect.acquireRelease(
+          Effect.callback<void>((resume) => {
+            server.listen(`\\\\.\\pipe\\${pipe}`, () => resume(Effect.void))
+          }),
+          () =>
+            Effect.callback<void>((resume) => {
+              server.close(() => resume(Effect.void))
+            })
+        )
+        const functions = (yield* WindowsSecurity.functionsOf(place.base, NodeFfi.load(), process.versions.node)).read
+        // Windows' own functions, each name opened recorded.
+        const opened: Array<string> = []
+        const recording: EntryFunctions = {
+          ...functions,
+          kernel: {
+            ...functions.kernel,
+            CreateFileW: (...args) => {
+              opened.push(args[0].toString("utf16le").replace(/\0$/u, ""))
+              return functions.kernel.CreateFileW(...args)
+            }
+          }
+        }
+        const spellings = spellingsAt(place)
+        assert.strictEqual(spellings.length, 80)
+        for (const spelling of spellings) {
+          const { given } = spelling
+          // This Windows answers as the runner the answers were recorded on did.
+          if (spelling.asked !== false) assert.strictEqual(fullPathOf(functions, given), spelling.answer, given)
+          opened.length = 0
+          const read = yield* Effect.result(entryWith(recording, given, 64))
+          if ("refused" in spelling) {
+            assert.isTrue(Result.isFailure(read), given)
+            if (Result.isFailure(read)) assert.strictEqual(read.failure.reason, reasonOf(spelling), given)
+            assert.deepStrictEqual(opened, [], given)
+            continue
+          }
+          assert.strictEqual(opened[0], spelling.opened, given)
+          assert.isTrue(Result.isSuccess(read), `${given}: ${Result.isFailure(read) ? read.failure.reason : ""}`)
+          const found = Result.isSuccess(read) ? read.success : undefined
+          if (spelling.reads === "Nothing") assert.isUndefined(found, given)
+          else if (spelling.reads === "Folder") assert.strictEqual(found?.kind, "Folder", given)
+          else assert.strictEqual(found?.contents?.toString("utf8"), spelling.reads.file, given)
+        }
+        // Time for the pipe's server to take a connection any read made.
+        yield* Effect.promise(() => setTimeout(1_000))
+        assert.strictEqual(connections, 0)
+      }).pipe(Effect.scoped),
+    120_000
+  )
 
   it.effect("reads as a link, with no bytes, a name made a link to the very same file just before its one open", () =>
     Effect.gen(function*() {

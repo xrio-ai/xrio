@@ -10,7 +10,7 @@ import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
 import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
-import { firstFfiRelease, pathProblem } from "xrio-contract/windows"
+import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import { key } from "./StandIn.ts"
@@ -641,27 +641,24 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a state directory in its extended form that Node would open as another, and reads one it would not",
+    "reads on Windows a state directory in its extended form as written, as Windows opens it, and no key through a . or .. part",
     () =>
       Effect.gen(function*() {
         const stateDirectory = yield* directory
         yield* Effect.promise(() => writeFile(join(stateDirectory, "engine.key"), key))
         yield* Effect.promise(() => mkdir(join(stateDirectory, "inner")))
         const extended = `\\\\?\\${stateDirectory}`
-        const file = `${extended}\\engine.key`
-        // Each would reach this state directory's key file through Node, where Windows names another entry. The key
-        // file's name is joined as written, as the client joins it.
+        // Node's path module would read each as this state directory, where Windows opens it as written and finds no
+        // such file. The key file's name is joined as written, as the client joins it.
         for (const given of [`${extended}\\inner\\..`, `${extended}\\.`]) {
-          const reason = pathProblem(`${given}\\engine.key`) ?? ""
-          assert.include(reason, `would be opened as ${file}`, given)
-          assert.strictEqual(yield* refusedIn(given), reason, given)
+          assert.strictEqual(yield* refusedIn(given), noSuchFile, given)
         }
         assert.strictEqual(yield* refusedIn(extended), key)
       }).pipe(Effect.scoped)
   )
 
   it.effect.runIf(onWindows)(
-    "refuses on Windows a state directory whose name ends in a period, beside one without, each holding a key",
+    "reads on Windows a state directory whose name ends in a period as Windows reads it, the one without, beside one with it",
     () =>
       Effect.gen(function*() {
         const parent = yield* directory
@@ -675,11 +672,10 @@ describe("KeyFile.read", () => {
         yield* Effect.promise(() => mkdir(win32.toNamespacedPath(dotted)))
         yield* Effect.promise(() => writeFile(win32.toNamespacedPath(join(dotted, "engine.key")), other))
         assert.strictEqual(yield* refusedIn(plain), key)
-        // Neither key is taken for the folder Windows would name otherwise.
-        const reason = yield* refusedIn(dotted)
-        assert.notInclude([key, other], reason)
-        assert.include(reason, `its part "State." ends in a period or a space`)
-        assert.strictEqual(reason, pathProblem(`${dotted}\\engine.key`))
+        // An ordinary path reads the folder of the name without its period, as Windows reads it; the extended form
+        // reads the one of the name as written.
+        assert.strictEqual(yield* refusedIn(dotted), key)
+        assert.strictEqual(yield* refusedIn(win32.toNamespacedPath(dotted)), other)
         yield* Effect.promise(() => rm(win32.toNamespacedPath(dotted), { recursive: true }))
       }).pipe(Effect.scoped)
   )
@@ -694,7 +690,6 @@ describe("KeyFile.read", () => {
         yield* lineTime
         assert.strictEqual(pipe.connections(), 0)
         assert.include(reason, "it names no drive and no share")
-        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
       }).pipe(Effect.scoped)
   )
 
@@ -710,7 +705,6 @@ describe("KeyFile.read", () => {
         yield* lineTime
         assert.strictEqual(pipe.connections(), 0)
         assert.include(reason, `it is in the share "pipe"`)
-        assert.strictEqual(reason, pathProblem(`${stateDirectory}\\engine.key`))
       }).pipe(Effect.scoped)
   )
 })

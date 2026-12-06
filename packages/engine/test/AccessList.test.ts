@@ -658,7 +658,7 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("refuses by its name, before any list is read, an entry named with a last period or space beside one named without", () =>
+  it.effect("refuses by its name, before any list is read, an entry named with a last period or space beside one named without, which a read of that name reaches", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
         for (const name of ["key.", "key "]) {
@@ -670,10 +670,12 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
           writeFileSync(win32.toNamespacedPath(entry), "x")
           icacls(win32.toNamespacedPath(entry), "/grant", "*S-1-5-32-545:(R)")
           icacls(win32.toNamespacedPath(entry), "/setowner", "*S-1-5-19")
-          // Read by itself, it is refused by its name before it is opened, so that neither entry is taken for it.
-          const unread = yield* Effect.flip(AccessList.readEntry(entry))
-          assert.strictEqual(unread.path, entry, JSON.stringify(name))
-          assert.include(unread.reason, `its part ${JSON.stringify(name)} ends in a period or a space`)
+          // Read by itself, it is read as Windows reads its name, which is the entry of the name without its end.
+          assert.deepStrictEqual(
+            yield* AccessList.readEntry(entry),
+            yield* AccessList.readEntry(join(folder, "key")),
+            JSON.stringify(name)
+          )
           const folderList = yield* AccessList.read(folder)
           const refused = yield* Effect.flip(AccessList.requirePrivate(folder))
           assert.strictEqual(refused.path, folder, JSON.stringify(name))
@@ -686,19 +688,22 @@ describe.runIf(process.platform === "win32")("AccessList on Windows", () => {
       })
     ))
 
-  it.effect("takes a private folder holding a name a device's only begins, and refuses one holding a device's name", () =>
+  it.effect("takes a private folder holding names this Windows reads as files, and refuses one holding a name it reads as a device", () =>
     withFolder((parent) =>
       Effect.gen(function*() {
-        // A no-break space before the period is no space of Windows' rule, so the name is an ordinary file's.
+        // A device's name with an extension, or with spaces before it, is a file's name to the Windows of the hosted
+        // runners, as it is not to Windows 10; the read takes it as the Windows it runs on reads it.
         const taken = yield* privateFolder(join(parent, "taken"))
-        writeFileSync(win32.toNamespacedPath(join(taken, "AUX\u00A0.json")), "{}")
+        for (const name of ["AUX\u00A0.json", "AUX .json", "aux.json", "CON"]) {
+          writeFileSync(win32.toNamespacedPath(join(taken, name)), "{}")
+        }
         assert.isUndefined(yield* AccessList.problemWithin(taken))
-        // With ASCII spaces before the period, it is the auxiliary device's name, which Windows 10 reads as the device.
+        // The null device's name is the device's to every Windows.
         const refusedFolder = yield* privateFolder(join(parent, "refused"))
-        const entry = join(refusedFolder, "AUX .json")
+        const entry = join(refusedFolder, "NUL")
         writeFileSync(win32.toNamespacedPath(entry), "{}")
         const refused = yield* Effect.flip(AccessList.requirePrivate(refusedFolder))
-        assert.include(refused.reason, `its last part "AUX .json" is the name of one of Windows' devices`)
+        assert.include(refused.reason, "Windows reads it as \\\\.\\NUL, which names no drive and no share")
         rmSync(win32.toNamespacedPath(entry))
       })
     ))

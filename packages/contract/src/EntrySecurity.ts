@@ -452,6 +452,9 @@ export type Name =
   | { readonly _tag: "Name"; readonly name: string }
   | { readonly _tag: "Refused"; readonly reason: string }
 
+/** Why `nameOf` opens no name. */
+const refused = (reason: string): Name => ({ _tag: "Refused", reason })
+
 /**
  * The one name `entryWith` opens for `path`, or why it opens none, by how
  * Windows reads `path`, as `fullPathOf` gives it: the read opens what an
@@ -476,7 +479,6 @@ export type Name =
  * between the answer and the open.
  */
 export const nameOf = (path: string, fullPath: (path: string) => string | undefined): Name => {
-  const refused = (reason: string): Name => ({ _tag: "Refused", reason })
   const extended = path.startsWith("\\\\?\\")
   if (!extended && !/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(path)) {
     return refused(
