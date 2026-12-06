@@ -1314,7 +1314,8 @@ TESTS_MADE = {
 }
 # What the stand-in checkout's history holds of the source tree, with modes:
 # a link to a file and one to a folder, both inside a folder the binaries
-# name, as content/test/data's file chooser cases have them.
+# name, as content/test/data's file chooser cases have them, which the bundle
+# goes without.
 TESTS_SOURCE = {
     "content/test/data/page.html": ("100644", b"<p>page</p>"),
     "content/test/data/run.py": ("100755", b"#!/usr/bin/env python3\n"),
@@ -1332,8 +1333,8 @@ PLUGIN = "content/test/data/plugin"
 TESTS_SOURCE_DEPS = ["../../content/test/data/", "../../testing/test_env.py", "../../testing/location_tags.json"]
 TESTS_FOLDER = "out/xrio-win-release"
 # What the bundle holds: the binaries and what their dependencies name, less
-# the symbols and Microsoft's files, with the source tree's files and links,
-# the plugin tests not among them, and its own file.
+# the symbols and Microsoft's files, with the source tree's files, its links
+# and the plugin tests not among them, and its own file.
 TESTS_EXPECTED = {
     *(f"{TESTS_FOLDER}/{name}" for name in (
         "content_unittests.exe", "other_unittests.exe", "content_shell.pak", "vk_swiftshader_icd.json",
@@ -1342,11 +1343,11 @@ TESTS_EXPECTED = {
     *(name for name, (mode, _) in TESTS_SOURCE.items() if mode != "120000"),
     "xrio-tests.json",
 }
-TESTS_LINKS = {name: data.decode() for name, (mode, data) in TESTS_SOURCE.items() if mode == "120000"}
 TESTS_LEFT_OUT = {
     "content_unittests.exe.pdb": "symbols", "gen/data/deep/b.js.pdb": "symbols",
     "DbgHelp.dll": "Microsoft's", "d3dcompiler_47.dll": "Microsoft's", "msdia140.dll": "Microsoft's",
     PLUGIN: "source", "testing/location_tags.json": "source",
+    **{name: "link" for name, (mode, _) in TESTS_SOURCE.items() if mode == "120000"},
 }
 
 
@@ -1368,10 +1369,14 @@ class WindowsTestsFixture(WindowsFixture):
         for name in TESTS_MADE:
             self.write(self.out / name, f"MZ {name}".encode())
         self.write(self.out / "unnamed.dll", b"MZ a file no dependency names")
-        # The folder Microsoft's toolchain is kept in: the runtime the build
-        # copies, under the toolchain's own folders, and an empty file.
+        # The folder Microsoft's toolchain is kept in: every file of
+        # Microsoft's the build copied into the output directory, under the
+        # toolchain's own folders, a text file of the debugger's, and an
+        # empty file.
         self.toolchain = self.root / "toolchain"
-        self.write(self.toolchain / "vc/redist/x64/msvcp140.dll", b"MZ msvcp140.dll")
+        for path in self.out.iterdir():
+            if path.name.lower() in MICROSOFT_TEN:
+                self.write(self.toolchain / "vc/redist/x64" / path.name, path.read_bytes())
         self.write(self.toolchain / "windows kits/10/debuggers/x64/triage/pooltag.txt", b"pool tags of the debugger")
         self.write(self.toolchain / "empty.txt", b"")
         self.write_tests_deps()
@@ -1444,12 +1449,14 @@ class WindowsTestsPackTest(unittest.TestCase):
         bundle, sizes, left = self.fixture.pack_tests()
         self.assertEqual(set(files_of(bundle)), TESTS_EXPECTED)
         self.assertEqual(set(sizes), TESTS_EXPECTED)
-        self.assertEqual(links_of(bundle), TESTS_LINKS)
+        self.assertEqual(links_of(bundle), {})
         self.assertEqual(set(left), set(TESTS_LEFT_OUT))
         for name, kind in TESTS_LEFT_OUT.items():
             with self.subTest(name=name):
                 if kind == "source":
                     self.assertEqual(left[name], pack.NOT_IN_SOURCE_HISTORY[name])
+                elif kind == "link":
+                    self.assertEqual(left[name], pack.SOURCE_LINK)
                 else:
                     self.assertIn("symbols" if kind == "symbols" else "Microsoft's toolchain", left[name])
         packed = {PurePosixPath(name).name.lower() for name in files_of(bundle)}
@@ -1553,25 +1560,6 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.fixture.record()
         self.refused("content/test/data/other, which a test binary's runtime dependencies name or reach through content/test/data/, is a repository of its own")
 
-    def test_refuses_a_link_to_nothing_the_bundle_holds_or_any_link_of_the_build(self):
-        for target in ("../nothing.txt", "../../../../../outside", "/etc/passwd"):
-            with self.subTest(target=target):
-                object_name = self.fixture.git_given(target.encode(), "hash-object", "-w", "--stdin")
-                self.fixture.git("update-index", "--add", "--cacheinfo", f"120000,{object_name},content/test/data/file_chooser/bad")
-                self.fixture.git("commit", "-q", "-m", "A link")
-                self.fixture.record()
-                self.refused(f"content/test/data/file_chooser/bad links to {re.escape(target)}, which leads to nothing the test bundle holds")
-        self.fixture.git("rm", "-q", "--cached", "content/test/data/file_chooser/bad")
-        self.fixture.git("commit", "-q", "-m", "No link")
-        (self.fixture.out / "gen/data/link").symlink_to("a.js")
-        self.fixture.record()
-        self.refused("gen/data/link is a symbolic link, which the test bundle does not take from a build")
-        # Named itself, rather than found in a named folder.
-        (self.fixture.out / "gen/data/link").unlink()
-        (self.fixture.out / "linked.pak").symlink_to("content_shell.pak")
-        self.fixture.write_tests_deps(other=["./other_unittests.exe", "linked.pak"])
-        self.refused("linked.pak is a symbolic link, which the test bundle does not take from a build")
-
     def commit_links(self, links):
         """Commits LINKS, each a path of the source tree and its target, as
         links, then writes the record, as a build of that commit would."""
@@ -1581,40 +1569,36 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.fixture.git("commit", "-q", "-m", "Links")
         self.fixture.record()
 
-    def test_resolves_a_link_through_other_links_as_the_system_does(self):
+    def test_goes_without_every_link_of_history_wherever_it_leads_and_says_so(self):
+        # Links in a named folder to a file the bundle holds, to a link, to
+        # nothing, above the source tree and to an absolute path; and one the
+        # dependencies name themselves, to a folder.
         data = "content/test/data"
-        # A chain that ends at a file, and a path through a link to a folder.
-        chain = {
-            f"{data}/first": "second", f"{data}/second": "page.html",
-            f"{data}/through": "file_chooser/dir_with_dir_symlink/symlink/inside.txt",
+        links = {
+            f"{data}/to_page": "page.html", f"{data}/to_link": "to_page", f"{data}/to_nothing": "missing.html",
+            f"{data}/up": "../../../..", f"{data}/absolute": "/page.html", "testing/data_link": "../content/test/data/",
         }
-        self.commit_links(chain)
-        bundle, _, _ = self.fixture.pack_tests()
-        self.assertEqual(links_of(bundle), {**TESTS_LINKS, **chain})
+        self.commit_links(links)
+        content = sorted(set(TESTS_MADE.values()) - {"./other_unittests.exe"}) + TESTS_SOURCE_DEPS
+        self.fixture.write_tests_deps(content + ["../../testing/data_link"])
+        bundle, sizes, left = self.fixture.pack_tests()
+        self.assertEqual(links_of(bundle), {})
+        self.assertEqual(set(files_of(bundle)), TESTS_EXPECTED)
+        self.assertEqual(set(sizes), TESTS_EXPECTED)
+        self.assertEqual(set(left), set(TESTS_LEFT_OUT) | set(links))
+        for name in links:
+            with self.subTest(name=name):
+                self.assertEqual(left[name], pack.SOURCE_LINK)
 
-    def test_refuses_a_link_in_a_cycle_or_one_that_passes_through_a_link_or_a_file_elsewhere(self):
-        data = "content/test/data"
-        # Two links that lead to each other; x/.. where x is a link to a
-        # folder elsewhere, which the system resolves from that folder, not
-        # from x's own, here above the bundle's root; and a path through a
-        # file.
-        # A step into nothing that a .. takes back, a file followed by a .,
-        # and an absolute target that, read as relative, names a file the
-        # bundle holds.
-        for links, name in (
-            ({f"{data}/one": "two", f"{data}/two": "one"}, f"{data}/one"),
-            ({f"{data}/up": "../../..", f"{data}/escape": "up/../page.html"}, f"{data}/escape"),
-            ({f"{data}/through_file": "page.html/inside"}, f"{data}/through_file"),
-            ({f"{data}/through_nothing": "missing/../page.html"}, f"{data}/through_nothing"),
-            ({f"{data}/file_dot": "page.html/."}, f"{data}/file_dot"),
-            ({f"{data}/absolute": f"/{data}/page.html"}, f"{data}/absolute"),
-        ):
-            with self.subTest(links=links):
-                self.commit_links(links)
-                self.refused(f"{re.escape(name)} links to .*, which leads to nothing the test bundle holds")
-                self.fixture.git("rm", "-q", "--cached", *links)
-                self.fixture.git("commit", "-q", "-m", "No links")
-                self.fixture.record()
+    def test_refuses_any_link_of_the_build(self):
+        (self.fixture.out / "gen/data/link").symlink_to("a.js")
+        self.fixture.record()
+        self.refused("gen/data/link is a symbolic link, which the test bundle does not take from a build")
+        # Named itself, rather than found in a named folder.
+        (self.fixture.out / "gen/data/link").unlink()
+        (self.fixture.out / "linked.pak").symlink_to("content_shell.pak")
+        self.fixture.write_tests_deps(other=["./other_unittests.exe", "linked.pak"])
+        self.refused("linked.pak is a symbolic link, which the test bundle does not take from a build")
 
     def test_refuses_a_path_below_a_link_in_the_output_directory(self):
         # A named file whose folder is a link to a folder outside OUT.
@@ -1677,6 +1661,11 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.assertEqual(set(pack.check(bundle, modes, {}, pack.TESTS_REFUSALS)), set(modes))
         with self.assertRaisesRegex(pack.PackError, "holds binaries with a symbol table"):
             pack.check(bundle, modes, {})
+        # A link, which a test bundle names none of.
+        linked = self.root / "linked.tar.xz"
+        pack.write(linked, tree, modes, {"data/link": "symbols.so"})
+        with self.assertRaisesRegex(pack.PackError, re.escape("holds links other than the list's, or misses ones it names: ['data/link']")):
+            pack.check(linked, modes, {}, pack.TESTS_REFUSALS)
 
     def test_refuses_a_file_that_holds_a_toolchain_files_bytes_whatever_its_name_signed_or_not(self):
         # The runtime under another name in a named folder of OUT, and the
@@ -1701,11 +1690,32 @@ class WindowsTestsPackTest(unittest.TestCase):
         self.fixture.record()
         self.assertIn(f"{TESTS_FOLDER}/gen/data/empty.js", files_of(self.fixture.pack_tests()[0]))
 
-    def test_refuses_a_toolchain_folder_that_holds_no_file(self):
-        empty = self.root / "empty-toolchain"
+    def test_refuses_a_toolchain_folder_other_than_the_one_the_build_copied_from(self):
+        # A folder beside the toolchain's that holds a helper of its own; one
+        # that holds every file of Microsoft's the build copied but one; and
+        # one that holds an empty file alone.
+        wrong = self.root / "bin"
+        Fixture.write(wrong / "helper.exe", b"MZ a helper of another tool")
+        most = self.root / "most"
+        for path in self.fixture.out.iterdir():
+            if path.name.lower() in MICROSOFT_TEN and path.name != "vcruntime140.dll":
+                Fixture.write(most / path.name, path.read_bytes())
+        empty = self.root / "empty"
         Fixture.write(empty / "only-empty.txt", b"")
-        self.fixture.toolchain = empty
-        self.refused(f"{re.escape(str(empty))} holds no file: name the folder Microsoft's toolchain is kept in")
+        for folder, lacking in ((wrong, "'d3dcompiler_47.dll'"), (most, "['vcruntime140.dll']"), (empty, "'dbghelp.dll'")):
+            with self.subTest(folder=folder.name):
+                self.fixture.toolchain = folder
+                self.refused(
+                    f"{re.escape(str(folder))} does not hold the bytes of .*{re.escape(lacking)}.*, which the build in "
+                    f"{re.escape(str(self.fixture.out))} copied from Microsoft's toolchain: name the folder"
+                )
+
+    def test_refuses_an_output_directory_that_holds_none_of_microsofts_files(self):
+        for path in self.fixture.out.iterdir():
+            if path.name.lower() in MICROSOFT_TEN:
+                path.unlink()
+        self.fixture.record()
+        self.refused(f"{re.escape(str(self.fixture.out))} holds none of the files Chromium's build copies from Microsoft's toolchain")
 
     def test_reads_a_pe_files_signature_as_its_header_gives_it(self):
         for data, expected in (

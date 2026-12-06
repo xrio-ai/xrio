@@ -69,18 +69,19 @@ than that record: the files of OUT they name, each no newer than the record
 and the same once copied, and the files of the source tree they name, a
 folder's with everything below it, read from SRC's history at the revision
 the record names as the build's source, as the build compiled them, with
-the modes and symbolic links that history gives them. A path of the source
-tree they name that history does not hold, and a repository of its own that
-history holds in a folder they name, refuse the build unless
-NOT_IN_SOURCE_HISTORY names it, with why. What the checkout holds in a
-folder they name that history does not, as the data a hook of Chromium's
-DEPS downloads there, is not in the bundle: a test that reads it fails
-where the bundle runs. The bundle lays them out as the checkout does, OUT
-at its path in SRC, which must be two folders deep, as a Chromium test
-binary on Windows finds the source tree two folders above itself. A link of
-the source tree must lead, as the system resolves it once unpacked, through
-any other link, to a file or a folder the bundle holds; a link of OUT, on a
-named path or in a named folder, is refused, and a dependency named as a
+the modes that history gives them. A path of the source tree they name
+that history does not hold, and a repository of its own that history holds
+in a folder they name, refuse the build unless NOT_IN_SOURCE_HISTORY names
+it, with why. What the checkout holds in a folder they name that history
+does not, as the data a hook of Chromium's DEPS downloads there, is not in
+the bundle: a test that reads it fails where the bundle runs. The bundle
+holds no symbolic link. One that history holds on a named path or in a
+named folder is left out, as SOURCE_LINK says why, and named with what else
+the bundle goes without: a test that reads it finds nothing there where the
+bundle runs. One of OUT, on a named path or in a named folder, refuses the
+build. The bundle lays them out as the checkout does, OUT at its path in
+SRC, which must be two folders deep, as a Chromium test binary on Windows
+finds the source tree two folders above itself. A dependency named as a
 folder must be one, and one named as a file a file. The bundle leaves out
 the files of OUT that LEFT_OUT_OF_TESTS names, each with why, and the files
 MICROSOFT_FILES names, which the dependencies name and which no bundle
@@ -93,15 +94,20 @@ and every binary of Microsoft's that Chromium's build copies into a Windows
 output is signed. And it refuses any file that holds the same bytes as a
 file below TOOLCHAIN, the folder the machine that packs it keeps
 Microsoft's toolchain in, whatever either's name, signed or not, binary or
-not; an empty file holds nothing, and is not compared. To them it adds
-xrio-tests.json, which gives the version, the variant, the inputs and
-each binary's path in the bundle. It holds no file of the browser's that
-the dependencies do not name: a test that reads one beside its binary, as
-SessionContextTest reads chrome's locale packs (browser/unit_tests.txt),
-needs the browser's archive of the same inputs unpacked there too. It is
-written and read back as an archive is, below, but for what check()
-refuses of its files: a signed binary, rather than symbols, which a
-Windows build's binaries keep in files the bundle leaves out.
+not; an empty file holds nothing, and is not compared. TOOLCHAIN must be
+the toolchain the build copied from: OUT's own folder, where a Windows
+build copies the files MICROSOFT_FILES names, must hold at least one of
+them, and TOOLCHAIN the same bytes as each it holds, or nothing is packed,
+so that a folder named wrongly cannot leave the comparison with nothing to
+find. To them it adds xrio-tests.json, which gives the version, the
+variant, the inputs and each binary's path in the bundle. It holds no file
+of the browser's that the dependencies do not name: a test that reads one
+beside its binary, as SessionContextTest reads chrome's locale packs
+(browser/unit_tests.txt), needs the browser's archive of the same inputs
+unpacked there too. It is written and read back as an archive is, below,
+but for what check() refuses of its files: a signed binary, rather than
+symbols, which a Windows build's binaries keep in files the bundle leaves
+out; and the read refuses any link, since the bundle names none.
 
 The build is the one build.sh recorded last in OUT/XRIO_CHROME_BUILD.txt:
 its inputs, as infra/ci-runner/browser-inputs.sh hashes them for VARIANT
@@ -368,6 +374,13 @@ NOT_IN_SOURCE_HISTORY = {
     "testing/location_tags.json": "the tests' locations for Chromium's results service, which a hook of its DEPS "
     "writes and only the harness that uploads results reads (testing/test.gni's tests_have_location_tags)",
 }
+
+# Why the test bundle goes without each symbolic link the source's history
+# holds where a test binary's runtime dependencies reach.
+SOURCE_LINK = (
+    "a symbolic link, which the test bundle holds none of: where one leads once the bundle is unpacked on "
+    "Windows is not something pack.py can check"
+)
 
 # The lines of build.sh's records that are not a browser's or a test binary's
 # checksum: the head build_record_head in common.sh writes.
@@ -1951,13 +1964,13 @@ def git_in(src, *arguments, given=None):
 
 
 def source_tests_files(src, record, named):
-    """The files and symbolic links of the source tree that NAMED, paths in
-    it, a folder's with a trailing /, names, everything below a folder, as
-    SRC's history holds them at the revision RECORD names as the build's
-    source: each file a Blob, EXECUTABLE where history gives it an execute
-    bit, and each link a Link, by its path; and why each path the bundle
-    goes without is, by its path. Refused: a path the history does not hold
-    and a repository of its own that it holds where NAMED reaches, unless
+    """The files of the source tree that NAMED, paths in it, a folder's with
+    a trailing /, names, everything below a folder, as SRC's history holds
+    them at the revision RECORD names as the build's source: each a Blob,
+    EXECUTABLE where history gives it an execute bit, by its path; and why
+    each path the bundle goes without is, by its path, each symbolic link
+    among them. Refused: a path the history does not hold and a repository
+    of its own that it holds where NAMED reaches, unless
     NOT_IN_SOURCE_HISTORY names it, and a file named as a folder or a folder
     as a file."""
     if not named:
@@ -1970,7 +1983,7 @@ def source_tests_files(src, record, named):
             fields, _, path = os.fsdecode(line).partition("\t")
             mode, kind, name = fields.split(" ")
             entries[path] = (mode, kind, name)
-    files, links, left = {}, {}, {}
+    files, left = {}, {}
     for named_path in named:
         path = named_path.rstrip("/")
         below_it = {name: entry for name, entry in entries.items() if name == path or name.startswith(f"{path}/")}
@@ -1983,6 +1996,9 @@ def source_tests_files(src, record, named):
                 "name: name it, with why, among what the bundle goes without"
             )
         exact = below_it.get(path)
+        if exact is not None and exact[0] == "120000":
+            left[path] = SOURCE_LINK
+            continue
         if exact is not None and exact[1] == "blob" and named_path.endswith("/"):
             raise PackError(f"a test binary's runtime dependencies name {named_path}, which history holds as a file")
         if exact is None and not named_path.endswith("/"):
@@ -1998,13 +2014,12 @@ def source_tests_files(src, record, named):
                 left[name] = NOT_IN_SOURCE_HISTORY[name]
                 continue
             if mode == "120000":
-                links[name] = object_name
+                left[name] = SOURCE_LINK
             elif mode in ("100644", "100755"):
                 files[name] = Blob(object_name, EXECUTABLE if mode == "100755" else REGULAR)
             else:
                 raise PackError(f"{name} has the mode {mode} in {src}'s history, which is neither a file's nor a link's")
-    targets = blobs(src, sorted(set(links.values())))
-    return {**files, **{name: Link(targets[object_name].decode()) for name, object_name in links.items()}}, left
+    return files, left
 
 
 def blobs(src, names):
@@ -2024,69 +2039,11 @@ def blobs(src, names):
     return found
 
 
-# How many links one path may pass through before the system gives up on it,
-# as Linux's ELOOP and Windows's own bound do.
-MOST_LINK_HOPS = 40
-
-
-def reached_by(files, folders, name):
-    """What the link NAME of FILES, the test bundle's entries by their paths
-    in it, whose folders FOLDERS gives, leads to as the system resolves it
-    once the bundle is unpacked: a path of a file or a folder of the bundle,
-    or None where its target, or that of a link it passes through, is
-    absolute, steps above the bundle's root, passes through a file or
-    through a folder the bundle does not hold, ends at nothing the bundle
-    holds, or passes through more than MOST_LINK_HOPS links, as a cycle
-    does. A step that names nothing is not taken back by a .. after it, as
-    the system takes none."""
-    current = list(PurePosixPath(name).parent.parts)
-    target = files[name].target
-    if posixpath.isabs(target):
-        return None
-    pending = target.split("/")
-    hops = 0
-    while pending:
-        part = pending.pop(0)
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if not current:
-                return None
-            current.pop()
-            continue
-        path = "/".join([*current, part])
-        entry = files.get(path)
-        if isinstance(entry, Link):
-            hops += 1
-            if hops > MOST_LINK_HOPS or posixpath.isabs(entry.target):
-                return None
-            pending = entry.target.split("/") + pending
-            continue
-        # A file ends the path: anything after it, a / or a . among them,
-        # passes through it, which the system refuses.
-        if (entry is not None and pending) or (entry is None and path not in folders):
-            return None
-        current.append(part)
-    return "/".join(current)
-
-
-def check_links(files):
-    """Refuses a link of FILES, the test bundle's entries by their paths in
-    it, unless it leads, as reached_by() resolves it, to a file or a folder
-    the bundle holds."""
-    folders = {str(parent) for name in files for parent in PurePosixPath(name).parents} - {"."}
-    for name, entry in sorted(files.items()):
-        if isinstance(entry, Link):
-            reached = reached_by(files, folders, name)
-            if reached is None or not (isinstance(files.get(reached), (File, Blob)) or reached in folders):
-                raise PackError(f"{name} links to {entry.target}, which leads to nothing the test bundle holds")
-
-
 def tests_plan(src, out, record):
-    """Every file and link of the test bundle of the Windows build in OUT
-    but its own file, by its path in it: the binaries RECORD names and what
-    their runtime dependencies name, as tests_dependencies() reads them, of
-    OUT as made_tests_files() takes them, of the source tree as
+    """Every file of the test bundle of the Windows build in OUT but its own
+    file, by its path in it: the binaries RECORD names and what their
+    runtime dependencies name, as tests_dependencies() reads them, of OUT as
+    made_tests_files() takes them, of the source tree as
     source_tests_files() reads them; the path of OUT in it; and why each
     path the dependencies name or reach is left out, by its path in OUT or in
     the source tree."""
@@ -2100,7 +2057,6 @@ def tests_plan(src, out, record):
         if f"{folder}/{binary}.exe" not in files:
             raise PackError(f"{binary}.exe is not a file the test bundle takes")
     refuse_microsoft_files(files)
-    check_links(files)
     return files, folder, left
 
 
@@ -2113,36 +2069,57 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def refuse_toolchain_copies(tree, names, toolchain):
-    """Refuses NAMES, files of TREE by their paths in it, if any holds the
-    same bytes as a file below TOOLCHAIN, the folder Microsoft's toolchain
-    is kept in, whatever either's name: compared by size first, so that only
-    files of a size the toolchain has are read. An empty file holds nothing
-    of the toolchain's, so none is compared. Refused also: a TOOLCHAIN that
-    holds no file, as a folder named wrongly would."""
-    sizes = {}
-    for path in below(toolchain):
-        if not path.is_symlink() and path.is_file():
-            size = path.stat().st_size
-            if size:
-                sizes.setdefault(size, []).append(path)
-    if not sizes:
-        raise PackError(f"{toolchain} holds no file: name the folder Microsoft's toolchain is kept in")
-    hashed = {}
-    copies = []
-    for name in sorted(names):
-        candidates = sizes.get((tree / name).stat().st_size)
+class Toolchain:
+    """The files below FOLDER, the folder Microsoft's toolchain is kept in,
+    by their sizes, so that a file is compared with them by its bytes and
+    only those of its size are read, each once. An empty file holds nothing
+    of the toolchain's, so none is compared."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.sizes = {}
+        self.hashed = {}
+        for path in below(folder):
+            if not path.is_symlink() and path.is_file():
+                size = path.stat().st_size
+                if size:
+                    self.sizes.setdefault(size, []).append(path)
+
+    def holds(self, path):
+        """Whether a file below the folder holds the same bytes as the file
+        at PATH, whatever either's name."""
+        candidates = self.sizes.get(path.stat().st_size)
         if not candidates:
-            continue
-        sha256 = file_sha256(tree / name)
+            return False
+        sha256 = file_sha256(path)
         for candidate in candidates:
-            if candidate not in hashed:
-                hashed[candidate] = file_sha256(candidate)
-            if hashed[candidate] == sha256:
-                copies.append(name)
-                break
-    if copies:
-        raise PackError(f"the test bundle would take files that hold the same bytes as files of {toolchain}: {copies}")
+            if candidate not in self.hashed:
+                self.hashed[candidate] = file_sha256(candidate)
+            if self.hashed[candidate] == sha256:
+                return True
+        return False
+
+
+def toolchain_of(folder, out):
+    """FOLDER as the Toolchain the Windows build in OUT copied Microsoft's
+    files from. Refused: an OUT whose own folder, where a Windows build
+    copies them, holds none of the files MICROSOFT_FILES names, and a FOLDER
+    that lacks the bytes of any one it holds, as a folder named wrongly
+    does, though it holds files: a comparison with it would find nothing."""
+    copied = sorted(path for path in out.iterdir() if path.name.lower() in MICROSOFT_FILES and path.is_file())
+    if not copied:
+        raise PackError(
+            f"{out} holds none of the files Chromium's build copies from Microsoft's toolchain into a Windows output, "
+            "so the toolchain it was built with cannot be checked"
+        )
+    toolchain = Toolchain(folder)
+    lacking = [path.name for path in copied if not toolchain.holds(path)]
+    if lacking:
+        raise PackError(
+            f"{folder} does not hold the bytes of {lacking}, which the build in {out} copied from Microsoft's "
+            "toolchain: name the folder that toolchain is kept in"
+        )
+    return toolchain
 
 
 def copy_tests(files, tree, src, out, record, folder, toolchain):
@@ -2150,8 +2127,8 @@ def copy_tests(files, tree, src, out, record, folder, toolchain):
     checks the copies: those of OUT were built no later than RECORD, which is
     still as it was read; those of history are its objects, by their names;
     none is a signed binary, nor holds the bytes of a file of TOOLCHAIN, the
-    folder Microsoft's toolchain is kept in; and each binary RECORD names is
-    the one it identifies, in FOLDER."""
+    Toolchain the build copied Microsoft's files from; and each binary
+    RECORD names is the one it identifies, in FOLDER."""
     blobs_named = {name: entry for name, entry in files.items() if isinstance(entry, Blob)}
     hashes = {
         name: copy_hashed(entry.source, tree / name, record.written).sha256
@@ -2170,15 +2147,17 @@ def copy_tests(files, tree, src, out, record, folder, toolchain):
                 written.write(read[blobs_named[name].object])
     if read_tests_record(out, variant=None) != record:
         raise PackError(f"{out}'s native tests record changed while it was packed: pack once no build runs there")
-    signed = sorted(
-        name for name, entry in files.items() if not isinstance(entry, Link) and read_with(has_signature, tree / name, name)
-    )
+    signed = sorted(name for name in files if read_with(has_signature, tree / name, name))
     if signed:
         raise PackError(
             f"the test bundle would take signed binaries, which no build of Xrio Browser makes, so the build copied "
             f"them from another, as it copies Microsoft's toolchain files: {signed}"
         )
-    refuse_toolchain_copies(tree, [name for name, entry in files.items() if not isinstance(entry, Link)], toolchain)
+    copies = sorted(name for name in files if toolchain.holds(tree / name))
+    if copies:
+        raise PackError(
+            f"the test bundle would take files that hold the same bytes as files of {toolchain.folder}: {copies}"
+        )
     for binary, sha256 in sorted(record.binaries.items()):
         if hashes.get(f"{folder}/{binary}.exe") != sha256:
             raise PackError(f"{binary}.exe is not the one build.sh recorded: build the native tests with build.sh")
@@ -2186,11 +2165,12 @@ def copy_tests(files, tree, src, out, record, folder, toolchain):
 
 def pack_tests(src, repo, out, bundle, toolchain, variant="release"):
     """Packs the native test binaries of the Windows build of VARIANT in OUT,
-    with what they need to run, into BUNDLE, none of its files holding the
-    bytes of a file of TOOLCHAIN, the folder Microsoft's toolchain is kept
-    in: the sizes of its files by their
-    paths in it, and why each path its dependencies named or reached is left
-    out, by its path in OUT or in the source tree."""
+    with what they need to run, into BUNDLE: the sizes of the bundle's files
+    by their paths in it, and why each path its dependencies named or
+    reached is left out, by its path in OUT or in the source tree. No file
+    of the bundle holds the bytes of a file of TOOLCHAIN, the folder
+    Microsoft's toolchain is kept in, which must be the one the build copied
+    from."""
     if bundle.exists():
         raise PackError(f"{bundle} exists already")
     version = browser_version(repo)
@@ -2198,12 +2178,12 @@ def pack_tests(src, repo, out, bundle, toolchain, variant="release"):
     inputs = inputs_of(repo, variant, WINDOWS)
     if record.inputs != inputs:
         raise PackError(f"{out} holds native tests of the inputs {record.inputs}, not {repo}'s {inputs}: build again")
+    copied_from = toolchain_of(toolchain, out)
     files, folder, left = tests_plan(src, out, record)
     with tempfile.TemporaryDirectory(prefix=".packing-", dir=bundle.parent) as scratch:
         tree = Path(scratch) / "tree"
-        copy_tests(files, tree, src, out, record, folder, toolchain)
-        modes = {name: entry.mode for name, entry in files.items() if not isinstance(entry, Link)}
-        links = {name: entry.target for name, entry in files.items() if isinstance(entry, Link)}
+        copy_tests(files, tree, src, out, record, folder, copied_from)
+        modes = {name: entry.mode for name, entry in files.items()}
         tests_file = {
             "version": version,
             "variant": variant,
@@ -2213,8 +2193,8 @@ def pack_tests(src, repo, out, bundle, toolchain, variant="release"):
         (tree / TESTS_FILE).write_text(json.dumps(tests_file, indent=2) + "\n")
         modes[TESTS_FILE] = REGULAR
         partial = Path(scratch) / "bundle.tar.xz"
-        write(partial, tree, modes, links)
-        sizes = check(partial, modes, links, TESTS_REFUSALS)
+        write(partial, tree, modes, {})
+        sizes = check(partial, modes, {}, TESTS_REFUSALS)
         publish(partial, bundle)
     return sizes, left
 
@@ -2456,7 +2436,8 @@ def main(arguments):
         parser.add_argument("repo", type=Path, help="the copy of this repository the build was made from")
         parser.add_argument(
             "--toolchain", type=Path, required=True,
-            help="the folder Microsoft's toolchain is kept in, whose files no file of the bundle may equal",
+            help="the folder Microsoft's toolchain is kept in, the one the build copied from, whose files no file "
+            "of the bundle may equal",
         )
         parser.add_argument("out", type=Path, help="the build's output directory, two folders below src")
         parser.add_argument("bundle", type=Path, help="the .tar.xz to write")
