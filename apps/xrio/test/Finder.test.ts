@@ -411,7 +411,9 @@ describe("Finder.findOrStart", () => {
         })
       )
       const clock: Clock.Clock = {
-        ...steady,
+        monotonicTimeNanosUnsafe: () => steady.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: steady.monotonicTimeNanos,
+        sleep: (duration) => steady.sleep(duration),
         currentTimeMillisUnsafe: () => steady.currentTimeMillisUnsafe() - back,
         currentTimeMillis: Effect.sync(() => steady.currentTimeMillisUnsafe() - back),
         currentTimeNanosUnsafe: () => steady.currentTimeNanosUnsafe() - BigInt(back) * 1_000_000n,
@@ -445,9 +447,9 @@ describe("Finder.findOrStart", () => {
  */
 const pauseTaken = (now: number, deadline: number) =>
   Effect.gen(function*() {
-    const { clock, time } = handClock((time) => (duration) =>
+    const { clock, time } = handClock((moved) => (duration) =>
       Effect.sync(() => {
-        time.millis += Duration.toMillis(duration)
+        moved.millis += Duration.toMillis(duration)
       })
     )
     time.millis = now
