@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+import { Schema } from "effect"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 /**
  * Spellings of a path the read of an entry on Windows must hold to Windows' own
  * reading: a separator at the end, parts ending in a period or a space,
@@ -10,8 +14,11 @@
  * refuses it, saying why, before anything is opened, or opens one name, which
  * reads a file's bytes, a folder, or nothing. The contract's tests hold the
  * read to it with a stand-in that gives the recorded answers; the Engine's
- * tests on Windows hold it with Windows' own functions, at a place of their
- * own, where the same entries are made (`entriesAt`).
+ * tests on Windows hold it, and the rule a state directory is held to, with
+ * Windows' own functions, at a place of their own, where the same entries are
+ * made (`entriesAt`). The spellings are plain data, `Spellings.cases.json`
+ * beside this file, each written at a place by its parts' names, so that the
+ * Python SDK's tests hold its rule on a state directory to the same rows.
  */
 
 /** The parts of a place the spellings are written at: a folder, its drive, and the pipe a test serves. */
@@ -51,16 +58,6 @@ export const placeOf = (base: string, pipe: string): Place => {
 }
 
 /**
- * The release of Windows the answers were recorded on, as Node's
- * `os.release()` gives it there. Another release may read a device's name
- * otherwise (`byRelease`).
- */
-export const recordedRelease = "10.0.26100"
-
-/** The place the answers were recorded at, on the runner. */
-export const recorded = placeOf("D:\\a\\_temp\\norm", "xrio-norm-312174522")
-
-/**
  * What an opened name reads: a file's bytes, a folder, or nothing, where
  * Windows' open of it finds nothing and nothing is there; or nothing, and a
  * refusal, where the open finds nothing and whether anything is there
@@ -68,29 +65,76 @@ export const recorded = placeOf("D:\\a\\_temp\\norm", "xrio-norm-312174522")
  * with a `.`, `..`, `/` or doubled separator, or through a share that is not
  * there.
  */
-export type Reads = { readonly file: string } | "Folder" | "Nothing" | "Unread"
+const Reads = Schema.Union([Schema.Struct({ file: Schema.String }), Schema.Literals(["Folder", "Nothing", "Unread"])])
 
-/** Why a spelling is refused, before anything is opened. */
-export type Refusal =
-  | { readonly refused: "notFull" | "noDisk" | "separator" }
-  | { readonly refused: "share"; readonly share: string }
+/** What an opened name reads (`Reads`). */
+export type Reads = typeof Reads.Type
+
+/** Why a spelling is refused, before anything is opened: by the path's form, or for the share it is in. */
+const refusedFor = { refused: Schema.Literals(["notFull", "noDisk", "separator"]) }
+const refusedInShare = { refused: Schema.Literal("share"), share: Schema.String }
+const Refusal = Schema.Union([Schema.Struct(refusedFor), Schema.Struct(refusedInShare)])
+
+/** Why a spelling is refused (`Refusal`). */
+export type Refusal = typeof Refusal.Type
+
+/** A spelling and Windows' answer for it, with what sets it apart. */
+const written = {
+  given: Schema.String,
+  answer: Schema.String,
+  /** False where the read does not ask Windows: a path in the extended form, or one not fully qualified. */
+  asked: Schema.optionalKey(Schema.Literal(false)),
+  /**
+   * True where the answer is a release's: a device's name with an extension or spaces, or one but the null device's,
+   * which Windows 24H2 reads as a file's and an earlier Windows as the device's.
+   */
+  byRelease: Schema.optionalKey(Schema.Literal(true)),
+  /** True where it reaches an entry through this machine's administrative share of the drive, `\\localhost\\D$`. */
+  throughShare: Schema.optionalKey(Schema.Literal(true))
+}
 
 /** A spelling, Windows' answer for it, whether the read asks for that answer, and what the read does. */
-export type Spelling =
-  & {
-    readonly given: string
-    readonly answer: string
-    /** False where the read does not ask Windows: a path in the extended form, or one not fully qualified. */
-    readonly asked?: false
-    /**
-     * True where the answer is a release's: a device's name with an extension or spaces, or one but the null device's,
-     * which Windows 24H2 reads as a file's and an earlier Windows as the device's.
-     */
-    readonly byRelease?: true
-    /** True where it reaches an entry through this machine's administrative share of the drive, `\\localhost\\D$`. */
-    readonly throughShare?: true
-  }
-  & (Refusal | { readonly opened: string; readonly reads: Reads })
+const Spelling = Schema.Union([
+  Schema.Struct({ ...written, ...refusedFor }),
+  Schema.Struct({ ...written, ...refusedInShare }),
+  Schema.Struct({ ...written, opened: Schema.String, reads: Reads })
+])
+
+/** A spelling and what the read does with it (`Spelling`). */
+export type Spelling = typeof Spelling.Type
+
+/**
+ * The table, `Spellings.cases.json`: the release and the place its answers
+ * were recorded at, and each spelling, written by the names of a place's
+ * parts in braces, as `{base}`. Read strictly, so that a key no shape names
+ * fails, a refusal's beside an opened name's among them.
+ */
+const Table = Schema.Struct({
+  description: Schema.String,
+  release: Schema.String,
+  recorded: Schema.Struct({ base: Schema.String, pipe: Schema.String }),
+  spellings: Schema.Array(Spelling)
+})
+
+/** The table read strictly from `text`, with `reviver` given each value as `JSON.parse` gives one. */
+const tableOf = (text: string, reviver?: (key: string, value: unknown) => unknown) =>
+  Schema.decodeUnknownSync(Table, { onExcessProperty: "error" })(JSON.parse(text, reviver))
+
+/** The file's text, read once. */
+const text = readFileSync(join(import.meta.dirname, "Spellings.cases.json"), "utf8")
+
+/** The table, as the file holds it. */
+const table = tableOf(text)
+
+/**
+ * The release of Windows the answers were recorded on, as Node's
+ * `os.release()` gives it there. Another release may read a device's name
+ * otherwise (`byRelease`).
+ */
+export const recordedRelease = table.release
+
+/** The place the answers were recorded at, on the runner. */
+export const recorded = placeOf(table.recorded.base, table.recorded.pipe)
 
 /**
  * The entries the spellings reach at `place`, each file holding words that
@@ -161,333 +205,16 @@ export const reasonOf = (spelling: Spelling & Refusal): string => {
   }
 }
 
-/** Every spelling at `place`, in the order the runner read them. */
-export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
-  const { base, drive, rest, slashed, share, shareName, pipe, long } = place
-  return [
-    {
-      given: `${base}\\State\\engine.key`,
-      answer: `${base}\\State\\engine.key`,
-      opened: `\\\\?\\${base}\\State\\engine.key`,
-      reads: { file: "key of \"State\"" }
-    },
-    {
-      given: `${base}\\State.\\engine.key`,
-      answer: `${base}\\State\\engine.key`,
-      opened: `\\\\?\\${base}\\State\\engine.key`,
-      reads: { file: "key of \"State\"" }
-    },
-    {
-      given: `${base}\\State \\engine.key`,
-      answer: `${base}\\State \\engine.key`,
-      opened: `\\\\?\\${base}\\State \\engine.key`,
-      reads: { file: "key of \"State \"" }
-    },
-    {
-      given: `${base}\\State..\\engine.key`,
-      answer: `${base}\\State..\\engine.key`,
-      opened: `\\\\?\\${base}\\State..\\engine.key`,
-      reads: { file: "key of \"State..\"" }
-    },
-    { given: `${base}\\State.`, answer: `${base}\\State`, opened: `\\\\?\\${base}\\State`, reads: "Folder" },
-    { given: `${base}\\State `, answer: `${base}\\State`, opened: `\\\\?\\${base}\\State`, reads: "Folder" },
-    { given: `${base}\\key`, answer: `${base}\\key`, opened: `\\\\?\\${base}\\key`, reads: { file: "file \"key\"" } },
-    { given: `${base}\\key.`, answer: `${base}\\key`, opened: `\\\\?\\${base}\\key`, reads: { file: "file \"key\"" } },
-    { given: `${base}\\key `, answer: `${base}\\key`, opened: `\\\\?\\${base}\\key`, reads: { file: "file \"key\"" } },
-    {
-      given: `${base}\\key. .`,
-      answer: `${base}\\key`,
-      opened: `\\\\?\\${base}\\key`,
-      reads: { file: "file \"key\"" }
-    },
-    { given: `${base}\\engine.key\\`, answer: `${base}\\engine.key\\`, refused: "separator" },
-    { given: `${base}\\engine.key/`, answer: `${base}\\engine.key\\`, refused: "separator" },
-    { given: `${base}\\State\\`, answer: `${base}\\State\\`, refused: "separator" },
-    { given: `${base}\\State\\\\`, answer: `${base}\\State\\`, refused: "separator" },
-    {
-      given: `\\\\?\\${base}\\engine.key\\`,
-      answer: `\\\\?\\${base}\\engine.key\\`,
-      asked: false,
-      refused: "separator"
-    },
-    { given: `\\\\.\\${base}\\engine.key\\`, answer: `\\\\.\\${base}\\engine.key\\`, refused: "separator" },
-    { given: `${share}${rest}\\engine.key\\`, answer: `${share}${rest}\\engine.key\\`, refused: "separator" },
-    {
-      byRelease: true,
-      given: `${base}\\aux.json`,
-      answer: `${base}\\aux.json`,
-      opened: `\\\\?\\${base}\\aux.json`,
-      reads: { file: "file \"aux.json\"" }
-    },
-    {
-      byRelease: true,
-      given: `${base}\\AUX .json`,
-      answer: `${base}\\AUX .json`,
-      opened: `\\\\?\\${base}\\AUX .json`,
-      reads: { file: "file \"AUX .json\"" }
-    },
-    {
-      given: `${base}\\AUX\u00A0.json`,
-      answer: `${base}\\AUX\u00A0.json`,
-      opened: `\\\\?\\${base}\\AUX\u00A0.json`,
-      reads: { file: "file \"AUX\u00A0.json\"" }
-    },
-    {
-      given: `${base}\\NUL\u3000`,
-      answer: `${base}\\NUL\u3000`,
-      opened: `\\\\?\\${base}\\NUL\u3000`,
-      reads: { file: "file \"NUL\u3000\"" }
-    },
-    {
-      byRelease: true,
-      given: `${base}\\COM\u00B9`,
-      answer: `${base}\\COM\u00B9`,
-      opened: `\\\\?\\${base}\\COM\u00B9`,
-      reads: { file: "file \"COM\u00B9\"" }
-    },
-    {
-      byRelease: true,
-      given: `${base}\\COM1.txt`,
-      answer: `${base}\\COM1.txt`,
-      opened: `\\\\?\\${base}\\COM1.txt`,
-      reads: { file: "file \"COM1.txt\"" }
-    },
-    {
-      byRelease: true,
-      given: `${base}\\CONIN$`,
-      answer: `${base}\\CONIN$`,
-      opened: `\\\\?\\${base}\\CONIN$`,
-      reads: { file: "file \"CONIN$\"" }
-    },
-    { given: `${base}\\NUL`, answer: `\\\\.\\NUL`, refused: "noDisk" },
-    {
-      byRelease: true,
-      given: `${base}\\NUL.txt`,
-      answer: `${base}\\NUL.txt`,
-      opened: `\\\\?\\${base}\\NUL.txt`,
-      reads: { file: "file \"NUL.txt\"" }
-    },
-    {
-      given: `${base}\\CON`,
-      byRelease: true,
-      answer: `${base}\\CON`,
-      opened: `\\\\?\\${base}\\CON`,
-      reads: { file: "file \"CON\"" }
-    },
-    {
-      byRelease: true,
-      given: `${base}\\LPT1`,
-      answer: `${base}\\LPT1`,
-      opened: `\\\\?\\${base}\\LPT1`,
-      reads: { file: "file \"LPT1\"" }
-    },
-    { given: `${base}\\nul.`, answer: `\\\\.\\nul`, refused: "noDisk" },
-    { given: `${base}\\NUL `, answer: `\\\\.\\NUL`, refused: "noDisk" },
-    {
-      byRelease: true,
-      given: `${base}\\AUX  .json`,
-      answer: `${base}\\AUX  .json`,
-      opened: `\\\\?\\${base}\\AUX  .json`,
-      reads: "Nothing"
-    },
-    {
-      given: `${base}\\State\\CON\\engine.key`,
-      answer: `${base}\\State\\CON\\engine.key`,
-      opened: `\\\\?\\${base}\\State\\CON\\engine.key`,
-      reads: "Nothing"
-    },
-    { given: `\\\\.\\pipe\\${pipe}`, answer: `\\\\.\\pipe\\${pipe}`, refused: "noDisk" },
-    { given: `//./pipe/${pipe}`, answer: `\\\\.\\pipe\\${pipe}`, refused: "noDisk" },
-    { given: `\\\\?\\pipe\\${pipe}`, answer: `\\\\?\\pipe\\${pipe}`, asked: false, refused: "noDisk" },
-    { given: `\\??\\pipe\\${pipe}`, answer: `${drive}\\??\\pipe\\${pipe}`, asked: false, refused: "notFull" },
-    {
-      given: `\\\\?\\GLOBALROOT\\Device\\NamedPipe\\${pipe}`,
-      answer: `\\\\?\\GLOBALROOT\\Device\\NamedPipe\\${pipe}`,
-      asked: false,
-      refused: "noDisk"
-    },
-    { given: `\\\\localhost\\pipe\\${pipe}`, answer: `\\\\localhost\\pipe\\${pipe}`, refused: "share", share: "pipe" },
-    { given: `//localhost/pipe/${pipe}`, answer: `\\\\localhost\\pipe\\${pipe}`, refused: "share", share: "pipe" },
-    { given: `\\\\LOCALHOST\\PIPE\\${pipe}`, answer: `\\\\LOCALHOST\\PIPE\\${pipe}`, refused: "share", share: "PIPE" },
-    {
-      given: `\\\\localhost\\pipe.\\${pipe}`,
-      answer: `\\\\localhost\\pipe.\\${pipe}`,
-      opened: `\\\\?\\UNC\\localhost\\pipe.\\${pipe}`,
-      reads: "Unread"
-    },
-    {
-      given: `\\\\localhost\\pipe \\${pipe}`,
-      answer: `\\\\localhost\\pipe \\${pipe}`,
-      opened: `\\\\?\\UNC\\localhost\\pipe \\${pipe}`,
-      reads: "Unread"
-    },
-    { given: `\\\\127.0.0.1\\pipe\\${pipe}`, answer: `\\\\127.0.0.1\\pipe\\${pipe}`, refused: "share", share: "pipe" },
-    {
-      given: `\\\\?\\UNC\\localhost\\pipe\\${pipe}`,
-      answer: `\\\\?\\UNC\\localhost\\pipe\\${pipe}`,
-      asked: false,
-      refused: "share",
-      share: "pipe"
-    },
-    {
-      given: `\\\\.\\UNC\\localhost\\pipe\\${pipe}`,
-      answer: `\\\\.\\UNC\\localhost\\pipe\\${pipe}`,
-      refused: "share",
-      share: "pipe"
-    },
-    { given: `\\\\localhost\\IPC$\\${pipe}`, answer: `\\\\localhost\\IPC$\\${pipe}`, refused: "share", share: "IPC$" },
-    { given: `\\\\.\\mailslot\\xrio-probe`, answer: `\\\\.\\mailslot\\xrio-probe`, refused: "noDisk" },
-    {
-      given: `\\\\localhost\\mailslot\\xrio-probe`,
-      answer: `\\\\localhost\\mailslot\\xrio-probe`,
-      refused: "share",
-      share: "mailslot"
-    },
-    { given: `\\\\.\\${drive}`, answer: `\\\\.\\${drive}`, refused: "noDisk" },
-    { given: `\\\\?\\${drive}`, answer: `\\\\?\\${drive}`, asked: false, refused: "noDisk" },
-    { given: `\\\\.\\NUL`, answer: `\\\\.\\NUL`, refused: "noDisk" },
-    { given: `\\\\.\\CONIN$`, answer: `\\\\.\\CONIN$`, refused: "noDisk" },
-    {
-      given: `${base}\\State\\..\\State\\engine.key`,
-      answer: `${base}\\State\\engine.key`,
-      opened: `\\\\?\\${base}\\State\\engine.key`,
-      reads: { file: "key of \"State\"" }
-    },
-    {
-      given: `${base}\\x\\..\\engine.key`,
-      answer: `${base}\\engine.key`,
-      opened: `\\\\?\\${base}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    {
-      given: `${base}\\.\\engine.key`,
-      answer: `${base}\\engine.key`,
-      opened: `\\\\?\\${base}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    {
-      given: `${base}\\\\engine.key`,
-      answer: `${base}\\engine.key`,
-      opened: `\\\\?\\${base}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    {
-      given: `${slashed}/engine.key`,
-      answer: `${base}\\engine.key`,
-      opened: `\\\\?\\${base}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    {
-      given: `\\\\?\\${base}\\x\\..\\y`,
-      answer: `\\\\?\\${base}\\y`,
-      asked: false,
-      opened: `\\\\?\\${base}\\x\\..\\y`,
-      reads: "Unread"
-    },
-    { given: `\\\\?\\${slashed}/y`, answer: `\\\\?\\${base}\\y`, asked: false, refused: "noDisk" },
-    {
-      given: `\\\\?\\${base}\\\\y`,
-      answer: `\\\\?\\${base}\\y`,
-      asked: false,
-      opened: `\\\\?\\${base}\\\\y`,
-      reads: "Unread"
-    },
-    {
-      given: `\\\\?\\${base}\\.\\y`,
-      answer: `\\\\?\\${base}\\y`,
-      asked: false,
-      opened: `\\\\?\\${base}\\.\\y`,
-      reads: "Unread"
-    },
-    {
-      given: `\\\\.\\${base}\\x\\..\\y`,
-      answer: `\\\\.\\${base}\\y`,
-      opened: `\\\\?\\${base}\\y`,
-      reads: { file: "file \"y\"" }
-    },
-    {
-      given: `\\\\?\\${base}\\State.\\engine.key`,
-      answer: `\\\\?\\${base}\\State\\engine.key`,
-      asked: false,
-      opened: `\\\\?\\${base}\\State.\\engine.key`,
-      reads: { file: "key of \"State.\"" }
-    },
-    {
-      given: `\\??\\${base}\\engine.key`,
-      answer: `${drive}\\??\\${base}\\engine.key`,
-      asked: false,
-      refused: "notFull"
-    },
-    { given: `${drive}\\`, answer: `${drive}\\`, opened: `\\\\?\\${drive}\\`, reads: "Folder" },
-    { given: `${drive}/`, answer: `${drive}\\`, opened: `\\\\?\\${drive}\\`, reads: "Folder" },
-    {
-      given: `\\\\?\\${drive}\\`,
-      answer: `\\\\?\\${drive}\\`,
-      asked: false,
-      opened: `\\\\?\\${drive}\\`,
-      reads: "Folder"
-    },
-    { given: `\\\\.\\${drive}\\`, answer: `\\\\.\\${drive}\\`, opened: `\\\\?\\${drive}\\`, reads: "Folder" },
-    { throughShare: true, given: share, answer: share, opened: `\\\\?\\UNC\\localhost\\${shareName}`, reads: "Folder" },
-    {
-      throughShare: true,
-      given: `${share}\\`,
-      answer: `${share}\\`,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}\\`,
-      reads: "Folder"
-    },
-    {
-      throughShare: true,
-      given: `\\\\?\\UNC\\localhost\\${shareName}`,
-      answer: `\\\\?\\UNC\\localhost\\${shareName}`,
-      asked: false,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}`,
-      reads: "Folder"
-    },
-    {
-      throughShare: true,
-      given: `\\\\?\\UNC\\localhost\\${shareName}\\`,
-      answer: `\\\\?\\UNC\\localhost\\${shareName}\\`,
-      asked: false,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}\\`,
-      reads: "Folder"
-    },
-    {
-      throughShare: true,
-      given: `\\\\.\\UNC\\localhost\\${shareName}\\`,
-      answer: `\\\\.\\UNC\\localhost\\${shareName}\\`,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}\\`,
-      reads: "Folder"
-    },
-    {
-      throughShare: true,
-      given: `${share}${rest}\\engine.key`,
-      answer: `${share}${rest}\\engine.key`,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    {
-      throughShare: true,
-      given: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
-      answer: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
-      asked: false,
-      opened: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
-      reads: { file: "file \"engine.key\"" }
-    },
-    { given: `${drive}engine.key`, answer: `${base}\\engine.key`, asked: false, refused: "notFull" },
-    { given: `${rest}\\engine.key`, answer: `${base}\\engine.key`, asked: false, refused: "notFull" },
-    { given: `engine.key`, answer: `${base}\\engine.key`, asked: false, refused: "notFull" },
-    {
-      given: `${long}\\long.key`,
-      answer: `${long}\\long.key`,
-      opened: `\\\\?\\${long}\\long.key`,
-      reads: { file: "file \"long.key\"" }
-    },
-    {
-      given: `${base}\\engine.key::$DATA`,
-      answer: `${base}\\engine.key::$DATA`,
-      opened: `\\\\?\\${base}\\engine.key::$DATA`,
-      reads: { file: "file \"engine.key\"" }
-    }
-  ]
+/**
+ * `template` at `place`: each name of a place's part in braces, as `{base}`,
+ * replaced by that part. A name no part has is left as it is, and fails the
+ * comparison that reads it.
+ */
+const at = (place: Place, template: string) => {
+  const parts = new Map(Object.entries(place))
+  return template.replace(/\{(\w+)\}/gu, (name, part: string) => parts.get(part) ?? name)
 }
+
+/** Every spelling at `place`, in the order the runner read them: the table read again, each text written at `place`. */
+export const spellingsAt = (place: Place): ReadonlyArray<Spelling> =>
+  tableOf(text, (_key, value) => (typeof value === "string" ? at(place, value) : value)).spellings

@@ -15,7 +15,9 @@ list of its key file (``problem_of``). No program is started.
 It also reads the profile's folder of the account this process runs as
 (``profile_folder``), through the same libraries and the same open of the
 process's token, as the default state directory is made from where
-``USERPROFILE`` is unset.
+``USERPROFILE`` is unset; and how Windows reads a path and a share's name
+(``windows_reading``), by calls that read text and open nothing, so that a
+state directory is judged by Windows' reading of it before anything opens it.
 """
 
 import contextlib
@@ -69,6 +71,16 @@ class Calls(NamedTuple):
     """Closes a handle."""
     user: Callable[[], str]
     """The account this process runs as, read from its token, as Windows writes a security identifier."""
+
+
+class Reading(NamedTuple):
+    """How Windows reads a path and a share's name, by its own calls, which read text and open nothing."""
+
+    full_path: Callable[[str], str | None]
+    """The full path Windows reads a path as (``GetFullPathNameW``), or ``None`` where it gives none."""
+    compare: Callable[[str, str], int]
+    """Two names compared as Windows compares them without case (``CompareStringOrdinal``): 1 where the first comes
+    before the second, 2 where they are equal, 3 where it comes after, 0 where Windows cannot compare them."""
 
 
 FILE_ATTRIBUTE_DIRECTORY: Final = 0x10
@@ -388,6 +400,12 @@ if sys.platform == "win32":
             (security.OpenProcessToken, [handle, dword, ctypes.POINTER(handle)], wintypes.BOOL),
             (security.GetTokenInformation, [handle, ctypes.c_int, pointer, dword, dword_pointer], wintypes.BOOL),
             (profiles.GetUserProfileDirectoryW, [handle, wintypes.LPWSTR, dword_pointer], wintypes.BOOL),
+            (kernel.GetFullPathNameW, [wintypes.LPCWSTR, dword, wintypes.LPWSTR, pointer], dword),
+            (
+                kernel.CompareStringOrdinal,
+                [wintypes.LPCWSTR, ctypes.c_int, wintypes.LPCWSTR, ctypes.c_int, wintypes.BOOL],
+                ctypes.c_int,
+            ),
         ]
         for function, arguments, result in signatures:
             function.argtypes = arguments
@@ -509,6 +527,37 @@ if sys.platform == "win32":
         except OSError:
             return None
 
+    def _full_path(kernel: "ctypes.WinDLL", path: str) -> str | None:
+        """The full path Windows reads ``path`` as, by ``GetFullPathNameW``, which only rewrites text; or ``None``.
+
+        The answer cannot change between two calls made one after the other on
+        this thread, so a second, at the size the first asked for, is the last.
+        """
+        size = max(len(path) + 1, 260)
+        for _ in range(2):
+            buffer = ctypes.create_unicode_buffer(size)
+            length = kernel.GetFullPathNameW(path, size, buffer, None)
+            if length == 0:
+                return None
+            if length < size:
+                return buffer.value
+            size = length
+        return None
+
+    def _compare(kernel: "ctypes.WinDLL", first: str, second: str) -> int:
+        """``first`` and ``second`` compared by ``CompareStringOrdinal``, ignoring case, as ``Reading.compare``."""
+        ignore_case = True
+        return int(kernel.CompareStringOrdinal(first, -1, second, -1, ignore_case))
+
+    @functools.cache
+    def windows_reading() -> Reading | None:
+        """How Windows reads a path and a share's name, through ``ctypes``, or ``None`` where Python cannot ask it."""
+        libraries = _loaded()
+        if libraries is None:
+            return None
+        kernel, _, _ = libraries
+        return Reading(functools.partial(_full_path, kernel), functools.partial(_compare, kernel))
+
     @functools.cache
     def windows_calls() -> Calls | None:
         """Windows' own calls through ``ctypes``, or ``None`` where Python cannot make them.
@@ -534,6 +583,10 @@ else:
 
     def windows_calls() -> Calls | None:
         """None: off Windows, the key file is checked by its owner and its mode, and no call of Windows' is made."""
+        return None
+
+    def windows_reading() -> Reading | None:
+        """None: off Windows, a path is read as the system reads it, and no call of Windows' is made."""
         return None
 
     def profile_folder() -> str | None:

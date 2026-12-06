@@ -1,0 +1,377 @@
+{
+  "description": "Spellings of a path that a read of an entry on Windows must hold to Windows' own reading: a separator at the end, parts ending in a period or a space, devices' names, pipes, mailslots and IPC$ in every form, '.', '..', '/' and doubled separators in ordinary and extended forms, roots in every form, paths not fully qualified, a long path and a stream's name. Each row gives the spelling (given), the full path Windows reads it as by GetFullPathNameW (answer), as a hosted windows-2025 runner of the release named here gave it, and what the read does: refuses it before anything is opened (refused: notFull, noDisk, separator, or share with the share's name), or opens one name (opened), which reads a file's bytes, a folder, Nothing or is Unread. asked is false where the read does not ask Windows, a path in the extended form or one not fully qualified; byRelease is true where the answer is that release's reading of a device's name; throughShare is true where it reaches an entry through this machine's administrative share of the drive. Each spelling is written at a place: {base} is a folder on a drive, {drive} its drive, {rest} the folder without the drive, {slashed} the folder with '/' for each separator, {share} the drive's administrative share on this machine, {shareName} that share's name, {pipe} a pipe's name of a test's own, and {long} a folder within {base} whose path with \\long.key after it is longer than 260 characters. The contract's tests, of the read and of the rule a folder is held to, and the Python SDK's tests, of its rule on a state directory, read this file, so that the two clients hold a path to one reading.",
+  "release": "10.0.26100",
+  "recorded": { "base": "D:\\a\\_temp\\norm", "pipe": "xrio-norm-312174522" },
+  "spellings": [
+    {
+      "given": "{base}\\State\\engine.key",
+      "answer": "{base}\\State\\engine.key",
+      "opened": "\\\\?\\{base}\\State\\engine.key",
+      "reads": { "file": "key of \"State\"" }
+    },
+    {
+      "given": "{base}\\State.\\engine.key",
+      "answer": "{base}\\State\\engine.key",
+      "opened": "\\\\?\\{base}\\State\\engine.key",
+      "reads": { "file": "key of \"State\"" }
+    },
+    {
+      "given": "{base}\\State \\engine.key",
+      "answer": "{base}\\State \\engine.key",
+      "opened": "\\\\?\\{base}\\State \\engine.key",
+      "reads": { "file": "key of \"State \"" }
+    },
+    {
+      "given": "{base}\\State..\\engine.key",
+      "answer": "{base}\\State..\\engine.key",
+      "opened": "\\\\?\\{base}\\State..\\engine.key",
+      "reads": { "file": "key of \"State..\"" }
+    },
+    { "given": "{base}\\State.", "answer": "{base}\\State", "opened": "\\\\?\\{base}\\State", "reads": "Folder" },
+    { "given": "{base}\\State ", "answer": "{base}\\State", "opened": "\\\\?\\{base}\\State", "reads": "Folder" },
+    {
+      "given": "{base}\\key",
+      "answer": "{base}\\key",
+      "opened": "\\\\?\\{base}\\key",
+      "reads": { "file": "file \"key\"" }
+    },
+    {
+      "given": "{base}\\key.",
+      "answer": "{base}\\key",
+      "opened": "\\\\?\\{base}\\key",
+      "reads": { "file": "file \"key\"" }
+    },
+    {
+      "given": "{base}\\key ",
+      "answer": "{base}\\key",
+      "opened": "\\\\?\\{base}\\key",
+      "reads": { "file": "file \"key\"" }
+    },
+    {
+      "given": "{base}\\key. .",
+      "answer": "{base}\\key",
+      "opened": "\\\\?\\{base}\\key",
+      "reads": { "file": "file \"key\"" }
+    },
+    { "given": "{base}\\engine.key\\", "answer": "{base}\\engine.key\\", "refused": "separator" },
+    { "given": "{base}\\engine.key/", "answer": "{base}\\engine.key\\", "refused": "separator" },
+    { "given": "{base}\\State\\", "answer": "{base}\\State\\", "refused": "separator" },
+    { "given": "{base}\\State\\\\", "answer": "{base}\\State\\", "refused": "separator" },
+    {
+      "given": "\\\\?\\{base}\\engine.key\\",
+      "answer": "\\\\?\\{base}\\engine.key\\",
+      "asked": false,
+      "refused": "separator"
+    },
+    { "given": "\\\\.\\{base}\\engine.key\\", "answer": "\\\\.\\{base}\\engine.key\\", "refused": "separator" },
+    { "given": "{share}{rest}\\engine.key\\", "answer": "{share}{rest}\\engine.key\\", "refused": "separator" },
+    {
+      "byRelease": true,
+      "given": "{base}\\aux.json",
+      "answer": "{base}\\aux.json",
+      "opened": "\\\\?\\{base}\\aux.json",
+      "reads": { "file": "file \"aux.json\"" }
+    },
+    {
+      "byRelease": true,
+      "given": "{base}\\AUX .json",
+      "answer": "{base}\\AUX .json",
+      "opened": "\\\\?\\{base}\\AUX .json",
+      "reads": { "file": "file \"AUX .json\"" }
+    },
+    {
+      "given": "{base}\\AUX\u00a0.json",
+      "answer": "{base}\\AUX\u00a0.json",
+      "opened": "\\\\?\\{base}\\AUX\u00a0.json",
+      "reads": { "file": "file \"AUX\u00a0.json\"" }
+    },
+    {
+      "given": "{base}\\NUL\u3000",
+      "answer": "{base}\\NUL\u3000",
+      "opened": "\\\\?\\{base}\\NUL\u3000",
+      "reads": { "file": "file \"NUL\u3000\"" }
+    },
+    {
+      "byRelease": true,
+      "given": "{base}\\COM\u00b9",
+      "answer": "{base}\\COM\u00b9",
+      "opened": "\\\\?\\{base}\\COM\u00b9",
+      "reads": { "file": "file \"COM\u00b9\"" }
+    },
+    {
+      "byRelease": true,
+      "given": "{base}\\COM1.txt",
+      "answer": "{base}\\COM1.txt",
+      "opened": "\\\\?\\{base}\\COM1.txt",
+      "reads": { "file": "file \"COM1.txt\"" }
+    },
+    {
+      "byRelease": true,
+      "given": "{base}\\CONIN$",
+      "answer": "{base}\\CONIN$",
+      "opened": "\\\\?\\{base}\\CONIN$",
+      "reads": { "file": "file \"CONIN$\"" }
+    },
+    { "given": "{base}\\NUL", "answer": "\\\\.\\NUL", "refused": "noDisk" },
+    {
+      "byRelease": true,
+      "given": "{base}\\NUL.txt",
+      "answer": "{base}\\NUL.txt",
+      "opened": "\\\\?\\{base}\\NUL.txt",
+      "reads": { "file": "file \"NUL.txt\"" }
+    },
+    {
+      "given": "{base}\\CON",
+      "byRelease": true,
+      "answer": "{base}\\CON",
+      "opened": "\\\\?\\{base}\\CON",
+      "reads": { "file": "file \"CON\"" }
+    },
+    {
+      "byRelease": true,
+      "given": "{base}\\LPT1",
+      "answer": "{base}\\LPT1",
+      "opened": "\\\\?\\{base}\\LPT1",
+      "reads": { "file": "file \"LPT1\"" }
+    },
+    { "given": "{base}\\nul.", "answer": "\\\\.\\nul", "refused": "noDisk" },
+    { "given": "{base}\\NUL ", "answer": "\\\\.\\NUL", "refused": "noDisk" },
+    {
+      "byRelease": true,
+      "given": "{base}\\AUX  .json",
+      "answer": "{base}\\AUX  .json",
+      "opened": "\\\\?\\{base}\\AUX  .json",
+      "reads": "Nothing"
+    },
+    {
+      "given": "{base}\\State\\CON\\engine.key",
+      "answer": "{base}\\State\\CON\\engine.key",
+      "opened": "\\\\?\\{base}\\State\\CON\\engine.key",
+      "reads": "Nothing"
+    },
+    { "given": "\\\\.\\pipe\\{pipe}", "answer": "\\\\.\\pipe\\{pipe}", "refused": "noDisk" },
+    { "given": "//./pipe/{pipe}", "answer": "\\\\.\\pipe\\{pipe}", "refused": "noDisk" },
+    { "given": "\\\\?\\pipe\\{pipe}", "answer": "\\\\?\\pipe\\{pipe}", "asked": false, "refused": "noDisk" },
+    { "given": "\\??\\pipe\\{pipe}", "answer": "{drive}\\??\\pipe\\{pipe}", "asked": false, "refused": "notFull" },
+    {
+      "given": "\\\\?\\GLOBALROOT\\Device\\NamedPipe\\{pipe}",
+      "answer": "\\\\?\\GLOBALROOT\\Device\\NamedPipe\\{pipe}",
+      "asked": false,
+      "refused": "noDisk"
+    },
+    {
+      "given": "\\\\localhost\\pipe\\{pipe}",
+      "answer": "\\\\localhost\\pipe\\{pipe}",
+      "refused": "share",
+      "share": "pipe"
+    },
+    {
+      "given": "//localhost/pipe/{pipe}",
+      "answer": "\\\\localhost\\pipe\\{pipe}",
+      "refused": "share",
+      "share": "pipe"
+    },
+    {
+      "given": "\\\\LOCALHOST\\PIPE\\{pipe}",
+      "answer": "\\\\LOCALHOST\\PIPE\\{pipe}",
+      "refused": "share",
+      "share": "PIPE"
+    },
+    {
+      "given": "\\\\localhost\\pipe.\\{pipe}",
+      "answer": "\\\\localhost\\pipe.\\{pipe}",
+      "opened": "\\\\?\\UNC\\localhost\\pipe.\\{pipe}",
+      "reads": "Unread"
+    },
+    {
+      "given": "\\\\localhost\\pipe \\{pipe}",
+      "answer": "\\\\localhost\\pipe \\{pipe}",
+      "opened": "\\\\?\\UNC\\localhost\\pipe \\{pipe}",
+      "reads": "Unread"
+    },
+    {
+      "given": "\\\\127.0.0.1\\pipe\\{pipe}",
+      "answer": "\\\\127.0.0.1\\pipe\\{pipe}",
+      "refused": "share",
+      "share": "pipe"
+    },
+    {
+      "given": "\\\\?\\UNC\\localhost\\pipe\\{pipe}",
+      "answer": "\\\\?\\UNC\\localhost\\pipe\\{pipe}",
+      "asked": false,
+      "refused": "share",
+      "share": "pipe"
+    },
+    {
+      "given": "\\\\.\\UNC\\localhost\\pipe\\{pipe}",
+      "answer": "\\\\.\\UNC\\localhost\\pipe\\{pipe}",
+      "refused": "share",
+      "share": "pipe"
+    },
+    {
+      "given": "\\\\localhost\\IPC$\\{pipe}",
+      "answer": "\\\\localhost\\IPC$\\{pipe}",
+      "refused": "share",
+      "share": "IPC$"
+    },
+    { "given": "\\\\.\\mailslot\\xrio-probe", "answer": "\\\\.\\mailslot\\xrio-probe", "refused": "noDisk" },
+    {
+      "given": "\\\\localhost\\mailslot\\xrio-probe",
+      "answer": "\\\\localhost\\mailslot\\xrio-probe",
+      "refused": "share",
+      "share": "mailslot"
+    },
+    { "given": "\\\\.\\{drive}", "answer": "\\\\.\\{drive}", "refused": "noDisk" },
+    { "given": "\\\\?\\{drive}", "answer": "\\\\?\\{drive}", "asked": false, "refused": "noDisk" },
+    { "given": "\\\\.\\NUL", "answer": "\\\\.\\NUL", "refused": "noDisk" },
+    { "given": "\\\\.\\CONIN$", "answer": "\\\\.\\CONIN$", "refused": "noDisk" },
+    {
+      "given": "{base}\\State\\..\\State\\engine.key",
+      "answer": "{base}\\State\\engine.key",
+      "opened": "\\\\?\\{base}\\State\\engine.key",
+      "reads": { "file": "key of \"State\"" }
+    },
+    {
+      "given": "{base}\\x\\..\\engine.key",
+      "answer": "{base}\\engine.key",
+      "opened": "\\\\?\\{base}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    {
+      "given": "{base}\\.\\engine.key",
+      "answer": "{base}\\engine.key",
+      "opened": "\\\\?\\{base}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    {
+      "given": "{base}\\\\engine.key",
+      "answer": "{base}\\engine.key",
+      "opened": "\\\\?\\{base}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    {
+      "given": "{slashed}/engine.key",
+      "answer": "{base}\\engine.key",
+      "opened": "\\\\?\\{base}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    {
+      "given": "\\\\?\\{base}\\x\\..\\y",
+      "answer": "\\\\?\\{base}\\y",
+      "asked": false,
+      "opened": "\\\\?\\{base}\\x\\..\\y",
+      "reads": "Unread"
+    },
+    { "given": "\\\\?\\{slashed}/y", "answer": "\\\\?\\{base}\\y", "asked": false, "refused": "noDisk" },
+    {
+      "given": "\\\\?\\{base}\\\\y",
+      "answer": "\\\\?\\{base}\\y",
+      "asked": false,
+      "opened": "\\\\?\\{base}\\\\y",
+      "reads": "Unread"
+    },
+    {
+      "given": "\\\\?\\{base}\\.\\y",
+      "answer": "\\\\?\\{base}\\y",
+      "asked": false,
+      "opened": "\\\\?\\{base}\\.\\y",
+      "reads": "Unread"
+    },
+    {
+      "given": "\\\\.\\{base}\\x\\..\\y",
+      "answer": "\\\\.\\{base}\\y",
+      "opened": "\\\\?\\{base}\\y",
+      "reads": { "file": "file \"y\"" }
+    },
+    {
+      "given": "\\\\?\\{base}\\State.\\engine.key",
+      "answer": "\\\\?\\{base}\\State\\engine.key",
+      "asked": false,
+      "opened": "\\\\?\\{base}\\State.\\engine.key",
+      "reads": { "file": "key of \"State.\"" }
+    },
+    {
+      "given": "\\??\\{base}\\engine.key",
+      "answer": "{drive}\\??\\{base}\\engine.key",
+      "asked": false,
+      "refused": "notFull"
+    },
+    { "given": "{drive}\\", "answer": "{drive}\\", "opened": "\\\\?\\{drive}\\", "reads": "Folder" },
+    { "given": "{drive}/", "answer": "{drive}\\", "opened": "\\\\?\\{drive}\\", "reads": "Folder" },
+    {
+      "given": "\\\\?\\{drive}\\",
+      "answer": "\\\\?\\{drive}\\",
+      "asked": false,
+      "opened": "\\\\?\\{drive}\\",
+      "reads": "Folder"
+    },
+    { "given": "\\\\.\\{drive}\\", "answer": "\\\\.\\{drive}\\", "opened": "\\\\?\\{drive}\\", "reads": "Folder" },
+    {
+      "throughShare": true,
+      "given": "{share}",
+      "answer": "{share}",
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}",
+      "reads": "Folder"
+    },
+    {
+      "throughShare": true,
+      "given": "{share}\\",
+      "answer": "{share}\\",
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}\\",
+      "reads": "Folder"
+    },
+    {
+      "throughShare": true,
+      "given": "\\\\?\\UNC\\localhost\\{shareName}",
+      "answer": "\\\\?\\UNC\\localhost\\{shareName}",
+      "asked": false,
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}",
+      "reads": "Folder"
+    },
+    {
+      "throughShare": true,
+      "given": "\\\\?\\UNC\\localhost\\{shareName}\\",
+      "answer": "\\\\?\\UNC\\localhost\\{shareName}\\",
+      "asked": false,
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}\\",
+      "reads": "Folder"
+    },
+    {
+      "throughShare": true,
+      "given": "\\\\.\\UNC\\localhost\\{shareName}\\",
+      "answer": "\\\\.\\UNC\\localhost\\{shareName}\\",
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}\\",
+      "reads": "Folder"
+    },
+    {
+      "throughShare": true,
+      "given": "{share}{rest}\\engine.key",
+      "answer": "{share}{rest}\\engine.key",
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}{rest}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    {
+      "throughShare": true,
+      "given": "\\\\?\\UNC\\localhost\\{shareName}{rest}\\engine.key",
+      "answer": "\\\\?\\UNC\\localhost\\{shareName}{rest}\\engine.key",
+      "asked": false,
+      "opened": "\\\\?\\UNC\\localhost\\{shareName}{rest}\\engine.key",
+      "reads": { "file": "file \"engine.key\"" }
+    },
+    { "given": "{drive}engine.key", "answer": "{base}\\engine.key", "asked": false, "refused": "notFull" },
+    { "given": "{rest}\\engine.key", "answer": "{base}\\engine.key", "asked": false, "refused": "notFull" },
+    { "given": "engine.key", "answer": "{base}\\engine.key", "asked": false, "refused": "notFull" },
+    {
+      "given": "{long}\\long.key",
+      "answer": "{long}\\long.key",
+      "opened": "\\\\?\\{long}\\long.key",
+      "reads": { "file": "file \"long.key\"" }
+    },
+    {
+      "given": "{base}\\engine.key::$DATA",
+      "answer": "{base}\\engine.key::$DATA",
+      "opened": "\\\\?\\{base}\\engine.key::$DATA",
+      "reads": { "file": "file \"engine.key\"" }
+    }
+  ]
+}

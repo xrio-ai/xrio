@@ -7,6 +7,7 @@ defines it, and its words for a refusal of a key outside it.
 
 import errno
 import functools
+import json
 import os
 import re
 import stat
@@ -17,7 +18,15 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
 from xrio._errors import KeyFileError
-from xrio._windows_access import Calls, problem_of, profile_folder, read_file, windows_calls
+from xrio._windows_access import (
+    Calls,
+    Reading,
+    problem_of,
+    profile_folder,
+    read_file,
+    windows_calls,
+    windows_reading,
+)
 
 FILE_NAME = "engine.key"
 """The key file's name in the Engine's state directory, the contract's ``keyFileName``."""
@@ -193,6 +202,84 @@ it is a folder in it and not the share's own name, or a device's name, as
 branch ends at ``\Z``, as JavaScript's ``$`` does, never before a final
 line feed.
 """
+
+
+_EXTENDED: Final = "\\\\?\\"
+r"""The start of a path in the extended form, ``\\?\``, which Windows opens as written."""
+
+_DISK_ROOT = re.compile(r"\\\\\?\\(?:[A-Za-z]:\\|[Uu][Nn][Cc]\\[^\\/]+\\([^\\/]+)(?:\\|\Z))")
+r"""The root of a drive or a share a name in the extended form starts with, as the contract's ``diskRoot`` reads it.
+
+``\\?\`` and a drive's letter, a colon and a separator, or ``\\?\UNC\``, a
+server's name and a share's, which hold no ``/``, with the share's as its
+group. A drive's letter is one of ASCII's and ``UNC`` is matched letter by
+letter, with no folding of case, which would take the Kelvin sign for a
+``K``. Any other name in that form starts at a device, as a pipe, the null
+device or a volume does.
+"""
+
+_PIPE_SHARES: Final = ("PIPE", "MAILSLOT", "IPC$")
+"""The shares through which a server gives its named pipes and mailslots, and the one SMB serves them through."""
+
+_NOT_FULLY_QUALIFIED: Final = (
+    "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so Windows "
+    "would read it from this process's current folder or drive: name it in full"
+)
+
+
+def _is_pipe_share(share: str, reading: Reading) -> bool:
+    """Whether ``share`` is one of ``_PIPE_SHARES``, as Python folds case or as Windows compares names without case.
+
+    Windows compares by its own table of upper case (``Reading.compare``),
+    which may take for one letter a character Python's folding keeps apart;
+    a share Windows cannot compare is taken as one, so that it is refused.
+    """
+    return any(
+        share.upper() == name or share.lower() == name.lower() or reading.compare(share, name) not in (1, 3)
+        for name in _PIPE_SHARES
+    )
+
+
+def _windows_refusal(path: str, reading: Reading) -> str | None:
+    r"""Why ``path``, a state directory, is refused on Windows before anything opens it, by how Windows reads it.
+
+    The contract's rule for a folder (``folderNameOf``), which the Engine holds
+    its state directory to before it resolves it: a path that is not fully
+    qualified, which Windows would read from this process's current folder
+    or drive; and one whose reading names no drive and no share, as a pipe's,
+    the null device's or a volume's name does, or is in a share of pipes, as
+    Windows compares a share's name, since opening a pipe's name connects to
+    whatever process serves it. A path in the extended form, ``\\?\`` before
+    it, is read as written, as Windows opens it; any other as Windows reads it
+    (``Reading.full_path``). ``None`` where it is taken.
+    """
+    if not _FULLY_QUALIFIED_ON_WINDOWS.match(path):
+        return _NOT_FULLY_QUALIFIED
+    answer = path if path.startswith(_EXTENDED) else reading.full_path(path)
+    if answer is None:
+        return "Windows could not read it as a path"
+    if re.match(r"[A-Za-z]:\\", answer):
+        name = _EXTENDED + answer
+    elif re.match(r"\\\\[?.]\\", answer):
+        name = _EXTENDED + answer[4:]
+    elif answer.startswith(r"\\"):
+        name = _EXTENDED + "UNC\\" + answer[2:]
+    else:
+        name = answer
+    read = "it" if answer == path else f"Windows reads it as {answer}, which"
+    root = _DISK_ROOT.match(name)
+    if root is None:
+        return (
+            f"{read} names no drive and no share, as a pipe's or another device's name does, and only a file or a "
+            "folder on a drive or a share is read"
+        )
+    share = root.group(1)
+    if share is not None and _is_pipe_share(share, reading):
+        return (
+            f"{read} is in the share {json.dumps(share, ensure_ascii=False)}, through which a server gives its pipes "
+            "and mailslots, not files, and only a file or a folder is read"
+        )
+    return None
 
 
 def _as_written(platform: str, base: str, *parts: str) -> str:
@@ -533,23 +620,35 @@ def _checked_name(written: str, platform: str) -> str:
     return anchored
 
 
-def _resolved(state_directory: str | os.PathLike[str]) -> str:
+def _resolved(state_directory: str | os.PathLike[str], reading: Reading | None) -> str:
     """The state directory as the system reads it, as the Engine opens it: every symbolic link in it followed.
 
     So a ``..`` after a link goes up from where the link leads, and two
-    spellings of one state directory find one key file.
+    spellings of one state directory find one key file. On Windows, where
+    ``reading`` is how Windows reads a path, the name is first held to the
+    rule the Engine holds its state directory to (``_windows_refusal``),
+    before anything opens it: the resolve opens the name, and opening a
+    pipe's name connects to whatever process serves it.
 
     Raises:
         KeyFileError: It is empty or holds a NUL character, U+FFFD, bytes that are not UTF-8 or an unpaired
             surrogate that stands for no byte, as the Engine refuses a state directory that does, or it is relative
             and read from a working directory that cannot be found, or whose name holds U+FFFD or bytes that are
-            not UTF-8; or it does not exist or cannot be read, as the Engine reads it, or its resolved name is not
-            UTF-8, which the Engine refuses too.
+            not UTF-8; or, on Windows, it is not fully qualified, or Windows reads it as naming no drive and no
+            share, or as in a share of pipes; or it does not exist or cannot be read, as the Engine reads it, or
+            its resolved name is not UTF-8, which the Engine refuses too.
     """
     # The name's own text, read once by str's own method: a subclass's methods, which os.path would call, could
     # name another directory than the one checked.
     written = str.__str__(os.fspath(state_directory))
     named = _checked_name(written, sys.platform)
+    why = None if reading is None else _windows_refusal(named, reading)
+    if why is not None:
+        message = (
+            f"No key was given, and the Engine's state directory {written!r} is not read: {why}. Give the client its "
+            "key or another state directory"
+        )
+        raise KeyFileError(message)
     try:
         # The name checked, not the path-like object, which could give another when asked again.
         resolved = _real_path(named, sys.platform)
@@ -576,7 +675,10 @@ def read_key(state_directory: str | os.PathLike[str] | None) -> str:
     first, before any state directory is looked for, since no key file could
     be checked there and only a key given leads on.
     The state directory is read as the system reads it, every link in it
-    followed, as the Engine opens it. The file is then opened once, with no
+    followed, as the Engine opens it; on Windows, a state directory Windows
+    reads as naming no drive and no share, as a pipe's name does, or as in a
+    share of pipes, or one not fully qualified, is refused before anything
+    opens it, as the Engine refuses it. The file is then opened once, with no
     link at its name followed, and what it is, who may read it and its bytes
     are all read through that one open, so that what is judged is the file
     whose key is used. It must be a regular file, and private as the Engine
@@ -601,7 +703,9 @@ def read_key(state_directory: str | os.PathLike[str] | None) -> str:
             U+FFFD, bytes that are not UTF-8 or an unpaired surrogate that
             stands for no byte, or is relative and read from a working
             directory that cannot be found, or whose name holds U+FFFD or
-            bytes that are not UTF-8; or it does not exist or cannot be read,
+            bytes that are not UTF-8; or, on Windows, it is not fully
+            qualified, or Windows reads it as naming no drive and no share, or
+            as in a share of pipes; or it does not exist or cannot be read,
             or resolves to a name that is not UTF-8; or the file is missing or
             cannot be read, holds no key, or is one the Engine would refuse;
             or, on Windows, Python here cannot call Windows' own functions, or
@@ -612,17 +716,17 @@ def read_key(state_directory: str | os.PathLike[str] | None) -> str:
             holds.
     """
     if sys.platform == "win32":
-        calls = windows_calls()
-        if calls is None:
+        calls, reading = windows_calls(), windows_reading()
+        if calls is None or reading is None:
             message = (
                 "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own "
                 "functions through ctypes, so the file's access list cannot be read. Give the client its key"
             )
             raise KeyFileError(message)
-        path = _key_file_of(state_directory)
+        path = _key_file_of(state_directory, reading)
         content = _read_on_windows(calls, path)
     else:
-        path = _key_file_of(state_directory)
+        path = _key_file_of(state_directory, None)
         content = _read_elsewhere(path)
     key = _AROUND.sub("", content.decode("utf-8", errors="replace")) if len(content) <= _MAX_BYTES else ""
     if not is_engine_key(key):
@@ -637,10 +741,13 @@ def _missing(path: str) -> KeyFileError:
     return KeyFileError(message)
 
 
-def _key_file_of(state_directory: str | os.PathLike[str] | None) -> str:
-    """The key file's path in ``state_directory``, or in the default one for ``None``, read as the Engine opens it."""
+def _key_file_of(state_directory: str | os.PathLike[str] | None, reading: Reading | None) -> str:
+    """The key file's path in ``state_directory``, or in the default one for ``None``, read as the Engine opens it.
+
+    On Windows, ``reading`` is how Windows reads a path (``_resolved``).
+    """
     named = default_state_directory() if state_directory is None else state_directory
-    return os.path.join(_resolved(named), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
+    return os.path.join(_resolved(named, reading), FILE_NAME)  # noqa: PTH118 (a path as the system gave it)
 
 
 def _read_on_windows(calls: Calls, path: str) -> bytes:

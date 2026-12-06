@@ -3,18 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Result, Schema } from "effect"
 import * as EntrySecurity from "../src/EntrySecurity.ts"
 import { reasonOf, recorded, spellingsAt } from "./Spellings.ts"
-import { addressBook, user } from "./StandIns.ts"
-
-/** `text`, a security identifier as Windows writes one, as the bytes it keeps it in. */
-const sidBytes = (text: string) => {
-  const [, , authority = "0", ...parts] = text.split("-")
-  const bytes = Buffer.alloc(8 + 4 * parts.length)
-  bytes.writeUInt8(1, 0)
-  bytes.writeUInt8(parts.length, 1)
-  bytes.writeUIntBE(Number(authority), 2, 6)
-  parts.forEach((part, index) => bytes.writeUInt32LE(Number(part), 8 + 4 * index))
-  return bytes
-}
+import { addressBook, sidBytes, user } from "./StandIns.ts"
 
 /** One entry of a list as written into bytes: its type, flags and mask, and what follows them. */
 interface Written {
@@ -773,6 +762,24 @@ describe("EntrySecurity.nameOf, for every answer", () => {
       const folder = EntrySecurity.folderNameOf(given, windowsAs())
       assert.strictEqual(folder._tag, "Refused", given)
       assert.deepStrictEqual(folder, EntrySecurity.nameOf(given, windowsAs()), given)
+    }
+  })
+
+  it("holds each spelling of the table to the folder's rule, which refuses all the read refuses but a separator at the end", () => {
+    const spellings = spellingsAt(recorded)
+    // Windows' answers, as the runner gave them.
+    const fullPaths = new Map(spellings.map((spelling) => [spelling.given, spelling.answer]))
+    for (const spelling of spellings) {
+      const { given } = spelling
+      const asked: Array<string> = []
+      const folder = EntrySecurity.folderNameOf(given, windowsAs((path) => fullPaths.get(path) ?? path, ordinal, asked))
+      assert.deepStrictEqual(asked, spelling.asked === false ? [] : [given], given)
+      if ("refused" in spelling && spelling.refused !== "separator") {
+        assert.deepStrictEqual(folder, { _tag: "Refused", reason: reasonOf(spelling) }, given)
+        continue
+      }
+      assert.strictEqual(folder._tag, "Open", given)
+      if (folder._tag === "Open" && "opened" in spelling) assert.strictEqual(folder.name, spelling.opened, given)
     }
   })
 

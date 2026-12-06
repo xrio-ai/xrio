@@ -30,6 +30,7 @@ import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 import * as SystemErrors from "./SystemErrors.ts"
+import * as WindowsSecurity from "./WindowsSecurity.ts"
 
 /**
  * The Engine's state is out of reach: its directory is not a folder, belongs
@@ -1793,34 +1794,60 @@ export interface StateDirectoryOptions {
 }
 
 /**
+ * On Windows, refuses `path`, a state directory, a browser directory or a
+ * part of one's path, before anything opens, stats or resolves it, where the
+ * contract's rule on how Windows reads it refuses it as a folder
+ * (`WindowsSecurity.folderName`): a path that is not fully qualified, one
+ * Windows reads as naming no drive and no share, as a pipe's, a mailslot's,
+ * the null device's or a volume's name does, and one in a share of pipes. On
+ * Windows, `realpath` and `readlink` open the path, and opening a pipe's name
+ * connects to whatever process serves it, so the rule the read of a file
+ * holds comes first here too. Node's `fs.promises.realpath` and
+ * `fs.readlink` pass the path on as written, with no reading of their own,
+ * so what they open is the path Windows reads, which the rule judged.
+ * Elsewhere nothing is refused here.
+ */
+const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*(path: string) {
+  if (!onWindows) return undefined
+  const named = yield* WindowsSecurity.folderName(path).pipe(
+    Effect.mapError((failure) => new StorageUnavailable({ path, reason: failure.reason }))
+  )
+  return named._tag === "Refused" ? yield* new StorageUnavailable({ path, reason: named.reason }) : undefined
+})
+
+/**
  * `path` as the system reads it, by `fs.promises.realpath`, which has
  * `realpath(3)`'s reading: Effect's `realPath` is Node's JavaScript
  * `fs.realpath`, which reads a `..` by the path's text. A missing entry
  * gives `undefined`. The result is read as bytes and taken only when they
  * are UTF-8, as decoding and encoding them again gives them back: Node would
  * put U+FFFD in place of a byte that is not, giving the path of another
- * folder, or of none.
+ * folder, or of none. On Windows the path is first held to how Windows reads
+ * it (`heldToWindowsReading`), since `realpath` opens it.
  */
 const realPathOf = (path: string) =>
-  Effect.tryPromise({
-    try: () =>
-      realpath(path, { encoding: "buffer" }).then(
-        (bytes) => {
-          const text = bytes.toString("utf8")
-          return Buffer.from(text, "utf8").equals(bytes) ? text : Promise.reject(notUtf8)
-        },
-        (cause: unknown) => (SystemErrors.isMissing(cause) ? undefined : Promise.reject(cause))
-      ),
-    catch: (cause) =>
-      new StorageUnavailable({
-        path,
-        reason: cause === notUtf8
-          ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
-          : cause instanceof Error
-          ? cause.message
-          : String(cause)
-      })
-  })
+  Effect.andThen(
+    heldToWindowsReading(path),
+    Effect.tryPromise({
+      try: () =>
+        realpath(path, { encoding: "buffer" }).then(
+          (bytes) => {
+            const text = bytes.toString("utf8")
+            return Buffer.from(text, "utf8").equals(bytes) ? text : Promise.reject(notUtf8)
+          },
+          (cause: unknown) => (SystemErrors.isMissing(cause) ? undefined : Promise.reject(cause))
+        ),
+      catch: (cause) =>
+        new StorageUnavailable({
+          path,
+          reason: cause === notUtf8
+            ? "the system resolves it to a path whose name is not UTF-8, which Node cannot give back as it is"
+            : cause instanceof Error
+            ? cause.message
+            : String(cause)
+        })
+    })
+  )
 
 /** What `realPathOf` rejects with for a resolved path whose bytes are not UTF-8: a value of its own, which no error of Node's can be. */
 const notUtf8 = Symbol("not UTF-8")
@@ -1896,6 +1923,8 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
  */
 const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  // `readlink` opens the path, as `realpath` does.
+  yield* heldToWindowsReading(link)
   const target = yield* fileSystem.readLink(link).pipe(Effect.option)
   if (Option.isNone(target)) return { _tag: "Missing" } as const
   return (yield* realPathOf(link)) === undefined
@@ -1961,7 +1990,9 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * (`restrictFolder`).
  *
  * On Windows, which keeps no mode, that is by access lists and owners, by
- * three rules (`openOnWindows`). An owner may change its folder's list
+ * three rules (`openOnWindows`), once the path, and each part of it read,
+ * is one Windows reads as on a drive or a share, fully qualified, before
+ * anything opens it (`heldToWindowsReading`). An owner may change its folder's list
  * whatever the list says, so each folder whose owner they read must be owned
  * by this user, the system or the administrators (`AccessList.ownerProblemOf`):
  *
@@ -2263,7 +2294,8 @@ const checkOwnFolder = Effect.fn("Storage.checkOwnFolder")(function*(
  * it, when it exists, without creating it or changing its permissions:
  * refused unless it is a folder this user owns that no other user may write
  * in, so that what it holds was put there by this user, and on Windows
- * unless no part of its path ends in a period or a space
+ * unless Windows reads it as on a drive or a share, before anything opens it
+ * (`heldToWindowsReading`), no part of its path ends in a period or a space
  * (`refuseAnotherName`), the folder it is in lets no other account change what it holds
  * (`refuseSharedParentOnWindows`) and its access list makes it private
  * (`refuseNotPrivate`). None when it is missing. For a folder whose files
@@ -2289,7 +2321,9 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
  * only looks in a state directory, such as `xrio status`: read as the system
  * reads it and checked as `openStateDirectory` checks it, an entry that is
  * not a folder and a folder another user owns refused, and on Windows one
- * a part of whose path ends in a period or a space (`refuseAnotherName`), one
+ * Windows does not read as on a drive or a share, before anything opens it
+ * (`heldToWindowsReading`), one a part of whose path ends in a period or a
+ * space (`refuseAnotherName`), one
  * in a folder that lets another account change what it holds
  * (`refuseSharedParentOnWindows`) or one its access list does not make
  * private (`refuseNotPrivate`), but neither created nor its permissions

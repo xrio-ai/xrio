@@ -14,6 +14,10 @@ import re
 import string
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -521,6 +525,64 @@ def test_refuses_a_state_directory_that_follows_more_links_than_the_c_library_ta
     (tmp_path / "here").symlink_to(".")
     with pytest.raises(KeyFileError, match="cannot be read"):
         read_key(str(tmp_path) + "/here" * 50)
+
+
+@pytest.fixture
+def served_pipe() -> Iterator[tuple[str, Callable[[], int]]]:
+    """A named pipe of the test's own, served in a thread of this process, with how many connections it took.
+
+    Once the test is done, the server is let go by one connection of its own,
+    which is not counted.
+    """
+    name = f"xrio-python-door-{time.time_ns()}"
+    address = f"\\\\.\\pipe\\{name}"
+    connections = 0
+    done = threading.Event()
+    with Listener(address, family="AF_PIPE") as listener:
+
+        def serve() -> None:
+            nonlocal connections
+            while True:
+                with listener.accept():
+                    if done.is_set():
+                        return
+                    connections += 1
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        yield name, lambda: connections
+        done.set()
+        Client(address, family="AF_PIPE").close()
+        server.join(10)
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_pipe_named_as_the_state_directory_connecting_to_none(
+    served_pipe: tuple[str, Callable[[], int]],
+) -> None:
+    # In the pipe namespace and through this machine's share of pipes: the state directory is refused by how Windows
+    # reads it, before the resolve, which would open the name and so connect to the pipe.
+    name, connections = served_pipe
+    reasons = {
+        f"\\\\.\\pipe\\{name}": (
+            "it names no drive and no share, as a pipe's or another device's name does, and only a file or a folder "
+            "on a drive or a share is read"
+        ),
+        f"\\\\localhost\\pipe\\{name}": (
+            'it is in the share "pipe", through which a server gives its pipes and mailslots, not files, and only a '
+            "file or a folder is read"
+        ),
+    }
+    for state_directory, reason in reasons.items():
+        with pytest.raises(KeyFileError) as refused:
+            read_key(state_directory)
+        assert str(refused.value) == (
+            f"No key was given, and the Engine's state directory {state_directory!r} is not read: {reason}. Give the "
+            "client its key or another state directory"
+        )
+    # Time for the pipe's server to take a connection any read made.
+    time.sleep(1)
+    assert connections() == 0
 
 
 def test_imports_in_a_python_without_ctypes_and_reads_a_key_only_where_it_can_check_the_file(tmp_path: Path) -> None:
