@@ -239,21 +239,21 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
-      "refuses a missing folder under a name Windows reads as the null device, naming that part, before it is opened",
+      "refuses a missing folder under a name Windows reads as the null device, by that part, before it is opened",
       () =>
         Effect.gen(function*() {
           const device = join(yield* folder, "NUL")
+          const given = join(device, "state")
           const reason = reasonOf({ given: device, answer: "\\\\.\\NUL", refused: "noDisk" })
-          for (
-            const [name, wayIn] of Object.entries({
-              openStateDirectory: waysIn.openStateDirectory,
-              systemPath: waysIn.systemPath
-            })
-          ) {
-            const refused = yield* Effect.flip(wayIn(join(device, "state")))
-            assert.strictEqual(refused.path, device, name)
-            assert.strictEqual(refused.reason, reason, name)
-          }
+          // As the folder that holds it, read before anything resolves the path, where a way in opens a folder; as a
+          // part of the walk to the missing folder, at `systemPath`.
+          const opened = yield* Effect.flip(waysIn.openStateDirectory(given))
+          assert.deepStrictEqual(
+            [opened.path, opened.reason],
+            [given, `the folder it is in, ${device}, cannot be read: ${reason}`]
+          )
+          const walked = yield* Effect.flip(waysIn.systemPath(given))
+          assert.deepStrictEqual([walked.path, walked.reason], [device, reason])
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 

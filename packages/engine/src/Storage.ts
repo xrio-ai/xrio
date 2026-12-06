@@ -2160,6 +2160,17 @@ const judgeParent = Effect.fn("Storage.judgeParent")(function*(parent: string, f
 })
 
 /**
+ * The folder above `path` on Windows, by its text, without the separators
+ * a doubled one leaves at its end but for a root's own: the contract's read
+ * refuses a name that ends in a separator, as one that asks for a folder.
+ */
+const folderAbove = (path: string) => {
+  const above = win32.dirname(path)
+  const root = win32.parse(above).root
+  return above.length > root.length ? above.replace(/[\\/]+$/u, "") : above
+}
+
+/**
  * On Windows, refuses `path`, a state directory or a browser directory as
  * given, before anything resolves it, where the folder that holds it, or,
  * where that is not there yet, the nearest folder above it that is, lets
@@ -2183,7 +2194,7 @@ const refuseSharedHolder = Effect.fn("Storage.refuseSharedHolder")(function*(pat
       new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
   })
   if (named._tag === "Open" && named.name.replace(/\\$/u, "") === named.root.replace(/\\$/u, "")) return undefined
-  let holder = win32.dirname(path)
+  let holder = folderAbove(path)
   for (;;) {
     const at = holder
     const read = yield* AccessList.readEntry(at).pipe(
@@ -2192,7 +2203,7 @@ const refuseSharedHolder = Effect.fn("Storage.refuseSharedHolder")(function*(pat
       )
     )
     if (read !== undefined) return yield* judgeParent(holder, path, read)
-    const above = win32.dirname(holder)
+    const above = folderAbove(holder)
     if (above === holder) return yield* new StorageUnavailable({ path, reason: `no folder above it is there` })
     holder = above
   }
