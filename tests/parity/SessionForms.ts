@@ -6,7 +6,7 @@ import { personasHere, withoutPersonas } from "./Skips.ts"
 
 /**
  * What a case of a Session's own behavior asks of its Session: its proxy and
- * its timezone. In the form with a Persona alone: its Persona's id, which
+ * its timezone. Only in the form with a Persona: its Persona's id, which
  * tells one Session's Persona from another's in the same case; and
  * `personaAlone`, which makes the Session with the Persona and nothing else,
  * without the fixture Session's timezone and languages.
@@ -21,7 +21,7 @@ interface SessionOptions {
 /**
  * Makes a Session without a Persona, which presents the machine itself: Xrio
  * Browser's `Xrio.createSessionContext` given no Persona, with `options`
- * applied, but for those of the form with a Persona alone, and Chrome's own
+ * applied, but for those only the form with a Persona takes, and Chrome's own
  * values for everything a Persona sets. Closing the scope disposes of it, as
  * `BrowserContext.make` disposes of a Session, and its proxy takes loopback
  * too, as `BrowserContext.make`'s does.

@@ -62,6 +62,8 @@ const sandboxedTypes = ["renderer", "GPU", "network.mojom.NetworkService"]
  * event that should come; past that, fails naming the types it never listed.
  */
 const untilListed = Effect.fn("MacSandbox.untilListed")(function*(connection: Launched) {
+  // The last listing, kept outside the pipeline for the failure's message,
+  // which the timeout writes once the repeat has stopped.
   let listed: ReadonlyArray<{ readonly type: string; readonly id: number }> = []
   const missing = () => sandboxedTypes.filter((type) => !listed.some((info) => info.type === type))
   return yield* connection.send("SystemInfo.getProcessInfo", {}).pipe(
