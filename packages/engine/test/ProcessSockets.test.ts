@@ -333,7 +333,7 @@ describe("ProcessSockets.makeOwners", () => {
     }))
 
   // Counts the calls, which only a stand-in can.
-  it.effect("searches once for every lookup waiting, reading each process once however many it serves", () =>
+  it.effect("searches once for the lookups that asked before the search began, reading each process once however many it serves", () =>
     Effect.gen(function*() {
       const processes = [10, 11, 12, 13]
       const { calls, read, listed } = standIn(processes.map((pid) => [pid, []]))
@@ -352,10 +352,13 @@ describe("ProcessSockets.makeOwners", () => {
       assert.deepStrictEqual(read, [...processes, process.pid])
     }))
 
-  // The calls are synchronous, as libproc's are, so a lookup that asks while
-  // a search is under way is one the search's own call starts: a connection
-  // accepted while the user's processes are being listed, held by a process
-  // that list cannot name.
+  // A race only a stand-in can give: a connection accepted while the user's
+  // processes are being listed, held by a process that list cannot name. The
+  // calls are synchronous, as libproc's are, so the search's own call starts
+  // the later lookup, and that lookup asks before the call returns because
+  // `Effect.runFork` runs a fiber at once up to its first wait; were it only
+  // scheduled, it would ask after the search and pass even against a search
+  // that lets a lookup join it.
   it.effect("answers a lookup that asks while a search is under way only by a search that began after it", () =>
     Effect.gen(function*() {
       let listings = 0

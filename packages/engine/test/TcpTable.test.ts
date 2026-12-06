@@ -304,6 +304,7 @@ describe("TcpTable.makeOwners", () => {
       )
     }))
 
+  // Counts the calls, which only a stand-in can.
   it.effect("reads each table once for the lookups that asked before the read began", () =>
     Effect.gen(function*() {
       const { calls, reads } = standIn({ IPv4: connectionRows(50001, 10) })
@@ -316,9 +317,12 @@ describe("TcpTable.makeOwners", () => {
       assert.deepStrictEqual(reads, { IPv4: 1, IPv6: 1 })
     }))
 
-  // The calls are synchronous, as Windows' are, so a lookup that asks while a
-  // read is under way is one the read's own call starts: a connection accepted
-  // while the table is being read, which that read cannot list.
+  // A race only a stand-in can give: a connection accepted while the table is
+  // being read, which that read cannot list. The calls are synchronous, as
+  // Windows' are, so the read's own call starts the later lookup, and that
+  // lookup asks before the call returns because `Effect.runFork` runs a fiber
+  // at once up to its first wait; were it only scheduled, it would ask after
+  // the read and pass even against a read that lets a lookup join it.
   it.effect("answers a lookup that asks while a read is under way only by a read that began after it", () =>
     Effect.gen(function*() {
       let ipv4Reads = 0

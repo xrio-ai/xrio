@@ -224,35 +224,45 @@ layer(NodeServices.layer)("SocketTable.makeOwners", (it) => {
     }))
 })
 
+/**
+ * Owners whose every read of `tcp` waits until the test gives it its text,
+ * with those reads in the order they began.
+ */
+const heldReads = Effect.gen(function*() {
+  const reads: Array<Deferred.Deferred<string>> = []
+  const fileSystem = FileSystem.makeNoop({
+    readFileString: (path) =>
+      path.endsWith("/tcp")
+        ? Effect.suspend(() => {
+          const read = Deferred.makeUnsafe<string>()
+          reads.push(read)
+          return Deferred.await(read)
+        })
+        : Effect.succeed(header)
+  })
+  const owners = yield* SocketTable.makeOwners("/tables").pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem)
+  )
+  return { owners, reads, byteOrder: endianness() }
+})
+
+/** A connection to the Relay from `port`, its socket `user`'s. */
+const connection = (port: number, user: number): Written => ({
+  local: [loopback, port],
+  remote: [loopback, relay.port],
+  user,
+  inode: port
+})
+
+/** Turns enough for every fiber that can run to run. */
+const settled = Effect.gen(function*() {
+  for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow
+})
+
 describe("SocketTable.makeOwners' reads", () => {
   it.effect("reads a table once for every lookup waiting when the read starts", () =>
     Effect.gen(function*() {
-      const byteOrder = endianness()
-      // Each read of `tcp` waits until the test gives it its text.
-      const reads: Array<Deferred.Deferred<string>> = []
-      const fileSystem = FileSystem.makeNoop({
-        readFileString: (path) =>
-          path.endsWith("/tcp")
-            ? Effect.suspend(() => {
-              const read = Deferred.makeUnsafe<string>()
-              reads.push(read)
-              return Deferred.await(read)
-            })
-            : Effect.succeed(header)
-      })
-      const owners = yield* SocketTable.makeOwners("/tables").pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem)
-      )
-      const connection = (port: number, user: number): Written => ({
-        local: [loopback, port],
-        remote: [loopback, relay.port],
-        user,
-        inode: port
-      })
-      const settled = Effect.gen(function*() {
-        for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow
-      })
-
+      const { owners, reads, byteOrder } = yield* heldReads
       const first = yield* Effect.forkChild(owners.ownerOf({ host: "127.0.0.1", port: 50001 }, relay))
       yield* settled
       assert.strictEqual(reads.length, 1)
@@ -279,28 +289,7 @@ describe("SocketTable.makeOwners' reads", () => {
 
   it.effect("reads a table once for the lookups that asked before the read began", () =>
     Effect.gen(function*() {
-      const byteOrder = endianness()
-      // Each read of `tcp` waits until the test gives it its text.
-      const reads: Array<Deferred.Deferred<string>> = []
-      const fileSystem = FileSystem.makeNoop({
-        readFileString: (path) =>
-          path.endsWith("/tcp")
-            ? Effect.suspend(() => {
-              const read = Deferred.makeUnsafe<string>()
-              reads.push(read)
-              return Deferred.await(read)
-            })
-            : Effect.succeed(header)
-      })
-      const owners = yield* SocketTable.makeOwners("/tables").pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem)
-      )
-      const connection = (port: number, user: number): Written => ({
-        local: [loopback, port],
-        remote: [loopback, relay.port],
-        user,
-        inode: port
-      })
+      const { owners, reads, byteOrder } = yield* heldReads
 
       // Three lookups ask at once, before any read begins: one read serves them all.
       const lookups = yield* Effect.forkChild(Effect.all([
@@ -308,14 +297,16 @@ describe("SocketTable.makeOwners' reads", () => {
         owners.ownerOf({ host: "127.0.0.1", port: 50002 }, relay),
         owners.ownerOf({ host: "127.0.0.1", port: 50003 }, relay)
       ], { concurrency: 3 }))
-      for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow
+      yield* settled
       assert.strictEqual(reads.length, 1)
       yield* Deferred.succeed(
         reads[0]!,
         tableOf([connection(50001, 1001), connection(50002, 1002), connection(50003, 1003)], byteOrder)
       )
-      assert.deepStrictEqual(yield* Fiber.join(lookups), [1001, 1002, 1003])
+      // No second read began for any of them.
+      yield* settled
       assert.strictEqual(reads.length, 1)
+      assert.deepStrictEqual(yield* Fiber.join(lookups), [1001, 1002, 1003])
     }))
 
   it.effect("reads in the context the owners were made in, not that of the lookup that starts the read", () =>
