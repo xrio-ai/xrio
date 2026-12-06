@@ -101,15 +101,17 @@ const makeWaitingSite = Effect.gen(function*() {
 })
 
 /**
- * A site that answers its first requests, one each, as `answers` says, in
- * the order they come, and leaves every request after them unanswered, its
- * connection open; with how many requests it was asked.
+ * A site that answers its first requests for pages, one each, as `answers`
+ * says, in the order they come, and leaves every request after them
+ * unanswered, its connection open; with how many it was asked. The favicon
+ * Chrome asks for once it shows a page is not found, and not counted.
  */
 const answeringInTurn = (answers: ReadonlyArray<(response: ServerResponse) => void>) =>
   Effect.gen(function*() {
     let asked = 0
-    const server = createServer((_, response) => {
-      answers[asked++]?.(response)
+    const server = createServer((incoming, response) => {
+      if (incoming.url === "/favicon.ico") response.writeHead(404).end()
+      else answers[asked++]?.(response)
     })
     return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, asked: () => asked }
   })
