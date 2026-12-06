@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Duration, Effect } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { existsSync } from "node:fs"
+import { dirname } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import * as EngineProof from "../src/EngineProof.ts"
@@ -24,7 +25,9 @@ import * as ProcessState from "../src/ProcessState.ts"
  * third argument, it exits with 2 that long after it has written its record,
  * as an Engine that fails once it holds the state directory; given `when:`
  * and a path instead, it exits with 2 once a file is at that path, so that a
- * test that writes the file orders the exit after what it waits for; a third
+ * test that writes the file orders the exit after what it waits for, or with
+ * 3 once the folder that path is in is gone, so that a case that ended
+ * without writing it, its folder removed, leaves no holder waiting; a third
  * argument that is neither, as the `serve` the finder adds to its command, is
  * ignored. Refused, it prints why.
  */
@@ -41,7 +44,10 @@ const main = Effect.gen(function*() {
   yield* Console.log("held")
   const exitsWhen = process.argv[4]?.startsWith("when:") === true ? process.argv[4].slice("when:".length) : undefined
   if (exitsWhen !== undefined) {
-    while (!existsSync(exitsWhen)) yield* Effect.sleep(Duration.millis(10))
+    while (!existsSync(exitsWhen)) {
+      if (!existsSync(dirname(exitsWhen))) return yield* Effect.sync(() => process.exit(3))
+      yield* Effect.sleep(Duration.millis(10))
+    }
     return yield* Effect.sync(() => process.exit(2))
   }
   const exitsAfter = Number(process.argv[4] ?? "")

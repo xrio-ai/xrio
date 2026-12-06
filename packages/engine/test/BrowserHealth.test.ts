@@ -162,7 +162,7 @@ describe("check", () => {
           })
       })
       let written = 0
-      /** Writes `bytes` of the long event, and waits until the connection has read all of it written so far. */
+      /** Writes `pieces` of the long event, and waits until the connection has read all of it written so far. */
       const write = (...pieces: ReadonlyArray<Uint8Array>) =>
         Effect.gen(function*() {
           for (const bytes of pieces) {

@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Storage } from "@xrio-dev/engine"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
+import { withWallTime } from "@xrio-dev/engine/test/WallClock"
 import { Cause, Clock, Duration, Effect, FileSystem, type Path, Redacted, Scope } from "effect"
 import { execFile } from "node:child_process"
 import { writeFileSync } from "node:fs"
@@ -14,6 +15,7 @@ import { vi } from "vitest"
 import { makeEngineKey } from "xrio-contract"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as Finder from "../src/Finder.ts"
+import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import * as FinderOptionsProcess from "./FinderOptionsProcess.ts"
 import { handClock, lateClock } from "./LateClock.ts"
 import { withVariable } from "./ProcessVariable.ts"
@@ -46,13 +48,31 @@ vi.mock("node:child_process", async (original) => {
  * and a finder that has not had the event yet rightly takes it for running.
  */
 const exited = (child: { readonly pid: number }) =>
-  Effect.promise(() => {
+  Effect.suspend(() => {
     const started = children.get(child.pid)
-    if (started === undefined) return Promise.reject(new Error(`no process ${child.pid} was started`))
-    return started.exitCode !== null || started.signalCode !== null
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => started.once("exit", () => resolve()))
+    return started === undefined
+      ? Effect.die(`no process ${child.pid} was started`)
+      : EngineRecordProcess.exited(started)
   })
+
+/**
+ * A stand-in for `xrio`, as `standIn` is, that exits with 2 once a file is at
+ * `file`: the test orders its exit by writing the file. The file is written as
+ * the case's scope closes too, so that a stand-in a failed case left waiting
+ * ends with it.
+ */
+const exitsOnFile = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const file = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
+  const exitNow = Effect.sync(() => writeFileSync(file, ""))
+  yield* Effect.addFinalizer(() => exitNow)
+  const xrio = standIn(
+    `const { existsSync } = require("node:fs"); setInterval(() => existsSync(${
+      JSON.stringify(file)
+    }) && process.exit(2), 5)`
+  )
+  return { xrio, exitNow }
+})
 
 /**
  * An effect that takes `directory` for this process, as an Engine holds it,
@@ -362,16 +382,18 @@ describe("Finder.findOrStart", () => {
         const directory = yield* stateDirectory
         const child = { pid: 0 }
         const takeOver = yield* takingOver(directory)
+        const { exitNow, xrio } = yield* exitsOnFile
         // Within the pause after the start, this process takes the state directory with a record that does not
-        // decode. The next pass reads the stand-in as running, and its next reading of the time, before its look,
-        // waits until Node has told of the stand-in's exit with 2: an exit between the two steps. A look that did
-        // not race that exit would refuse the record and end the wait with its error.
+        // decode. The next pass reads the stand-in as running, as it is until told to exit, and its next reading
+        // of the time, before its look, tells it to exit and waits until Node has told of its exit with 2: an exit
+        // between the two steps. A look that did not race that exit would refuse the record and end the wait with
+        // its error.
         const refused = yield* Effect.flip(
           Finder.findOrStart(directory, {
-            xrio: standIn("setTimeout(() => process.exit(2), 500)"),
+            xrio,
             wait: Duration.seconds(10),
             onStart: (started) => (child.pid = started)
-          }).pipe(Effect.provideService(Clock.Clock, lateClock(0, takeOver, exited(child))))
+          }).pipe(Effect.provideService(Clock.Clock, lateClock(0, takeOver, Effect.andThen(exitNow, exited(child)))))
         )
         assert.strictEqual(refused._tag, "EngineNotFound")
         assert.include(
@@ -410,15 +432,7 @@ describe("Finder.findOrStart", () => {
           back = 5_000
         })
       )
-      const clock: Clock.Clock = {
-        monotonicTimeNanosUnsafe: () => steady.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: steady.monotonicTimeNanos,
-        sleep: (duration) => steady.sleep(duration),
-        currentTimeMillisUnsafe: () => steady.currentTimeMillisUnsafe() - back,
-        currentTimeMillis: Effect.sync(() => steady.currentTimeMillisUnsafe() - back),
-        currentTimeNanosUnsafe: () => steady.currentTimeNanosUnsafe() - BigInt(back) * 1_000_000n,
-        currentTimeNanos: Effect.sync(() => steady.currentTimeNanosUnsafe() - BigInt(back) * 1_000_000n)
-      }
+      const clock = withWallTime(steady, () => steady.currentTimeMillisUnsafe() - back)
       const started: Array<number> = []
       const refused = yield* Effect.flip(
         Finder.findOrStart(directory, {

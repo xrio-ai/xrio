@@ -5,10 +5,12 @@ import { AccessList, Storage } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
+import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { vi } from "vitest"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineRunning } from "../src/ExitCode.ts"
@@ -368,6 +370,9 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
       const directory = yield* openedStateDirectory
       const fileSystem = yield* FileSystem.FileSystem
       const exitNow = join(yield* fileSystem.makeTempDirectoryScoped(), "exit")
+      // Written as the case ends too, before its folder is removed, so that a holder a failed case left waiting
+      // exits with it.
+      yield* Effect.addFinalizer(() => Effect.sync(() => writeFileSync(exitNow, "")))
       opens.reset()
       // Every open of this process is held until the finder has answered. The Engine started is a holder that
       // takes the lock, writes its record and exits with 2 once the file `exitNow` is there, which is written once
@@ -397,4 +402,28 @@ describe("Finder.findOrStart, on a file system slow to open, when the Engine it 
       release()
       yield* settle()
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)), 150_000)
+
+  it.live(
+    "leaves no holder waiting for a file to exit on once the folder that file goes in is gone",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const directory = yield* openedStateDirectory
+        const folder = yield* fileSystem.makeTempDirectoryScoped()
+        const holder = spawn(
+          process.execPath,
+          [EngineRecordProcess.path, directory, "http://127.0.0.1:2", `when:${join(folder, "exit")}`],
+          { stdio: ["ignore", "pipe", "inherit"] }
+        )
+        yield* Effect.addFinalizer(() => Effect.sync(() => holder.kill("SIGKILL")))
+        const line = yield* Effect.callback<string>((resume) => {
+          createInterface({ input: holder.stdout }).once("line", (first) => resume(Effect.succeed(first)))
+        }).pipe(orHang("the holder's first line", Duration.minutes(1)))
+        assert.strictEqual(line, "held")
+        rmSync(folder, { recursive: true, force: true })
+        yield* EngineRecordProcess.exited(holder).pipe(orHang("the holder's exit", Duration.minutes(1)))
+        assert.strictEqual(holder.exitCode, 3)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    150_000
+  )
 })

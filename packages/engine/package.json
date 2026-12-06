@@ -28,6 +28,7 @@
     "./test/ReleaseSigning": "./test/ReleaseSigning.ts",
     "./test/StandInBrowser": "./test/StandInBrowser.ts",
     "./test/TimeScale": "./test/TimeScale.ts",
+    "./test/WallClock": "./test/WallClock.ts",
     "./test/WebhookReceiver": "./test/WebhookReceiver.ts"
   },
   "scripts": {
