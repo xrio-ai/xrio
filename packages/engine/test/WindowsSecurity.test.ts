@@ -3,7 +3,17 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Result } from "effect"
 import { execFileSync } from "node:child_process"
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs"
 import { createServer } from "node:net"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -257,9 +267,12 @@ describe.runIf(process.platform === "win32")("WindowsSecurity on Windows", () =>
         assert.strictEqual(spellings.length, 80)
         // A device's name is read as each release reads it, so its rows hold only on the release they were recorded on.
         const recordedHere = release() === recordedRelease
+        // The drive's administrative share, which a Windows may have turned off; required on the hosted runners.
+        const shareServed = process.env["GITHUB_ACTIONS"] === "true" || existsSync(`${place.share}\\`)
         for (const spelling of spellings) {
           const { given } = spelling
           if (spelling.byRelease === true && !recordedHere) continue
+          if (spelling.throughShare === true && !shareServed) continue
           // This Windows answers as the runner the answers were recorded on did.
           if (spelling.asked !== false) assert.strictEqual(fullPathOf(functions, given), spelling.answer, given)
           opened.length = 0

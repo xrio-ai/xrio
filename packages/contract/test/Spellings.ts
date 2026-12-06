@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT
 /**
- * Spellings of a path the read of an entry on Windows must hold to Windows'
- * own reading: a separator at the end, parts ending in a period or a space,
- * devices' names, pipes, mailslots and `IPC$` in every form, `.`, `..`, `/`
- * and doubled separators in ordinary and extended forms, roots in every form,
- * paths not fully qualified, a long path and a stream's name. Each comes with
- * the full path Windows reads it as (`GetFullPathNameW`), as a hosted
- * `windows-2025` runner, Windows 24H2, gave it, and what the read does with
- * it: refuses it, saying why, before anything is opened, or opens one name,
- * which reads a file's bytes, a folder, or nothing. The contract's tests hold the read to it with a stand-in that
- * gives the recorded answers; the Engine's tests on Windows hold it with
- * Windows' own functions, at a place of their own, where the same entries
- * are made (`entriesAt`).
+ * Spellings of a path the read of an entry on Windows must hold to Windows' own
+ * reading: a separator at the end, parts ending in a period or a space,
+ * devices' names, pipes, mailslots and `IPC$` in every form, `.`, `..`, `/` and
+ * doubled separators in ordinary and extended forms, roots in every form, paths
+ * not fully qualified, a long path and a stream's name. Each comes with the
+ * full path Windows reads it as (`GetFullPathNameW`), as a hosted
+ * `windows-2025` runner, Windows 24H2, gave it, and what the read does with it:
+ * refuses it, saying why, before anything is opened, or opens one name, which
+ * reads a file's bytes, a folder, or nothing. The contract's tests hold the
+ * read to it with a stand-in that gives the recorded answers; the Engine's
+ * tests on Windows hold it with Windows' own functions, at a place of their
+ * own, where the same entries are made (`entriesAt`).
  */
 
 /** The parts of a place the spellings are written at: a folder, its drive, and the pipe a test serves. */
@@ -87,6 +87,8 @@ export type Spelling =
      * which Windows 24H2 reads as a file's and an earlier Windows as the device's.
      */
     readonly byRelease?: true
+    /** True where it reaches an entry through this machine's administrative share of the drive, `\\localhost\\D$`. */
+    readonly throughShare?: true
   }
   & (Refusal | { readonly opened: string; readonly reads: Reads })
 
@@ -426,9 +428,16 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       reads: "Folder"
     },
     { given: `\\\\.\\${drive}\\`, answer: `\\\\.\\${drive}\\`, opened: `\\\\?\\${drive}\\`, reads: "Folder" },
-    { given: share, answer: share, opened: `\\\\?\\UNC\\localhost\\${shareName}`, reads: "Folder" },
-    { given: `${share}\\`, answer: `${share}\\`, opened: `\\\\?\\UNC\\localhost\\${shareName}\\`, reads: "Folder" },
+    { throughShare: true, given: share, answer: share, opened: `\\\\?\\UNC\\localhost\\${shareName}`, reads: "Folder" },
     {
+      throughShare: true,
+      given: `${share}\\`,
+      answer: `${share}\\`,
+      opened: `\\\\?\\UNC\\localhost\\${shareName}\\`,
+      reads: "Folder"
+    },
+    {
+      throughShare: true,
       given: `\\\\?\\UNC\\localhost\\${shareName}`,
       answer: `\\\\?\\UNC\\localhost\\${shareName}`,
       asked: false,
@@ -436,6 +445,7 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       reads: "Folder"
     },
     {
+      throughShare: true,
       given: `\\\\?\\UNC\\localhost\\${shareName}\\`,
       answer: `\\\\?\\UNC\\localhost\\${shareName}\\`,
       asked: false,
@@ -443,18 +453,21 @@ export const spellingsAt = (place: Place): ReadonlyArray<Spelling> => {
       reads: "Folder"
     },
     {
+      throughShare: true,
       given: `\\\\.\\UNC\\localhost\\${shareName}\\`,
       answer: `\\\\.\\UNC\\localhost\\${shareName}\\`,
       opened: `\\\\?\\UNC\\localhost\\${shareName}\\`,
       reads: "Folder"
     },
     {
+      throughShare: true,
       given: `${share}${rest}\\engine.key`,
       answer: `${share}${rest}\\engine.key`,
       opened: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
       reads: { file: "file \"engine.key\"" }
     },
     {
+      throughShare: true,
       given: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
       answer: `\\\\?\\UNC\\localhost\\${shareName}${rest}\\engine.key`,
       asked: false,

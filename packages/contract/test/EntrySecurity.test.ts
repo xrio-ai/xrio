@@ -721,6 +721,26 @@ describe("EntrySecurity.nameOf, for every answer", () => {
     }
   )
 
+  it("names a folder as nameOf does, a separator at its end its own, and refuses a volume's device given as one", () => {
+    for (
+      const [given, name] of [
+        ["C:\\state", "\\\\?\\C:\\state"],
+        ["C:\\state\\", "\\\\?\\C:\\state\\"],
+        ["C:\\", "\\\\?\\C:\\"],
+        ["\\\\?\\C:\\", "\\\\?\\C:\\"],
+        ["\\\\server\\share\\state\\", "\\\\?\\UNC\\server\\share\\state\\"]
+      ] as const
+    ) {
+      assert.deepStrictEqual(EntrySecurity.folderNameOf(given, windowsAs()), { _tag: "Open", name }, given)
+    }
+    // A volume's device, a pipe and a share of pipes, each refused as nameOf refuses it.
+    for (const given of ["\\\\?\\C:", "\\\\.\\C:", "\\\\.\\pipe\\xrio", "\\\\server\\pipe\\xrio"]) {
+      const folder = EntrySecurity.folderNameOf(given, windowsAs())
+      assert.strictEqual(folder._tag, "Refused", given)
+      assert.deepStrictEqual(folder, EntrySecurity.nameOf(given, windowsAs()), given)
+    }
+  })
+
   it.prop(
     "asks Windows for every fully qualified path but one in the extended form, taken as written, and refuses one not fully qualified asking nothing",
     [
@@ -746,7 +766,12 @@ describe("EntrySecurity.nameOf, for every answer", () => {
       } else if (!extended) {
         assert.deepStrictEqual(named, { _tag: "Open", name: "\\\\?\\C:\\answer" }, path)
       } else {
-        assert.notDeepEqual(named, { _tag: "Open", name: "\\\\?\\C:\\answer" }, path)
+        // Taken as written, `\\?\` and one name, which names no drive and no share.
+        assert.deepStrictEqual(named, {
+          _tag: "Refused",
+          reason: "it names no drive and no share, as a pipe's or another device's name does, and only a file or a "
+            + "folder on a drive or a share is read"
+        }, path)
       }
     }
   )

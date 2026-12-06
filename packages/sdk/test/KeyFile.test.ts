@@ -687,6 +687,29 @@ describe("KeyFile.read", () => {
   )
 
   it.effect.runIf(onWindows)(
+    "refuses on Windows a volume's device given as the state directory before any open, and reads the drive's root",
+    () =>
+      Effect.gen(function*() {
+        const drive = tmpdir().slice(0, 2)
+        // The volume itself, by either form of its device's name, is refused as the folder it would be, by the words
+        // of the rule on the folder, which comes before the key file is opened.
+        for (const volume of [`\\\\?\\${drive}`, `\\\\.\\${drive}`]) {
+          const reason = yield* refusedIn(volume)
+          assert.include(reason, `the folder it is in, ${volume}, is not read:`, volume)
+          assert.include(reason, "names no drive and no share", volume)
+        }
+        // The drive's root, which holds no key file, is read and found to hold none, the refusal naming the path read.
+        for (const root of [`\\\\?\\${drive}\\`, `${drive}\\`]) {
+          const read = yield* readIn(root)
+          assert.instanceOf(read, KeyUnavailable, root)
+          if (!(read instanceof KeyUnavailable)) continue
+          assert.strictEqual(read.reason, noSuchFile, root)
+          assert.strictEqual(read.path, `\\\\?\\${drive}\\engine.key`, root)
+        }
+      })
+  )
+
+  it.effect.runIf(onWindows)(
     "reads on Windows a relative state directory from the client's working directory",
     () =>
       Effect.gen(function*() {
