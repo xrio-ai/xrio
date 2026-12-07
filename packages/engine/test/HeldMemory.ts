@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { spawn } from "node:child_process"
+
+/** The process meant to hold memory did not start, or ended before it held it. */
+export class HoldingFailed extends Schema.TaggedError<HoldingFailed>()("HoldingFailed", {
+  reason: Schema.String
+}) {}
 
 /**
  * A Node process that holds `mebibytes` of memory it has written, so that
@@ -24,12 +29,14 @@ export const holding = (mebibytes: number) =>
     child.stderr.on("data", (chunk) => {
       stderr += String(chunk)
     })
-    yield* Effect.callback<void, Error>((resume) => {
+    yield* Effect.callback<void, HoldingFailed>((resume) => {
       child.stdout.once("data", () => resume(Effect.void))
-      child.once("error", (error) => resume(Effect.fail(error)))
+      child.once("error", (error) => resume(Effect.fail(new HoldingFailed({ reason: String(error) }))))
       child.once("close", (code, signal) =>
         resume(Effect.fail(
-          new Error(`the process holding ${mebibytes} MiB ended first, ${signal ?? `with ${code}`}: ${stderr}`)
+          new HoldingFailed({
+            reason: `the process holding ${mebibytes} MiB ended first, ${signal ?? `with ${code}`}: ${stderr}`
+          })
         )))
     })
     return child.pid ?? -1
