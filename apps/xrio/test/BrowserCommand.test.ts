@@ -3807,15 +3807,15 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
       for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
         const directory = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}browsers`
         // The setting's resolution, refused, gives the path as written, not one with the part read away, which the
-        // browser directory's open then refuses by that part.
+        // look for a default build and the browser directory's open then refuse by the rule on Windows' reading and
+        // Node's, in words that name Node's reading, without the part.
+        const named = `Node, which opens it, reads it as ${win32.toNamespacedPath(directory)}`
         const shown = yield* xrio(["config", "show", "--browser-directory", directory])
-        assert.strictEqual(shown.code, 0, shown.stderr)
-        assert.include(shown.stdout, JSON.stringify(directory), part)
+        assert.strictEqual(shown.code, usageError, shown.stderr)
+        assert.include(shown.stderr, "Node, which opens it, reads it as", part)
         const refused = yield* Effect.flip(Storage.openStateDirectory(directory, { refuseShared: true }))
-        assert.include(
-          refused.reason,
-          `its part ${JSON.stringify(part)} is not read in a path given in its extended form`
-        )
+        assert.strictEqual(refused.path, directory, part)
+        assert.include(refused.reason, named, part)
         assert.deepStrictEqual(readdirSync(parent), [], part)
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))

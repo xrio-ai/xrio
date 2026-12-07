@@ -25,7 +25,9 @@ from xrio._windows_access import (
     Found,
     ListEntry,
     entries_of,
+    parent_problem_of,
     problem_of,
+    read_entry,
     read_file,
     sid_text,
     token_user_account,
@@ -193,8 +195,10 @@ PRIVATE = acl_bytes(PRIVATE_ENTRIES)
 class StandIn:
     """Windows' calls for one entry, given by what each gives, recording each call with the handle it was made on."""
 
-    def __init__(self, *, bits: int = 0, acl: bytes | None = PRIVATE, contents: bytes = b"", chunk: int = 4096) -> None:
-        self.bits, self.acl, self.contents, self.chunk = bits, acl, contents, chunk
+    def __init__(
+        self, *, bits: int = 0, acl: bytes | None = PRIVATE, contents: bytes = b"", chunk: int = 4096, owner: str = USER
+    ) -> None:
+        self.bits, self.acl, self.contents, self.chunk, self.owner_account = bits, acl, contents, chunk, owner
         self.plain: OSError | None = None
         """What the plain open fails with, if it does."""
         self.backup: OSError | None = None
@@ -230,8 +234,12 @@ class StandIn:
     def user(self) -> str:
         return str(USER)
 
+    def owner(self, handle: int) -> str:
+        self.calls.append(("owner", handle))
+        return self.owner_account
+
     def as_calls(self) -> Calls:
-        return Calls(self.open, self.attributes, self.access_list, self.read, self.close, self.user)
+        return Calls(self.open, self.attributes, self.access_list, self.read, self.close, self.user, self.owner)
 
     def handles_of(self, name: str) -> list[Any]:
         """What each call of ``name`` was made on, in order: a handle, or for an open its name and backup flag."""
@@ -414,3 +422,53 @@ def test_refuses_where_windows_calls_cannot_be_made_before_any_state_directory_i
         "No key was given, and the Engine's key file cannot be checked: this Python cannot call Windows' own "
         "functions through ctypes, so the file's access list cannot be read. Give the client its key"
     )
+
+
+PARENTS: dict[str, Any] = json.loads(
+    (REPOSITORY / "packages" / "contract" / "test" / "ParentAccess.cases.json").read_text(encoding="utf-8")
+)
+"""The table of the lists and owners of a folder that holds a state directory, with the Engine's verdicts, which the
+Engine's own test of its rule on that folder reads too."""
+
+
+@pytest.mark.parametrize("case", PARENTS["cases"], ids=[case["name"] for case in PARENTS["cases"]])
+def test_judges_each_folder_of_the_table_as_the_engine_does_in_its_exact_words(case: dict[str, Any]) -> None:
+    entries = None if case["entries"] is None else tuple(ListEntry(**entry) for entry in case["entries"])
+    assert parent_problem_of(entries, case["owner"], PARENTS["user"]) == case["problem"]
+
+
+def test_the_parent_tables_cases_are_there() -> None:
+    # More than 20, so that a table that moved or lost its cases fails here rather than checking none.
+    assert len(PARENTS["cases"]) > 20
+
+
+def test_reads_a_folders_kind_owner_and_list_through_the_one_handle_it_opened_with_backup_semantics() -> None:
+    # A folder opens only with backup semantics; its owner and list are read through that handle, which is closed.
+    folder = StandIn(bits=FILE_ATTRIBUTE_DIRECTORY, owner="S-1-5-18")
+    folder.plain = PermissionError(13, "Access is denied")
+    entry = read_entry(folder.as_calls(), "C:\\state")
+    assert entry is not None
+    assert (entry.kind, entry.owner, entry.access_list) == ("Folder", "S-1-5-18", tuple(PRIVATE_ENTRIES))
+    assert folder.handles_of("open") == [("\\\\?\\C:\\state", False), ("\\\\?\\C:\\state", True)]
+    assert folder.handles_of("owner") == folder.handles_of("access_list") == folder.handles_of("close") == [7]
+
+
+def test_reads_nothing_for_an_entry_windows_says_is_not_there_and_refuses_one_it_cannot_open() -> None:
+    gone = StandIn()
+    gone.plain = FileNotFoundError(2, "The system cannot find the file specified")
+    assert read_entry(gone.as_calls(), "C:\\gone") is None
+    refused = StandIn()
+    refused.plain = PermissionError(13, "Access is denied")
+    refused.backup = PermissionError(5, "Access is denied by backup")
+    # The first open's error, not the second's.
+    with pytest.raises(PermissionError) as failed:
+        read_entry(refused.as_calls(), "C:\\refused")
+    assert failed.value.errno == 13
+
+
+def test_reads_a_link_as_itself_with_its_own_owner_and_list() -> None:
+    link = StandIn(bits=FILE_ATTRIBUTE_REPARSE_POINT)
+    entry = read_entry(link.as_calls(), "C:\\link")
+    assert entry is not None
+    assert entry.kind == "Link"
+    assert link.handles_of("read") == []

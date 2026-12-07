@@ -7,7 +7,8 @@ import {
   functionsOf as readFunctionsOf,
   hasFfi as hasReadFfi,
   SecurityCallFailed,
-  userWith
+  userWith,
+  windowsReadingOf
 } from "xrio-contract/windows"
 import * as NodeFfi from "./NodeFfi.ts"
 
@@ -17,6 +18,8 @@ import * as NodeFfi from "./NodeFfi.ts"
 //   it, and the account this process runs as, read as the contract reads
 //   them (`entryWith`, `userWith`, of `xrio-contract/windows`), so that the
 //   Engine and a client read a file alike;
+// - how Windows reads a path and a share's name (`windowsReadingOf`), which
+//   only reads text and opens nothing;
 // - a folder made with an access list in the one call that makes it:
 //   `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `NtCreateFile`
 //   and `SetSecurityInfo`.
@@ -331,6 +334,15 @@ const functions = (path: string) =>
  */
 export const entryOf = Effect.fn("WindowsSecurity.entryOf")(function*(path: string, limit?: number) {
   return yield* entryWith((yield* functions(path)).read, path, limit)
+})
+
+/**
+ * How Windows reads a path and a share's name (`windowsReadingOf`), asked
+ * through `node:ffi`, which this Node must have (`functionsOf`), for a call
+ * about `path`, by calls that read text and open nothing.
+ */
+export const reading = Effect.fn("WindowsSecurity.reading")(function*(path: string) {
+  return windowsReadingOf((yield* functions(path)).read.kernel)
 })
 
 /** The security identifier of the account this process runs as (`userWith`). */

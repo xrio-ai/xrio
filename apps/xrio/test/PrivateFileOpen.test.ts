@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { AccessList, Storage } from "@xrio-dev/engine"
+import { AccessList, Storage, WindowsFileReads } from "@xrio-dev/engine"
+import { fileReaderWorkerScript } from "@xrio-dev/engine/Scripts"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { newStateDirectory } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, Fiber, FileSystem } from "effect"
@@ -15,8 +16,6 @@ import { engineRunning } from "../src/ExitCode.ts"
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as PrivateFile from "../src/PrivateFile.ts"
-import { fileReaderWorkerScript } from "../src/Scripts.ts"
-import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -140,28 +139,32 @@ vi.mock("node:fs/promises", async (original) => {
 /** Whether an open of `path` waits while `opens.slow` is set: any, or one in `opens.slowWithin` alone when that is set. */
 const slowedAt = (path: string) => opens.slowWithin === undefined || path.startsWith(`${opens.slowWithin}${sep}`)
 
-/** The reads through a worker of this process's own, as `WindowsFileReads.Reader` makes them by default. */
+/** The calls through a worker of this process's own, as `WindowsFileReads.Calls` makes them by default. */
 const throughWorker = WindowsFileReads.throughWorker(fileReaderWorkerScript)
 
 /**
  * On Windows, where each of the Engine's private files is read through one
- * handle on a worker (`WindowsFileReads.Reader`), the reads the mock's state
+ * handle on a worker (`WindowsFileReads.Calls`), the reads the mock's state
  * stands for: counted as each begins, held while `opens.openHold` is set,
  * made to wait as the mock's open waits, then read through the worker, the
  * one handle it opens counted as given and, once `opens.closeHold` lets it,
  * closed. A read given up on goes on to its end, as an open given up on
- * does. The cases of an interrupted read and of a file system slow to open
- * below are given it; off Windows nothing reads through it.
+ * does. A read of an entry alone, with no limit, as Storage reads the state
+ * directory and the folders around it, goes to the worker as it is, so that
+ * the mock stands for the private files' reads alone, as it did before
+ * Storage read through the worker. The cases of an interrupted read and of a
+ * file system slow to open below are given it; off Windows nothing reads
+ * through it.
  */
 const heldReads: WindowsFileReads.ReadThroughOneHandle = (path, limit) =>
-  Effect.callback((resume) => {
+  limit === undefined ? throughWorker.read(path) : Effect.callback((resume) => {
     let abandoned = false
     void (async () => {
       opens.begun++
       opens.changed()
       if (opens.openHold !== undefined) await opens.openHold
       if (opens.slow && slowedAt(path)) await new Promise((resolve) => setTimeout(resolve, opens.delay || openDelay))
-      const read = await Effect.runPromise(Effect.exit(throughWorker(path, limit)))
+      const read = await Effect.runPromise(Effect.exit(throughWorker.read(path, limit)))
       opens.opened++
       opens.changed()
       if (!abandoned) resume(read)
@@ -175,7 +178,10 @@ const heldReads: WindowsFileReads.ReadThroughOneHandle = (path, limit) =>
   })
 
 /** Gives `heldReads` as the reads of the Engine's private files on Windows. */
-const withHeldReads = Effect.provideService(WindowsFileReads.Reader, heldReads)
+const withHeldReads = Effect.provideService(WindowsFileReads.Calls, {
+  read: heldReads,
+  makePrivateFolder: throughWorker.makePrivateFolder
+})
 
 /** Fails the case, saying what did not happen, when `effect` takes longer than `within`, by default `hang`. */
 const orHang = (what: string, within: Duration.Input = hang) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>

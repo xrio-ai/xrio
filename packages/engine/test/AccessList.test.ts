@@ -17,9 +17,51 @@ import { join, win32 } from "node:path"
 import { listOf, machineAdministrator } from "xrio-contract/test/Lists"
 import { recordedRelease } from "xrio-contract/test/Spellings"
 import { user } from "xrio-contract/test/StandIns"
-import { keepsOwnerOut, problemOf } from "xrio-contract/windows"
+import { fromWindows, keepsOwnerOut, problemOf } from "xrio-contract/windows"
 import * as AccessList from "../src/AccessList.ts"
 import { icacls } from "./Icacls.ts"
+
+/**
+ * The table of the folder that holds a state directory or a browser
+ * directory, `ParentAccess.cases.json` in the contract's tests: each folder's
+ * list as Windows keeps its entries, and its owner, with the user it is
+ * judged for and the Engine's verdict, its list's words before its owner's.
+ * The file is plain data, so that the Python SDK's tests hold the Python
+ * client's own rule on that folder to the same cases.
+ */
+const ParentAccessCases = Schema.Struct({
+  description: Schema.String,
+  user: Schema.String,
+  cases: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    entries: Schema.NullOr(Schema.Array(Schema.Struct({
+      type: Schema.Int,
+      flags: Schema.Int,
+      rights: Schema.Int,
+      account: Schema.NullOr(Schema.String)
+    }))),
+    owner: Schema.String,
+    problem: Schema.NullOr(Schema.String)
+  }))
+})
+
+describe("AccessList.parentListProblem and ownerProblemOf, of a folder that holds one, by the table the Python client reads too", () => {
+  it("judges each list and owner in the table as the table says, in its exact words, the list's first", () => {
+    const table = Schema.decodeUnknownSync(ParentAccessCases, { onExcessProperty: "error" })(
+      JSON.parse(readFileSync(new URL("../../contract/test/ParentAccess.cases.json", import.meta.url), "utf8"))
+    )
+    // More than 20, so that a table that moved or lost its cases fails here rather than checking none.
+    assert.isAbove(table.cases.length, 20)
+    for (const { name, entries, owner, problem } of table.cases) {
+      const list = fromWindows({
+        protected: true,
+        entries: entries?.map((entry) => ({ ...entry, account: entry.account ?? undefined }))
+      })
+      const found = AccessList.parentListProblem(list, table.user) ?? AccessList.ownerProblemOf(owner, table.user)
+      assert.strictEqual(found ?? null, problem, name)
+    }
+  })
+})
 
 /** The built-in Administrator of another domain than this user's: an account ending in 500. */
 const foreignAdministrator = "S-1-5-21-1111111111-2222222222-3333333333-500"
@@ -254,14 +296,29 @@ describe("AccessList.parentListProblem", () => {
         ["(A;;0x2;;;BU)", "S-1-5-32-545 (Users)"],
         ["(A;;0x40;;;WD)", "S-1-1-0 (Everyone)"],
         ["(A;;WD;;;S-1-5-21-1-2-3-1002)", "S-1-5-21-1-2-3-1002"],
-        ["(A;OICI;0x1301bf;;;AU)", "S-1-5-11 (Authenticated Users)"],
-        ["(A;;0x1;;;OW)(A;;0x4;;;OW)", "S-1-3-4"]
+        ["(A;OICI;0x1301bf;;;AU)", "S-1-5-11 (Authenticated Users)"]
       ] as const
     ) {
       const list = parsed(`D:PAI(A;OICI;FA;;;${user})(A;OICI;FA;;;SY)${entry}`)
       assert.include(AccessList.parentListProblem(list, user), named, entry)
     }
     assert.include(AccessList.parentListProblem({ entries: undefined, protected: false }, user), "no access list")
+  })
+
+  it("takes a grant to OWNER RIGHTS as the owner's, which its owner's own judgment holds, and refuses another account beside it", () => {
+    const ownerRights = parsed(`D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`)
+    assert.isUndefined(AccessList.parentListProblem(ownerRights, user))
+    assert.isUndefined(
+      AccessList.parentListProblem(parsed(`D:PAI(A;OICI;FA;;;${user})(A;;0x1;;;OW)(A;;0x4;;;OW)`), user)
+    )
+    assert.include(
+      AccessList.ownerProblemOf("S-1-5-32-545", user),
+      "it is owned by S-1-5-32-545 (Users), another account"
+    )
+    assert.include(
+      AccessList.parentListProblem(parsed(`D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;;0x2;;;BU)`), user),
+      "S-1-5-32-545 (Users)"
+    )
   })
 
   it("refuses one with an entry of another kind that holds for the folder itself, and passes over one passed on alone", () => {

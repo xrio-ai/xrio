@@ -2,13 +2,14 @@
 // The reads through a worker, with a stand-in for the worker's script
 // (FileReaderStandIn.ts), which reads no file, so that they run on every
 // system; the worker's own reads on Windows are held by the key file's and
-// the record's cases, which read through it.
+// the record's cases, and Storage's of a state directory, which read through
+// it.
 import { assert, describe, it } from "@effect/vitest"
-import type { AccessList } from "@xrio-dev/engine"
 import { Duration, Effect } from "effect"
 import { execFile } from "node:child_process"
 import * as diagnosticsChannel from "node:diagnostics_channel"
 import { fileURLToPath } from "node:url"
+import type * as AccessList from "../src/AccessList.ts"
 import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 
 const standIn = new URL("./FileReaderStandIn.ts", import.meta.url)
@@ -24,7 +25,7 @@ const textOf = (given: AccessList.ReadFile | undefined | "gave up") =>
 describe("WindowsFileReads.throughWorker", () => {
   it.live("gives what the worker read, its bytes as a Buffer, and fails with why where the worker could not read", () =>
     Effect.gen(function*() {
-      const read = WindowsFileReads.throughWorker(standIn)
+      const read = WindowsFileReads.throughWorker(standIn).read
       const found = yield* read("some bytes", 1_024)
       assert.isTrue(Buffer.isBuffer(found?.contents))
       assert.strictEqual(found?.contents?.toString("utf8"), "some bytes")
@@ -34,11 +35,59 @@ describe("WindowsFileReads.throughWorker", () => {
       assert.strictEqual(failed.reason, "a stand-in's failure")
     }))
 
+  it.live("makes a folder through the same worker, giving whether it made it, and fails with why where it could not", () =>
+    Effect.gen(function*() {
+      const { makePrivateFolder } = WindowsFileReads.throughWorker(standIn)
+      assert.isTrue(yield* makePrivateFolder("a folder"))
+      const failed = yield* Effect.flip(makePrivateFolder("fail"))
+      assert.strictEqual(failed.reason, "a stand-in's failure")
+    }))
+
+  it.live(
+    "ends a make its caller gives up on by its time limit, and sends nothing more to the worker it holds",
+    () =>
+      Effect.gen(function*() {
+        const calls = WindowsFileReads.throughWorker(standIn)
+        const given = yield* calls.makePrivateFolder("hold:5000").pipe(giveUpAfter(Duration.millis(200)))
+        assert.strictEqual(given, "gave up")
+        const begun = Date.now()
+        assert.strictEqual(
+          textOf(yield* calls.read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))),
+          "another"
+        )
+        assert.isBelow(Date.now() - begun, 1_000)
+      }),
+    20_000
+  )
+
+  it.live("fails a read or a make whose answer is of the other kind, rather than read it as one it is not", () =>
+    Effect.gen(function*() {
+      const calls = WindowsFileReads.throughWorker(standIn)
+      const read = yield* Effect.flip(calls.read("mismatch"))
+      assert.strictEqual(
+        read.reason,
+        "the worker answered a request of the kind Make where one of the kind Read was asked"
+      )
+      const made = yield* Effect.flip(calls.makePrivateFolder("mismatch"))
+      assert.strictEqual(
+        made.reason,
+        "the worker answered a request of the kind Read where one of the kind Make was asked"
+      )
+    }))
+
+  it.live("asks the worker for no bytes where no limit is given, and gives the entry it read alone", () =>
+    Effect.gen(function*() {
+      const read = WindowsFileReads.throughWorker(standIn).read
+      const found = yield* read("an entry")
+      assert.strictEqual(found?.kind, "File")
+      assert.isUndefined(found?.contents)
+    }))
+
   it.live(
     "ends a read its caller gives up on by its time limit, while the worker is held in a synchronous call",
     () =>
       Effect.gen(function*() {
-        const read = WindowsFileReads.throughWorker(standIn)
+        const read = WindowsFileReads.throughWorker(standIn).read
         // The thread that asked goes on while the worker waits: a timer of its own fires meanwhile.
         let ticks = 0
         const timer = setInterval(() => ticks++, 10)
@@ -57,7 +106,7 @@ describe("WindowsFileReads.throughWorker", () => {
     "sends no read to a worker held in a read its caller gave up on: a read of another name is answered meanwhile",
     () =>
       Effect.gen(function*() {
-        const read = WindowsFileReads.throughWorker(standIn)
+        const read = WindowsFileReads.throughWorker(standIn).read
         assert.strictEqual(yield* read("hold:5000", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
         const begun = Date.now()
         const next = yield* read("another", 1_024).pipe(giveUpAfter(Duration.seconds(1)))
@@ -78,7 +127,7 @@ describe("WindowsFileReads.throughWorker", () => {
         // Node publishes each worker it starts on this channel, from the thread that starts it.
         diagnosticsChannel.subscribe("worker_threads", count)
         yield* Effect.addFinalizer(() => Effect.sync(() => diagnosticsChannel.unsubscribe("worker_threads", count)))
-        const read = WindowsFileReads.throughWorker(standIn)
+        const read = WindowsFileReads.throughWorker(standIn).read
         for (let held = 0; held < 4; held++) {
           assert.strictEqual(yield* read("hold:3000", 1_024).pipe(giveUpAfter(Duration.millis(100))), "gave up")
         }
@@ -95,21 +144,21 @@ describe("WindowsFileReads.throughWorker", () => {
 
   it.live("fails a read whose worker exits, saying so, and starts another worker for the next read", () =>
     Effect.gen(function*() {
-      const read = WindowsFileReads.throughWorker(standIn)
+      const read = WindowsFileReads.throughWorker(standIn).read
       const failed = yield* Effect.flip(read("exit", 1_024))
       assert.strictEqual(failed.path, "exit")
-      assert.strictEqual(failed.reason, "the worker that reads it exited with 3")
+      assert.strictEqual(failed.reason, "the worker that asks Windows about it exited with 3")
       const next = yield* read("again", 1_024)
       assert.strictEqual(next?.contents?.toString("utf8"), "again")
     }))
 
   it.live("fails only the reads of a worker that throws, not one asked of the next worker before the first one's exit", () =>
     Effect.gen(function*() {
-      const read = WindowsFileReads.throughWorker(standIn)
+      const read = WindowsFileReads.throughWorker(standIn).read
       // Node gives the worker's error, which fails this read, and then its exit; the read asked at once in between
       // goes to the next worker.
       const failed = yield* Effect.flip(read("throw", 1_024))
-      assert.include(failed.reason, "the worker that reads it failed: a stand-in's uncaught error")
+      assert.include(failed.reason, "the worker that asks Windows about it failed: a stand-in's uncaught error")
       const next = yield* read("again", 1_024)
       assert.strictEqual(next?.contents?.toString("utf8"), "again")
     }))

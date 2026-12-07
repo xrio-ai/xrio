@@ -8,7 +8,7 @@
 import { Effect } from "effect"
 import * as WindowsFileReads from "../src/WindowsFileReads.ts"
 
-const read = WindowsFileReads.throughWorker(new URL("./FileReaderStandIn.ts", import.meta.url))
+const read = WindowsFileReads.throughWorker(new URL("./FileReaderStandIn.ts", import.meta.url)).read
 // One after another, so that each starts the worker the one before it left held.
 await Effect.runPromise(Effect.forEach(
   [1, 2, 3, 4],

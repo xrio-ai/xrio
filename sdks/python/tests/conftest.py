@@ -104,6 +104,152 @@ def link_or_skip(link: Path, target: Path) -> None:
         raise
 
 
+def _symbolic_link_data(target: str) -> bytes:
+    """The reparse data of an absolute symbolic link to ``target``, as Windows keeps it.
+
+    Its tag and length, then the offsets and lengths of the substitute and the
+    print name, its flags, none, which mark it absolute, and the two names.
+    """
+    name = target.encode("utf-16-le")
+    names = name + b"\0\0" + name + b"\0\0"
+    fields = (0, len(name), len(name) + 2, len(name))
+    header = (0xA000000C).to_bytes(4, "little") + (12 + len(names)).to_bytes(2, "little") + bytes(2)
+    return header + b"".join(field.to_bytes(2, "little") for field in fields) + bytes(4) + names
+
+
+if sys.platform == "win32":
+
+    def absolute_link_or_skip(link: Path, target: str) -> None:
+        r"""``link`` made a symbolic link whose target, stored as an absolute link, is ``target`` as written.
+
+        By Windows' own ``FSCTL_SET_REPARSE_POINT`` through ``ctypes``, so that a
+        target Python's own ``os.symlink`` would not store, as an object manager's
+        path such as ``\Device\NamedPipe\<name>``, can be made; nothing is opened
+        but the link. The test is skipped where Windows lets this account make no
+        symbolic link, as ``link_or_skip``.
+        """
+        import ctypes  # noqa: PLC0415 (Windows' own calls, made on Windows alone)
+        from ctypes import wintypes  # noqa: PLC0415 (as above)
+
+        link.write_bytes(b"")
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.DeviceIoControl.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_char_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        kernel.DeviceIoControl.restype = wintypes.BOOL
+        generic_write, open_existing, open_reparse_point, backup_semantics = 0x40000000, 3, 0x00200000, 0x02000000
+        handle = kernel.CreateFileW(
+            str(link), generic_write, 0, None, open_existing, open_reparse_point | backup_semantics, None
+        )
+        data = _symbolic_link_data(target)
+        try:
+            made = kernel.DeviceIoControl(
+                handle, 0x000900A4, data, len(data), None, 0, ctypes.byref(wintypes.DWORD()), None
+            )
+            error = ctypes.get_last_error()
+        finally:
+            kernel.CloseHandle(handle)
+        if not made:
+            if error == WINDOWS_MAY_NOT_LINK:
+                pytest.skip("Windows does not let this account make a symbolic link")
+            raise ctypes.WinError(error)
+
+else:
+
+    def absolute_link_or_skip(link: Path, target: str) -> None:  # noqa: ARG001 (as on Windows)
+        """Skips the test: off Windows no link holds a target as Windows' object manager names it."""
+        pytest.skip("only Windows keeps a link's target as its object manager names it")
+
+
+@functools.cache
+def spellings_table() -> dict[str, Any]:
+    """The spellings of a path, each with Windows' answer for it and the read's verdict, which the contract's tests read
+    too, each written by the names of a place's parts in braces, as ``{base}``.
+
+    Read from the repository at the first call, not as this module loads, so that a run of the package's tests from a
+    copy of the SDK alone, which ``test-check.sh`` makes, collects them.
+    """
+    table: dict[str, Any] = json.loads(
+        (REPOSITORY / "packages" / "contract" / "test" / "Spellings.cases.json").read_text(encoding="utf-8")
+    )
+    return table
+
+
+def place_of(base: str, pipe: str) -> dict[str, str]:
+    """The parts of a place the spellings are written at, as the contract's ``placeOf`` gives them, for ``base``."""
+    drive = base[:2]
+    share_name = drive[0] + "$"
+    return {
+        "base": base,
+        "drive": drive,
+        "rest": base[2:],
+        "slashed": base.replace("\\", "/"),
+        "share": "\\\\localhost\\" + share_name,
+        "shareName": share_name,
+        "pipe": pipe,
+        "long": base + ("\\" + "l" * 40) * 7,
+    }
+
+
+def spellings_at(place: dict[str, str]) -> list[dict[str, Any]]:
+    """Every spelling of the table written at ``place``: each name of a part in braces replaced by that part."""
+
+    def at(value: Any) -> Any:  # noqa: ANN401 (any value of the table)
+        if not isinstance(value, str):
+            return value
+        for part, text in place.items():
+            value = value.replace("{" + part + "}", text)
+        return value
+
+    return [{key: at(value) for key, value in spelling.items()} for spelling in spellings_table()["spellings"]]
+
+
+def reason_of(spelling: dict[str, Any]) -> str | None:
+    """The words a state directory spelled so is refused with, or ``None`` where the rule takes it.
+
+    A separator at the end, which the read of a file refuses, a folder may have.
+    """
+    refused = spelling.get("refused")
+    if refused is None or refused == "separator":
+        return None
+    read = (
+        "it"
+        if spelling.get("asked") is False or spelling["answer"] == spelling["given"]
+        else f"Windows reads it as {spelling['answer']}, which"
+    )
+    if refused == "notFull":
+        return (
+            "it is not fully qualified, from a drive's letter and its separator or a share's server and name, so "
+            "Windows would read it from this process's current folder or drive: name it in full"
+        )
+    if refused == "noDisk":
+        return (
+            f"{read} names no drive and no share, as a pipe's or another device's name does, and only a file or a "
+            "folder on a drive or a share is read"
+        )
+    return (
+        f"{read} is in the share {json.dumps(spelling['share'], ensure_ascii=False)}, through which a server gives "
+        "its pipes and mailslots, not files, and only a file or a folder is read"
+    )
+
+
 def batch_of(response: JobResponse) -> Batch:
     """The Batch a read of a job or its cancel gave, which these tests make: a job of another kind fails them."""
     assert isinstance(response.data, Batch), response.data

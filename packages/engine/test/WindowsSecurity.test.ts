@@ -14,7 +14,6 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs"
-import { createServer } from "node:net"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
@@ -27,6 +26,7 @@ import * as WindowsSecurity from "../src/WindowsSecurity.ts"
 import * as FfiProcess from "./FfiProcess.ts"
 import { icacls } from "./Icacls.ts"
 import * as OwnerProcess from "./OwnerProcess.ts"
+import { servedPipe } from "./ServedPipe.ts"
 
 /** Where a stand-in says Windows made a security descriptor. */
 const descriptor = 0x7000n
@@ -42,32 +42,6 @@ const fullPathOf = (functions: EntryFunctions, path: string) => {
   const length = functions.kernel.GetFullPathNameW(Buffer.from(`${path}\0`, "utf16le"), 1024, buffer, 0n)
   return length === 0 || length >= 1024 ? undefined : buffer.subarray(0, 2 * length).toString("utf16le")
 }
-
-/**
- * A named pipe of the test's own at `\\.\pipe\<name>`, served by Node's `net`
- * in this process for the scope, with how many connections it has taken; its
- * failure to listen fails it at once.
- */
-const servedPipe = (name: string) =>
-  Effect.gen(function*() {
-    let connections = 0
-    const server = createServer((socket) => {
-      connections++
-      socket.on("error", () => undefined)
-      socket.end()
-    })
-    yield* Effect.acquireRelease(
-      Effect.callback<void, Error>((resume) => {
-        server.once("error", (error) => resume(Effect.fail(error)))
-        server.listen(`\\\\.\\pipe\\${name}`, () => resume(Effect.void))
-      }),
-      () =>
-        Effect.callback<void>((resume) => {
-          server.close(() => resume(Effect.void))
-        })
-    )
-    return { connections: () => connections }
-  })
 
 describe("WindowsSecurity.functionsOf", () => {
   it.effect("refuses a Node without node:ffi, or without what the calls use of it, naming the release needed and this one", () =>

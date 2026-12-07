@@ -10,6 +10,7 @@ import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { inspect } from "node:util"
 import { dataVariableOf, engineKeyForm, makeEngineKey } from "xrio-contract"
+import { addressBook, sidBytes, user } from "xrio-contract/test/StandIns"
 import { firstFfiRelease } from "xrio-contract/windows"
 import { InvalidOptions, KeyUnavailable } from "../src/ClientError.ts"
 import * as KeyFile from "../src/KeyFile.ts"
@@ -695,14 +696,10 @@ describe("KeyFile.read", () => {
       Effect.gen(function*() {
         // A node:ffi whose Windows functions read every path as Windows would read these, record each name opened, and
         // give a handle that is a pipe's, so that the read refuses it before it would ask the host whether anything is
-        // at the name; the account is one of a stand-in's own.
+        // at the name; the account is the contract's stand-in user, read from a token as the contract's tests give one.
         const opened: Array<string> = []
-        const account = Buffer.alloc(8 + 4 * 5)
-        account.writeUInt8(1, 0)
-        account.writeUInt8(5, 1)
-        account.writeUInt8(5, 7)
-        for (const [index, part] of [21, 1, 2, 3, 1001].entries()) account.writeUInt32LE(part, 8 + 4 * index)
-        const at = 0x1000n
+        const account = sidBytes(user)
+        const addressOf = addressBook()
         const ffi = {
           dlopen: (library: string) => ({
             functions: library === "kernel32.dll"
@@ -728,14 +725,14 @@ describe("KeyFile.read", () => {
                   return 1
                 },
                 GetTokenInformation: (_token: bigint, _kind: number, record: Buffer) => {
-                  record.writeBigUInt64LE(at + 16n, 0)
+                  record.writeBigUInt64LE(addressOf(record) + 16n, 0)
                   account.copy(record, 16)
                   return 1
                 }
               }
           }),
           toBuffer: () => Buffer.alloc(0),
-          getRawPointer: () => at
+          getRawPointer: addressOf
         }
         const onWindowsWith = Effect.provideService(KeyFile.FfiHost, {
           windows: true,
