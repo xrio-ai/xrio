@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio-dev/content"
 import type { Page } from "@xrio-dev/driver"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
@@ -76,6 +76,57 @@ const signInAt = (url: string, askedFor: string, status = 200, signals: Partial<
     refreshHeaderAfter: undefined,
     asksForAuthentication: false
   })
+
+// Any signals of a page, counts within a page's range.
+const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_000 }))
+const AnySignals = Schema.Struct({
+  words: Count,
+  characters: Count,
+  captcha: Schema.Boolean,
+  refreshAfter: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 60 }))),
+  passwordField: Schema.Boolean,
+  form: Schema.Boolean,
+  links: Count,
+  namesACheck: Schema.Boolean,
+  namesAProtection: Schema.Boolean,
+  suspectsABot: Schema.Boolean,
+  namesARefusal: Schema.Boolean,
+  statesItIsForbidden: Schema.Boolean,
+  namesAnError: Schema.Boolean
+})
+
+// The parts of an address, among them the words for a check for bots, a page to return to and an encoded word.
+const AnyAddress = Schema.Struct({
+  host: Schema.Literals(["site.test", "bots.site.test", "accounts.site.test"]),
+  path: Schema.Array(Schema.Literals(["bots", "robots", "captcha", "login", "sign-in", "%62ots", "a"])).check(
+    Schema.isMaxLength(4)
+  ),
+  query: Schema.Array(
+    Schema.Tuple([
+      Schema.Literals(["from", "reason", "q", "next", "continue", "via", "is_bot", "botDetection"]),
+      Schema.Literals([
+        "bot-detection",
+        "BOT",
+        "suspectedBot",
+        "robots",
+        "recaptcha",
+        "antibot",
+        "/bots/list",
+        "https://site.test/bots",
+        "home",
+        ""
+      ])
+    ])
+  ).check(Schema.isMaxLength(5)),
+  fragment: Schema.UndefinedOr(Schema.Literals(["password", "top", "bot"]))
+})
+
+const addressOf = ({ host, path, query }: typeof AnyAddress.Type, fragment: string | undefined) => {
+  const search = new URLSearchParams(query.map(([name, value]): [string, string] => [name, value])).toString()
+  return `https://${host}/${path.join("/")}${search === "" ? "" : `?${search}`}${
+    fragment === undefined ? "" : `#${fragment}`
+  }`
+}
 
 // A page's signals as Content reads the HTML a server sends, in `http` Mode.
 const signalsOf = (html: string) =>
@@ -239,6 +290,29 @@ describe("judge", () => {
       "ok"
     )
   })
+
+  it.prop(
+    "never makes a page judged at the address asked for, or at it with another fragment, blocked as a sign-in page sent a bot",
+    [AnyAddress, Schema.UndefinedOr(Schema.Literals(["password", "top", "bot"])), AnySignals, Count, Schema.Boolean],
+    ([address, otherFragment, signals, status, asksForAuthentication]) => {
+      // The same page judged at an address with no query, where the sign-in rule cannot apply, as every other rule
+      // reads no address.
+      const judgedAt = (url: string, askedFor: string) =>
+        judge({
+          _tag: "Loaded",
+          url,
+          askedFor,
+          status: 100 + (status % 500),
+          signals: signals satisfies Content.PageSignals,
+          refreshHeaderAfter: undefined,
+          asksForAuthentication
+        })
+      const askedFor = addressOf(address, address.fragment)
+      const withoutTheRule = judgedAt("https://site.test/", "https://site.test/")
+      assert.strictEqual(judgedAt(askedFor, askedFor), withoutTheRule, askedFor)
+      assert.strictEqual(judgedAt(addressOf(address, otherFragment), askedFor), withoutTheRule, askedFor)
+    }
+  )
 
   it("tells a CAPTCHA and a challenge apart among refusals", () => {
     assert.strictEqual(loaded(403, { words: thin, captcha: true }), "captcha")
