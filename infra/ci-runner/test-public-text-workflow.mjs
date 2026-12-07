@@ -12,9 +12,9 @@
 // 4. secrets reach the step that fetches the check alone, and the head's SHA
 //    the step that fetches it into a bare repository alone, each of the two
 //    steps named once in the workflow's one job, on a GitHub-hosted runner;
-//    and no other workflow file declares an environment, at any depth and
-//    whatever its value, or calls a workflow from outside the repository, so
-//    no job of another, as on a self-hosted runner, gets the key;
+//    and the sole environment allowed in other workflows is the literal
+//    package-publishing environment in the package publishing job. Reusable
+//    workflow calls stay within this repository;
 // 5. the check's exit status decides the job's result: the step that runs it
 //    is named once, the workflow's top level, its one job and each step hold
 //    only the keys listed below, each step's env only the names listed below
@@ -37,8 +37,8 @@
 // on checkout, and it reads the workflows' text from their blobs; so a change
 // shows here once it is staged. Whoever changes this workflow checks these five
 // properties again, adds an edit below for any new way in, and only then sets
-// its line; whoever changes another checks that no job in it declares an
-// environment and none calls a workflow from outside the repository. The test
+// its line; whoever changes another checks its environments and workflow calls
+// against the fourth property. The test
 // reads the files with one YAML parser and GitHub with another, so it is the
 // held lines that hold the properties. The checks by pattern, of this workflow
 // and of the other files' `environment` keys and calls, say which property an
@@ -69,7 +69,7 @@ const expectedEntries = new Map([
   ["ci.yml", "100644 2a27aebe24a2d1a6be68ada529b4942841cee579"],
   ["image.yml", "100644 807829757ad89fe55d1c92eaa5ee9d5509009d87"],
   ["package-release.yml", "100644 a4576fc2e93ce34f238191aad363243e78597346"],
-  ["publish-packages.yml", "100644 ac3cace94a9e7fcb675bbfd5ddd07e87d6a77f66"],
+  ["publish-packages.yml", "100644 043b3a562d8f80401131cc63b3b2960fbb0617fc"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release-list.yml", "100644 2f5f2f6bf5eeefceeb6f80f553204c57a40d24bd"],
   ["release-note.yml", "100644 010161a388bbec306c9847b508ce8840dcc223a5"],
@@ -591,18 +591,14 @@ const workflowsFolder = dirname(path)
 const toCheck = (file) =>
   file === "public-text.yml"
     ? `check it for the five properties in the header of ${here} and add an edit there for any new way in`
-    : "check that no job in it declares an environment and none calls a workflow from outside the repository, "
+    : "check its environments and workflow calls against the fourth property, "
       + `since ${why}`
 const run = (root, ...args) => execFileSync("git", ["-C", root, ...args], { stdio: ["ignore", "pipe", "pipe"] })
 
-// No other workflow file declares an environment, and no job of one calls a
-// workflow from outside the repository: an environment's secrets reach only a
-// job that declares that environment, however a step spells their names, and a
-// job of a workflow another repository holds could declare it on main. So any
-// `environment` key, at any depth and whatever its value, a literal, an
-// expression or a variable, is refused, and so is a job whose `uses` does not
-// start with `./`. A workflow this repository's own job calls is a file here,
-// and is read as the others are.
+// A job can read an environment's secrets by declaring that environment, and
+// a job in an external reusable workflow could declare one on main. The only
+// environment allowed here is the publishing job's literal, separate name.
+// Local reusable workflows are checked alongside their callers.
 const otherProblems = (file, text) => {
   let workflow
   try {
@@ -615,11 +611,11 @@ const otherProblems = (file, text) => {
     if (value === null || typeof value !== "object") return
     for (const [key, inner] of Object.entries(value)) {
       if (key === "environment") {
-        found.push(
-          `environment: ${file} has an environment key at ${
-            [...at, key].join(".")
-          }, which this test refuses wherever it stands; ${why}`
-        )
+        const publishing = file === "publish-packages.yml" && at.length === 2 && at[0] === "jobs" && at[1] === "publish"
+          && inner === "package-publishing"
+        if (!publishing) {
+          found.push(`environment: ${file} has an environment key at ${[...at, key].join(".")}; ${why}`)
+        }
       }
       walk(inner, [...at, key])
     }
@@ -827,9 +823,7 @@ for (const { name, build, expected = expectedWorkflow, line } of indexCases) {
   }
 }
 
-// The same check, shown to fail on the edits it is for, in a copy of ci.yml.
-const ci = others.find(([file]) => file === "ci.yml")?.[1]
-if (ci === undefined) failures.push("the other workflows: ci.yml is not among them; update this test")
+// The same check, shown to fail on each edit to the other workflows.
 const otherEdits = [
   {
     name: "an environment in ci.yml",
@@ -861,12 +855,34 @@ const otherEdits = [
     to:
       "jobs:\n  report:\n    uses: some-owner/some-repo/.github/workflows/report.yml@0123456789abcdef0123456789abcdef01234567\n",
     problem: "remote workflow"
+  },
+  {
+    name: "the publishing job takes the public text environment",
+    file: "publish-packages.yml",
+    from: "    environment: package-publishing\n",
+    to: "    environment: public-text\n",
+    problem: "environment"
+  },
+  {
+    name: "the publishing job takes a dynamic environment",
+    file: "publish-packages.yml",
+    from: "    environment: package-publishing\n",
+    to: "    environment: ${{ vars.ENVIRONMENT }}\n",
+    problem: "environment"
+  },
+  {
+    name: "another job takes the package publishing environment",
+    file: "publish-packages.yml",
+    from: "jobs:\n",
+    to: "jobs:\n  other:\n    runs-on: ubuntu-24.04\n    environment: package-publishing\n",
+    problem: "environment"
   }
 ]
-for (const { name, from, to, problem } of ci === undefined ? [] : otherEdits) {
-  if (!ci.includes(from)) {
-    failures.push(`the edit "${name}" no longer applies to ci.yml; update it`)
-  } else if (!otherProblems("ci.yml", ci.replace(from, to)).some((each) => each.startsWith(`${problem}:`))) {
+for (const { name, file = "ci.yml", from, to, problem } of otherEdits) {
+  const text = others.find(([filename]) => filename === file)?.[1]
+  if (!text?.includes(from)) {
+    failures.push(`the edit "${name}" no longer applies to ${file}; update it`)
+  } else if (!otherProblems(file, text.replace(from, to)).some((each) => each.startsWith(`${problem}:`))) {
     failures.push(`the edit "${name}" does not fail with "${problem}"`)
   }
 }
@@ -894,6 +910,5 @@ if (failures.length > 0) {
 process.stdout.write(
   `the ${held.length} files under the workflows' folder match their modes and blobs, public-text.yml holds, `
     + `each of its ${edits.length} edits fails with the problem it causes, `
-    + `and none of the ${others.length} other workflow file(s) declares an environment or calls a workflow `
-    + "from outside the repository\n"
+    + `and the ${others.length} other workflow file(s) use only permitted environments and local reusable workflows\n`
 )

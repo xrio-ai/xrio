@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Holds the manual release gate and both registry credentials to the
-// hosted job's two publishing steps. No workflow or registry is invoked.
+// Holds the manual release gate and the jobs that can request an OIDC token.
+// No workflow or registry is invoked.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
@@ -36,8 +36,9 @@ assert.equal(
   ].join(" && ")
 )
 assert.equal(job["runs-on"], "ubuntu-24.04")
-assert.deepEqual(job.permissions, { attestations: "read", contents: "read" })
+assert.deepEqual(job.permissions, { attestations: "read", contents: "read", "id-token": "write" })
 assert.equal(job.env, undefined)
+assert.equal(job.environment, "package-publishing")
 
 const input = "${{ inputs.tag }}"
 const npm = "${{ secrets.NPM_TOKEN }}"
@@ -65,17 +66,17 @@ assert.equal(
   "bash infra/release/prepare-package-publish.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$RUNNER_TEMP/packages\""
 )
 assert.equal(python.run, "bash infra/release/install-python.sh")
-assert.deepEqual(publishNpm.env, { NODE_AUTH_TOKEN: npm, TAG: input })
+assert.deepEqual(publishNpm.env, { TAG: input })
 assert.match(publishNpm.run, /^bash infra\/release\/publish-npm\.sh "\$TAG" "\$RUNNER_TEMP\/packages"$/u)
-assert.deepEqual(publishPyPI.env, { UV_PUBLISH_TOKEN: pypi, TAG: input })
-assert.match(publishPyPI.run, /uv --no-config publish --trusted-publishing never --no-attestations/u)
+assert.deepEqual(publishPyPI.env, { TAG: input })
+assert.match(publishPyPI.run, /uv --no-config publish --trusted-publishing always --no-attestations/u)
 assert.match(publishPyPI.run, /cd "\$RUNNER_TEMP\/packages"/u)
 assert.match(
   publishPyPI.run,
   /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
 )
 assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
-assert.deepEqual(source.match(/\bsecrets\b/gu), ["secrets", "secrets"])
+assert.doesNotMatch(source, /\bsecrets\b/iu)
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
 assert.equal(job["continue-on-error"], undefined)
 
@@ -91,18 +92,26 @@ const inheritsSecrets = (entry) =>
     key.toLowerCase() === "secrets" && typeof value === "string" && value.trim().toLowerCase() === "inherit"
   )
 
-const exposesRegistrySecret = (name, text) => {
-  const definition = parse(text)
+const exposesRegistrySecret = (text, definition) => {
   const decoded = stringsOf(definition).join("\n")
-  const outsidePublishSteps = (read) => name === manual ? read.replace(npm, "").replace(pypi, "") : read
-  return [text, decoded].some((read) =>
-    registrySecret.test(outsidePublishSteps(read)) || allSecrets.test(read) || computedSecret.test(read)
-  )
+  return [text, decoded].some((read) => registrySecret.test(read) || allSecrets.test(read) || computedSecret.test(read))
     || [definition, ...Object.values(definition?.jobs ?? {})].some(inheritsSecrets)
 }
 
+const grantsOidc = (permissions) => permissions === "write-all" || permissions?.["id-token"] === "write"
+// The two attest jobs already need GitHub OIDC to sign release attestations.
+const oidcJobs = new Map([[manual, "publish"], ["package-release.yml", "attest"], ["release.yml", "attest"]])
+const unexpectedOidcGrant = (name, definition) =>
+  grantsOidc(definition.permissions)
+  || Object.entries(definition.jobs ?? {}).some(([id, entry]) =>
+    id !== oidcJobs.get(name) && grantsOidc(entry.permissions)
+  )
+
 for (const name of readdirSync(directory).filter((file) => /\.ya?ml$/u.test(file))) {
-  assert.equal(exposesRegistrySecret(name, readFileSync(new URL(name, directory), "utf8")), false, name)
+  const text = readFileSync(new URL(name, directory), "utf8")
+  const definition = parse(text, { merge: true })
+  assert.equal(exposesRegistrySecret(text, definition), false, `${name} exposes a registry secret`)
+  assert.equal(unexpectedOidcGrant(name, definition), false, `${name} grants OIDC outside an allowed job`)
 }
 
 const other = "ci.yml"
@@ -123,9 +132,20 @@ const elsewhere = [
   [manual, source.replace("    runs-on:", "    env:\n      TOKEN: " + npm + "\n    runs-on:")]
 ]
 for (const [name, text] of elsewhere) {
-  assert.equal(exposesRegistrySecret(name, text), true, name + "\n" + text)
+  assert.equal(exposesRegistrySecret(text, parse(text)), true, name + "\n" + text)
 }
-assert.equal(exposesRegistrySecret(other, "env:\n  TOKEN: ${{ secrets [ 'OTHER_TOKEN' ] }}"), false)
-process.stdout.write(
-  "publish-packages.yml keeps registry tokens in the upload steps of a manually started hosted job\n"
-)
+const otherSecret = "env:\n  TOKEN: ${{ secrets [ 'OTHER_TOKEN' ] }}"
+assert.equal(exposesRegistrySecret(otherSecret, parse(otherSecret)), false)
+
+const grantCases = [
+  [manual, "permissions: { id-token: write }"],
+  [manual, "jobs:\n  prepare:\n    permissions: { id-token: write }"],
+  ["ci.yml", "jobs:\n  publish:\n    permissions: { id-token: write }"],
+  ["package-release.yml", "jobs:\n  draft:\n    permissions: { id-token: write }"],
+  ["ci.yml", "permissions: write-all"],
+  ["release.yml", "jobs:\n  draft:\n    permissions: write-all"]
+]
+for (const [name, text] of grantCases) {
+  assert.equal(unexpectedOidcGrant(name, parse(text)), true, `${name}\n${text}`)
+}
+process.stdout.write("publish-packages.yml uses Trusted Publishing from a manually started GitHub-hosted job\n")

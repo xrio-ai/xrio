@@ -84,6 +84,19 @@ describe("the packages' names", () => {
   })
 })
 
+describe("npm Trusted Publishing", () => {
+  it("names the publishing repository in each npm package's manifest", () => {
+    const repositories = Object.fromEntries(
+      workspace()
+        .filter(({ folder }) => npmNames[folder] !== undefined)
+        .map(({ folder, manifest }) => [folder, manifest.repository])
+    )
+    for (const folder of Object.keys(npmNames)) {
+      assert.deepEqual(repositories[folder], { type: "git", url: "git+https://github.com/xrio-dev/xrio.git" }, folder)
+    }
+  })
+})
+
 describe("the packages' versions", () => {
   // One version for every package, released together: each released workspace package's, and the Python SDK's.
   it("are one version, the same in every released workspace package and the Python SDK", () => {

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks retrying a partial npm release with a stand-in for npm. It makes
-# no registry request and never needs a real token.
+# Checks retrying a partial npm release with a stand-in for npm, without
+# a registry request or credential.
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+real_npm=$(command -v npm)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "test-publish-npm.sh: $*" >&2; exit 1; }
@@ -13,9 +14,12 @@ mkdir -p "$work/bin" "$work/packages" "$work/home" "$work/fallback"
 cat >"$work/bin/npm" <<'NPM'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $NODE_AUTH_TOKEN == fixture-npm-token ]]
-[[ $(<"$NPM_CONFIG_USERCONFIG") == '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' ]]
+[[ ! -s $NPM_CONFIG_USERCONFIG && ! -s $NPM_CONFIG_GLOBALCONFIG ]]
 [[ $* == *--registry=https://registry.npmjs.org/* ]]
+# Check the actual npm config loader without reaching a registry.
+if [[ $1 == view && $2 == xrio-contract && $3 == dist-tags.latest ]]; then
+  "$REAL_NPM" config get userconfig >/dev/null
+fi
 case $1 in
   publish)
     [[ $* == *--ignore-scripts* && $* == *--provenance=false* ]]
@@ -71,9 +75,9 @@ run() {
     echo "npm did not resolve to the fixture" >"$work/stderr"
     return 1
   fi
-  env -i PATH="$PATH" HOME="$work/home" NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null \
+  env -i PATH="$PATH" HOME="$work/home" \
     NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1 \
-    NODE_AUTH_TOKEN="${TOKEN-fixture-npm-token}" NPM_CALLS="$work/calls" NPM_INTEGRITY="$1" \
+    REAL_NPM="$real_npm" NPM_CALLS="$work/calls" NPM_INTEGRITY="$1" \
     NPM_STATE="${2:-older}" NPM_LATEST="$work/latest" NPM_OLDER_UPLOADS="$work/older-uploads" \
     bash "$here/publish-npm.sh" v0.1.0 "$work/packages" >"$work/stdout" 2>"$work/stderr"
 }
@@ -91,8 +95,6 @@ if run "sha512-wrong"; then fail "accepted a different archive of the same versi
 run "sha512-$hash" missing || fail "could not publish a package with no registry entry"
 if run "sha512-$hash" unavailable; then fail "continued without knowing latest"; fi
 [[ ! -s $work/calls ]] || fail "attempted an upload after a registry read error"
-if TOKEN='' run "sha512-$hash"; then fail "accepted no token"; fi
-[[ ! -s $work/calls ]] || fail "called npm without a token"
 chmod -x "$work/bin/npm"
 if PATH="$work/fallback:$PATH" run "sha512-$hash"; then fail "accepted a non-executable fixture"; fi
 [[ $(<"$work/stderr") == "npm did not resolve to the fixture" && ! -s $work/calls ]] ||
