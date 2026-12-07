@@ -123,4 +123,5 @@ def main():
     print(f"set-python-version.py: {name} in {sdk} is at {version}")
 
 
-main()
+if __name__ == "__main__":
+    main()

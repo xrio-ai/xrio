@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks open-release-pr.sh against fixtures/curl-pulls.sh, a stand-in for
-# curl that answers as GitHub's APIs do and keeps the one pull request, and
-# a bare repository here as the server git pushes to. Each release is a
-# commit on main, as version-release.sh writes one. Nothing reaches the
-# network.
+# Checks open-release-pr.sh, with version-release.sh writing each release as
+# the workflow does, against fixtures/curl-pulls.sh, a stand-in for curl
+# that answers as GitHub's APIs do and keeps the one pull request, and a bare
+# repository here as the server git pushes to, which holds the workspace
+# fixtures/release-workspace.sh makes. Each run is a job of the workflow: a
+# clone of the server at the commit it was started for, with main made
+# there. Nothing reaches the network.
 set -euo pipefail
 unset CDPATH
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 here=$(cd "$(dirname "$0")" && pwd)
+source_repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
-branch=changeset-release/main
 
 fail() {
   echo "FAIL: $*" >&2
@@ -27,38 +29,56 @@ unset GITHUB_GRAPHQL_URL
 
 server=$work/server/o/r.git
 repo=$work/repo
+bash "$here/fixtures/release-workspace.sh" "$repo" "$source_repo"
 git init -q --bare -b main "$server"
-git init -q -b main "$repo"
-commit() { # <message>
-  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
-    commit -q --allow-empty -m "$1"
-}
-commit base
 git -C "$repo" push -q "$server" main
-# A release written on main, checked out detached, as the workflow has it.
-release() { # <version>
-  git -C "$repo" checkout -q --detach main
-  commit "chore: release v$1"
+# A note on the server's <branch>, main by default, as a merged pull request leaves one.
+note() { # <name> <head line> [<branch>]
+  local branch=${3:-main}
+  git -C "$repo" fetch -q "$server" "+refs/heads/$branch:refs/remotes/server/$branch"
+  git -C "$repo" checkout -q --detach "server/$branch"
+  printf -- '---\n%s\n---\n\nThe note %s.\n' "$2" "$1" >"$repo/.changeset/$1.md"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "$1"
+  git -C "$repo" push -q "$server" "HEAD:refs/heads/$branch"
 }
-run() { # <argument>...
+tip() { # <branch>
+  git -C "$server" rev-parse --verify --quiet "refs/heads/$1" || true
+}
+# One job of the workflow for <base> at <commit>: the release written, then
+# kept; its output, every job's, kept in all-output.
+job() { # <base> <commit> [--open]
+  local base=$1 commit=$2 version=none
+  shift 2
+  rm -rf "$work/job" "$work/job.version"
+  git clone -q "$server" "$work/job"
+  git -C "$work/job" checkout -q --detach "$commit"
+  git -C "$work/job" branch -q -f main "$commit"
+  ln -s "$source_repo/node_modules" "$work/job/node_modules"
+  echo /node_modules >>"$work/job/.git/info/exclude"
+  (cd "$work/job" && bash "$here/version-release.sh" "$work/job.version") >"$work/written" 2>&1 || {
+    cat "$work/written" >&2
+    fail "the release was not written"
+  }
+  [[ ! -e $work/job.version ]] || version=$(<"$work/job.version")
   status=0
-  (cd "$repo" && bash "$here/open-release-pr.sh" "$@") >"$work/stdout" 2>"$work/stderr" || status=$?
+  (cd "$work/job" && bash "$here/open-release-pr.sh" "$@" o/r "$base" "$version") >"$work/stdout" 2>"$work/stderr" ||
+    status=$?
+  cat "$work/written" "$work/stdout" "$work/stderr" >>"$work/all-output"
 }
-passes() { # <the case> <argument>...
+passes() { # <the case> <base> <commit> [--open]
   local named=$1
   shift
-  run "$@"
+  job "$@"
   ((status == 0)) || {
     cat "$work/stderr" >&2
     fail "failed with status $status: $named"
   }
-  [[ $(git -C "$server" rev-parse "$branch") == $(git -C "$repo" rev-parse HEAD) ]] ||
-    fail "$branch is not the release: $named"
 }
-stopped() { # <what it says> <the case> <argument>...
+stopped() { # <what it says> <the case> <base> <commit> [--open]
   local says=$1 named=$2
   shift 2
-  run "$@"
+  job "$@"
   { ((status == 2)) && grep -qF -- "$says" "$work/stderr"; } || {
     cat "$work/stdout" "$work/stderr" >&2
     fail "not stopped with status 2 and \"$says\" (status $status): $named"
@@ -68,82 +88,143 @@ field() { # <file> <expression of `value`>
   # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
   node -e 'console.log(new Function("value", `return ${process.argv[2]}`)(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))))' "$1" "$2"
 }
+# The version of xrio-dev on the server's <branch>.
+version_on() { # <branch>
+  git -C "$server" show "refs/heads/$1:apps/xrio/package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version'
+}
+# How many requests of <what> the stand-in kept.
+count() { # <what>
+  local kept=("$work/log/$1"-*.json)
+  [[ -e ${kept[0]} ]] || kept=()
+  echo "${#kept[@]}"
+}
 mark_ready() {
   node -e '
     const { readFileSync, writeFileSync } = require("node:fs")
     writeFileSync(process.argv[1], JSON.stringify({ ...JSON.parse(readFileSync(process.argv[1], "utf8")), draft: false }))
   ' "$work/log/pull.json"
 }
+branch=changeset-release/main
 
-# Without --open, and no pull request open: the branch pushed, none opened.
-release 0.0.1
-passes "a rehearsal" o/r main 0.0.1
+# A patch note, without --open: the release pushed, nothing opened.
+note settings '"xrio-dev": patch'
+first=$(tip main)
+passes "a rehearsal" main "$first"
+[[ $(version_on "$branch") == 0.0.1 ]] || fail "the branch does not hold the release v0.0.1"
+[[ $(git -C "$server" rev-parse "$branch^") == "$first" ]] || fail "the release is not written on main's tip"
 grep -qF "none is opened without --open" "$work/stdout" || fail "a rehearsal does not say no pull request is opened"
 [[ ! -e $work/log/opened-1.json ]] || fail "a rehearsal opened a pull request"
 
 # With --open: one opened, as a draft of the branch into main.
-passes "the first release" --open o/r main 0.0.1
+passes "the first release" main "$first" --open
 [[ $(field "$work/log/opened-1.json" 'JSON.stringify([value.title, value.head, value.base, value.draft])') == \
   '["chore: release v0.0.1","changeset-release/main","main",true]' ]] ||
   fail "the pull request is not opened as the release's draft: $(cat "$work/log/opened-1.json")"
-field "$work/log/opened-1.json" 'value.body' | grep -qF "$(git -C "$repo" rev-parse main)" ||
+field "$work/log/opened-1.json" 'value.body' | grep -qF "$first" ||
   fail "the description does not name the commit the release is written from"
 grep -qF "pull request #12 opened" "$work/stdout" || fail "it does not say which pull request it opened"
-grep -qF "pulls?state=open&base=main&head=o:changeset-release/main&per_page=100" "$work/log/calls" ||
-  fail "the open pull requests are not read by the branch and the base"
 
-# A second note: main moves, the release is written again from it, the branch
-# is moved by force, and the pull request, marked ready meanwhile, is updated
-# in place and made a draft again, with no second one opened.
-git -C "$repo" checkout -q main
-commit "a second note"
-git -C "$repo" push -q "$server" main
+# A second note, a minor one, merged while the pull request was marked
+# ready: the release written again by Changesets from both notes, the branch
+# moved by force, and the same pull request made a draft again and updated,
+# with no second one opened.
 mark_ready
-release 0.0.2
-passes "the release written again" --open o/r main 0.0.2
+note launch '"xrio-sdk": minor'
+second=$(tip main)
+passes "the release written again from a second note" main "$second" --open
 [[ ! -e $work/log/opened-2.json ]] || fail "a second pull request was opened"
-[[ $(field "$work/log/patched-1.json" 'value.title') == "chore: release v0.0.2" ]] ||
+[[ $(version_on "$branch") == 0.1.0 ]] || fail "the branch does not hold the release v0.1.0"
+# Each note in the changelog of the package it names.
+git -C "$server" show "refs/heads/$branch:apps/xrio/CHANGELOG.md" | grep -qF "The note settings." ||
+  fail "xrio-dev's changelog does not hold the first note"
+git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md" | grep -qF "The note launch." ||
+  fail "xrio-sdk's changelog does not hold the second note"
+[[ $(field "$work/log/patched-1.json" 'value.title') == "chore: release v0.1.0" ]] ||
   fail "the pull request's title is not the new release's"
 [[ $(field "$work/log/graphql-1.json" 'value.variables.id') == PR_twelve ]] ||
   fail "the pull request is not the one made a draft"
 [[ $(field "$work/log/pull.json" 'value.draft') == true ]] || fail "the pull request is not a draft again"
 grep -qF "pull request #12 is the release's, a draft" "$work/stdout" || fail "it does not say it updated #12"
 
-# Written again while still a draft: updated, and not asked to be a draft.
-release 0.0.2
-passes "the release written again, the pull request a draft" --open o/r main 0.0.2
+# The first job run again, after main moved: nothing changed.
+before=$(tip "$branch")
+passes "the first job run again" main "$first" --open
+grep -qF "it changes nothing" "$work/stdout" || fail "a job of an older commit does not say it changes nothing"
+[[ $(tip "$branch") == "$before" && ! -e $work/log/patched-2.json ]] || fail "a job of an older commit changed the release"
+
+# Written again while still a draft: updated, and not asked to be a draft;
+# without --open, an open pull request is still kept.
+passes "the release written again, the pull request a draft" main "$second" --open
 [[ -e $work/log/patched-2.json && ! -e $work/log/graphql-2.json ]] ||
   fail "a draft is not updated, or is made a draft again"
-# Without --open, an open pull request is still kept.
-release 0.0.2
-passes "a rehearsal with the pull request open" o/r main 0.0.2
+passes "a rehearsal with the pull request open" main "$second"
 [[ -e $work/log/patched-3.json ]] || fail "without --open, the open pull request is not updated"
 
-# GitHub cannot make it a draft: stopped.
+# GitHub cannot make it a draft: stopped, the branch left as it was.
 mark_ready
-FAKE_GRAPHQL_ERROR=1 stopped "did not make pull request #12 a draft" "GraphQL's error" --open o/r main 0.0.2
+note fix '"xrio-dev": patch'
+before=$(tip "$branch")
+FAKE_GRAPHQL_ERROR=1 stopped "did not make pull request #12 a draft" "GraphQL's error" main "$(tip main)" --open
+[[ $(tip "$branch") == "$before" ]] || fail "the branch moved though the pull request could not be made a draft"
+
+# Every note reverted: no release planned, so the pull request is closed and
+# the branch removed; run again, nothing is left to do.
+git -C "$repo" fetch -q "$server" "+refs/heads/main:refs/remotes/server/main"
+git -C "$repo" checkout -q --detach server/main
+git -C "$repo" rm -q .changeset/settings.md .changeset/launch.md .changeset/fix.md
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "revert"
+git -C "$repo" push -q "$server" HEAD:refs/heads/main
+passes "every note reverted" main "$(tip main)" --open
+[[ -e $work/log/closed-1.json && ! -e $work/log/pull.json ]] || fail "the pull request of no release is not closed"
+[[ -z $(tip "$branch") ]] || fail "the branch of no release is not removed"
+{ grep -qF "pull request #12 is closed" "$work/stdout" && grep -qF "$branch is removed" "$work/stdout"; } ||
+  fail "it does not say it closed the pull request and removed the branch"
+passes "no release, and none open" main "$(tip main)" --open
+grep -qF "no release of main is open" "$work/stdout" && [[ ! -e $work/log/closed-2.json ]] ||
+  fail "with nothing open, it does not pass quietly"
 
 # GitHub refuses to let Actions open a pull request: the branch pushed alone,
 # said in the log and the run's summary, and the run passes.
-rm "$work/log/pull.json"
-release 0.0.3
-FAKE_OPEN=refused passes "Actions may not open pull requests" --open o/r main 0.0.3
+note again '"xrio-dev": patch'
+FAKE_OPEN=refused passes "Actions may not open pull requests" main "$(tip main)" --open
+[[ $(version_on "$branch") == 0.0.1 ]] || fail "the refused release's branch is not pushed"
 grep -qF "so the branch $branch is pushed alone" "$work/stdout" || fail "the refusal does not say the branch is pushed alone"
 grep -qF "file://$work/server/o/r/compare/main...$branch" "$work/summary" ||
   fail "the summary does not say where to open the pull request"
 [[ ! -e $work/log/pull.json ]] || fail "a refused pull request is kept"
 # Any other refusal, or a failed read, stops it.
-FAKE_OPEN=invalid stopped "GitHub refused to open the pull request of $branch (422)" "another refusal" --open o/r main 0.0.3
-FAKE_PULLS_FAIL=1 stopped "could not be read" "a failed read" --open o/r main 0.0.3
+FAKE_OPEN=invalid stopped "GitHub refused to open the pull request of $branch (422)" "another refusal" main "$(tip main)" --open
+FAKE_PULLS_FAIL=1 stopped "could not be read" "a failed read" main "$(tip main)" --open
+
+# A base whose name holds a plus sign, as a rehearsal's may: its pull
+# request is found again by its encoded name.
+rehearsal='rehearsal/fix+patch'
+git -C "$repo" push -q "$server" "$(tip main):refs/heads/$rehearsal"
+passes "a rehearsal branch with a plus" "$rehearsal" "$(tip "$rehearsal")" --open
+[[ $(field "$work/log/pull.json" 'value.base.ref') == "$rehearsal" ]] || fail "the rehearsal's pull request has another base"
+opened=$(count opened)
+note plus '"xrio-dev": minor' "$rehearsal"
+passes "a rehearsal branch with a plus, again" "$rehearsal" "$(tip "$rehearsal")" --open
+[[ $(count opened) == "$opened" ]] || fail "a second pull request of the rehearsal branch was opened"
+grep -qF "is the release's, a draft" "$work/stdout" || fail "the rehearsal's pull request is not updated"
 
 # Its arguments and the token.
-stopped "is not a release's version" "a version with a v" o/r main v0.0.3
-stopped "is not a release's version" "a pre-release" o/r main 0.0.3-next.1
-stopped "is not a branch's name" "a base that is no branch name" o/r 'main..x' 0.0.3
-stopped "usage" "no version" o/r main
-GITHUB_TOKEN='' stopped "GITHUB_TOKEN is not set" "no token" o/r main 0.0.3
-! grep -qF "$token" "$work/log/calls" "$work/stdout" "$work/stderr" "$work/summary" ||
-  fail "the token is in an argument or a log"
+cd "$work/job"
+args() { # <what it says> <the case> <argument>...
+  local says=$1 named=$2
+  shift 2
+  status=0
+  bash "$here/open-release-pr.sh" "$@" >"$work/stdout" 2>"$work/stderr" || status=$?
+  cat "$work/stdout" "$work/stderr" >>"$work/all-output"
+  { ((status == 2)) && grep -qF -- "$says" "$work/stderr"; } || fail "not stopped with \"$says\" (status $status): $named"
+}
+args "is not a release's version" "a version with a v" o/r main v0.0.3
+args "is not a release's version" "a pre-release" o/r main 0.0.3-next.1
+args "is not a branch's name" "a base that is no branch name" o/r 'main..x' 0.0.3
+args "usage" "no version" o/r main
+GITHUB_TOKEN='' args "GITHUB_TOKEN is not set" "no token" o/r main 0.0.3
+cd "$work"
+! grep -qF "$token" "$work/log/calls" "$work/all-output" "$work/summary" || fail "the token is in an argument or an output"
 grep -qF "Authorization: Bearer $token" "$work/log/input" || fail "the token is not sent as a header"
 
-echo "open-release-pr.sh keeps one release pull request, a draft, and pushes the branch alone where it must"
+echo "open-release-pr.sh keeps one release pull request, a draft, retires it with no release, and pushes the branch alone where it must"

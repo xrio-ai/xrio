@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks version-release.sh, and set-python-version.py through it, against
-# branches of a workspace made here: the packages' manifests, Changesets'
-# configuration and the formatter's, read by this repository's installed
-# Changesets, and the Python SDK's pyproject.toml and uv.lock. Each case
+# branches of the workspace fixtures/release-workspace.sh makes: the
+# packages' manifests, Changesets' configuration and the formatter's, read by
+# this repository's installed Changesets, and the Python SDK's
+# pyproject.toml, whose version line ends in a comment, and uv.lock. Each case
 # starts from main, with the notes it names added, and runs the release on a
 # detached checkout with main made at it, as the release pull request's
 # workflow runs it.
@@ -115,28 +116,9 @@ cannot() { # <what it says> <the case>
   }
 }
 
-# The workspace: the packages at the version they have before a release,
-# Changesets' configuration and the formatter's as this repository has them,
-# so that Changesets formats the changelogs as it will there, and the Python
-# SDK's project and lock. pnpm runs the formatter without checking the
-# install, which here is this repository's.
-git init -q -b main "$repo"
-put package.json '{ "name": "xrio-workspace", "private": true }'
-put pnpm-workspace.yaml $'packages:\n  - apps/*\n  - packages/*\n  - tests\nverifyDepsBeforeRun: false\n'
-put .changeset/config.json "$(cat "$source_repo/.changeset/config.json")"
-cp "$source_repo/dprint.json" "$repo/"
+# The workspace, as fixtures/release-workspace.sh makes it.
+bash "$here/fixtures/release-workspace.sh" "$repo" "$source_repo"
 released=(apps/xrio packages/contract packages/sdk packages/engine packages/driver packages/content)
-packages=(apps/xrio:xrio-dev packages/contract:xrio-contract packages/sdk:xrio-sdk packages/engine:@xrio-dev/engine
-  packages/driver:@xrio-dev/driver packages/content:@xrio-dev/content tests:xrio-tests)
-for package in "${packages[@]}"; do
-  put "${package%%:*}/package.json" "$(printf '{\n  "name": "%s",\n  "version": "0.0.0",\n  "private": true\n}\n' "${package#*:}")"
-done
-# A description whose text holds a version line, which must not be the one set.
-put sdks/python/pyproject.toml $'[project]\nname = "xrio"\ndescription = """\nversion = "0.0.0"\n"""\nversion = "0.0.0"\n'
-put sdks/python/uv.lock $'version = 1\nrevision = 3\nrequires-python = ">=3.10"\n\n[[package]]\nname = "httpx"\nversion = "0.0.0"\nsource = { registry = "https://pypi.org/simple" }\n\n[[package]]\nname = "xrio"\nversion = "0.0.0"\nsource = { editable = "." }\n'
-ln -s "$source_repo/node_modules" "$repo/node_modules"
-echo /node_modules >>"$repo/.git/info/exclude"
-commit base
 
 # No note, an empty note, or a note of a package outside the release: no release.
 start
@@ -156,6 +138,8 @@ writes 0.0.1 "a patch note"
 grep -qF "The command reads its settings again." "$repo/apps/xrio/CHANGELOG.md" || fail "the changelog does not hold the note"
 { grep -qxF 'description = """' "$repo/sdks/python/pyproject.toml" && grep -qxF 'version = "0.0.0"' "$repo/sdks/python/pyproject.toml"; } ||
   fail "the description's text was changed"
+grep -qxF 'version = "0.0.1" # one version for every package' "$repo/sdks/python/pyproject.toml" ||
+  fail "the version line's comment was not kept"
 grep -qxF 'version = "0.0.0"' "$repo/sdks/python/uv.lock" || fail "another locked package's version was changed"
 end
 

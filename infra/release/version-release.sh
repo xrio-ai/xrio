@@ -21,15 +21,16 @@
 #   set-python-version.py holds by Python's own TOML reader;
 # - every note the plan read is removed;
 # - the commit passes check-release-note.sh against the commit it is made on,
-#   as the release pull request it heads will: it removes notes, adds none,
-#   and changes no shipped file but a changelog or a version line.
+#   as a release: it removes notes, adds none, and changes no shipped file
+#   but a changelog or a version line.
 # A plan that would make the release 1.0.0 or more from below it is refused
 # before anything is written, since no note chooses that version.
 #
 # The commit is made as GitHub Actions' bot, unless Git's environment
-# variables name another author or committer, with the message `chore: release v<version>`, and the
-# version written to <version file>. Changesets' output stays in a file, so
-# that no text of a note reaches the log.
+# variables name another author or committer, with the message
+# `chore: release v<version>`, and the version written to <version file>.
+# Changesets' output stays in a file, so that no text of a note reaches the
+# log.
 #
 # Changesets compares with the branch its configuration names, baseBranch,
 # which must be a commit here, though with notes to read that changes
@@ -94,7 +95,7 @@ node -e 'for (const { id } of JSON.parse(require("node:fs").readFileSync(process
 python3 -B "$here/set-python-version.py" sdks/python "$version" || die "the Python SDK could not be set to $version"
 
 refused=0
-git ls-files -z -- 'apps/*/package.json' 'packages/*/package.json' >"$work/manifests" ||
+git ls-files -z -- ':(glob)apps/*/package.json' ':(glob)packages/*/package.json' >"$work/manifests" ||
   die "the released packages could not be listed"
 # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
 node -e '

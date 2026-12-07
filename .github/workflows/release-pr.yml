@@ -7,24 +7,30 @@ name: Release pull request
 # pushed as the branch changeset-release/<branch>, and its one open pull
 # request updated in place and made a draft, or opened as one, as
 # open-release-pr.sh says. A pull request that this job's token moves starts
-# no check, so its checks run when a person marks it ready. With no note that
-# moves a package, there is no release, and it changes nothing.
+# no check, so its checks run when a person marks it ready: CI's and the
+# public text check's, which run on ready_for_review. With no note that moves
+# a package, there is no release, and an open release pull request is closed
+# and its branch removed. A job run again after the branch it was started
+# for moved changes nothing.
 #
 # Off until the first release, before which pull requests add no note: until
-# then it runs only when a person starts it, on a branch, as a rehearsal on
-# a scratch branch does, and opens a pull request only when they ask. It is
-# turned on by the two push lines below, in the change that turns
-# release-note.yml on; it then runs on each push to main, and opens the pull
-# request when none is open. The same change updates the two tests that hold
-# this file as it is: test-release-pr-workflow.mjs, which holds the lines
-# commented, and test-public-text-workflow.mjs, which holds every workflow
-# file's blob.
+# then it runs only when a person starts it, on a branch, main among them, as
+# a rehearsal on a scratch branch does, and opens a pull request only when
+# they ask. It is turned on by the two push lines below, in the change that
+# turns release-note.yml on; it then runs on each push to main, and opens the
+# pull request when none is open. The same change updates the two tests that
+# hold this file as it is: test-release-pr-workflow.mjs, which holds the
+# lines commented, and test-public-text-workflow.mjs, which holds every
+# workflow file's blob.
 #
 # The job can write the repository's contents and pull requests, and nothing
 # else, which pushing the branch and keeping its pull request need; a push,
 # or a person who can start it, starts it, never a pull request. It names no
-# secret, and its token reaches the step that pushes alone, not the install
-# or Changesets. It runs on a runner GitHub hosts and discards after the job.
+# secret. The job's token is named in the step that pushes alone, and
+# checkout, which takes it by its input's default, keeps it out of Git's
+# settings; the runner still holds it for the whole job, as on any job, so
+# the install and Changesets run where a step could read it. It runs on a
+# runner GitHub hosts and discards after the job.
 # test-release-pr-workflow.mjs holds the workflow to these rules.
 on:
   # push:
@@ -73,13 +79,15 @@ jobs:
           [[ $GITHUB_REF == refs/heads/* ]] || { echo "a release is written from a branch, not $GITHUB_REF" >&2; exit 1; }
           git branch main "$HEAD"
           bash infra/release/version-release.sh "$RUNNER_TEMP/version"
-      # With no release planned, the step before said so and wrote no version.
+      # With no release planned, the step before said so and wrote no version,
+      # and an open release is closed.
       - name: Push the release and keep its pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
           OPEN: ${{ github.event_name == 'push' || inputs.open }}
         run: |
-          [[ -e $RUNNER_TEMP/version ]] || exit 0
+          version=none
+          [[ ! -e $RUNNER_TEMP/version ]] || version=$(<"$RUNNER_TEMP/version")
           open=()
           [[ $OPEN != true ]] || open=(--open)
-          bash infra/release/open-release-pr.sh "${open[@]}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$(<"$RUNNER_TEMP/version")"
+          bash infra/release/open-release-pr.sh "${open[@]}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$version"

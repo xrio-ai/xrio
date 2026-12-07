@@ -3,11 +3,13 @@
 # A stand-in for curl, copied as curl first on PATH by
 # test-open-release-pr.sh, that answers as GitHub's APIs do for the calls
 # open-release-pr.sh makes on the repository o/r, keeping its one pull
-# request in $FAKE_LOG/pull.json while it is open. It records each call's
+# request in $FAKE_LOG/pull.json while it is open, and listing it only to a
+# query whose base and head, decoded as GitHub decodes a query, are its own.
+# It records each call's
 # arguments in $FAKE_LOG/calls, after a line "--", and what it read from its
 # standard input, the token's header, in $FAKE_LOG/input; each request's body
-# in $FAKE_LOG/<what>-<n>.json, what being opened, patched or graphql and n
-# counting from 1. Nothing reaches the network. It answers from:
+# in $FAKE_LOG/<what>-<n>.json, what being opened, patched, closed or graphql
+# and n counting from 1; a pull request closed is no longer kept. Nothing reaches the network. It answers from:
 # - FAKE_PULLS_FAIL, set when reading the open pull requests fails;
 # - FAKE_OPEN, how GitHub answers a request to open a pull request: by
 #   default it opens #12, draft as asked; "refused", as GitHub refuses when
@@ -68,7 +70,15 @@ change() { # <script>
 case "$method $url" in
   "GET https://api.example/repos/o/r/pulls?"*)
     [[ -z ${FAKE_PULLS_FAIL:-} ]] || answer 500 <<<'{"message": "Server Error"}'
-    if [[ -e $pull ]]; then answer 200 <<<"[$(<"$pull")]"; else answer 200 <<<'[]'; fi
+    [[ -e $pull ]] || answer 200 <<<'[]'
+    # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
+    answer 200 <<<"$(node -e '
+      const { readFileSync } = require("node:fs")
+      const query = new URLSearchParams(process.argv[1].split("?")[1])
+      const pull = JSON.parse(readFileSync(process.argv[2], "utf8"))
+      const listed = query.get("state") === "open" && query.get("base") === pull.base.ref && query.get("head") === `o:${pull.head.ref}`
+      console.log(listed ? `[${JSON.stringify(pull)}]` : "[]")
+    ' "$url" "$pull")"
     ;;
   "POST https://api.example/repos/o/r/pulls")
     keep opened
@@ -84,6 +94,11 @@ case "$method $url" in
     answer 201 <"$pull"
     ;;
   "PATCH https://api.example/repos/o/r/pulls/12")
+    if [[ $(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).state' "${body#@}") == closed ]]; then
+      keep closed
+      rm "$pull"
+      answer 200 <<<'{"number": 12, "state": "closed"}'
+    fi
     keep patched
     change 'return { title: request.title, body: request.body }'
     answer 200 <"$pull"

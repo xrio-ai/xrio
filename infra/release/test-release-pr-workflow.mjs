@@ -19,8 +19,9 @@
 //    step's GITHUB_TOKEN;
 // 6. it runs install-node.sh, the workspace's install, version-release.sh
 //    from a branch after making main at the commit, and open-release-pr.sh
-//    when a release is written, with --open on a push or when the person
-//    asks, and nothing else;
+//    with the version written, or none when no release is planned, so that
+//    an open release no longer planned is closed, with --open on a push or
+//    when the person asks, and nothing else;
 // 7. runs of a branch go one at a time, each to its end.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
@@ -50,10 +51,11 @@ const writeRun = [
 ].join("\n")
 const writeEnv = { HEAD: "${{ github.sha }}" }
 const pushRun = [
-  "[[ -e $RUNNER_TEMP/version ]] || exit 0",
+  "version=none",
+  "[[ ! -e $RUNNER_TEMP/version ]] || version=$(<\"$RUNNER_TEMP/version\")",
   "open=()",
   "[[ $OPEN != true ]] || open=(--open)",
-  "bash infra/release/open-release-pr.sh \"${open[@]}\" \"$GITHUB_REPOSITORY\" \"$GITHUB_REF_NAME\" \"$(<\"$RUNNER_TEMP/version\")\""
+  "bash infra/release/open-release-pr.sh \"${open[@]}\" \"$GITHUB_REPOSITORY\" \"$GITHUB_REF_NAME\" \"$version\""
 ].join("\n")
 const pushEnv = { GITHUB_TOKEN: "${{ github.token }}", OPEN: "${{ github.event_name == 'push' || inputs.open }}" }
 
@@ -199,7 +201,8 @@ const edits = [
   ],
   ["6", "          git branch main \"$HEAD\"\n", ""],
   ["6", "          HEAD: ${{ github.sha }}", "          HEAD: main"],
-  ["6", "          [[ -e $RUNNER_TEMP/version ]] || exit 0\n", ""],
+  ["6", "          version=none\n", ""],
+  ["6", "          version=none\n", "          [[ -e $RUNNER_TEMP/version ]] || exit 0\n"],
   ["6", "${{ github.event_name == 'push' || inputs.open }}", "true"],
   ["6", "          bash infra/release/version-release.sh", "          true || bash infra/release/version-release.sh"],
   [
