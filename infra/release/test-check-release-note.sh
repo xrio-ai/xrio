@@ -280,6 +280,15 @@ release_head release-and-field
 put packages/sdk/package.json $'{\n  "name": "xrio-sdk",\n  "version": "0.0.1",\n  "private": false\n}\n'
 commit "release v0.0.1 and another field"
 refused "$no_note" "a release pull request that changes a manifest beyond its version" with-note
+release_head release-field-in-place
+# Written as manifest writes it, so that one line of it differs.
+put packages/sdk/package.json "$(printf '{\n  "name": "xrio-sdk",\n  "version": "0.0.0",\n  "private": false\n}\n')"
+commit "release v0.0.1, one manifest changing another field in place of its version"
+refused "$no_note" "a release pull request whose manifest changes another line in place of its version" with-note
+release_head release-version-removed
+put packages/sdk/package.json "$(printf '{\n  "name": "xrio-sdk",\n  "private": true\n}\n')"
+commit "release v0.0.1, one manifest losing its version"
+refused "$no_note" "a release pull request whose manifest loses its version" with-note
 branch versions-alone with-note
 manifest apps/xrio xrio-dev 0.0.1
 commit "a version moved by hand"
