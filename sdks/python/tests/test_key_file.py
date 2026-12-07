@@ -7,6 +7,7 @@ them against a real Engine.
 
 import base64
 import contextlib
+import errno
 import json
 import os
 import platform
@@ -50,6 +51,8 @@ from xrio._key_file import (
     RelativeHome,
     StateDirectoryMade,
     UnreadableFolder,
+    _c_library,
+    _real_path,
     default_state_directory,
     default_state_directory_of,
     is_engine_key,
@@ -517,15 +520,83 @@ def test_reads_a_state_directory_whose_name_is_longer_than_the_system_takes_whol
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows reads a .. by the name's text, as the Engine there does")
-@pytest.mark.parametrize("ahead", [0, 700], ids=["short", "past the system's limit"])
-def test_refuses_a_long_or_short_state_directory_that_goes_up_from_a_file(ahead: int, tmp_path: Path) -> None:
-    # The C library's realpath, the Engine's on Linux, refuses a folder in the name that is not one, however long
-    # the name is, where Python 3.10's realpath would read the folder above, whose key it would take.
+def test_refuses_a_state_directory_past_the_systems_limit_that_goes_up_from_a_file(tmp_path: Path) -> None:
+    # The C library's realpath, the Engine's, refuses it: glibc's reads the name a part at a time and meets the folder
+    # that is not one, and macOS's refuses the name as too long; Python's own realpath, on 3.10 to 3.12, would read the
+    # folder above, whose key it would take.
     write_key(tmp_path, KEY)
     (tmp_path / "sub").mkdir()
     (tmp_path / "marker").write_text("")
     with pytest.raises(KeyFileError, match="cannot be read"):
-        read_key(str(tmp_path) + "/sub/.." * ahead + "/marker/..")
+        read_key(str(tmp_path) + "/sub/.." * 700 + "/marker/..")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reads a .. by the name's text, as the Engine there does")
+@pytest.mark.skipif(
+    sys.platform != "darwin" and platform.libc_ver()[0] != "glibc",
+    reason="glibc's and macOS's realpath are the C libraries whose reading of the name is known",
+)
+def test_reads_a_state_directory_that_goes_up_from_a_file_as_the_c_library_does(tmp_path: Path) -> None:
+    # glibc's realpath, the Engine's on Linux, refuses a folder in the name that is not one; macOS's, the Engine's
+    # there, takes the file's own folder, whose key the client then reads, as the Engine would read it.
+    write_key(tmp_path, KEY)
+    (tmp_path / "marker").write_text("")
+    name = str(tmp_path) + "/marker/.."
+    if sys.platform == "darwin":
+        assert read_key(name) == KEY
+    else:
+        with pytest.raises(KeyFileError, match="cannot be read"):
+            read_key(name)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' resolver is not the C library's")
+@pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
+def test_resolves_a_name_as_the_engines_realpath_does(tmp_path: Path) -> None:
+    # The Engine resolves a state directory with Node's fs.promises.realpath, the C library's realpath by the symbol
+    # a program built on the system calls, which on macOS is realpath$DARWIN_EXTSN where ctypes finds realpath. Each
+    # name resolves to the same path in both, the folder's own case and form of a character included where the file
+    # system gives them, or is refused by both with the same error.
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "state").mkdir()
+    (tmp_path / "café").mkdir()
+    (tmp_path / "marker").write_text("")
+    (tmp_path / "here").symlink_to(".")
+    (tmp_path / "first").symlink_to("state")
+    (tmp_path / "second").symlink_to("first")
+    base = str(tmp_path)
+    names = [
+        base + "/state",
+        base + "/second",
+        base + "/missing",
+        base + "/marker/..",
+        base + "/marker/inside",
+        base + "/sub/.." * 700,
+        base + "/sub/.." * 700 + "/marker/..",
+        base + "/here" * 50,
+        base + "/" + "a" * 256,
+        base + "/STATE",
+        base + "/café",
+    ]
+    script = (
+        "const { realpath } = require('fs/promises');"
+        "const refused = (error) => ({ code: error.code });"
+        "Promise.all(JSON.parse(process.argv[1]).map((name) => realpath(name).catch(refused)))"
+        ".then((found) => process.stdout.write(JSON.stringify(found)))"
+    )
+    engines = json.loads(
+        subprocess.run(
+            ["node", "-e", script, json.dumps(names)], capture_output=True, text=True, encoding="utf-8", check=True
+        ).stdout
+    )
+
+    def clients(name: str) -> str | dict[str, str]:
+        try:
+            return _real_path(name, sys.platform)
+        except OSError as error:
+            # _real_path raises with the C library's own error number, so one without a number matches no code.
+            return {"code": errno.errorcode.get(error.errno or 0, "no error number")}
+
+    assert [clients(name) for name in names] == engines
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the C library's own count of links, which POSIX's realpath keeps")
