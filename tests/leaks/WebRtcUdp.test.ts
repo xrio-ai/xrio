@@ -10,19 +10,16 @@
  *
  * On Linux in a network namespace from `network.sh`; on macOS on the Mac's
  * own network, alone on it, with `Machine.ts`'s witnesses and their limits.
- * The source that carries UDP is read where the browser presents Personas
- * alone: the Engine tells the browser a Session's proxy carries UDP in the
- * command that makes a Session's context, which the browser takes only with
- * a Persona for now; where it presents the machine instead, as on macOS, the
- * Engine makes a Session as a plain BrowserContext, which carries no such
- * setting, so that Session's WebRTC sends no UDP whatever its Route carries.
- * The case runs there once such a Session is made as a Session.
+ * Each Session is made as the Engine makes it, by the command that makes a
+ * Session's context and tells the browser whether its proxy carries UDP: with
+ * a Persona where the browser presents Personas, and with none where it
+ * presents the machine, as on macOS.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Guard, Relay } from "@xrio-dev/engine"
-import { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
+import { personasHere } from "@xrio-dev/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -196,7 +193,7 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
   const page = yield* Page.open(
     yield* BrowserContext.make(connection, {
       proxyServer: plain.proxyServer,
-      ...(personasHere ? { session: windowsSession(version) } : {})
+      session: personasHere ? windowsSession(version) : {}
     })
   )
   const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
@@ -211,9 +208,8 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
 layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
   it.effect.skipIf(!machineRunsHere)(
     "a Session's WebRTC UDP goes through a Proxy Source that carries it, its .local host candidate reveals no address of the machine, and a Session after it whose source carries none sends no UDP",
-    (test) =>
+    () =>
       Effect.gen(function*() {
-        test.skip(!personasHere, withoutPersonas)
         const stood = yield* setUp()
         const { exit, machine, pin, relay, stun } = stood
         yield* runWatched(machine, pin, (started) =>
@@ -231,7 +227,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             const page = yield* Page.open(
               yield* BrowserContext.make(connection, {
                 proxyServer: carrying.proxyServer,
-                session: { ...windowsSession(version), proxyCarriesUdp: true }
+                session: personasHere
+                  ? { ...windowsSession(version), proxyCarriesUdp: true }
+                  : { proxyCarriesUdp: true }
               })
             )
             const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))

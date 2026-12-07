@@ -32,7 +32,7 @@ import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
 import { executableOfBuildCarrying, forVersion } from "./BuildFolder.ts"
-import { maxMindDb, temporaryFile } from "./MaxMindDb.ts"
+import { type Entry, maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
 import { Refusal } from "./StandIn.ts"
 import {
@@ -91,11 +91,7 @@ const poolOfXrioBrowser = (
     launch
 ) =>
   Effect.gen(function*() {
-    const browser = yield* makeStandInBrowser(
-      (command) =>
-        Effect.succeed(command.method === "Xrio.createSessionContext" ? { browserContextId: "persona" } : undefined),
-      { product: `HeadlessChrome/${version}` }
-    )
+    const browser = yield* makeStandInBrowser(undefined, { product: `HeadlessChrome/${version}`, xrioBrowser: true })
     const provided = yield* Layer.build(yield* services)
     return yield* SessionPool.make({
       browser: { executablePath, screen: { width: 1, height: 1 }, environment: {} },
@@ -576,16 +572,20 @@ describe("routeCountry", () => {
   )
 })
 
-/** The pool's other services: a Relay, a location database with nothing in it, and the content package. */
-const services = Effect.map(
-  temporaryFile(maxMindDb([])),
-  (path) =>
-    Layer.mergeAll(
-      Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] }))),
-      LocationDatabase.layer(path),
-      Content.layer
-    )
-)
+/** The pool's other services: a Relay, a location database that holds `places`, and the content package. */
+const servicesPlacing = (places: ReadonlyArray<Entry>) =>
+  Effect.map(
+    temporaryFile(maxMindDb(places)),
+    (path) =>
+      Layer.mergeAll(
+        Relay.layer().pipe(Layer.provide(Guard.layer({ allow: [] }))),
+        LocationDatabase.layer(path),
+        Content.layer
+      )
+  )
+
+/** The pool's other services, with a location database with nothing in it. */
+const services = servicesPlacing([])
 
 /** Builds a pool with a browser that does not exist, which only a wrong Proxy Source stops before it starts. */
 const makePool = (proxySource: SessionPool.ProxySource) =>
@@ -678,6 +678,10 @@ interface PoolOptions {
   readonly browserLimits?: BrowserHealth.BrowserLimitsSettings
   /** How it launches each browser, given the stand-in: the stand-in's own launch by default. */
   readonly launchOf?: (browser: StandInBrowser) => SessionPool.SessionPoolOptions["launch"]
+  /** The stand-in as Xrio Browser of `version`, its build at `executablePath`: Chrome by default. */
+  readonly xrioBrowser?: { readonly executablePath: string; readonly version: string }
+  /** What its location database places: nothing by default. */
+  readonly places?: ReadonlyArray<Entry>
 }
 
 /**
@@ -689,11 +693,19 @@ interface PoolOptions {
  */
 const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: PoolOptions = {}) =>
   Effect.gen(function*() {
-    const browser = yield* makeStandInBrowser(answer)
+    const { xrioBrowser } = options
+    const browser = yield* makeStandInBrowser(
+      answer,
+      xrioBrowser === undefined ? {} : { product: `HeadlessChrome/${xrioBrowser.version}`, xrioBrowser: true }
+    )
     // Built in the test's scope, so that they outlive the pool's making.
-    const provided = yield* Layer.build(yield* services)
+    const provided = yield* Layer.build(yield* servicesPlacing(options.places ?? []))
     const pool = yield* SessionPool.make({
-      browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1, height: 1 }, environment: {} },
+      browser: {
+        executablePath: xrioBrowser?.executablePath ?? "/nonexistent/stand-in",
+        screen: { width: 1, height: 1 },
+        environment: {}
+      },
       launch: options.launchOf?.(browser) ?? browser.launch,
       echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
       browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
@@ -1057,6 +1069,76 @@ interface Line {
   readonly reason: unknown
   readonly cause: string
 }
+
+/** The operating system of the machine the tests run on, as a Session presents it. */
+const machine: PersonaOs = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+
+/** What a Persona library entry's file says of its device: its operating system. */
+const EntryOs = Schema.fromJsonString(Schema.Struct({
+  device: Schema.Struct({ operatingSystem: Schema.Struct({ name: Schema.String }) })
+}))
+
+/**
+ * The executable path of a build of Xrio Browser, as `executableOfBuildCarrying`
+ * makes it, whose library holds no device of this machine's operating system:
+ * a Session of it that asks for this machine's presents the machine, on Linux
+ * too, where Xrio Browser presents Personas.
+ */
+const executableOfBuildWithoutMachineDevices = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const executablePath = yield* executableOfBuildCarrying()
+  const library = path.join(path.dirname(executablePath), "personas")
+  for (const name of yield* fileSystem.readDirectory(library)) {
+    const entry = Schema.decodeUnknownSync(EntryOs)(yield* fileSystem.readFileString(path.join(library, name)))
+    if (entry.device.operatingSystem.name === machine) yield* fileSystem.remove(path.join(library, name))
+  }
+  return executablePath
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, in Xrio Browser, of a Session that presents the machine",
+  (it) => {
+    it.effect(
+      "makes it and its check by the Session's own command, with no Persona and no languages, its timezone and whether its proxy carries UDP in the command",
+      () =>
+        Effect.gen(function*() {
+          const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+          const berlin = {
+            city: { names: { en: "Berlin" } },
+            country: { iso_code: "DE" },
+            location: { latitude: 52.5244, longitude: 13.4105 }
+          }
+          const { browser, pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")), undefined, {
+            xrioBrowser: { executablePath: yield* executableOfBuildWithoutMachineDevices, version },
+            places: [["1.1.1.0/24", berlin]]
+          })
+          const session = yield* pool.fresh({ checkMaxWait, os: machine })
+          assert.isTrue(pool.xrioBrowser)
+          assert.strictEqual(session.os, machine)
+          assert.isUndefined(session.personaId)
+          // Direct, whose route carries UDP, on the Relay's port.
+          const made = browser.madeWith(session.browserContext.id)
+          const proxyServer = made?.["proxyServer"]
+          assert.match(String(proxyServer), /^http:\/\/127\.0\.0\.1:\d+$/)
+          assert.strictEqual(browser.madeBy(session.browserContext.id), "Xrio.createSessionContext")
+          assert.deepStrictEqual(made, {
+            proxyServer,
+            proxyBypassList: "<-loopback>",
+            timezone: "Europe/Berlin",
+            proxyCarriesUdp: true
+          })
+          // Its check's, made just before it on the same route, with nothing in it to present.
+          const contexts = browser.browserContexts()
+          const check = contexts[contexts.indexOf(session.browserContext.id) - 1] ?? ""
+          assert.strictEqual(browser.madeBy(check), "Xrio.createSessionContext")
+          assert.deepStrictEqual(browser.madeWith(check), { proxyServer, proxyBypassList: "<-loopback>" })
+          // The browser sets its timezone, which DevTools then does not give.
+          assert.deepStrictEqual(receivedOf(browser, "Emulation.setTimezoneOverride"), [])
+        }).pipe(Effect.scoped)
+    )
+  }
+)
 
 /** `effect` with every line logged, its own fibers' and those they fork, kept in `lines`. */
 const keepingLines = (lines: Array<Line>) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>

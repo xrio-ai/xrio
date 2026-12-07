@@ -40,6 +40,8 @@ export interface StandInBrowser {
   readonly waitFor: (matches: (command: Command) => boolean) => Effect.Effect<Command>
   /** The parameters the BrowserContext `browserContextId` was made with. */
   readonly madeWith: (browserContextId: string) => Readonly<Record<string, unknown>> | undefined
+  /** The command that made the BrowserContext `browserContextId`. */
+  readonly madeBy: (browserContextId: string) => string | undefined
   /** The ids of the BrowserContexts made so far, in the order they were made. */
   readonly browserContexts: () => ReadonlyArray<string>
 }
@@ -54,13 +56,20 @@ const chrome = "HeadlessChrome/156.0.0.0"
 export interface StandInOptions {
   /** The product it says it is, such as `HeadlessChrome/156.0.8078.80`: `HeadlessChrome/156.0.0.0` by default. */
   readonly product?: string
+  /**
+   * Whether it is Xrio Browser, which makes a BrowserContext for
+   * `Xrio.createSessionContext` as for `Target.createBrowserContext`, whatever
+   * its parameters: Chrome, which knows no `Xrio.` command, by default.
+   */
+  readonly xrioBrowser?: boolean
 }
 
 /**
  * A browser in memory for the Session Pool's tests: it makes BrowserContexts
- * and pages as any Chrome does, refuses Xrio Browser's own commands, and
- * gives every other command an empty result, unless `answer` answers it. It
- * says it is Chrome, or the product `options` gives. It answers until the
+ * and pages as any Chrome does, refuses Xrio Browser's own commands unless
+ * `options` says it is Xrio Browser, and gives every other command an empty
+ * result, unless `answer` answers it. It says it is Chrome, or the product
+ * `options` gives. It answers until the
  * calling scope has closed what was made in it after the stand-in.
  */
 export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefined), options: StandInOptions = {}) =>
@@ -77,20 +86,27 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
     const waiting = new Set<
       { readonly matches: (command: Command) => boolean; readonly found: Deferred.Deferred<Command> }
     >()
-    const contexts = new Map<string, Readonly<Record<string, unknown>>>()
+    const contexts = new Map<
+      string,
+      { readonly method: string; readonly params: Readonly<Record<string, unknown>> }
+    >()
     let made = 0
 
     const own = (command: Command): object | Refusal => {
+      const makesContext = command.method === "Target.createBrowserContext" ||
+        (options.xrioBrowser === true && command.method === "Xrio.createSessionContext")
+      if (makesContext) {
+        const browserContextId = `C${++made}`
+        contexts.set(browserContextId, { method: command.method, params: command.params })
+        return { browserContextId }
+      }
       // As Chrome, which knows none of Xrio Browser's own commands.
-      if (command.method.startsWith("Xrio.")) return new Refusal(`'${command.method}' wasn't found`, methodNotFound)
+      if (command.method.startsWith("Xrio.") && options.xrioBrowser !== true) {
+        return new Refusal(`'${command.method}' wasn't found`, methodNotFound)
+      }
       switch (command.method) {
         case "Browser.getVersion":
           return version
-        case "Target.createBrowserContext": {
-          const browserContextId = `C${++made}`
-          contexts.set(browserContextId, command.params)
-          return { browserContextId }
-        }
         case "Target.createTarget":
           return { targetId: `T${++made}` }
         case "Target.attachToTarget":
@@ -122,7 +138,8 @@ export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefin
           waiting.add({ matches, found })
           return Deferred.await(found)
         }),
-      madeWith: (browserContextId) => contexts.get(browserContextId),
+      madeWith: (browserContextId) => contexts.get(browserContextId)?.params,
+      madeBy: (browserContextId) => contexts.get(browserContextId)?.method,
       browserContexts: () => Array.from(contexts.keys())
     }
 

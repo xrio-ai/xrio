@@ -852,8 +852,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       Effect.gen(function*() {
         const { origin, received } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        // In Xrio Browser on Linux, a Persona, whose timezone the browser
-        // sets itself; elsewhere, the machine, whose timezone DevTools gives.
+        // In Xrio Browser, a Session whose timezone the browser sets itself,
+        // with a Persona on Linux and without one elsewhere; in any other
+        // browser, the machine, whose timezone DevTools gives.
         const session = yield* pool.fresh()
         received.length = 0
         yield* Effect.scoped(Effect.gen(function*() {
@@ -879,7 +880,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           })
         )
         assert.isTrue(report !== undefined && at <= deadline, `${session.os}: no pagehide report within ${maxWait}`)
-        assert.strictEqual(report?.froze, session.personaId === undefined, session.os)
+        assert.strictEqual(report?.froze, !pool.xrioBrowser, session.os)
       })
   )
 

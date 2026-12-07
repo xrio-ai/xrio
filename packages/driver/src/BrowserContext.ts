@@ -24,16 +24,26 @@ export interface BrowserContextOptions {
    */
   readonly proxyServer?: string
   /**
-   * What the Session presents. Only Xrio Browser can apply it, which it does
-   * before any page exists in the BrowserContext; any other Chrome refuses the
-   * command. Without it, the BrowserContext is the one any Chrome creates.
+   * The Session's settings, which make the BrowserContext a Session's. Only
+   * Xrio Browser can apply them, which it does before any page exists in the
+   * BrowserContext; any other Chrome refuses the command. Without them, the
+   * BrowserContext is the one any Chrome creates.
    */
-  readonly session?: SessionSettings
+  readonly session?: SessionSettings | MachineSessionSettings
 }
 
 /** A Session's Persona, the timezone and languages of its Exit IP, and whether its proxy carries UDP. */
-export interface SessionSettings {
+export interface SessionSettings extends Omit<MachineSessionSettings, "persona"> {
   readonly persona: Persona
+}
+
+/**
+ * The settings of a Session that presents the machine itself, with no
+ * Persona: the timezone and languages of its Exit IP, and whether its proxy
+ * carries UDP. Xrio Browser applies them as it does a Persona's Session's.
+ */
+export interface MachineSessionSettings {
+  readonly persona?: never
   /** IANA time zone, such as `Europe/Berlin`. Without one, the host's stays. */
   readonly timezone?: string
   /**
@@ -90,7 +100,7 @@ export const make = Effect.fn("BrowserContext.make")(function*(
       "Xrio.createSessionContext",
       (method, sendOptions) =>
         connection.send(method, {
-          persona: session.persona,
+          ...(session.persona === undefined ? {} : { persona: session.persona }),
           ...proxy,
           ...(session.timezone === undefined ? {} : { timezone: session.timezone }),
           ...(session.languages === undefined ? {} : { languages: session.languages }),
