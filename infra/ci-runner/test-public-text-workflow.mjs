@@ -69,7 +69,7 @@ const expectedEntries = new Map([
   ["ci.yml", "100644 2a27aebe24a2d1a6be68ada529b4942841cee579"],
   ["image.yml", "100644 807829757ad89fe55d1c92eaa5ee9d5509009d87"],
   ["package-release.yml", "100644 a4576fc2e93ce34f238191aad363243e78597346"],
-  ["publish-packages.yml", "100644 043b3a562d8f80401131cc63b3b2960fbb0617fc"],
+  ["publish-packages.yml", "100644 1aca741efba17d9fa173953a30f553ed5b56f42a"],
   ["public-text.yml", "100644 d6f694156121e7f576e1e86bc1802045efeaa743"],
   ["release-list.yml", "100644 2f5f2f6bf5eeefceeb6f80f553204c57a40d24bd"],
   ["release-note.yml", "100644 010161a388bbec306c9847b508ce8840dcc223a5"],

@@ -48,8 +48,10 @@ export const BrowserLimits = Schema.Struct({
    * public sites eight at once, 896 MiB, so that work alone does not pass
    * it. Its renderers hold its Sessions' pages and end with them, so they
    * tell how much work it has, not how far it has grown: in the same
-   * Fetches they took up to 3.8 GiB more. Only on Linux, where the memory
-   * can be read (`BrowserMemory.measurable`).
+   * Fetches they took up to 3.8 GiB more. Each process's memory is its
+   * system's measure of it (`BrowserMemory.ProcessMemory`): on Linux, its
+   * proportional set size, which the figures above are; on macOS, its
+   * physical footprint; on Windows, its private bytes.
    */
   maxMemoryMiB: Count.pipe(Schema.withDecodingDefault(defaultMaxMemoryMiB))
 })
@@ -152,20 +154,20 @@ const isTimeout = (error: unknown) =>
 
 /**
  * Checks the browser on `connection`: whether it answers within
- * `answerTimeoutMs`, and, if `memory` and where it can be read, whether it
- * has grown past `maxMemoryMiB`, reading only the processes that `counts`.
- * Its list of processes, which the memory is read from, must come within
+ * `answerTimeoutMs`, and, given a `memory` reader, whether it has grown past
+ * `maxMemoryMiB`, reading only the processes that `counts`. Its list of
+ * processes, which the memory is read from, must come within
  * `answerTimeoutMs` too. Each command is asked again, with as long again,
  * each time it timed out while the browser sent pieces of a long message,
  * which its answer comes after (`pastLongMessages`). Memory that cannot be
- * read, from that list, which the browser may refuse, or from `/proc`, tells
- * nothing of whether the browser works, and leaves it healthy, with a debug
- * log; the memory limit then does not apply to that check.
+ * read, from that list, which the browser may refuse, or from the system,
+ * tells nothing of whether the browser works, and leaves it healthy, with a
+ * debug log; the memory limit then does not apply to that check.
  */
 export const check = Effect.fn("BrowserHealth.check")(function*(
   connection: Connection.Connection,
   limits: BrowserLimits,
-  memory: boolean
+  memory: BrowserMemory.Reader | undefined
 ) {
   const timeout = Duration.millis(limits.answerTimeoutMs)
   const answer = yield* pastLongMessages(
@@ -184,11 +186,15 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
   )
   if (answer === "unanswered") return { _tag: "Unanswered" } satisfies Health
   if (answer === "disconnected") return { _tag: "Disconnected" } satisfies Health
-  if (!memory || !BrowserMemory.measurable) return { _tag: "Healthy" } satisfies Health
+  if (memory === undefined) return { _tag: "Healthy" } satisfies Health
   // The browser lists its processes as it answers any other command, so a
   // list that does not come in time is a hang too, found within the same
   // interval and timeout as one before the first command.
-  return yield* pastLongMessages(connection, timeout, (within) => BrowserMemory.processes(connection, within, counts))
+  return yield* pastLongMessages(
+    connection,
+    timeout,
+    (within) => BrowserMemory.processes(connection, within, counts, memory)
+  )
     .pipe(
       Effect.map((processes): Health => {
         const bytes = processes.reduce((total, process) => total + process.bytes, 0)
@@ -212,7 +218,7 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
 export const checkTimed = Effect.fn("BrowserHealth.checkTimed")(function*(
   connection: Connection.Connection,
   limits: BrowserLimits,
-  memory: boolean
+  memory: BrowserMemory.Reader | undefined
 ) {
   const [took, health] = yield* Effect.timed(check(connection, limits, memory))
   return { health, waitedMs: Math.round(Duration.toMillis(took)) }

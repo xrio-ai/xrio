@@ -13,9 +13,14 @@ export interface ProcessMemory {
   /** Its process id. */
   readonly id: number
   /**
-   * Its proportional set size, in bytes: the memory it has resident, each
-   * page shared with other processes counted in equal parts among them, so
-   * that the processes of a browser add up to what they take together.
+   * The memory it takes, in bytes, as its system measures it. On Linux, its
+   * proportional set size: the memory it has resident, each page shared
+   * with other processes counted in equal parts among them, so that the
+   * processes of a browser add up to what they take together. On macOS, its
+   * physical footprint, and on Windows, its private bytes: the memory it
+   * holds alone, resident or not, which each system gives as a process's
+   * own and Chromium's own measures read as its footprint; neither system
+   * tells a shared page's part.
    */
   readonly bytes: number
 }
@@ -47,12 +52,23 @@ export const parseSmapsRollup = Effect.fn("BrowserMemory.parseSmapsRollup")(func
   return kibibytes * 1024
 })
 
+/** The memory of one of a browser's processes could not be read. */
+export class MemoryUnread extends Schema.TaggedError<MemoryUnread>()("MemoryUnread", {
+  /** The process's id. */
+  id: Schema.Number,
+  reason: Schema.String
+}) {}
+
 /**
- * Whether `processes` can tell the browser's memory here: on Linux, the only
- * system whose processes' proportional set sizes can be read without
- * starting a program.
+ * How the memory of a process is read, by the measure its system gives a
+ * process's own memory: on Linux, its proportional set size; on macOS and
+ * Windows, the figure that system gives for memory a process holds alone
+ * ({@link ProcessMemory}'s `bytes`).
  */
-export const measurable = process.platform === "linux"
+export interface Reader {
+  /** The memory the process `id` takes, in bytes, or undefined once it has ended. */
+  readonly bytesOf: (id: number) => Effect.Effect<number | undefined, MemoryUnread>
+}
 
 /**
  * Whether reading a process's `/proc` file failed because the process has
@@ -69,29 +85,44 @@ const ended = (error: PlatformError.PlatformError) =>
   )
 
 /**
+ * On Linux, the reader of a process's proportional set size from its
+ * `/proc` file `smaps_rollup`.
+ */
+export const procReader = Effect.fn("BrowserMemory.procReader")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const reader: Reader = {
+    bytesOf: Effect.fn("BrowserMemory.proportionalSetSizeOf")(function*(id: number) {
+      return yield* fileSystem.readFileString(`/proc/${id}/smaps_rollup`).pipe(
+        Effect.flatMap(parseSmapsRollup),
+        Effect.catchIf(
+          (error) => error._tag === "PlatformError" && ended(error),
+          () => Effect.undefined
+        ),
+        Effect.mapError((error) => new MemoryUnread({ id, reason: error.message }))
+      )
+    })
+  }
+  return reader
+})
+
+/**
  * The memory each of the browser's processes of a type `included` takes, of
- * those it lists, read from `/proc`; a process that ends while it is read is
- * left out. Only where the browser's memory is `measurable`: elsewhere,
- * Linux's `/proc` cannot be read, and this fails. Fails as well when the
- * browser does not list them within `timeout`.
+ * those it lists, read by `reader`; a process that ends while it is read is
+ * left out. Fails when one cannot be read, and when the browser does not
+ * list them within `timeout`.
  */
 export const processes = Effect.fn("BrowserMemory.processes")(function*(
   connection: Connection.Connection,
   timeout: Duration.Input,
-  included: (type: string) => boolean
+  included: (type: string) => boolean,
+  reader: Reader
 ) {
-  const fileSystem = yield* FileSystem.FileSystem
   const { processInfo } = yield* connection.send("SystemInfo.getProcessInfo", {}, { timeout })
   const measured = yield* Effect.forEach(
     processInfo.filter(({ type }) => included(type)),
     ({ id, type }) =>
-      fileSystem.readFileString(`/proc/${id}/smaps_rollup`).pipe(
-        Effect.flatMap(parseSmapsRollup),
-        Effect.map((bytes): ReadonlyArray<ProcessMemory> => [{ type, id, bytes }]),
-        Effect.catchIf(
-          (error) => error._tag === "PlatformError" && ended(error),
-          () => Effect.succeed([])
-        )
+      reader.bytesOf(id).pipe(
+        Effect.map((bytes): ReadonlyArray<ProcessMemory> => bytes === undefined ? [] : [{ type, id, bytes }])
       )
   )
   return measured.flat()
