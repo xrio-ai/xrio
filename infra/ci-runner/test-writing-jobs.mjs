@@ -34,12 +34,15 @@
 // A job holds a permission it names, or else what its workflow names; one
 // with neither is taken to hold the repository's default, which can write.
 // It names a secret in its own text or in its workflow's env, which every
-// job takes. Comment lines are not read, by the file's language: # in a
+// job takes, and a reusable-workflow caller can also inherit secrets. A
+// caller that can write or passes secrets must use a local workflow whose
+// jobs this guard reads. The guard reads shell by patterns for literal
+// paths and cd, line continuations, message quotes, command substitutions
+// and command separators. Comment lines are ignored by file language: # in a
 // step's run, a shell or a Python script, and //, /* or * in a Node or
-// TypeScript one; nor the quoted text of a line that starts with echo or
-// printf, a message, though the rest of the line is read, as a pipe after
-// it, and so is a command substitution inside its double quotes, which the
-// shell runs; a script that a message names is not followed. Nor is the
+// TypeScript one. The quoted arguments of a leading echo or printf are
+// ignored, with any substitutions the shell runs and later commands kept.
+// A script a message names is not followed. Nor is the
 // text of a test read, a file whose name starts with test- or test_ or one
 // under a fixtures/ folder, which holds such commands as data. A
 // stated limit: a file a Node or Python script names is not followed,
@@ -64,38 +67,90 @@ const installers = [
   /\b(?:pnpm|npm|yarn)\s+(?:[^\s|;&]+\s+)*?(?:install|i|add|ci)\b/u,
   /\b(?:npx|pnpx|uvx|pipx|bunx)\b/u,
   /\b(?:pnpm|yarn)\s+dlx\b/u,
-  /\bnpm\s+(?:exec|x)\b/u,
+  /\bnpm\s+(?:[^\s|;&]+\s+)*?(?:exec|x)\b/u,
   /\bbun\s+(?:install|i|add|x)\b/u,
   /\bpip3?\s+install\b/u,
   /\bpython3?\s+(?:-\S+\s+)*-m\s+pip\s+install\b/u,
   /\buv\s+(?:[^\s|;&]+\s+)*?(?:sync|add|run|pip\s+install|tool\s+(?:install|run))\b/u,
   /\bpoetry\s+install\b/u
 ]
-const secretNamed = /\bsecrets\s*[.[]|\bsecrets\s*:\s*inherit\b|\btoJSON\s*\(\s*secrets\s*\)/iu
+const secretNamed = /\bsecrets\s*[.[]|\btoJSON\s*\(\s*secrets\s*\)/iu
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
-// The command substitutions in <quoted>, a double-quoted word, which the
-// shell runs, joined.
-const substitutions = (quoted) => (quoted.match(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/gu) ?? []).join(" ")
-// The text of <path>'s lines, or a step's run with no path, but its comments,
-// by the file's language, and the quoted text of a message, all but the
-// command substitutions in its double quotes.
+
+// Return the end of a quote or parenthesized command, including its closer.
+// Quotes inside a substitution have their own delimiters.
+const shellEnd = (line, start, closer) => {
+  let index = start
+  while (index < line.length) {
+    const character = line[index]
+    if (character === closer) return index + 1
+    if (closer === "'") {
+      index += 1
+    } else if (character === "\\") {
+      index += 2
+    } else if (line.startsWith("$(", index)) {
+      index = shellEnd(line, index + 2, ")")
+    } else if (character === "`" || (closer !== "\"" && (character === "'" || character === "\""))) {
+      index = shellEnd(line, index + 1, character)
+    } else if (closer === ")" && character === "(") {
+      index = shellEnd(line, index + 1, ")")
+    } else {
+      index += 1
+    }
+  }
+  return line.length
+}
+
+// Keep the code a message runs, including later commands, and leave out its
+// quoted prose so that mentioning a package or a script does not count.
+const messageCommands = (line, start) => {
+  let kept = line.slice(0, start)
+  let doubleQuoted = false
+  let index = start
+  while (index < line.length) {
+    const character = line[index]
+    if (character === "\\") {
+      if (!doubleQuoted) kept += line.slice(index, index + 2)
+      index += 2
+    } else if (!doubleQuoted && character === "'") {
+      index = shellEnd(line, index + 1, "'")
+      kept += " "
+    } else if (character === "\"") {
+      doubleQuoted = !doubleQuoted
+      kept += " "
+      index += 1
+    } else if (line.startsWith("$(", index) || character === "`") {
+      const end = character === "`" ? shellEnd(line, index + 1, character) : shellEnd(line, index + 2, ")")
+      kept += line.slice(index, end)
+      index = end
+    } else if (!doubleQuoted && (";|".includes(character) || line.startsWith("&&", index))) {
+      return kept + line.slice(index)
+    } else {
+      if (!doubleQuoted) kept += character
+      index += 1
+    }
+  }
+  return kept
+}
+
+// Keep logical command lines apart from comments and quoted message prose.
 const commands = (text, path = "") => {
   const comment = /\.(?:mjs|ts)$/u.test(path) ? /^\s*(?:\/\/|\/\*|\*)/u : /^\s*#/u
-  return text.split("\n").filter((line) => !comment.test(line)).map((line) =>
-    /^\s*(?:echo|printf)\b/u.test(line)
-      ? line.replaceAll(
-        /'[^']*'|"(?:\\.|[^"\\])*"/gu,
-        (quoted) => quoted.startsWith("\"") ? substitutions(quoted) : "''"
-      )
-      : line
-  ).join("\n")
+  const shell = path === "" || path.endsWith(".sh")
+  const logicalText = shell ? text.replace(/\\\r?\n/gu, "") : text
+  return logicalText.split("\n").filter((line) => !comment.test(line)).map((line) => {
+    const message = shell && /^\s*(?:echo|printf)\b/u.exec(line)
+    return message ? messageCommands(line, message[0].length) : line
+  }).join("\n")
 }
 // The folders a literal cd in <text> names, read from <directory>.
 const cdFolders = (text, directory) =>
   [...text.matchAll(/(?:^|[\s;&|(])cd\s+(["']?)([\w./-]+)\1(?=$|[\s;&|)])/gmu)].map(([, , folder]) =>
-    join(directory, folder)
+    relative(root, resolve(root, directory, folder))
+  ).filter((folder) =>
+    !folder.startsWith("..") && existsSync(join(root, folder)) && statSync(join(root, folder)).isDirectory()
   )
 // Whether <path> is a test's, whose text holds what it checks as data.
 const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
@@ -121,23 +176,24 @@ const namedFiles = (text, folders) =>
 // names it, and from the root.
 const installingLine = (run, directory, read) => {
   const seen = new Set()
-  const ran = commands(run)
-  const inherited = [directory, ...cdFolders(ran, directory)]
-  const pending = namedFiles(ran, [...inherited, ""])
-  const texts = [["the run", ran]]
+  const pending = [{ path: "", directory }]
   while (pending.length > 0) {
-    const path = pending.shift()
-    if (seen.has(path)) continue
-    seen.add(path)
-    const text = commands(read(path), path)
-    if (!isTest(path)) texts.push([path, text])
-    if (path.endsWith(".sh")) {
-      pending.push(...namedFiles(text, [...inherited, ...cdFolders(text, directory), dirname(path), ""]))
+    const { path, directory: workingDirectory } = pending.shift()
+    const key = JSON.stringify([path, workingDirectory])
+    if (seen.has(key)) continue
+    seen.add(key)
+    const script = commands(path ? read(path) : run, path)
+    if (!isTest(path)) {
+      const line = script.split("\n").find((each) => installers.some((installer) => installer.test(each)))
+      if (line !== undefined) return `${path || "the run"}: ${line.trim()}`
     }
-  }
-  for (const [where, text] of texts) {
-    const line = text.split("\n").find((each) => installers.some((installer) => installer.test(each)))
-    if (line !== undefined) return `${where}: ${line.trim()}`
+    if (!path || path.endsWith(".sh")) {
+      for (const folder of new Set([workingDirectory, ...cdFolders(script, workingDirectory)])) {
+        for (const child of namedFiles(script, [folder, dirname(path), ""])) {
+          pending.push({ path: child, directory: folder })
+        }
+      }
+    }
   }
   return undefined
 }
@@ -160,8 +216,15 @@ const problems = (edited = {}) => {
     for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
       const permissions = "permissions" in job ? job.permissions : workflow.permissions
       const canWrite = permissions === undefined || writes(permissions)
-      if (!canWrite && !secretNamed.test(JSON.stringify([job, workflow.env ?? null]))) continue
+      const inheritsSecrets = typeof job.secrets === "string" && job.secrets.toLowerCase() === "inherit"
+      if (!canWrite && !inheritsSecrets && !secretNamed.test(JSON.stringify([job, workflow.env ?? null]))) continue
       held.push(`${file}: ${name}`)
+      if (typeof job.uses === "string") {
+        if (!files.some((called) => job.uses === `./${workflows}/${called}`)) {
+          found.push(`5: ${file}: ${name} calls ${job.uses}, whose jobs cannot be checked`)
+        }
+        continue
+      }
       const runner = job["runs-on"]
       if (typeof runner !== "string" || !/^(?:ubuntu|macos|windows)-[0-9.]+$/u.test(runner)) {
         found.push(`5: ${file}: ${name} runs on ${JSON.stringify(runner)}, not a runner GitHub hosts`)
@@ -353,6 +416,41 @@ const edits = [
     "      - run: npm exec --yes prettier -- --version\n" + draftCheck
   ],
   [
+    "1",
+    "draft prints a message and runs a script whose path is quoted",
+    release,
+    draftCheck,
+    "      - run: |\n          echo \"start\" && bash \"infra/image/build.sh\"\n" + draftCheck
+  ],
+  [
+    "1",
+    "draft prints the output of a substitution with a quoted argument",
+    release,
+    draftCheck,
+    "      - run: |\n          echo \"installed: $(npm ci --prefix \"sdks\")\"\n" + draftCheck
+  ],
+  [
+    "1",
+    "draft continues an install on the next line",
+    release,
+    draftCheck,
+    "      - run: |\n          pnpm \\\n          install --frozen-lockfile\n" + draftCheck
+  ],
+  [
+    "1",
+    "draft runs a package through npm with options before exec",
+    release,
+    draftCheck,
+    "      - run: npm --yes exec prettier\n" + draftCheck
+  ],
+  [
+    "5",
+    "a read-only caller passes inherited secrets to a workflow outside the repository",
+    `${workflows}/release-list.yml`,
+    "\njobs:\n",
+    "\njobs:\n  call:\n    uses: example/project/.github/workflows/build.yml@main\n    secrets: InHeRiT\n"
+  ],
+  [
     "2",
     "draft sets pnpm up and has it install the workspace",
     release,
@@ -390,7 +488,13 @@ const fine = [
     "draft prints a message that names an install",
     release,
     draftCheck,
-    "      - run: echo \"Run npm install --frozen-lockfile before the list's writer.\"\n" + draftCheck
+    "      - run: |\n          echo 'To install: npm ci; or run pnpm install'\n" + draftCheck
+  ],
+  [
+    "draft prints a message and runs a command that installs nothing",
+    release,
+    draftCheck,
+    "      - run: |\n          printf '%s\\n' \"Run npm ci first | see the help\" && bash --version\n" + draftCheck
   ],
   [
     "draft sets pnpm up without its install",
@@ -436,7 +540,20 @@ const wrapper = {
 }
 const breaking = [
   ...edits.map(([rule, what, path, from, to]) => ({ rule, what, changes: [[path, from, to]] })),
-  wrapper
+  wrapper,
+  {
+    rule: "1",
+    what: "a wrapper changes directory from the step's literal cd and runs a script that installs",
+    changes: [
+      [
+        `${workflows}/release-list.yml`,
+        "      - name: Write the list to the release-list branch\n",
+        "      - run: cd infra && bash release/upload-signed-list.sh\n" +
+        "      - name: Write the list to the release-list branch\n"
+      ],
+      ["infra/release/upload-signed-list.sh", "set -euo pipefail\n", "set -euo pipefail\ncd image && bash build.sh\n"]
+    ]
+  }
 ]
 for (const { rule, what, changes } of breaking) {
   const missing = changes.find(([file, old]) => !text(file).includes(old))
