@@ -16,8 +16,8 @@ export type Attempt =
     readonly url: string
     /**
      * The address the Fetch asked for. A document at another address came
-     * from it by a redirect, or by a page that replaced itself, as a refused
-     * page does once its check has run.
+     * from it by a redirect, by a page that replaced itself, as a refused page
+     * does once its check has run, or by the request's own actions, as a click.
      */
     readonly askedFor: string
     readonly status: number
@@ -72,33 +72,40 @@ export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boo
 const asksOnlyForCredentials = (attempt: Loaded): boolean =>
   attempt.status === 401 && (attempt.asksForAuthentication || attempt.signals.passwordField)
 
-// The words with which an address names a check for bots: "bot" as in
-// "from=bot-detection", "botDetection" or "is_bot", and so "robot" and
-// "captcha". "challenge" is not among them, since ordinary sign-in flows name
-// their own steps so, as a password step or a code challenge.
-const botCheckWords: ReadonlySet<string> = new Set([
-  "bot",
-  "bots",
-  "robot",
-  "robots",
-  "captcha",
-  "recaptcha",
-  "hcaptcha",
-  "antibot"
-])
+// The words with which a site names a check for bots: "bot" as in
+// "from=bot-detection", "botDetection" or "is_bot", and so "robot", and any
+// word that ends in "captcha". "challenge" is not among them, since ordinary
+// sign-in flows name their own steps so, as a password step or a code
+// challenge.
+const botCheckWords: ReadonlySet<string> = new Set(["bot", "bots", "robot", "robots", "antibot"])
+
+/** Whether `word`, in lower case, names a check for bots. */
+const namesABotCheck = (word: string): boolean => botCheckWords.has(word) || word.endsWith("captcha")
+
+/** An address's query parameters, decoded, as `name=value`; none for an address that does not parse. */
+const parametersOf = (address: string): ReadonlyArray<readonly [string, string]> => [
+  ...(URL.parse(address)?.searchParams ?? [])
+]
 
 /**
- * The words of an address's host, path and query, its query's names and
- * values decoded, in lower case: split wherever a letter or digit ends, and
- * where a lowercase letter meets a capital. None for an address that does not
- * parse.
+ * The words of `address`'s query, in lower case, with which a site says why it
+ * sent its visitor there from `askedFor`: each name, and each value that holds
+ * no slash, of each parameter `askedFor` did not already have with that value,
+ * split at every character that is not an ASCII letter or digit, and where a
+ * lowercase letter meets a capital. A parameter the address asked for had is
+ * carried over, as a search's own terms are, and not a reason. A value with a
+ * slash names a place, as the page to return to after signing in does
+ * (`next=/account`, `continue=https://...`), which may hold the words of the
+ * page asked for, and not a reason. The host and the path are not read: a
+ * page's own title lives there, as an article's slug.
  */
-const wordsOf = (address: string): ReadonlySet<string> => {
-  const url = URL.parse(address)
-  if (url === null) return new Set()
-  const parts = [url.hostname, url.pathname, ...[...url.searchParams].flat()]
-  return new Set(
-    parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "")
+const reasonWordsOf = (address: string, askedFor: string): ReadonlyArray<string> => {
+  const asked = new Set(parametersOf(askedFor).map(([name, value]) => `${name}=${value}`))
+  const parts = parametersOf(address)
+    .filter(([name, value]) => !asked.has(`${name}=${value}`))
+    .flatMap(([name, value]) => value.includes("/") ? [name] : [name, value])
+  return parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) =>
+    word !== ""
   )
 }
 
@@ -114,16 +121,11 @@ const sameDocument = (one: string, other: string): boolean => {
 /**
  * Whether the page is a sign-in page a site sent its visitor to as a bot: it
  * has a password field, as a sign-in form has; the page asked for led to it,
- * by a redirect or by replacing itself, as a refused page does; and its
- * address names a check for bots in a word the address asked for does not
- * hold, so that the sign-in a page about bots redirects to, whose address
- * carries the page's own, is not one.
+ * so that it is at another address; and that address's query says it was
+ * sent there for a check for bots (`reasonWordsOf`, `namesABotCheck`).
  */
-const signsInABot = ({ askedFor, signals, url }: Loaded): boolean => {
-  if (!signals.passwordField || sameDocument(url, askedFor)) return false
-  const asked = wordsOf(askedFor)
-  return [...wordsOf(url)].some((word) => botCheckWords.has(word) && !asked.has(word))
-}
+const sentToSignInAsABot = ({ askedFor, signals, url }: Loaded): boolean =>
+  signals.passwordField && !sameDocument(url, askedFor) && reasonWordsOf(url, askedFor).some(namesABotCheck)
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -214,19 +216,26 @@ const blockOf = (attempt: Loaded): Verdict => {
  * restricted.
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,
- * whatever its status: the page asked for led to it, by a redirect or by
- * replacing itself, as a refused page does once its check has run, and its
- * address names a check for bots, "bot", "bots", "robot", "robots",
- * "captcha", "recaptcha", "hcaptcha" or "antibot" as a word of its host,
- * path or query, split where letters and digits end and where a lowercase
- * letter meets a capital, that the
- * address asked for does not hold, as `?from=bot-detection` does. The site
- * then serves its page only to a visitor who signs in. An ordinary sign-in
- * redirect names no such word, and is a sign-in page as before; one whose
- * word comes from the address asked for, as a page about bots that sends
- * its visitor to sign in with `?next=` and that page's path, is too. An
- * address may name such a word for another reason, as a site's own robot
- * pages do, and a sign-in page reached so is read as a block too.
+ * whatever its status: a page with a password field, at an address other
+ * than the one asked for, which the page asked for led to by a redirect, by
+ * replacing itself, as a refused page does once its check has run, or by the
+ * request's own actions, and whose query says why, as `?from=bot-detection`
+ * does: a parameter the address asked for did not have, by its name or by a
+ * value with no slash, holds "bot", "bots", "robot", "robots", "antibot" or a
+ * word that ends in "captcha", as a word of its own, split at every character
+ * that is not an ASCII letter or digit and where a lowercase letter meets a
+ * capital. The site then serves its page only to a visitor who signs in. An
+ * ordinary sign-in redirect gives no such reason, and is a sign-in page as
+ * before. A parameter the address asked for had, as a search's terms, is
+ * carried over and not read; a value with a slash names a place, as the page
+ * to return to after signing in, which may hold such a word of the page asked
+ * for, and is not read; nor are the address's host and path, where a page's
+ * own title lives, so an article whose slug names robots, with a sign-in form
+ * in its sidebar, stays the site's own page. Its limits: a parameter a site
+ * adds that names such a word for another reason, on a page with a sign-in
+ * form reached by a redirect, is read as a block too; and a sign-in page that
+ * asks for its password on a later step, with no password field in the
+ * document read, is not.
  *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
@@ -261,7 +270,7 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
-  if (signsInABot(attempt)) return "blocked"
+  if (sentToSignInAsABot(attempt)) return "blocked"
   if (standsInForTheSite(attempt)) return blockOf(attempt)
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0) return "empty"

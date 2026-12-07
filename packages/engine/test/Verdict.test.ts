@@ -29,6 +29,23 @@ const few = 2
 // The address a page is asked for, where each page `loaded` judges stays.
 const asked = "https://site.test/page"
 
+// The signals of a site's own long page that leads on into the site.
+const sitesOwnPage: Content.PageSignals = {
+  words: full,
+  characters: full * 6,
+  captcha: false,
+  refreshAfter: undefined,
+  passwordField: false,
+  form: false,
+  links: many,
+  namesACheck: false,
+  namesAProtection: false,
+  suspectsABot: false,
+  namesARefusal: false,
+  statesItIsForbidden: false,
+  namesAnError: false
+}
+
 const loaded = (
   status: number,
   signals: Partial<Content.PageSignals> = {},
@@ -41,51 +58,21 @@ const loaded = (
     url: asked,
     askedFor: asked,
     status,
-    signals: {
-      words: full,
-      characters: full * 6,
-      captcha: false,
-      refreshAfter: undefined,
-      passwordField: false,
-      form: false,
-      links: many,
-      namesACheck: false,
-      namesAProtection: false,
-      suspectsABot: false,
-      namesARefusal: false,
-      statesItIsForbidden: false,
-      namesAnError: false,
-      ...signals
-    },
+    signals: { ...sitesOwnPage, ...signals },
     refreshHeaderAfter,
     asksForAuthentication,
     ...(captchasDrawn === undefined ? {} : { captchasDrawn })
   })
 
-// A site's own sign-in page, with its password field, that a page asked for
-// at `askedFor` went on to at `url`, served with `status`.
+// A site's own page with a sign-in form, with its password field, that a
+// page asked for at `askedFor` went on to at `url`, served with `status`.
 const signInAt = (url: string, askedFor: string, status = 200, signals: Partial<Content.PageSignals> = {}) =>
   judge({
     _tag: "Loaded",
     url,
     askedFor,
     status,
-    signals: {
-      words: full,
-      characters: full * 6,
-      captcha: false,
-      refreshAfter: undefined,
-      passwordField: true,
-      form: true,
-      links: many,
-      namesACheck: false,
-      namesAProtection: false,
-      suspectsABot: false,
-      namesARefusal: false,
-      statesItIsForbidden: false,
-      namesAnError: false,
-      ...signals
-    },
+    signals: { ...sitesOwnPage, passwordField: true, form: true, ...signals },
     refreshHeaderAfter: undefined,
     asksForAuthentication: false
   })
@@ -173,35 +160,65 @@ describe("judge", () => {
     assert.strictEqual(loaded(429, { words: thin }, undefined, true), "blocked")
   })
 
-  it("calls a sign-in page that the page asked for led to, at an address that names a check for bots, blocked", () => {
+  it("calls a sign-in page that the page asked for led to, whose address's query says it was sent there for a check for bots, blocked", () => {
     const home = "https://site.test/"
     // Where a refused page replaced itself once its check ran, or a redirect led, on the site's accounts host.
     const botDetection = "https://accounts.site.test/sign-in?continue=https%3A%2F%2Fsite.test%2F&from=bot-detection"
     assert.strictEqual(signInAt(botDetection, home), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt(botDetection, home, 401), "blocked")
-    // The word in the path, in another case, or run on in a name by a capital, and the other words for such a check.
+    // In another case, run on in a name by a capital, as a parameter's name, and the other words for such a check,
+    // any word that ends in "captcha" among them.
     for (
       const address of [
-        "https://site.test/captcha/sign-in",
         "https://site.test/login?reason=BOT",
         "https://site.test/login?reason=suspectedBot",
         "https://site.test/login?is_robot=1",
+        "https://site.test/login?via=antibot",
+        "https://site.test/login?via=captcha",
         "https://site.test/login?via=recaptcha",
-        "https://site.test/login?via=hcaptcha",
-        "https://site.test/antibot/login",
-        "https://bots.site.test/login"
+        "https://site.test/login?via=somecaptcha"
       ]
     ) {
       assert.strictEqual(signInAt(address, home), "blocked", address)
     }
+    // A parameter the page asked for had with another value, or a search for bots that a check sends away, says why.
+    assert.strictEqual(
+      signInAt("https://site.test/login?from=bot-detection", "https://site.test/?from=home"),
+      "blocked"
+    )
+    assert.strictEqual(
+      signInAt("https://site.test/accounts/sign-in?from=bot-detection", "https://site.test/jobs?q=bot"),
+      "blocked"
+    )
   })
 
-  it("keeps an ordinary sign-in redirect, and a sign-in page asked for, the site's own page", () => {
+  it("keeps an ordinary sign-in redirect, a sign-in page asked for, and a page whose address names bots for itself the site's own page", () => {
     // A page for members only, which sends its visitor to sign in and back.
     assert.strictEqual(signInAt("https://shop.test/login?next=%2Faccount", "https://shop.test/account"), "ok")
-    // The word comes from the page asked for, which the sign-in page's address carries.
-    assert.strictEqual(signInAt("https://forum.test/login?next=%2Fbots%2Flist", "https://forum.test/bots/list"), "ok")
+    // The page to return to names bots, however the address asked for spells it.
+    for (const askedAt of ["https://forum.test/bots/list", "https://forum.test/%62ots/list"]) {
+      assert.strictEqual(signInAt("https://forum.test/login?next=%2Fbots%2Flist", askedAt), "ok", askedAt)
+      assert.strictEqual(
+        signInAt("https://forum.test/login?continue=https%3A%2F%2Fforum.test%2Fbots%2Flist", askedAt),
+        "ok",
+        askedAt
+      )
+    }
+    // An article whose slug names robots, with a sign-in form in its sidebar, reached from its short link, and a
+    // page on a host or a path that names bots or a CAPTCHA.
+    for (
+      const [address, from] of [
+        ["https://blog.example/2026/12/07/teaching-robots-to-walk/", "https://blog.example/?p=42"],
+        ["https://bots.site.test/login", "https://bots.site.test/"],
+        ["https://site.test/captcha/sign-in", "https://site.test/"],
+        ["https://site.test/antibot/login", "https://site.test/"]
+      ] as const
+    ) {
+      assert.strictEqual(signInAt(address, from), "ok", address)
+    }
+    // A search for bots that the site sends on with its terms, to a page with a sign-in form in its header.
+    assert.strictEqual(signInAt("https://site.test/search?q=bot&page=1", "https://site.test/search?q=bot"), "ok")
     // The sign-in page itself asked for, whatever its address, and with only another fragment.
     const botDetection = "https://accounts.site.test/auth?from=bot-detection"
     assert.strictEqual(signInAt(botDetection, botDetection), "ok")
@@ -209,8 +226,8 @@ describe("judge", () => {
     // Words that only hold the letters, and the steps ordinary sign-in flows name "challenge".
     for (
       const address of [
-        "https://site.test/bottles/login?from=robotics",
-        "https://accounts.site.test/signin/challenge/pwd",
+        "https://site.test/login?from=robotics&shelf=bottles",
+        "https://accounts.site.test/signin?step=challenge",
         "https://accounts.site.test/authorize?code_challenge=abc&code_challenge_method=S256"
       ]
     ) {
