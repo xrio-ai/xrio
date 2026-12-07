@@ -195,7 +195,8 @@ require_release_gitlinks() {
 # dependency.
 moved_dependencies() {
   local src=$1 status line
-  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no) || die "git cannot read the status of $src"
+  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no --ignore-submodules=none) ||
+    die "git cannot read the status of $src"
   while IFS= read -r line; do
     if [[ $line == "1 "??" SC"* ]]; then status_path "$line"; fi
   done <<<"$status"

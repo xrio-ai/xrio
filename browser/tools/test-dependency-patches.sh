@@ -424,6 +424,9 @@ git -C "$dependency" reset -q --hard "$dependency_xrio"
 git -C "$other" commit -q --allow-empty -m "A commit on no branch" -m "$trailers"
 check "it names a dependency off its pinned revision that no series patches" series_says 3 "patches third_party/other"
 check "and says so" grep -qF "the dependency third_party/other is not at the revision $version pins" "$work/series.err"
+git -C "$src" config diff.ignoreSubmodules all
+check "it names a moved dependency even with diff.ignoreSubmodules=all" series_says 3 "patches third_party/other"
+git -C "$src" config diff.ignoreSubmodules dirty
 git -C "$other" switch -q --detach "$other_pinned"
 mkdir -p "$copy/patches/third_party/other"
 cp "$copy/patches/third_party/dep/A-change-to-the-dependency.patch" "$copy/patches/third_party/other/"
@@ -452,6 +455,41 @@ series_fails() {
     return 1
   fi
 }
+# The check can read and apply this series. Fail Git only when it would write
+# the applied patch to its scratch store.
+mkdir "$work/unwritable-store"
+cat >"$work/unwritable-store/git" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+if [[ -n ${GIT_OBJECT_DIRECTORY:-} && ${3:-} == apply ]]; then
+  case " $* " in
+    *" --check "*|*" --numstat "*) ;;
+    *) echo 'error: unable to write a new object file' >&2; exit 128 ;;
+  esac
+fi
+exec "$XRIO_TEST_REAL_GIT" "$@"
+SH
+chmod +x "$work/unwritable-store/git"
+real_git=$(command -v git)
+PATH="$work/unwritable-store:$PATH" XRIO_TEST_REAL_GIT="$real_git" \
+  check "a write failure while replaying a valid patch is an error" series_fails "unable to write a new object file"
+# A syntactically valid patch can apply without changing the tree. An entry
+# like this could not have come from exporting a commit.
+cat >"$copy/patches/An-unchanged-line.patch" <<'PATCH'
+diff --git a/chrome/VERSION b/chrome/VERSION
+--- a/chrome/VERSION
++++ b/chrome/VERSION
+@@ -1,4 +1,4 @@
+PATCH
+line=$(head -n 1 "$src/chrome/VERSION")
+printf '%s\n' "-$line" "+$line" >>"$copy/patches/An-unchanged-line.patch"
+tail -n +2 "$src/chrome/VERSION" | sed 's/^/ /' >>"$copy/patches/An-unchanged-line.patch"
+check "Git accepts the hunk that leaves the tree unchanged" \
+  git -C "$src" apply --check "$copy/patches/An-unchanged-line.patch"
+echo An-unchanged-line.patch >>"$copy/patches/series"
+check "it refuses a valid hunk that leaves the tree unchanged" series_fails "An-unchanged-line.patch changes nothing"
+cp "$work/series-patches/series" "$copy/patches/series"
+rm "$copy/patches/An-unchanged-line.patch"
 # A commit amended inside a line's spaces alone, as a string's "two words" to
 # "twowords", builds another browser, though git patch-id --stable reads the
 # two as one patch.
@@ -490,7 +528,13 @@ git -C "$dependency" switch -q -c xrio-earlier "$dependency_pinned~1"
 git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
 git -C "$dependency" branch -q -f xrio xrio-earlier
 check "it names a dependency whose branch starts from another revision" series_says 3 "patches third_party/dep"
-check "and says so" grep -qF "the xrio branch of $dependency does not hold exactly the patches of $copy/patches/third_party/dep" "$work/series.err"
+git -C "$dependency" reset -q --hard "$dependency_pinned"
+git -C "$dependency" commit -q --amend -m "The release's files on a different commit"
+git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
+git -C "$dependency" branch -q -f xrio xrio-earlier
+check "the branch on a different base has the expected tree" \
+  test "$(git -C "$dependency" rev-parse 'xrio^{tree}')" = "$(git -C "$dependency" rev-parse "$dependency_xrio^{tree}")"
+check "it refuses the identical tree on a branch missing the pin" series_says 3 "patches third_party/dep"
 git -C "$dependency" branch -q -f xrio "$dependency_xrio"
 git -C "$dependency" switch -q xrio
 git -C "$dependency" branch -q -D xrio-earlier
@@ -544,6 +588,32 @@ git -C "$src" reset -q --hard "$src_xrio"
 rm -r "$copy/patches"
 cp -R "$work/series-patches" "$copy/patches"
 check "the checkout and the series are as they were again" series_says 0 same
+# The second patch was made before the first edit to the file. That edit
+# changes the second patch's context, so both edits need a three-way merge.
+printf '%s\n' One Two Three Four Five Six Seven >"$src/separate-edits.txt"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The file to edit" -m "$trailers"
+git -C "$src" switch -q -c second-edit
+sed -i.bak '4s/Four/Four edited/' "$src/separate-edits.txt" && rm "$src/separate-edits.txt.bak"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The second edit" -m "$trailers"
+git -C "$src" format-patch --stdout -1 >"$work/The-second-edit.patch"
+git -C "$src" switch -q xrio
+sed -i.bak '2s/Two/Two edited/' "$src/separate-edits.txt" && rm "$src/separate-edits.txt.bak"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The first edit" -m "$trailers"
+check "export.sh writes the first edit" "$tools/export.sh" "$src"
+check "the second edit does not apply directly" refuses "patch does not apply" \
+  git -C "$src" apply --check "$work/The-second-edit.patch"
+cp "$work/The-second-edit.patch" "$copy/patches/"
+echo The-second-edit.patch >>"$copy/patches/series"
+check "import.sh can apply both edits" "$tools/import.sh" "$src"
+check "the first edit is in the imported tree" grep -Fxq 'Two edited' "$src/separate-edits.txt"
+check "the second edit is in the imported tree" grep -Fxq 'Four edited' "$src/separate-edits.txt"
+check "it matches the series that imports by three-way merge" series_says 0 same
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
 # Personal git settings change how a diff is shown, never what a commit
 # holds: with them, the branches still read as their series.
 printf '[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n\talgorithm = histogram\n' >"$work/personal.gitconfig"

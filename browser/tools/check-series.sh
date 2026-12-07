@@ -24,11 +24,10 @@
 # Any other status means it could not read the checkout or the series, a
 # series entry that holds no change included.
 #
-# A branch holds its series when its tree is the tree the series gives: its
-# base with each of the series' patches applied in order by git apply, as
-# import.sh's git am applies them to that base. So what is compared is what a
-# build compiles, every file's bytes and mode, binary ones included, and a
-# patch that does not apply where it says, or is damaged, does not give it.
+# A branch holds its series when it descends from its base and has the tree
+# that applying each patch in order gives. Replay starts with direct
+# application and falls back to a three-way merge, as import.sh's git am does.
+# This compares every file's bytes and mode, including binary files.
 # The patches are applied into an index and an object store of the check's
 # own, which read the repository's objects and write none to it, with no
 # personal or system git settings and whitespace taken as written.
@@ -65,27 +64,67 @@ scratch_git() {
     git -C "$directory" "$@"
 }
 
+# Git am tries direct application first. Check that path before writing so
+# a scratch write failure is distinguishable from a patch that does not apply.
+apply_series_entry() {
+  local directory=$1 patch=$2 status=0
+  scratch_git "$directory" apply --cached --check --whitespace=nowarn "$patch" 2>"$scratch/apply.err" || status=$?
+  case $status in
+    0)
+      if scratch_git "$directory" apply --cached --whitespace=nowarn "$patch" 2>"$scratch/apply.err"; then
+        return 0
+      fi
+      cat "$scratch/apply.err" >&2
+      return 1
+      ;;
+    1)
+      # A three-way check can itself write blobs. The applying command
+      # returns 1 for a conflict and 128 for a scratch write failure.
+      status=0
+      scratch_git "$directory" apply --3way --cached --whitespace=nowarn "$patch" 2>"$scratch/apply.err" || status=$?
+      case $status in
+        0) return 0 ;;
+        1) ;;
+        *) cat "$scratch/apply.err" >&2; return 1 ;;
+      esac
+      ;;
+    128)
+      # Malformed hunks and index errors both return 128. Parse the patch
+      # without consulting the index to tell those failures apart.
+      if scratch_git "$directory" apply --numstat "$patch" >/dev/null 2>&1; then
+        cat "$scratch/apply.err" >&2
+        return 1
+      fi
+      ;;
+    *) cat "$scratch/apply.err" >&2; return 1 ;;
+  esac
+  echo "$patch does not apply in $directory: $(head -n 1 "$scratch/apply.err")" >&2
+  return 3
+}
+
 # The tree a repository's series gives on its base, printed. Returns 3, saying
 # why, where a patch does not apply; 1 where the series or the base cannot be
 # read, or an entry changes nothing, as no entry export.sh writes does.
 series_tree() {
-  local directory=$1 base=$2 patches=$3 list patch
+  local directory=$1 base=$2 patches=$3 list patch previous tree
   list=$(<"$patches/series") || return 1
-  rm -rf "$scratch/index" "$scratch/objects"
+  rm -rf "$scratch/index" "$scratch/objects" || return 1
   mkdir "$scratch/objects" || return 1
   scratch_git "$directory" read-tree "$base" || return 1
+  previous=$(scratch_git "$directory" write-tree) || return 1
   while IFS= read -r patch; do
     [[ -z $patch || $patch == \#* ]] && continue
     [[ -f $patches/$patch && -r $patches/$patch ]] ||
       { echo "error: $patches/series names $patch, which cannot be read" >&2; return 1; }
     LC_ALL=C grep -q '^diff --git ' "$patches/$patch" ||
       { echo "error: $patches/$patch changes nothing: export the series again" >&2; return 1; }
-    if ! scratch_git "$directory" apply --cached --whitespace=nowarn "$patches/$patch" 2>"$scratch/apply.err"; then
-      echo "$patches/$patch does not apply to the xrio branch's base in $directory: $(head -n 1 "$scratch/apply.err")" >&2
-      return 3
-    fi
+    apply_series_entry "$directory" "$patches/$patch" || return
+    tree=$(scratch_git "$directory" write-tree) || return 1
+    [[ $tree != "$previous" ]] ||
+      { echo "error: $patches/$patch changes nothing: export the series again" >&2; return 1; }
+    previous=$tree
   done <<<"$list"
-  scratch_git "$directory" write-tree
+  echo "$previous"
 }
 
 # Whether a repository's xrio branch holds its series; says why not on the
@@ -95,13 +134,22 @@ compare_repository() {
   local repository=$1 directory base patches expected held status=0
   directory=$(repository_dir "$src" "$repository") || return 1
   base=$(repository_base "$src" "$version" "$repository") || return 1
+  base=$(git -C "$directory" rev-parse --verify "$base^{commit}") || return 1
   patches=$(repository_patches "$repository")
   # A dependency the series has only begun to patch may have no xrio branch
   # yet: it holds none of the patches.
-  if ! git -C "$directory" show-ref --verify --quiet refs/heads/xrio; then
-    echo "$directory has no xrio branch: run import.sh" >&2
-    return 3
-  fi
+  git -C "$directory" show-ref --verify --quiet refs/heads/xrio || status=$?
+  case $status in
+    0) ;;
+    1) echo "$directory has no xrio branch: run import.sh" >&2; return 3 ;;
+    *) return 1 ;;
+  esac
+  git -C "$directory" merge-base --is-ancestor "$base" refs/heads/xrio || status=$?
+  case $status in
+    0) ;;
+    1) echo "the xrio branch of $directory is not based on the pinned revision: run import.sh" >&2; return 3 ;;
+    *) return 1 ;;
+  esac
   expected=$(series_tree "$directory" "$base" "$patches") || status=$?
   (( status == 0 )) || return "$status"
   held=$(git -C "$directory" rev-parse --verify --quiet 'refs/heads/xrio^{tree}') || return 1

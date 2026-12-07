@@ -347,6 +347,21 @@ mkdir "$release_out/xrio_persona_validator_fixture"
 records_fail "XRIO_PERSONA_VALIDATOR_BUILD.txt cannot be written again"
 rmdir "$release_out/xrio_persona_validator_fixture"
 mv "$work/validator-before" "$release_out/xrio_persona_validator_fixture"
+mv "$release_out/content_unittests" "$work/content_unittests-before"
+mkdir "$release_out/content_unittests"
+records_fail "XRIO_NATIVE_TESTS_BUILD.txt cannot be written again"
+rmdir "$release_out/content_unittests"
+mv "$work/content_unittests-before" "$release_out/content_unittests"
+
+# A directory at a record's path is a read error, distinct from a missing
+# record, which above reports the part that needs rebuilding.
+for record in XRIO_PERSONA_VALIDATOR_BUILD.txt XRIO_NATIVE_TESTS_BUILD.txt; do
+  mv "$release_out/$record" "$work/record-before"
+  mkdir "$release_out/$record"
+  records_fail "$record cannot be read"
+  rmdir "$release_out/$record"
+  mv "$work/record-before" "$release_out/$record"
+done
 
 # --out names the output folder in out/, by its name alone: a path, a name
 # that starts with a dot or a dash, or none, is refused before anything is

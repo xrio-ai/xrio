@@ -39,6 +39,7 @@ inputs=$(browser_input_hash "$variant") || die "this directory's inputs cannot b
 source_revisions "$src" >/dev/null || die "the checkout's revisions cannot be read"
 built=unrecorded
 if [[ -e $out/XRIO_CHROME_BUILD.txt ]]; then
+  [[ -f $out/XRIO_CHROME_BUILD.txt && -r $out/XRIO_CHROME_BUILD.txt ]] || die "$out/XRIO_CHROME_BUILD.txt cannot be read"
   built=$(sed -n 's/^inputs //p' "$out/XRIO_CHROME_BUILD.txt") || die "$out/XRIO_CHROME_BUILD.txt cannot be read"
   built=${built:-unrecorded}
 fi
@@ -60,10 +61,11 @@ native_binaries() {
 # missing differs; one that is there and cannot be read, or a record that
 # cannot be written again for another reason, stops the command.
 same_record() {
-  local record=$1 count=$2 file expected
+  local record=$1 count=$2 file actual expected
   shift 2
   [[ -e $record ]] || return 1
-  [[ -r $record ]] || die "$record cannot be read"
+  [[ -f $record && -r $record ]] || die "$record cannot be read"
+  actual=$(cat "$record") || die "$record cannot be read"
   while (( count > 0 )); do
     file=$1
     shift
@@ -72,7 +74,7 @@ same_record() {
     [[ -r $file ]] || die "$file cannot be read"
   done
   expected=$("$@") || die "the record $record cannot be written again to compare it"
-  [[ $(<"$record") == "$expected" ]]
+  [[ $actual == "$expected" ]]
 }
 
 binaries=$(native_binaries) || die "$browser_dir/unit_tests.txt cannot be read"
