@@ -2057,8 +2057,8 @@ const refusedAtDoor = (refused: StorageUnavailable) => new RefusedAtDoor({ path:
  * `path`, a file a setting names that `xrio` runs or reads and does not keep
  * private, the browser's or the location database's, as the system reads it
  * where it reaches (`resolvedPath`), once, on Windows, it passes the door of
- * such a file: the path read once as Windows reads a file's path
- * (`windowsNameOf` by `nameOf`), and that reading passed on, each part of it
+ * such a file: its reading as Windows reads a file's path, made once
+ * (`windowsNameOf` by `nameOf`) and passed on, each part of it
  * held to how Windows reads it (`refusePartsByReading`), and no link or
  * junction where the resolve meets the path's end (`refuseLinkAtEnd`). Its
  * refusals are the setting's (`RefusedAtDoor`).
@@ -2312,8 +2312,11 @@ type WindowsName = Extract<NameToOpen, { readonly _tag: "Open" }>
  * caller gives a file's (`nameOf`), which also refuses a separator at the
  * end, once it is held to how Windows reads it and Node opens it
  * (`refusedByReading`), so that a pipe's name is refused as one; reads text
- * and opens nothing. Each door reads it once and passes it on. Elsewhere
- * `undefined`.
+ * and opens nothing. Each door makes this reading once and passes the result
+ * on to its checks and its walks. Within it Windows is asked for the path's
+ * full path twice, by the rule on its and Node's readings and by `rule`, and
+ * each `realpath` after it still holds what it opens (`realPathOf`).
+ * Elsewhere `undefined`.
  */
 const windowsNameOf = Effect.fn("Storage.windowsNameOf")(function*(
   path: string,

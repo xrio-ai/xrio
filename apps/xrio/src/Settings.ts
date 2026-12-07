@@ -606,8 +606,8 @@ const defaultPath = "/usr/bin:/bin"
 /**
  * For a browser named alone, `command`, the file of that name in the first
  * folder of `path`, the `PATH` its launch is given, or of `defaultPath` when
- * that is unset but on Windows, where none is looked in then, that holds
- * one, joined as written and made absolute against
+ * that is unset, except on Windows, where no folder is looked in then, that
+ * holds one, joined as written and made absolute against
  * the working directory (`Place`), an empty entry being that directory, its
  * folder resolved by `browserFileOf`; none for a name no folder holds. It is
  * the file the Engine launches (`engineOptionsFor`), its cache keys its
@@ -619,10 +619,12 @@ const defaultPath = "/usr/bin:/bin"
  * it is made absolute (`Storage.windowsProblemOf`), and so is the file it
  * would hold; one refused is passed over before anything in it is looked
  * at, as a folder that does not hold one is, and given in `passedOver` with
- * why, so that a look that finds none can say so. There a file is looked at
- * without following a link (`lstat`), since a link would be opened as what
- * it leads to: one is taken as found, and its launch refuses it before
- * anything opens what it leads to (`launchedFile`).
+ * why, so that a look that finds none can say so; `folders` gives the
+ * entries it went through, which such a look names, none where PATH is
+ * unset on Windows. There a file is looked at without following a link
+ * (`lstat`), since a link would be opened as what it leads to: one is taken
+ * as found, and its launch refuses it before anything opens what it leads to
+ * (`launchedFile`).
  */
 const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: string, path: string | undefined) {
   const { platform, workingDirectory } = yield* Place
@@ -651,10 +653,10 @@ const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: s
       Option.isSome(info) &&
       (info.value.type === "File" || (platform === "win32" && info.value.type === "SymbolicLink"))
     ) {
-      return { found: Option.some(file), passedOver }
+      return { found: Option.some(file), passedOver, folders }
     }
   }
-  return { found: Option.none<string>(), passedOver }
+  return { found: Option.none<string>(), passedOver, folders }
 })
 
 /** The clause of each path setting's description that says how a relative path is read (`anchoredPath`). */
@@ -2205,13 +2207,13 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
 })
 
 /**
- * The folders `path` names, as the look reads them (`browserFoundAt`), for a
+ * `folders`, the entries the look went through (`browserFoundAt`), for a
  * line: each cut by itself (`valueCut`), an empty entry as the working
  * directory, which it looks in, joined with commas and "and" before the last.
  */
-const foldersLookedIn = (path: string): string => {
-  const folders = path.split(delimiter).map((folder) => folder === "" ? "the working directory" : valueCut(folder))
-  return folders.length > 1 ? `${folders.slice(0, -1).join(", ")} and ${folders.at(-1)}` : (folders[0] ?? "")
+const foldersLookedIn = (folders: ReadonlyArray<string>): string => {
+  const named = folders.map((folder) => folder === "" ? "the working directory" : valueCut(folder))
+  return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : (named[0] ?? "")
 }
 
 /**
@@ -2264,21 +2266,22 @@ const launchedFile = Effect.fn("Settings.launchedFile")(function*(file: string) 
 
 /** The file `path` holds of the browser named alone `named` (`browserFoundAt`), or why none. */
 const foundInPath = Effect.fn("Settings.foundInPath")(function*(named: string, path: string | undefined) {
-  const { found, passedOver } = yield* browserFoundAt(named, path)
+  const { found, passedOver, folders } = yield* browserFoundAt(named, path)
   if (Option.isSome(found)) return found.value
   // Each entry or file passed over unread, with why, so that the user can see which folders were not looked in.
   const unread = passedOver.length === 0 ?
     "" :
     `. Passed over, as Windows would not read it as written: ${passedOver.join("; ")}`
   // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
-  const message = path !== undefined
-    ? `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}${unread}. Name it by `
-      + "its path, or put it in one of them"
-    : (yield* Place).platform === "win32"
+  // No folder is gone through only where PATH is unset on Windows (`browserFoundAt`).
+  const message = folders.length === 0
     ? `The browser ${valueCut(named)} is looked for in no folder, since PATH is unset, and on Windows a name alone is `
       + "looked up in PATH's folders alone. Name it by its path, or set PATH to folders that hold it"
-    : `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, which are `
+    : path === undefined
+    ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(folders)}, which are `
       + `looked in since PATH is unset${unread}. Name it by its path, or set PATH to folders that hold it`
+    : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(folders)}${unread}. Name it by `
+      + "its path, or put it in one of them"
   return yield* new SettingProblem({ message })
 })
 

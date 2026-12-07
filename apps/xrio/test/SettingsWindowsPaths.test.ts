@@ -98,8 +98,9 @@ const ruleOf = (path: string, rule: typeof folderNameOf = folderNameOf) =>
   })
 
 /**
- * What `NamedAloneLookup.ts`, run as a Node process of its own in `root` with `environment` alone, and `options` after
- * the name, prints of the browser named alone `chrome.exe`: the file found, or the refusal's words.
+ * What `NamedAloneLookup.ts`, run as a Node process of its own in `root` with `environment`, and `options` after the
+ * name, prints of the browser named alone `chrome.exe`: the file found, or the refusal's words. On Windows Node's launch
+ * adds variables of this process's to `environment`, its `PATH` among them where `environment` has no search path.
  */
 const lookedUpAlone = (
   root: string,
