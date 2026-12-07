@@ -41,6 +41,7 @@ const waysIn = {
   findStateDirectory: (path: string) => Effect.asVoid(Storage.findStateDirectory(path)),
   findOwnFolder: (path: string) => Effect.asVoid(Storage.findOwnFolder(path)),
   openStateDirectory: (path: string) => Effect.asVoid(Storage.openStateDirectory(path)),
+  ownFolderPath: (path: string) => Effect.asVoid(Storage.ownFolderPath(path)),
   systemPath: (path: string) => Effect.asVoid(Storage.systemPath(path))
 }
 
@@ -48,11 +49,19 @@ const waysIn = {
 const linkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not "
   + "read before the path is resolved: name the folder it leads to"
 
-/** The ways in that open a folder, and so read the folder that holds it before anything resolves the path. */
+/**
+ * Why `systemPath`, the way in of a file a setting names, refuses a path whose end is a link or a junction, which its
+ * door follows not either.
+ */
+const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is "
+  + "not read before the path is resolved: name what it leads to"
+
+/** The ways in of a folder of `xrio`'s own, which read the folder that holds it before anything resolves the path. */
 const foldersOpened = {
   findStateDirectory: waysIn.findStateDirectory,
   findOwnFolder: waysIn.findOwnFolder,
-  openStateDirectory: waysIn.openStateDirectory
+  openStateDirectory: waysIn.openStateDirectory,
+  ownFolderPath: waysIn.ownFolderPath
 }
 
 /** Whether `spelling` is one the folder's rule refuses: all the read refuses but a separator at the end, which a folder may have. */
@@ -88,8 +97,6 @@ const doorWords = [
   "Windows could not read it as a path",
   "reading the full path Windows reads it as failed",
   "Node, which opens it",
-  "it leads by a link to",
-  "which is neither a full path nor one from the link's folder",
   "the folder it is in",
   "no folder above it is there"
 ]
@@ -176,19 +183,13 @@ describe.runIf(onWindows)(
             `\\\\?\\${place.drive}\\..\\pipe\\${pipe}`,
             `\\\\?\\UNC\\localhost\\${place.shareName}\\..\\pipe\\${pipe}`
           ]
-          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of it, where a
-          // way in reads the path whole first, as each that opens a folder does; at `systemPath`, by the walk's own
-          // refusal of a `..` in the extended form, which comes first there. Either way before anything opens it.
+          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of it, at each
+          // way in's door, which reads the path whole before anything opens it.
           const reading = yield* WindowsSecurity.reading(place.base)
-          const walked = "its part \"..\" is not read in a path given in its extended form, where Windows and the path "
-            + "module may read it otherwise: name the folder without it"
           for (const given of byNode) {
             const rule = WindowsPaths.problemOf(given, reading)
             assert.include(rule, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
-            yield* refusedAtEachWayIn(
-              given,
-              (name) => (name === "systemPath" ? walked : rule)
-            )
+            yield* refusedAtEachWayIn(given, () => rule)
           }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
@@ -202,32 +203,17 @@ describe.runIf(onWindows)(
           const pipe = `xrio-storage-link-${process.pid}-${Date.now()}`
           const served = yield* servedPipe(pipe)
           const parent = yield* folder
-          const rows = new Map(
-            spellingsAt(placeOf(join(parent, "norm"), pipe)).filter(refusedAsFolder).map((row) => [row.given, row])
-          )
-          // A symbolic link to a file's name, which `realpath` opens as the pipe it names, as a hosted runner showed.
-          // Each target as Windows follows it, a row of the contract's table: Node's `readlink` gives the first as
-          // `\??\pipe\<name>`, which names it in the extended form.
+          // A symbolic link to a file's name, which `realpath` opens as the pipe it names, as a hosted runner showed,
+          // refused as a link at each way in's door, which follows none, and reads nothing it leads to.
           for (
-            const [name, target, reached] of [
-              ["by-name", `\\\\.\\pipe\\${pipe}`, `\\\\?\\pipe\\${pipe}`],
-              ["by-share", `\\\\localhost\\pipe\\${pipe}`, `\\\\localhost\\pipe\\${pipe}`]
+            const [name, target] of [
+              ["by-name", `\\\\.\\pipe\\${pipe}`],
+              ["by-share", `\\\\localhost\\pipe\\${pipe}`]
             ] as const
           ) {
             const link = join(parent, name)
             symlinkSync(target, link, "file")
-            const row = rows.get(reached)
-            assert.isDefined(row, reached)
-            if (row === undefined) continue
-            // Refused as a link at the door where a way in opens a folder, which follows none; at `systemPath`,
-            // which has no door, by its target's own refusal.
-            yield* refusedAtEachWayIn(
-              link,
-              (wayIn) =>
-                wayIn === "systemPath"
-                  ? `it leads by a link to ${reached}, which is refused: ${reasonOf(row)}`
-                  : linkAtEnd
-            )
+            yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? fileLinkAtEnd : linkAtEnd))
           }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
@@ -353,11 +339,7 @@ describe.runIf(onWindows)(
           const link = join(yield* folder, "nt-link")
           const target = `\\Device\\NamedPipe\\${pipe}`
           absoluteLink(link, target)
-          const followed = WindowsPaths.followed(link, target)
-          assert.strictEqual(followed._tag, "Refused")
-          if (followed._tag === "Refused") {
-            yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? followed.reason : linkAtEnd))
-          }
+          yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? fileLinkAtEnd : linkAtEnd))
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

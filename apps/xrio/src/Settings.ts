@@ -501,28 +501,53 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
 })
 
 /**
- * `path`, absolute, as the system resolves it where it reaches
- * (`Storage.systemPath`): each link followed and each `..` read as
- * `realpath(3)` reads them, and on Windows its letters in the case its
- * entries have, then the parts not made yet as written. A path the system
- * cannot resolve, as one through a link to nothing, is as written, for what
- * uses it to refuse as before. The one function by which every path setting
- * the Engine uses is resolved, but the state directory, which Storage
- * resolves as it opens it: the browser directory as the settings are read,
- * and the browser and the location database as the Engine's options are
- * made (`engineOptionsFor`), so that what the Engine uses is what it and a
- * command compare (`comparable`), whichever way each wrote it. A separator
- * the path ends with is kept where what it reaches is not a folder, as a
- * file not made yet, whose name `realpath(3)` cannot give back with one: a
- * file made there later is then refused, as the path as written refuses it,
- * rather than run.
+ * A path setting's value, `path`, absolute, as `resolve` reads it where it
+ * reaches: each link followed and each `..` read as `realpath(3)` reads
+ * them, and on Windows its letters in the case its entries have, then the
+ * parts not made yet as written. On Windows the path is read at a door
+ * first, before anything opens it: one refused there, as a pipe's name, or
+ * a link or a junction at its end, is refused here, `where`, the setting's
+ * place in words, saying with the door's reason, since what uses it next
+ * would open it as written. A path the system cannot resolve for any other
+ * reason, as one through a link to nothing, is as written, for what uses it
+ * to refuse as before. Every path setting the Engine uses is resolved so,
+ * but the state directory, which Storage resolves as it opens it: the
+ * browser directory as the settings are read (`ownFolderPathOf`), and the
+ * browser and the location database as the Engine's options are made
+ * (`systemPathOf`, `engineOptionsFor`), so that what the Engine uses is
+ * what it and a command compare (`comparable`), whichever way each wrote
+ * it. A separator the path ends with is kept where what it reaches is not a
+ * folder, as a file not made yet, whose name `realpath(3)` cannot give back
+ * with one: a file made there later is then refused, as the path as written
+ * refuses it, rather than run.
  */
-const systemPathOf = Effect.fn("Settings.systemPathOf")(function*(path: string) {
-  const resolved = yield* Storage.systemPath(path).pipe(Effect.orElseSucceed(() => path))
-  if (!endsWithSeparator(path) || endsWithSeparator(resolved)) return resolved
-  const reached = yield* (yield* FileSystem.FileSystem).stat(resolved).pipe(Effect.option)
-  return Option.isSome(reached) && reached.value.type === "Directory" ? resolved : `${resolved}${sep}`
-})
+const resolvedSetting = (resolve: typeof Storage.systemPath) =>
+  Effect.fn("Settings.resolvedSetting")(function*(path: string, where: string) {
+    const resolved = yield* resolve(path).pipe(
+      Effect.catchTags({
+        PathRefused: (refused) =>
+          Effect.fail(new SettingProblem({ message: `${where} cannot be used: ${refused.reason}` })),
+        StorageUnavailable: () => Effect.succeed(path)
+      })
+    )
+    if (!endsWithSeparator(path) || endsWithSeparator(resolved)) return resolved
+    const reached = yield* (yield* FileSystem.FileSystem).stat(resolved).pipe(Effect.option)
+    return Option.isSome(reached) && reached.value.type === "Directory" ? resolved : `${resolved}${sep}`
+  })
+
+/**
+ * A file a setting names, the browser's or the location database's, as the
+ * system resolves it (`resolvedSetting`), through the door of a file `xrio`
+ * runs or reads (`Storage.systemPath`).
+ */
+const systemPathOf = resolvedSetting(Storage.systemPath)
+
+/**
+ * The browser directory a setting names, as the system resolves it
+ * (`resolvedSetting`), through the door of a folder of `xrio`'s own
+ * (`Storage.ownFolderPath`), as the state directory's.
+ */
+const ownFolderPathOf = resolvedSetting(Storage.ownFolderPath)
 
 /** Whether `path` ends with a separator: a `/`, or the system's own, which is `\` on Windows. */
 const endsWithSeparator = (path: string): boolean => path.endsWith("/") || path.endsWith(sep)
@@ -562,11 +587,16 @@ const defaultPath = "/usr/bin:/bin"
  * the file the Engine launches (`engineOptionsFor`), its cache keys its
  * results by and a client compares it by (`comparable`), so the three are
  * one file: one that cannot run fails the start, naming it, and no later
- * folder is tried.
+ * folder is tried. On Windows, where looking at a file opens it, a file
+ * Windows would not open as written, as one in a pipe's name, is passed
+ * over before anything looks at it (`Storage.windowsProblemOf`), as a
+ * folder that does not hold one is, and given in `passedOver` with why, so
+ * that a look that finds none can say so.
  */
 const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: string, path: string | undefined) {
   const { workingDirectory } = yield* Place
   const fileSystem = yield* FileSystem.FileSystem
+  const passedOver: Array<string> = []
   for (const folder of (path ?? defaultPath).split(delimiter)) {
     const absolute = folder === ""
       ? workingDirectory
@@ -574,10 +604,15 @@ const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: s
       ? folder
       : joinedAsWritten(workingDirectory, folder)
     const file = joinedAsWritten(absolute, command)
+    const problem = yield* Storage.windowsProblemOf(file)
+    if (problem !== undefined) {
+      passedOver.push(`${valueCut(file)}, since ${problem}`)
+      continue
+    }
     const info = yield* fileSystem.stat(file).pipe(Effect.option)
-    if (Option.isSome(info) && info.value.type === "File") return Option.some(file)
+    if (Option.isSome(info) && info.value.type === "File") return { found: Option.some(file), passedOver }
   }
-  return Option.none<string>()
+  return { found: Option.none<string>(), passedOver }
 })
 
 /** The clause of each path setting's description that says how a relative path is read (`anchoredPath`). */
@@ -1785,13 +1820,17 @@ export const readSettings = Effect.fn("Settings.read")(
       webhookSecret: webhookSecret.read,
       pinnedModes: pinnedModes.read
     }).pipe(
-      // The browser directory as the system resolves it (`systemPathOf`), so that what `autoUpdate` installs in is
+      // The browser directory as the system resolves it (`ownFolderPathOf`), so that what `autoUpdate` installs in is
       // what the Engine and a command compare. The browser and the location database are resolved as the Engine's
       // options are made (`engineOptionsFor`), the location database's setting kept as written for
       // `xrio browser update`, which writes there; the state directory as Storage opens it.
       Effect.flatMap((read) =>
         Effect.map(
-          Effect.transposeOption(Option.map(read.browserDirectory.value, systemPathOf)),
+          Effect.transposeOption(Option.map(
+            read.browserDirectory.value,
+            (directory) =>
+              ownFolderPathOf(directory, describeSource(read.browserDirectory.names, read.browserDirectory.source))
+          )),
           (value) => ({ ...read, browserDirectory: { ...read.browserDirectory, value } })
         )
       ),
@@ -2146,35 +2185,44 @@ export const browserFileOf = (
 /**
  * `file`, a browser's, as the Engine launches it on the system `xrio` runs
  * on (`Place`): as the system resolves it (`systemPathOf`). Where its own
- * name is a link, macOS reads it apart from every other system: there the
+ * name is a link, macOS reads it apart from Linux: there the
  * link is resolved too, since a Chromium build there loads its framework
  * from beside the path it was started by, so that started by a link outside
  * its app it finds none and ends. Elsewhere the link stays, in its folder as
  * resolved and by its own name, since a program that a link names can read
  * the name it was started by to know what to run, as a snap's does, so that
- * two such names stay two browsers. A path the system cannot resolve, as a
+ * two such names stay two browsers; but on Windows, where a link at its name
+ * is refused before anything reads it, as a link at the end of any file a
+ * setting names is there (`Storage.systemPath`), so that nothing opens what
+ * it leads to unread. A path the system cannot resolve, as a
  * file written as a folder with a separator after it, is as written, for its
  * launch to fail as before.
  */
 const launchedFile = Effect.fn("Settings.launchedFile")(function*(file: string) {
-  if ((yield* Place).platform === "darwin") return yield* systemPathOf(file)
+  const where = `The browser ${valueCut(file)}`
+  const { platform } = yield* Place
+  if (platform === "darwin" || platform === "win32") return yield* systemPathOf(file, where)
   const link = yield* (yield* FileSystem.FileSystem).readLink(file).pipe(Effect.option)
   return Option.isSome(link)
-    ? joinedAsWritten(yield* systemPathOf(dirname(file)), basename(file))
-    : yield* systemPathOf(file)
+    ? joinedAsWritten(yield* systemPathOf(dirname(file), where), basename(file))
+    : yield* systemPathOf(file, where)
 })
 
 /** The file `path` holds of the browser named alone `named` (`browserFoundAt`), or why none. */
 const foundInPath = Effect.fn("Settings.foundInPath")(function*(named: string, path: string | undefined) {
-  const found = yield* browserFoundAt(named, path)
+  const { found, passedOver } = yield* browserFoundAt(named, path)
   if (Option.isSome(found)) return found.value
+  // Each file passed over unread, with why, so that the user can see that its folder was not looked in.
+  const unread = passedOver.length === 0 ?
+    "" :
+    `. Not looked at, as Windows would not open it as written: ${passedOver.join("; ")}`
   return yield* new SettingProblem({
     // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
     message: path === undefined
       ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, `
-        + "which are looked in since PATH is unset. Name it by its path, or set PATH to folders that hold it"
-      : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}. Name it by `
-        + "its path, or put it in one of them"
+        + `which are looked in since PATH is unset${unread}. Name it by its path, or set PATH to folders that hold it`
+      : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}${unread}. Name it `
+        + "by its path, or put it in one of them"
   })
 })
 
@@ -2197,7 +2245,10 @@ export const engineOptionsFor = Effect.fn("Settings.engineOptionsFor")(function*
 ) {
   const options: Engine.EngineOptions = {
     ...engineOptions(settings, yield* browserFileOf(executablePath)),
-    locationDatabase: yield* systemPathOf(settings.locationDatabase)
+    locationDatabase: yield* systemPathOf(
+      settings.locationDatabase,
+      `The location database ${valueCut(settings.locationDatabase)}`
+    )
   }
   return options
 })

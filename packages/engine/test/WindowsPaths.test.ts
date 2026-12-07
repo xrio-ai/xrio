@@ -107,51 +107,6 @@ describe("WindowsPaths.problemOf", () => {
   )
 })
 
-describe("WindowsPaths.followed", () => {
-  it("reads a link's target as Windows follows it: the object manager's form as the extended one, a full path as written, and any other from the link's folder", () => {
-    for (
-      const [link, target, reached] of [
-        ["C:\\a\\link", "\\??\\pipe\\xrio", "\\\\?\\pipe\\xrio"],
-        ["C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"],
-        ["C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"],
-        ["C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"],
-        ["C:\\a\\link", "//localhost/share/x", "//localhost/share/x"],
-        ["C:\\a\\link", "D:\\x", "D:\\x"],
-        ["C:\\a\\link", "..\\y", "C:\\y"],
-        ["\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"]
-      ] as const
-    ) {
-      assert.deepStrictEqual(
-        WindowsPaths.followed(link, target),
-        { _tag: "Followed", path: reached },
-        `${link} -> ${target}`
-      )
-    }
-  })
-
-  it("refuses a target with one separator at its start, an object manager's path or one from the drive's root, and one with a colon second and no drive's root", () => {
-    for (const target of ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:", "0:", "0:\\x"]) {
-      assert.deepStrictEqual(WindowsPaths.followed("C:\\a\\link", target), {
-        _tag: "Refused",
-        reason:
-          `the link at C:\\a\\link has the target ${target}, which is neither a full path nor one from the link's `
-          + "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
-          + "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
-          + "apart: make the link's target a full path, or one from the link's folder"
-      }, target)
-    }
-  })
-
-  it.prop(
-    "follows a target only to a path that starts with two separators or a drive and its separator, or refuses it",
-    [Schema.String],
-    ([target]) => {
-      const next = WindowsPaths.followed("C:\\a\\link", target)
-      if (next._tag === "Followed") assert.match(next.path, /^(?:[\\/]{2}|[A-Za-z]:[\\/])/u, target)
-    }
-  )
-})
-
 /**
  * A name in the extended form as the contract's `folderNameOf` gives it, with
  * the root of its drive or share: the root, then parts that hold no `\`, an

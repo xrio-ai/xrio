@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, it } from "@effect/vitest"
+import { Storage } from "@xrio-dev/engine"
+import { icacls } from "@xrio-dev/engine/test/Icacls"
+import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
+import { Effect, Option } from "effect"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, win32 } from "node:path"
+import { setTimeout } from "node:timers/promises"
+import { Place } from "../src/ConfigFile.ts"
+import { browserFileOf, engineOptionsFor, valuesOf } from "../src/Settings.ts"
+import { settingsReadOrProblem } from "./ReadSettings.ts"
+
+/**
+ * On Windows, every path setting the Engine uses is read at a door before
+ * anything opens it (`Settings.resolvedSetting`), and one the door refuses,
+ * as a pipe's name or a link at its end, is the setting's refusal, never
+ * the path as written: opening a pipe's name connects to whatever process
+ * serves it. Each case names a pipe of its own, which none may connect to.
+ */
+
+const onWindows = process.platform === "win32"
+
+/** A new folder, as the system resolves it, removed with all it holds when the scope closes. */
+const folder = Effect.acquireRelease(
+  Effect.sync(() => realpathSync.native(mkdtempSync(join(tmpdir(), "settings-windows-paths-")))),
+  (made) => Effect.sync(() => rmSync(win32.toNamespacedPath(made), { recursive: true, force: true }))
+)
+
+/** A pipe's name of this case's own, `\\.\pipe\<name>`, served for the scope, with how many connections it took. */
+const pipeOfOwn = (label: string) =>
+  Effect.gen(function*() {
+    const name = `xrio-settings-${label}-${process.pid}-${Date.now()}`
+    const served = yield* servedPipe(name)
+    return { path: `\\\\.\\pipe\\${name}`, served }
+  })
+
+/** Time for the pipe's server to take a connection anything made. */
+const connectionTime = Effect.promise(() => setTimeout(1_000))
+
+/** The settings read in `root` with `args`, with a state directory of their own, and the problem, if refused. */
+const readIn = (root: string, args: ReadonlyArray<string>) =>
+  settingsReadOrProblem(
+    { workingDirectory: root, platform: process.platform, home: root },
+    ["--state-directory", join(root, "state"), ...args]
+  )
+
+/** The problem the settings read in `root` with `args` are refused with, failing the case where they are taken. */
+const refusedIn = (root: string, args: ReadonlyArray<string>) =>
+  Effect.map(readIn(root, args), ({ problem }) => Option.getOrThrowWith(problem, () => new Error("taken")).message)
+
+/** The Engine's options for the settings read in `root` with `args`, as `xrio serve` makes them, or their refusal. */
+const engineOptionsIn = (root: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function*() {
+    const settings = valuesOf(Option.getOrThrow((yield* readIn(root, args)).reads))
+    return yield* engineOptionsFor(settings, Option.getOrThrow(settings.browser)).pipe(
+      Effect.provideService(Place, { workingDirectory: root, platform: process.platform, home: root })
+    )
+  })
+
+/** What the rule on Windows' reading says of `path` (`Storage.windowsProblemOf`), failing the case where it says nothing. */
+const ruleOf = (path: string) =>
+  Effect.map(Storage.windowsProblemOf(path), (problem) => {
+    assert.isDefined(problem, path)
+    return problem ?? ""
+  })
+
+/** Why a door refuses a path whose end is a link or a junction: a folder's (`ownFolder`) or a file's. */
+const linkAtEnd = (ownFolder: boolean) =>
+  "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not read before the "
+  + `path is resolved: name ${ownFolder ? "the folder it leads to" : "what it leads to"}`
+
+describe.runIf(onWindows)("path settings, on a pipe's name or a link at their end", () => {
+  it.effect("refuse a pipe named as the browser directory, and a link to one, as the settings are read, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const pipe = yield* pipeOfOwn("directory")
+      const link = join(root, "link")
+      symlinkSync(pipe.path, link, "file")
+      assert.strictEqual(
+        yield* refusedIn(root, ["--browser-directory", pipe.path]),
+        `--browser-directory cannot be used: ${yield* ruleOf(pipe.path)}`
+      )
+      assert.strictEqual(
+        yield* refusedIn(root, ["--browser-directory", link]),
+        `--browser-directory cannot be used: ${linkAtEnd(true)}`
+      )
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a browser directory whose holding folder another account may change, as the settings are read, making nothing", () =>
+    Effect.gen(function*() {
+      // Another account could put a link to a pipe of its own at the directory's name between the read and the
+      // resolve, which `xrio` makes before a command opens the folder.
+      const root = yield* folder
+      const shared = join(root, "shared")
+      mkdirSync(shared)
+      icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+      const problem = yield* refusedIn(root, ["--browser-directory", join(shared, "browsers")])
+      assert.include(
+        problem,
+        `--browser-directory cannot be used: the folder it is in, ${
+          win32.toNamespacedPath(shared)
+        }: its access list lets S-1-5-32-545 (Users) add, rename or delete what `
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a pipe named as the browser, and a link to one, as the Engine's options are made, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const pipe = yield* pipeOfOwn("browser")
+      const link = join(root, "chrome.exe")
+      symlinkSync(pipe.path, link, "file")
+      for (const [browser, reason] of [[pipe.path, yield* ruleOf(pipe.path)], [link, linkAtEnd(false)]] as const) {
+        const refused = yield* Effect.flip(engineOptionsIn(root, ["--browser", browser]))
+        assert.strictEqual(refused.message, `The browser ${browser} cannot be used: ${reason}`)
+      }
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a pipe named as the location database, and a link to one, as the Engine's options are made, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const browser = join(root, "chrome.exe")
+      writeFileSync(browser, "")
+      const pipe = yield* pipeOfOwn("location")
+      const link = join(root, "location.mmdb")
+      symlinkSync(pipe.path, link, "file")
+      for (const [database, reason] of [[pipe.path, yield* ruleOf(pipe.path)], [link, linkAtEnd(false)]] as const) {
+        const refused = yield* Effect.flip(
+          engineOptionsIn(root, ["--browser", browser, "--location-database", database])
+        )
+        assert.strictEqual(refused.message, `The location database ${database} cannot be used: ${reason}`)
+      }
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("pass over a search path's entry Windows reads as a pipe, looking at nothing in it, and name it where the browser is found nowhere", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      // The file the look would look at in the entry is the pipe `<name>\chrome.exe`, served here.
+      const name = `xrio-settings-search-${process.pid}-${Date.now()}`
+      const served = yield* servedPipe(`${name}\\chrome.exe`)
+      const entry = `\\\\.\\pipe\\${name}`
+      const holds = join(root, "bin")
+      mkdirSync(holds)
+      writeFileSync(join(holds, "chrome.exe"), "")
+      const place = { workingDirectory: root, platform: process.platform, home: root }
+      const found = yield* browserFileOf("chrome.exe", `${entry};${holds}`).pipe(Effect.provideService(Place, place))
+      assert.strictEqual(found, join(holds, "chrome.exe"))
+      const passed = `${entry}\\chrome.exe`
+      const refused = yield* Effect.flip(browserFileOf("chrome.exe", entry).pipe(Effect.provideService(Place, place)))
+      assert.strictEqual(
+        refused.message,
+        `The browser chrome.exe is in none of PATH's folders, ${entry}. Not looked at, as Windows would not open it as `
+          + `written: ${passed}, since ${yield* ruleOf(passed)}. Name it by its path, or put it in one of them`
+      )
+      yield* connectionTime
+      assert.strictEqual(served.connections(), 0)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
