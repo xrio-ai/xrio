@@ -267,12 +267,11 @@ def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, 
 
 def verify_contents(name, member, head, contents, profiles, missing, git_file, checkout):
     """Check the file against Git and the build's digest, where recorded."""
-    profile_header = head.startswith(PROFILE_HEADS)
-    fixture_digest = PROFILE_FIXTURES.get(name) if profile_header else None
-    if profile_header and fixture_digest is None:
+    fixture_digest = PROFILE_FIXTURES.get(name)
+    if fixture_digest is None and head.startswith(PROFILE_HEADS):
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
     build_digest = missing.pop(name, None)
-    check_sha256 = profile_header or build_digest is not None or member.size in profiles
+    check_sha256 = fixture_digest is not None or build_digest is not None or member.size in profiles
     if git_file is None and not check_sha256:
         return
     sha1 = hashlib.sha1(f"blob {member.size}\0".encode("ascii")) if git_file else None

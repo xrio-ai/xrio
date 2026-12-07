@@ -46,26 +46,27 @@ class SourceArchiveTests(unittest.TestCase):
         result = self.check("src/android_webview/tools/captured_sites_tests/test/data/us.profile", b'{"profile": []}')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_accepts_the_dxc_profile_format_fixtures_at_their_recorded_paths(self):
+    def test_checks_the_dxc_profile_format_fixtures_at_their_recorded_paths(self):
         data = TOOLS.parents[1] / "tests/fixtures/dxc-profile-formats/fixtures.json"
+        fixtures = json.loads(data.read_text(encoding="utf-8"))
         root = "src/third_party/dawn/third_party/directx-shader-compiler/src"
-        for path, encoded in json.loads(data.read_text(encoding="utf-8")).items():
+        for path in (
+            "test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+            "tools/clang/test/Profile/Inputs/c-general.profdata.v1",
+        ):
             name = f"{root}/{path}"
-            contents = b64decode(encoded, validate=True)
+            contents = b64decode(fixtures[path], validate=True)
             with self.subTest(name=name):
                 result = self.check(name, contents)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_refuses_modified_or_relocated_dxc_profile_format_fixtures(self):
-        data = TOOLS.parents[1] / "tests/fixtures/dxc-profile-formats/fixtures.json"
-        root = "src/third_party/dawn/third_party/directx-shader-compiler/src"
-        for path, encoded in json.loads(data.read_text(encoding="utf-8")).items():
-            name = f"{root}/{path}"
-            contents = b64decode(encoded, validate=True)
             sibling = f"{root}/test/tools/llvm-cov/Inputs/{Path(path).name}"
-            modified = contents[:-1] + bytes([contents[-1] ^ 1])
-            for archive_path, payload in ((name, modified), (sibling, contents)):
-                with self.subTest(name=archive_path):
+            for case, archive_path, payload in (
+                ("changed header", name, bytes([contents[0] ^ 1]) + contents[1:]),
+                ("changed contents", name, contents[:-1] + bytes([contents[-1] ^ 1])),
+                ("relocated", sibling, contents),
+            ):
+                with self.subTest(name=archive_path, case=case):
                     result = self.check(archive_path, payload)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"archive holds an optimization profile: {archive_path}", result.stderr)
