@@ -109,7 +109,7 @@ refused() { # <what the refusal says> <the case>
 }
 cannot() { # <what it says> <the case>
   run
-  ((status == 2)) && grep -qF -- "$1" "$work/stderr" || {
+  { ((status == 2)) && grep -qF -- "$1" "$work/stderr"; } || {
     cat "$work/stderr" >&2
     fail "not stopped with status 2 and \"$1\" (status $status): $2"
   }
@@ -154,7 +154,7 @@ end
 start "settings-read-again=\"xrio-dev\": patch"$'\n'
 writes 0.0.1 "a patch note"
 grep -qF "The command reads its settings again." "$repo/apps/xrio/CHANGELOG.md" || fail "the changelog does not hold the note"
-grep -qxF 'description = """' "$repo/sdks/python/pyproject.toml" && grep -qxF 'version = "0.0.0"' "$repo/sdks/python/pyproject.toml" ||
+{ grep -qxF 'description = """' "$repo/sdks/python/pyproject.toml" && grep -qxF 'version = "0.0.0"' "$repo/sdks/python/pyproject.toml"; } ||
   fail "the description's text was changed"
 grep -qxF 'version = "0.0.0"' "$repo/sdks/python/uv.lock" || fail "another locked package's version was changed"
 end
@@ -217,7 +217,7 @@ rm "$repo/stray.txt"
 touch "$work/version-taken"
 status=0
 (cd "$repo" && bash "$here/version-release.sh" "$work/version-taken") >/dev/null 2>"$work/stderr" || status=$?
-((status == 2)) && grep -qF "exists" "$work/stderr" || fail "a version file that exists is not refused"
+{ ((status == 2)) && grep -qF "exists" "$work/stderr"; } || fail "a version file that exists is not refused"
 git -C "$repo" branch -q -D main
 cannot "which is no commit here" "no branch main"
 git -C "$repo" branch -q main "$case_base"
@@ -231,7 +231,7 @@ printf '%s\n' '{"changesets": [], "releases": [
 status=0
 node "$here/release-plan.mjs" --version "$work/plan.json" "$source_repo/.changeset/config.json" >"$work/stdout" 2>"$work/stderr" ||
   status=$?
-((status == 1)) && grep -qF "more than one version" "$work/stderr" && [[ ! -s $work/stdout ]] ||
+{ ((status == 1)) && grep -qF "more than one version" "$work/stderr" && [[ ! -s $work/stdout ]]; } ||
   fail "a plan of two versions is not refused (status $status)"
 echo '{"changesets": [], "releases": []}' >"$work/plan.json"
 [[ -z $(node "$here/release-plan.mjs" --version "$work/plan.json" "$source_repo/.changeset/config.json") ]] ||
@@ -242,7 +242,7 @@ echo '{"changesets": [], "releases": []}' >"$work/plan.json"
 for version in 0.1 1.0.0-next.1 01.0.0 v0.1.0; do
   status=0
   python3 -B "$here/set-python-version.py" "$repo/sdks/python" "$version" >/dev/null 2>"$work/stderr" || status=$?
-  ((status == 2)) && grep -qF "is not a release's version" "$work/stderr" || fail "$version is not refused"
+  { ((status == 2)) && grep -qF "is not a release's version" "$work/stderr"; } || fail "$version is not refused"
 done
 git -C "$repo" checkout -q -f main
 before=$(stat -c %Y "$repo/sdks/python/pyproject.toml")

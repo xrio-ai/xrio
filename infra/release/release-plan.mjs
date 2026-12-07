@@ -90,8 +90,9 @@ if (versionOnly) {
       )
     )
   ]
-  if (moved.length > 1) refusals.push(`the notes would move the release's packages to more than one version: ${moved.join(" ")}`)
-  else if (refusals.length === 0 && moved.length === 1) process.stdout.write(`${moved[0]}\n`)
+  if (moved.length > 1) {
+    refusals.push(`the notes would move the release's packages to more than one version: ${moved.join(" ")}`)
+  } else if (refusals.length === 0 && moved.length === 1) process.stdout.write(`${moved[0]}\n`)
 }
 
 const reader = versionOnly ? "version-release.sh" : "check-release-note.sh"

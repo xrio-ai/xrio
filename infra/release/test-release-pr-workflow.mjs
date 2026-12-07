@@ -182,15 +182,31 @@ const edits = [
     "      - name: Write the release\n",
     "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020\n      - name: Write the release\n"
   ],
-  ["5", "          HEAD: ${{ github.sha }}\n", "          HEAD: ${{ github.sha }}\n          KEY: ${{ secrets.KEY }}\n"],
-  ["5", "          HEAD: ${{ github.sha }}\n", "          HEAD: ${{ github.sha }}\n          GITHUB_TOKEN: ${{ github.token }}\n"],
-  ["5", "          persist-credentials: false\n", "          persist-credentials: false\n          token: ${{ github.token }}\n"],
+  [
+    "5",
+    "          HEAD: ${{ github.sha }}\n",
+    "          HEAD: ${{ github.sha }}\n          KEY: ${{ secrets.KEY }}\n"
+  ],
+  [
+    "5",
+    "          HEAD: ${{ github.sha }}\n",
+    "          HEAD: ${{ github.sha }}\n          GITHUB_TOKEN: ${{ github.token }}\n"
+  ],
+  [
+    "5",
+    "          persist-credentials: false\n",
+    "          persist-credentials: false\n          token: ${{ github.token }}\n"
+  ],
   ["6", "          git branch main \"$HEAD\"\n", ""],
   ["6", "          HEAD: ${{ github.sha }}", "          HEAD: main"],
   ["6", "          [[ -e $RUNNER_TEMP/version ]] || exit 0\n", ""],
   ["6", "${{ github.event_name == 'push' || inputs.open }}", "true"],
   ["6", "          bash infra/release/version-release.sh", "          true || bash infra/release/version-release.sh"],
-  ["6", "      - run: pnpm install --frozen-lockfile\n", "      - run: pnpm install --frozen-lockfile\n      - run: bash x.sh\n"],
+  [
+    "6",
+    "      - run: pnpm install --frozen-lockfile\n",
+    "      - run: pnpm install --frozen-lockfile\n      - run: bash x.sh\n"
+  ],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["7", "  group: release-pr-${{ github.ref }}", "  group: release-pr-${{ github.sha }}"]
 ]

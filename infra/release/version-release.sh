@@ -86,6 +86,7 @@ if [[ -z $version ]]; then
 fi
 # The notes the plan read, each a path, one per line: their ids are file names
 # Changesets made, without a line break.
+# shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
 node -e 'for (const { id } of JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).changesets)
   console.log(`.changeset/${id}.md`)' "$work/plan.json" >"$work/notes" || die "the release plan's notes could not be read"
 
@@ -95,6 +96,7 @@ python3 -B "$here/set-python-version.py" sdks/python "$version" || die "the Pyth
 refused=0
 git ls-files -z -- 'apps/*/package.json' 'packages/*/package.json' >"$work/manifests" ||
   die "the released packages could not be listed"
+# shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
 node -e '
   const { readFileSync } = require("node:fs")
   const [list, version] = process.argv.slice(1)

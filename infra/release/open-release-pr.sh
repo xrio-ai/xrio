@@ -69,6 +69,7 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$server/.extraheader" GIT_CONFIG_VALUE
 echo "open-release-pr.sh: $branch is at $head, v$version"
 
 title="chore: release v$version"
+# shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
 node -e '
   const [title, base, from, version] = process.argv.slice(1)
   console.log(JSON.stringify({
@@ -92,6 +93,7 @@ if [[ -n $number ]]; then
   github --fail-with-body --output /dev/null -X PATCH --data-binary @"$work/text.json" \
     "$api/repos/$repository/pulls/$number" || die "pull request #$number could not be updated"
   if [[ $(json 'return String(value[0].draft === true)' <"$work/pulls.json") == false ]]; then
+    # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
     json 'return JSON.stringify({
       query: "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
       variables: { id: value[0].node_id }

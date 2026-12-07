@@ -59,12 +59,13 @@ stopped() { # <what it says> <the case> <argument>...
   local says=$1 named=$2
   shift 2
   run "$@"
-  ((status == 2)) && grep -qF -- "$says" "$work/stderr" || {
+  { ((status == 2)) && grep -qF -- "$says" "$work/stderr"; } || {
     cat "$work/stdout" "$work/stderr" >&2
     fail "not stopped with status 2 and \"$says\" (status $status): $named"
   }
 }
 field() { # <file> <expression of `value`>
+  # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
   node -e 'console.log(new Function("value", `return ${process.argv[2]}`)(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))))' "$1" "$2"
 }
 mark_ready() {
