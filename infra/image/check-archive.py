@@ -5,7 +5,7 @@ version. It reads the archive's files alone, without Docker and without
 running anything of the image, so that it can run where no Docker daemon
 is, and before anything else is done with the archive.
 
-    check-archive.py [--unpinned | --release-list <list>] <archive> <commit> <version>
+    check-archive.py [--unpinned | --release-list <list> | --sha256-file <file>] <archive> <commit> <version>
 
 It refuses an archive that is not one image for linux/amd64; whose labels
 (the Dockerfile's last step, from build.sh's build-args) name another commit
@@ -212,15 +212,21 @@ def pin_from_list(path):
     }
 
 
-def check(path, commit, version, unpinned=False, release_list=None):
+def check(path, commit, version, unpinned=False, release_list=None, sha256_file=None):
     """What was checked, in lines, or Refused. With `unpinned`, an image
     whose package pins no build passes, as a maintainer's build from a
     browser that no release lists yet does; a pin it has is still checked.
-    With a release list, the image must use its first build."""
+    With a release list, the image must use its first build. When given
+    a digest file, the image must match the archive approved for release."""
     if not COMMIT.fullmatch(commit):
         raise Refused(f"{commit} is not a commit's full name in lowercase hexadecimal digits")
     with open(path, "rb") as file:
         archive_sum, _ = sha256_of(file)
+    if sha256_file is not None:
+        with open(sha256_file, encoding="ascii") as stream:
+            expected = stream.read(66).removesuffix("\n")
+        if not SHA256.fullmatch(expected) or archive_sum != expected:
+            raise Refused("the archive does not match the SHA-256 recorded in the package release")
     with tarfile.open(path, mode="r:") as archive:
         config, config_sum, layers = image_of(archive)
         labels = (config.get("config") or {}).get("Labels") or {}
@@ -268,14 +274,19 @@ def main(arguments):
     unpinned = arguments[:1] == ["--unpinned"]
     arguments = arguments[1:] if unpinned else arguments
     release_list = None
-    if arguments[:1] == ["--release-list"] and len(arguments) == 5 and not unpinned:
-        release_list = arguments[1]
-        arguments = arguments[2:]
+    sha256_file = None
+    if len(arguments) == 5 and not unpinned:
+        if arguments[0] == "--release-list":
+            release_list = arguments[1]
+            arguments = arguments[2:]
+        elif arguments[0] == "--sha256-file":
+            sha256_file = arguments[1]
+            arguments = arguments[2:]
     if len(arguments) != 3:
-        print("usage: check-archive.py [--unpinned | --release-list <list>] <archive> <commit> <version>", file=sys.stderr)
+        print("usage: check-archive.py [--unpinned | --release-list <list> | --sha256-file <file>] <archive> <commit> <version>", file=sys.stderr)
         return 2
     try:
-        lines = check(*arguments, unpinned=unpinned, release_list=release_list)
+        lines = check(*arguments, unpinned=unpinned, release_list=release_list, sha256_file=sha256_file)
     except (Refused, OSError, tarfile.TarError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         reason = error if isinstance(error, Refused) else f"{type(error).__name__}: {error}"
         print(f"check-archive.py: {arguments[0]} is refused: {reason}", file=sys.stderr)

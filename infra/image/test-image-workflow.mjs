@@ -229,10 +229,13 @@ const rules = {
         ),
         indexOf(
           job,
-          (step) =>
-            /^cd "\$RUNNER_TEMP\/image" && sha256sum --check --strict SHA256SUMS$/mu.test(step.run ?? "") &&
-            /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
-              .test(step.run ?? "")
+          (step) => {
+            const command = name === "ghcr"
+              ? /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" --sha256-file "\$RUNNER_TEMP\/release-image\.sha256" \\\n  xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
+              : /^python3 -B "\$GITHUB_WORKSPACE\/infra\/image\/check-archive\.py" xrio-image\.tar "\$GITHUB_SHA" "\$VERSION"$/mu
+            return /^cd "\$RUNNER_TEMP\/image" && sha256sum --check --strict SHA256SUMS$/mu.test(step.run ?? "")
+              && command.test(step.run ?? "")
+          }
         ),
         indexOf(
           job,
@@ -244,6 +247,18 @@ const rules = {
         problems.push(
           `order: ${name}'s steps are not find, download, check, log in and push, in order (${steps.join(", ")})`
         )
+      }
+      if (name === "ghcr") {
+        const digest = indexOf(
+          job,
+          (step) =>
+            step.env?.GH_TOKEN === "${{ github.token }}" && step.env?.TAG === "${{ github.event.release.tag_name }}"
+            && /^gh release download "\$TAG" --repo "\$GITHUB_REPOSITORY" --pattern xrio-image\.sha256 \\\n  --output "\$RUNNER_TEMP\/release-image\.sha256"$/u
+              .test(step.run?.trim() ?? "")
+        )
+        if (digest < 0 || digest >= steps[2]) {
+          problems.push("order: ghcr does not check the digest from the published package release")
+        }
       }
       if (/--unpinned/u.test(JSON.stringify(job?.steps ?? []))) {
         problems.push(`order: ${name} takes an image that pins nothing`)
@@ -533,7 +548,17 @@ const edits = [
   [
     "order",
     "an unpinned image pushed",
-    replace("check-archive.py\" xrio-image.tar", "check-archive.py\" --unpinned xrio-image.tar", 2)
+    replace("check-archive.py\" xrio-image.tar", "check-archive.py\" --unpinned xrio-image.tar")
+  ],
+  [
+    "order",
+    "the package release digest is not checked",
+    replace(" --sha256-file \"$RUNNER_TEMP/release-image.sha256\"", "")
+  ],
+  [
+    "order",
+    "the package release digest is not downloaded",
+    replace("--pattern xrio-image.sha256", "--pattern SHA256SUMS")
   ],
   ["order", "a push before the login", (source) => {
     const login =

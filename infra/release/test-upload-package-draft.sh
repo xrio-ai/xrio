@@ -28,8 +28,9 @@ cp "$here/fixtures/curl.sh" "$work/bin/curl"
 chmod +x "$work/bin/curl"
 printf 'package' >"$work/files/xrio-dev-0.1.0.tgz"
 printf 'sums' >"$work/files/SHA256SUMS"
+printf '%064d\n' 0 >"$work/xrio-image.sha256"
 printf 'Pins Xrio Browser 150.0.7800.12, of the release browser-150.0.7800.12.\n\n### Minor Changes\n\n- "The" first.\n\n' >"$work/notes.md"
-files=("$work/files/xrio-dev-0.1.0.tgz" "$work/files/SHA256SUMS")
+files=("$work/files/xrio-dev-0.1.0.tgz" "$work/files/SHA256SUMS" "$work/xrio-image.sha256")
 tag=v0.1.0
 run() { # [<tag>] [<commit>] [<file>...]
   rm -rf "$work/log"
@@ -68,7 +69,7 @@ node -e '
     tag_name: "v0.1.0", name: "v0.1.0", body: readFileSync(notes, "utf8").replace(/\n+$/u, ""), draft: true, prerelease: false
   })
 ' "$work/log/request" "$work/notes.md" || fail "The draft was asked for otherwise than as a draft of the notes"
-[[ $(<"$work/log/uploaded") == $'xrio-dev-0.1.0.tgz\nSHA256SUMS' ]] || fail "It uploaded $(<"$work/log/uploaded")"
+[[ $(<"$work/log/uploaded") == $'xrio-dev-0.1.0.tgz\nSHA256SUMS\nxrio-image.sha256' ]] || fail "It uploaded $(<"$work/log/uploaded")"
 [[ $(wc -l <"$work/log/tag-reads") == 2 ]] || fail "It read the tag otherwise than before the draft and after the upload"
 token_kept "a tag with no release"
 

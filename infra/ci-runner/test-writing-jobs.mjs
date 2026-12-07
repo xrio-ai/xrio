@@ -59,6 +59,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { commandText } from "./shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const workflows = ".github/workflows"
@@ -79,72 +80,6 @@ const secretNamed = /\bsecrets\s*[.[]|\btoJSON\s*\(\s*secrets\s*\)/iu
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
 
-// Return the end of a quote or parenthesized command, including its closer.
-// Quotes inside a substitution have their own delimiters.
-const shellEnd = (line, start, closer) => {
-  let index = start
-  while (index < line.length) {
-    const character = line[index]
-    if (character === closer) return index + 1
-    if (closer === "'") {
-      index += 1
-    } else if (character === "\\") {
-      index += 2
-    } else if (line.startsWith("$(", index)) {
-      index = shellEnd(line, index + 2, ")")
-    } else if (character === "`" || (closer !== "\"" && (character === "'" || character === "\""))) {
-      index = shellEnd(line, index + 1, character)
-    } else if (closer === ")" && character === "(") {
-      index = shellEnd(line, index + 1, ")")
-    } else {
-      index += 1
-    }
-  }
-  return line.length
-}
-
-// Keep the code a message runs, including later commands, and leave out its
-// quoted prose so that mentioning a package or a script does not count.
-const messageCommands = (line, start) => {
-  let kept = line.slice(0, start)
-  let doubleQuoted = false
-  let index = start
-  while (index < line.length) {
-    const character = line[index]
-    if (character === "\\") {
-      if (!doubleQuoted) kept += line.slice(index, index + 2)
-      index += 2
-    } else if (!doubleQuoted && character === "'") {
-      index = shellEnd(line, index + 1, "'")
-      kept += " "
-    } else if (character === "\"") {
-      doubleQuoted = !doubleQuoted
-      kept += " "
-      index += 1
-    } else if (line.startsWith("$(", index) || character === "`") {
-      const end = character === "`" ? shellEnd(line, index + 1, character) : shellEnd(line, index + 2, ")")
-      kept += line.slice(index, end)
-      index = end
-    } else if (!doubleQuoted && (";|".includes(character) || line.startsWith("&&", index))) {
-      return kept + line.slice(index)
-    } else {
-      if (!doubleQuoted) kept += character
-      index += 1
-    }
-  }
-  return kept
-}
-
-// Keep logical command lines apart from comments and quoted message prose.
-const commands = (text, path = "") => {
-  const comment = /\.(?:mjs|ts)$/u.test(path) ? /^\s*(?:\/\/|\/\*|\*)/u : /^\s*#/u
-  const shell = path === "" || path.endsWith(".sh")
-  const logicalText = shell ? text.replace(/\\\r?\n/gu, "") : text
-  return logicalText.split("\n").filter((line) => !comment.test(line)).map((line) => {
-    const message = shell && /^\s*(?:echo|printf)\b/u.exec(line)
-    return message ? messageCommands(line, message[0].length) : line
-  }).join("\n")
-}
 // A literal cd can run from the starting directory or any directory an
 // earlier cd reached, since the patterns do not follow shell branches.
 const cdFolders = (text, directory) => {
@@ -192,7 +127,7 @@ const installingLine = (run, directory, read) => {
     const key = JSON.stringify([path, workingDirectory])
     if (seen.has(key)) continue
     seen.add(key)
-    const script = commands(path ? read(path) : run, path)
+    const script = commandText(path ? read(path) : run, path)
     if (!isTest(path)) {
       const line = script.split("\n").find((each) => installers.some((installer) => installer.test(each)))
       if (line !== undefined) return `${path || "the run"}: ${line.trim()}`

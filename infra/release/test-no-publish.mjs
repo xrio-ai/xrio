@@ -7,8 +7,8 @@
 // A reusable workflow or unlisted action may publish. For a shell step,
 // check the run and repository scripts it names for registry uploads,
 // release commands and release API writes without an explicit draft flag.
-// The scan uses patterns. It skips comments, message lines and test bodies,
-// and follows literal script names and working directories.
+// The scan uses patterns. It skips comments, quoted message text and test
+// bodies, and follows literal script names and working directories.
 //
 // A publishing job may run in a workflow triggered only by release
 // publication, when its own condition begins with the release event and
@@ -21,6 +21,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { commandText } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const workflows = ".github/workflows"
@@ -34,31 +35,28 @@ const quiet = new Set([
   "actions/setup-python",
   "actions/upload-artifact"
 ])
-const publishers = [
+const registryPublishers = [
   /\b(?:npm|pnpm|yarn|changeset|lerna)\b.*\bpublish\b/u,
   /\btwine\b.*\bupload\b/u,
   /\b(?:uv|poetry|flit|hatch)\b.*\bpublish\b/u,
   /\b(?:docker|podman|buildah)\b.*\bpush\b/u,
   /\bskopeo\b.*\bcopy\b/u,
-  /\b(?:crane|oras)\b.*\b(?:push|copy|cp)\b/u,
-  /\bgh\b.*\brelease\b.*\b(?:create|edit|upload)\b/u,
-  /["']?\bdraft["']?\s*(?:=|:)\s*false\b/u
+  /\b(?:crane|oras)\b.*\b(?:push|copy|cp)\b/u
 ]
-const statusFunction = /\b(?:always|cancelled|failure)\s*\(/u
+const statusFunction = /\b(?:always|cancelled|failure|success)\s*\(/u
 const releaseEvent = /^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*'release'\s*(?:&&|(?:\}\})?\s*$)/u
 const releaseEndpoint = /(?:[\s/"']|^)releases\b(?![\w-]|\/(?:assets|generate-notes)\b)/u
 const releaseRequest = /(?:\bgh\s+api\b|\bgithub\s|\bcurl\s)/u
 const writeRequest =
-  /(?:-X\s*|--method[=\s]+)(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)-(?:f|F|d)(?:\s|["'])|\s--(?:data(?:-binary|-raw|-urlencode)?|field|raw-field|input|form)(?:=|\s)/u
-const draftFlag = /["']?\bdraft["']?\s*(?:=|:)\s*true\b/u
-const releaseBody = /\btag_name["']?\s*:/u
+  /(?:-X\s*|--(?:method|request)[=\s]+)(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)-(?:f|F|d)(?:\s|["'])|\s--(?:json|data(?:-ascii|-binary|-raw|-urlencode)?|field|raw-field|input|form(?:-string)?)(?:=|\s)/u
+const releaseCommand = /\bgh\s+release\s+(?:create|edit|upload)\b/u
+const sharedDraftBody =
+  /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
+const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
+const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
-// Its lines but comments, a shell's, a script's or a document comment's, and messages.
-const commands = (text) =>
-  text.replace(/\\\r?\n/gu, "").split("\n").filter((line) => !/^\s*(?:#|\/\/|\*|\/\*|(?:echo|printf)\b)/u.test(line))
-    .join("\n")
 // Whether <path> is a test's, whose text holds what it checks as data.
 const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
 
@@ -84,28 +82,60 @@ const namedFiles = (text, folders) =>
     )
   })
 
-const publishes = (line, previous, path) => {
-  if (publishers.some((publisher) => publisher.test(line))) return true
-  const request = releaseRequest.test(line) && releaseEndpoint.test(line) && writeRequest.test(line)
-  if (!request) return false
-  if (draftFlag.test(line)) return false
-  // create_draft writes this request body immediately before sending that file.
-  const sharedDraft = path === "infra/release/github-api.sh"
-    && previous.includes("JSON.stringify(") && releaseBody.test(previous) && draftFlag.test(previous)
-    && line.includes(">\"$request\"") && line.includes("--data-binary \"@$request\"")
-  return !sharedDraft
+// Read a literal option value as one shell word. Phrases inside a notes
+// argument cannot count as flags or as top-level properties.
+const optionValues = (words, names) =>
+  words.flatMap((word, index) => {
+    const [option] = word.split("=", 1)
+    if (!names.includes(option)) return []
+    return [word === option ? words[index + 1] ?? "" : word.slice(option.length + 1)]
+  })
+
+const asksForDraft = (line) => {
+  const words = [...line.matchAll(shellArgument)].map(([word]) =>
+    word.replace(/"(?:\\.|[^"\\])*"|'[^']*'/gu, (quoted) => quoted.slice(1, -1))
+  )
+  const fields = optionValues(words, ["-F", "--field"])
+  const rawFields = optionValues(words, ["-f", "--raw-field"])
+  const draftFields = fields.filter((field) => field.startsWith("draft="))
+  const bodies = optionValues(words, ["--json", "--data", "--data-raw", "--data-binary", "-d", "--input"])
+  if (draftFields.length > 0) {
+    return draftFields.length === 1 && draftFields[0] === "draft=true" && bodies.length === 0
+      && !rawFields.some((field) => field.startsWith("draft="))
+  }
+  if (bodies.length !== 1 || fields.length !== 0 || rawFields.length !== 0) return false
+  try {
+    return JSON.parse(bodies[0])?.draft === true
+  } catch {
+    return false
+  }
+}
+
+const publishesRelease = (line, previous, path) => {
+  for (const [command] of line.matchAll(shellCommands)) {
+    if (releaseCommand.test(command)) return true
+    if (!releaseRequest.test(command) || !releaseEndpoint.test(command) || !writeRequest.test(command)) continue
+    // create_draft writes this body immediately before sending that file.
+    const sharedDraft = path === "infra/release/github-api.sh" && sharedDraftBody.test(previous)
+      && line.includes(">\"$request\"") && command.includes("--data-binary \"@$request\"")
+    if (!sharedDraft && !asksForDraft(command)) return true
+  }
+  return false
 }
 
 // Where a run or a script it reaches can publish.
-const publishingLine = (run, directory, read) => {
+const publishingLine = (run, directory, read, gated) => {
   const seen = new Set()
   const pending = [{ path: "", directory }]
   while (pending.length > 0) {
     const { path, directory: workingDirectory } = pending.shift()
-    const script = commands(path ? read(path) : run)
+    const script = commandText(path ? read(path) : run, path)
     const lines = script.split("\n")
     if (!isTest(path)) {
-      const match = lines.find((line, index) => publishes(line, lines[index - 1] ?? "", path))
+      const match = lines.find((line, index) =>
+        publishesRelease(line, lines[index - 1] ?? "", path)
+        || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
+      )
       if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
     }
     if (path === "" || /\.(?:sh|mjs|py)$/u.test(path)) {
@@ -123,12 +153,12 @@ const publishingLine = (run, directory, read) => {
 }
 
 // Why <step> publishes, or may, or undefined where it does not.
-const publishing = (step, directory, read) => {
+const publishing = (step, directory, read, gated) => {
   if (typeof step?.uses === "string") {
-    return quiet.has(step.uses.split("@")[0]) ? undefined : `it uses ${step.uses}`
+    return gated || quiet.has(step.uses.split("@")[0]) ? undefined : `it uses ${step.uses}`
   }
   return typeof step?.run === "string"
-    ? publishingLine(step.run, step["working-directory"] ?? directory, read)
+    ? publishingLine(step.run, step["working-directory"] ?? directory, read, gated)
     : undefined
 }
 
@@ -159,11 +189,11 @@ const problems = (edited = {}) => {
       return result
     }
     for (const [name, job] of Object.entries(jobs)) {
-      if (isGated(name)) continue
-      if (typeof job.uses === "string") found.push(`${file}: ${name} calls ${job.uses}`)
+      const gatedByPublication = isGated(name)
+      if (!gatedByPublication && typeof job.uses === "string") found.push(`${file}: ${name} calls ${job.uses}`)
       const directory = job.defaults?.run?.["working-directory"] ?? workflow.defaults?.run?.["working-directory"] ?? ""
       for (const [index, step] of (job.steps ?? []).entries()) {
-        const why = publishing(step, directory, read)
+        const why = publishing(step, directory, read, gatedByPublication)
         if (why !== undefined) found.push(`${file}: ${name}, step ${index + 1}: ${why}`)
       }
     }
@@ -267,6 +297,12 @@ const edits = [
     "    if: github.event_name == 'push' || github.event_name == 'release' && "
   ],
   [
+    "GitHub's registry pushed when the release gate did not pass",
+    `${workflows}/image.yml`,
+    "    if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''\n    # One push to this registry at a time, whatever the version, so",
+    "    if: \"!success()\"\n    # One push to this registry at a time, whatever the version, so"
+  ],
+  [
     "GitHub's registry pushed however the tag job ended",
     `${workflows}/image.yml`,
     "    if: github.event.repository.visibility == 'public' && needs.tag.outputs.version != ''\n    # One push to this registry at a time, whatever the version, so",
@@ -289,9 +325,37 @@ const apiDraft = {
     "      - run: gh api \"repos/$GITHUB_REPOSITORY/releases\" -F draft=true -f tag_name=v0.1.0\n" + uploadStep
   )
 }
-const failures = problems().map((problem) =>
-  `a step that publishes runs on more than a release's publishing: ${problem}`
-)
+const withBeforeUpload = (run) => ({
+  [packageWorkflow]: text(packageWorkflow).replace(uploadStep, `      - run: |\n          ${run}\n${uploadStep}`)
+})
+const releaseEndpointInShell = "\"https://api.github.com/repos/$GITHUB_REPOSITORY/releases\""
+const releaseRequestBody = `curl ${releaseEndpointInShell} --json`
+/** @type {Array<[string, Record<string, string>]>} */
+const apiCases = [
+  [
+    "a release with a JSON request and implicit POST",
+    withBeforeUpload(`${releaseRequestBody} '{"tag_name":"v0.1.0"}'`)
+  ],
+  [
+    "draft wording in release notes",
+    withBeforeUpload(`${releaseRequestBody} '{"tag_name":"v0.1.0","body":"draft: true"}'`)
+  ],
+  [
+    "a draft flag in another command",
+    withBeforeUpload(`${releaseRequestBody} '{"draft":true}' && ${releaseRequestBody} '{"tag_name":"v0.1.0"}'`)
+  ],
+  ["a publishing command after a message", withBeforeUpload("echo \"Publishing package\" && npm publish packed.tgz")],
+  [
+    "a release event that publishes another release",
+    {
+      [`${workflows}/release-list.yml`]: text(`${workflows}/release-list.yml`).replace(
+        "      - name: Write the list to the release-list branch",
+        "      - run: gh release edit v0.1.0 --draft=false\n      - name: Write the list to the release-list branch"
+      )
+    }
+  ]
+]
+const failures = problems().map((problem) => `a workflow can publish without the required manual action: ${problem}`)
 for (const [what, path, from, to] of edits) {
   const original = text(path)
   if (!original.includes(from)) {
@@ -307,11 +371,21 @@ if (
 ) {
   failures.push("a script reached after cd can publish")
 }
-if (problems(apiDraft).length !== 0) failures.push("an explicit API request for a draft is refused")
+for (const [what, edited] of apiCases) {
+  if (problems(edited).length === 0) {
+    failures.push(`the edit "${what}" passes, though it lets a step publish on its own`)
+  }
+}
+const jsonDraft = withBeforeUpload(`${releaseRequestBody} '{"tag_name":"v0.1.0","draft":true}'`)
+if (problems(apiDraft).length !== 0 || problems(jsonDraft).length !== 0) {
+  failures.push("an explicit API request for a draft is refused")
+}
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
 process.stdout.write(
-  `No workflow publishes but on a person's action, and each of ${edits.length + 1} edits that would is refused\n`
+  `No workflow publishes but on a person's action, and each of ${
+    edits.length + apiCases.length + 1
+  } edits that would is refused\n`
 )

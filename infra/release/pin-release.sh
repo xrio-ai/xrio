@@ -118,14 +118,21 @@ if [[ $visibility == public ]]; then
 fi
 version=$(browser_release_version "$tag")
 json '
-  const [version, folder] = args
+  const [version, folder, release] = args
   const first = value.builds?.[0]
-  if (first?.version !== version) return undefined
-  const files = [...Object.values(first.downloads ?? {}), ...(first.locationDatabase === undefined ? [] : [first.locationDatabase])]
-  const urls = files.map((file) => file?.url)
-  return urls.every((url) => typeof url === "string" && url.startsWith(folder) && !url.slice(folder.length).includes("/"))
-    ? "" : undefined
-' "$version" "https://github.com/$repository/releases/download/$tag/" <"$out/release-list.unsigned.json" >/dev/null ||
-  die "the first build of $tag's list is not $version with its files in that release's downloads"
+  if (first?.version !== version || !first.downloads || !first.locationDatabase) return undefined
+  const downloads = Object.values(first.downloads)
+  const assets = JSON.parse(require("node:fs").readFileSync(release, "utf8")).assets
+  const present = (file) => {
+    if (typeof file?.url !== "string" || !file.url.startsWith(folder)
+      || !/^[a-f0-9]{64}$/u.test(file.sha256 ?? "") || !Number.isSafeInteger(file.size) || file.size <= 0) return false
+    const name = file.url.slice(folder.length)
+    if (!/^[A-Za-z0-9_.-]+$/u.test(name)) return false
+    const matches = assets.filter((asset) => asset.name === name)
+    return matches.length === 1 && matches[0].digest === "sha256:" + file.sha256 && matches[0].size === file.size
+  }
+  if (downloads.length > 0 && [...downloads, first.locationDatabase].every(present)) return ""
+' "$version" "https://github.com/$repository/releases/download/$tag/" "$out/release.json" <"$out/release-list.unsigned.json" >/dev/null ||
+  die "the first build of $tag's list is not $version with its files in that release's downloads at the listed sizes and SHA-256s"
 tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 echo "$tag"

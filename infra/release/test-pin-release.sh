@@ -54,12 +54,17 @@ release() { # <id> <tag> <draft> <made> [<published>]
     const { createHash } = require("node:crypto")
     const { readFileSync } = require("node:fs")
     const [assets, id, tag, draft, made, published] = process.argv.slice(1)
-    const asset = (name, number) => ({ name, id: number, state: "uploaded",
-      created_at: "2026-12-01T00:15:00Z", uploader: { login: "github-actions[bot]" },
+    const uploaded = { state: "uploaded", created_at: "2026-12-01T00:15:00Z", uploader: { login: "github-actions[bot]" } }
+    const asset = (name, number) => ({ ...uploaded, name, id: number,
       digest: "sha256:" + createHash("sha256").update(readFileSync(assets + "/" + number)).digest("hex") })
+    const unsigned = id * 10 + 1
+    const first = JSON.parse(readFileSync(assets + "/" + unsigned, "utf8")).builds[0]
+    const downloads = [...Object.values(first.downloads), first.locationDatabase].map(({ url, sha256, size }, index) => ({
+      ...uploaded, name: url.split("/").at(-1), digest: "sha256:" + sha256, size, id: unsigned + index + 2
+    }))
     console.log(JSON.stringify({ id: Number(id), tag_name: tag, draft: draft === "true", created_at: made,
-      published_at: published || null, assets: [asset("release-list.unsigned.json", id * 10 + 1),
-        asset("release-list.json", id * 10 + 2)] }))
+      published_at: published || null, assets: [asset("release-list.unsigned.json", unsigned),
+        asset("release-list.json", unsigned + 1), ...downloads] }))
   ' "$work/assets" "$@"
 }
 # The fixture's lists, each its tag's: two drafts' and two published
@@ -159,8 +164,14 @@ FAKE_TAG_SHAS="$commit dddddddddddddddddddddddddddddddddddddddd" refused "browse
 RUN_COMMIT=dddddddddddddddddddddddddddddddddddddddd refused "no completed, passed browser release run" "a moved tag whose run was at another commit" private
 RUN_CONCLUSION=failure refused "no completed, passed browser release run" "a failed run" private
 UPLOAD_CONCLUSION=skipped refused "not every required job" "the signed list upload was skipped" private
-FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.pop()
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.splice(1, 1)
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "including release-list.json" "a draft without a signed list" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.pop()
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "at the listed sizes and SHA-256s" "a draft missing the database" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[2].size += 1
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "at the listed sizes and SHA-256s" "an archive of a different size" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[2].digest = "sha256:" + "b".repeat(64)
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "at the listed sizes and SHA-256s" "an archive of another digest" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[0].created_at = "2026-12-02T00:00:00Z"
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "uploaded all its files" "an asset replaced after the run" private
 

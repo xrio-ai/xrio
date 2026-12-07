@@ -82,11 +82,17 @@ const expectedSteps = {
     { uses: download, with: { name: "browser-release-list", path: "${{ runner.temp }}/pin" } },
     { env: { SUMS: "${{ needs.pin.outputs.sums }}" }, run: checked("pin") },
     {
+      id: "image",
       env: { TAG: "${{ github.ref_name }}" },
       run: [
         String.raw`[[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || exit 1`,
-        "python3 -B infra/image/check-archive.py --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" \\",
-        "  \"/opt/xrio/images/$TAG/xrio-image.tar\" \"$GITHUB_SHA\" \"${BASH_REMATCH[1]}\""
+        "archive=$(mktemp \"$RUNNER_TEMP/package-image.XXXXXX\")",
+        "trap 'rm -f -- \"$archive\"' EXIT",
+        "cp -- \"/opt/xrio/images/$TAG/xrio-image.tar\" \"$archive\"",
+        "checked=$(python3 -B infra/image/check-archive.py --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" \\",
+        "  \"$archive\" \"$GITHUB_SHA\" \"${BASH_REMATCH[1]}\")",
+        "printf '%s\\n' \"$checked\"",
+        "echo \"archive=${checked%% *}\" >>\"$GITHUB_OUTPUT\""
       ].join("\n")
     }
   ],
@@ -116,10 +122,16 @@ const expectedSteps = {
     { uses: download, with: { name: "package-release", path: "${{ runner.temp }}/release" } },
     { env: { SUMS: "${{ needs.packages.outputs.sums }}" }, run: checked("release") },
     {
-      env: { GITHUB_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" },
+      env: {
+        GITHUB_TOKEN: "${{ github.token }}",
+        TAG: "${{ github.ref_name }}",
+        IMAGE_SHA256: "${{ needs.image.outputs.archive }}"
+      },
       run: [
+        "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
+        "printf '%s\\n' \"$IMAGE_SHA256\" >\"$RUNNER_TEMP/release/xrio-image.sha256\"",
         "bash infra/release/upload-package-draft.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" \\",
-        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/*"
+        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\""
       ].join("\n")
     }
   ]
@@ -142,7 +154,8 @@ const expectedJobs = {
     "needs": "pin",
     "runs-on": ["self-hosted", "linux", "x64", "xrio-bench"],
     "minutes": 20,
-    "permissions": { contents: "read" }
+    "permissions": { contents: "read" },
+    "outputs": { archive: "${{ steps.image.outputs.archive }}" }
   },
   "packages": {
     "needs": "pin",
@@ -375,10 +388,12 @@ const edits = [
   ],
   [
     "6",
-    "          python3 -B infra/image/check-archive.py",
-    "          true || python3 -B infra/image/check-archive.py"
+    "checked=$(python3 -B infra/image/check-archive.py",
+    "checked=$(true || python3 -B infra/image/check-archive.py"
   ],
   ["6", "\"$GITHUB_SHA\" \\\n", "\"$(git rev-parse HEAD)\" \\\n"],
+  ["6", "IMAGE_SHA256: ${{ needs.image.outputs.archive }}", "IMAGE_SHA256: ''"],
+  ["6", "        id: image\n", ""],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["7", "  group: package-release-${{ github.ref_name }}", "  group: package-release"]
 ]
