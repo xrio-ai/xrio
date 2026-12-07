@@ -255,9 +255,10 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
 # GN escapes each byte of a character outside ASCII apart, so a ninja file can
 # hold bytes that are not UTF-8, as a crate's author's name does in Chromium's
-# own: in a UTF-8 locale, macOS's awk and sed stop at them. Read: such a line
-# in a file build.ninja reaches, and a profile of the builder's own whose path
-# holds them, which is left to the builder.
+# own: in a UTF-8 locale, macOS's awk and sed stop at them, sed where the path
+# does not start with ../../. Read: such a line in a file build.ninja reaches,
+# and a profile of the builder's own in the output folder whose name holds
+# them, which is left to the builder.
 [[ $(LC_ALL=C.UTF-8 locale charmap) == UTF-8 ]] || die "this system has no locale C.UTF-8, which the build's reading of bytes that are not UTF-8 is checked in"
 release_out=$src/out/xrio-release
 cp "$release_out/build.ninja" "$work/build.ninja.saved"
@@ -270,8 +271,8 @@ read_escaped() {
 }
 printf 'rustenv = CARGO_PKG_AUTHORS=Volker\\$ Str\\\303\\\266bel\n' >"$release_out/obj/escaped.ninja"
 read_escaped "a generated file that holds bytes that are not UTF-8"
-printf 'cflags = -fprofile-use=../../../Str\\\303\\\266bel/own.profdata\n' >"$release_out/obj/escaped.ninja"
-read_escaped "a profile of the builder's own whose path holds bytes that are not UTF-8"
+printf 'cflags = -fprofile-use=Str\\\303\\\266bel.profdata\n' >"$release_out/obj/escaped.ninja"
+read_escaped "a profile of the builder's own whose name holds bytes that are not UTF-8"
 mv "$work/build.ninja.saved" "$release_out/build.ninja"
 rm "$release_out/obj/escaped.ninja"
 
