@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks open-release-pr.sh, with version-release.sh writing each release as
-# the workflow does, against fixtures/curl-pulls.sh, a stand-in for curl
-# that answers as GitHub's APIs do and keeps the one pull request, and a bare
-# repository here as the server git pushes to, which holds the workspace
-# fixtures/release-workspace.sh makes. Each run is a job of the workflow: a
-# clone of the server at the commit it was started for, with main made
-# there. Nothing reaches the network.
+# Checks open-release-pr.sh, with version-release.sh writing each release and
+# release-bundle.sh handing it on as the workflow does, against
+# fixtures/curl-pulls.sh, a stand-in for curl that answers as GitHub's APIs
+# do and keeps the one pull request, and a bare repository here as the server
+# git pushes to, which holds the workspace fixtures/release-workspace.sh
+# makes, with a stand-in for git that fails a read of the release's branch
+# where a case asks. Each run is the workflow's two jobs: the release written
+# in a clone of the server at the branch's commit when the run starts, with
+# the workspace's install and main made there; then taken from its bundle and
+# kept in another clone of that commit, with no install. A run given an older
+# commit is one whose branch moved while it ran. Nothing reaches the network.
 set -euo pipefail
 unset CDPATH
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -22,7 +26,19 @@ fail() {
 }
 mkdir "$work/bin" "$work/log"
 cp "$here/fixtures/curl-pulls.sh" "$work/bin/curl"
-chmod +x "$work/bin/curl"
+# git as the system's, but for a read of the release's branch on the server,
+# which fails while FAKE_RELEASE_READ_FAILS is set. Its path is found before
+# the stand-in is first on PATH.
+real_git=$(command -v git)
+cat >"$work/bin/git" <<STANDIN
+#!/usr/bin/env bash
+if [[ -n \${FAKE_RELEASE_READ_FAILS:-} && \$1 == ls-remote && \$* == *refs/heads/changeset-release/* ]]; then
+  echo "fatal: the stand-in's read of the release's branch failed" >&2
+  exit 128
+fi
+exec "$real_git" "\$@"
+STANDIN
+chmod +x "$work/bin/curl" "$work/bin/git"
 export PATH="$work/bin:$PATH" FAKE_LOG=$work/log GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token
 export GITHUB_SERVER_URL=file://$work/server GITHUB_STEP_SUMMARY=$work/summary
 unset GITHUB_GRAPHQL_URL
@@ -45,25 +61,36 @@ note() { # <name> <head line> [<branch>]
 tip() { # <branch>
   git -C "$server" rev-parse --verify --quiet "refs/heads/$1" || true
 }
-# One job of the workflow for <base> at <commit>: the release written, then
-# kept; its output, every job's, kept in all-output.
+# One run of the workflow for <base> at <commit>, as its two jobs: the
+# release written in a clone with the workspace's install, and handed on as
+# a bundle; then taken, in a clone of <commit> with no install, and kept.
+# Every run's output is kept in all-output.
 job() { # <base> <commit> [--open]
-  local base=$1 commit=$2 version=none
+  local base=$1 commit=$2 version=none release
   shift 2
-  rm -rf "$work/job" "$work/job.version"
-  git clone -q "$server" "$work/job"
-  git -C "$work/job" checkout -q --detach "$commit"
-  git -C "$work/job" branch -q -f main "$commit"
-  ln -s "$source_repo/node_modules" "$work/job/node_modules"
-  echo /node_modules >>"$work/job/.git/info/exclude"
-  (cd "$work/job" && bash "$here/version-release.sh" "$work/job.version") >"$work/written" 2>&1 || {
+  rm -rf "$work/write" "$work/push" "$work/release.version" "$work/release.bundle"
+  git clone -q "$server" "$work/write"
+  git -C "$work/write" checkout -q --detach "$commit"
+  git -C "$work/write" branch -q -f main "$commit"
+  ln -s "$source_repo/node_modules" "$work/write/node_modules"
+  echo /node_modules >>"$work/write/.git/info/exclude"
+  (cd "$work/write" && bash "$here/version-release.sh" "$work/release.version") >"$work/written" 2>&1 || {
     cat "$work/written" >&2
     fail "the release was not written"
   }
-  [[ ! -e $work/job.version ]] || version=$(<"$work/job.version")
+  git clone -q "$server" "$work/push"
+  git -C "$work/push" checkout -q --detach "$commit"
+  release=$commit
+  if [[ -e $work/release.version ]]; then
+    version=$(<"$work/release.version")
+    sha256=$(cd "$work/write" && bash "$here/release-bundle.sh" write "$work/release.bundle") ||
+      fail "the release's bundle was not written"
+    release=$(cd "$work/push" && bash "$here/release-bundle.sh" take "$work/release.bundle" "$sha256") ||
+      fail "the release's bundle was not taken"
+  fi
   status=0
-  (cd "$work/job" && bash "$here/open-release-pr.sh" "$@" o/r "$base" "$version") >"$work/stdout" 2>"$work/stderr" ||
-    status=$?
+  (cd "$work/push" && bash "$here/open-release-pr.sh" "$@" o/r "$base" "$version" "$release") >"$work/stdout" \
+    2>"$work/stderr" || status=$?
   cat "$work/written" "$work/stdout" "$work/stderr" >>"$work/all-output"
 }
 passes() { # <the case> <base> <commit> [--open]
@@ -146,9 +173,9 @@ git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md" | grep -qF 
 [[ $(field "$work/log/pull.json" 'value.draft') == true ]] || fail "the pull request is not a draft again"
 grep -qF "pull request #12 is the release's, a draft" "$work/stdout" || fail "it does not say it updated #12"
 
-# The first job run again, after main moved: nothing changed.
+# A job of the first commit, main having moved while it ran: nothing changed.
 before=$(tip "$branch")
-passes "the first job run again" main "$first" --open
+passes "a job whose main moved while it ran" main "$first" --open
 grep -qF "it changes nothing" "$work/stdout" || fail "a job of an older commit does not say it changes nothing"
 [[ $(tip "$branch") == "$before" && ! -e $work/log/patched-2.json ]] || fail "a job of an older commit changed the release"
 
@@ -180,8 +207,11 @@ passes "every note reverted" main "$(tip main)" --open
 { grep -qF "pull request #12 is closed" "$work/stdout" && grep -qF "$branch is removed" "$work/stdout"; } ||
   fail "it does not say it closed the pull request and removed the branch"
 passes "no release, and none open" main "$(tip main)" --open
-grep -qF "no release of main is open" "$work/stdout" && [[ ! -e $work/log/closed-2.json ]] ||
+{ grep -qF "no release of main is open" "$work/stdout" && [[ ! -e $work/log/closed-2.json ]]; } ||
   fail "with nothing open, it does not pass quietly"
+# A failed read of the release's branch, the base's read having passed: stopped.
+FAKE_RELEASE_READ_FAILS=1 stopped "the branches of o/r could not be read" "a failed read of the release's branch" \
+  main "$(tip main)" --open
 
 # GitHub refuses to let Actions open a pull request: the branch pushed alone,
 # said in the log and the run's summary, and the run passes.
@@ -208,8 +238,17 @@ passes "a rehearsal branch with a plus, again" "$rehearsal" "$(tip "$rehearsal")
 [[ $(count opened) == "$opened" ]] || fail "a second pull request of the rehearsal branch was opened"
 grep -qF "is the release's, a draft" "$work/stdout" || fail "the rehearsal's pull request is not updated"
 
+# A base whose name holds a #, where Actions may not open pull requests: the
+# address to open it by hand encodes the names, so that the # is not read as
+# the address's end.
+hash_base='rehearsal/fix#123'
+git -C "$repo" push -q "$server" "$(tip main):refs/heads/$hash_base"
+FAKE_OPEN=refused passes "a rehearsal branch with a #, refused" "$hash_base" "$(tip "$hash_base")" --open
+grep -qF "file://$work/server/o/r/compare/rehearsal/fix%23123...changeset-release/rehearsal/fix%23123" "$work/summary" ||
+  fail "the address to open the pull request by hand does not encode the #: $(tail -1 "$work/summary")"
+
 # Its arguments and the token.
-cd "$work/job"
+cd "$work/push"
 args() { # <what it says> <the case> <argument>...
   local says=$1 named=$2
   shift 2
@@ -218,11 +257,12 @@ args() { # <what it says> <the case> <argument>...
   cat "$work/stdout" "$work/stderr" >>"$work/all-output"
   { ((status == 2)) && grep -qF -- "$says" "$work/stderr"; } || fail "not stopped with \"$says\" (status $status): $named"
 }
-args "is not a release's version" "a version with a v" o/r main v0.0.3
-args "is not a release's version" "a pre-release" o/r main 0.0.3-next.1
-args "is not a branch's name" "a base that is no branch name" o/r 'main..x' 0.0.3
-args "usage" "no version" o/r main
-GITHUB_TOKEN='' args "GITHUB_TOKEN is not set" "no token" o/r main 0.0.3
+args "is not a release's version" "a version with a v" o/r main v0.0.3 HEAD
+args "is not a release's version" "a pre-release" o/r main 0.0.3-next.1 HEAD
+args "is not a branch's name" "a base that is no branch name" o/r 'main..x' 0.0.3 HEAD
+args "usage" "no commit" o/r main 0.0.3
+args "is not a commit here" "a commit that is not here" o/r main 0.0.3 "$(printf 'f%.0s' {1..40})"
+GITHUB_TOKEN='' args "GITHUB_TOKEN is not set" "no token" o/r main 0.0.3 HEAD
 cd "$work"
 ! grep -qF "$token" "$work/log/calls" "$work/all-output" "$work/summary" || fail "the token is in an argument or an output"
 grep -qF "Authorization: Bearer $token" "$work/log/input" || fail "the token is not sent as a header"

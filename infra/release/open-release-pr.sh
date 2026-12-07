@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Keeps the release pull request of <base> in <owner/name> as the commit
-# checked out has it, the release version-release.sh wrote on <base>'s tip,
-# or, with none, <base>'s tip itself, from whose notes no release is planned:
+# Keeps the release pull request of <base> in <owner/name> as <commit> has
+# it: the release version-release.sh wrote on <base>'s tip, or, with none,
+# <base>'s tip itself, from whose notes no release is planned. Run in a
+# checkout that holds <commit>; nothing of <commit> is checked out or run:
 #
-#   open-release-pr.sh [--open] <owner/name> <base> <version | none>
+#   open-release-pr.sh [--open] <owner/name> <base> <version | none> <commit>
 #
 # The release is the branch changeset-release/<base>, and the one open pull
 # request of that branch into <base>, the workflow's own: each run writes the
@@ -26,12 +27,13 @@
 # open pull request is closed and the branch removed, so that no release
 # stays open that the notes no longer plan.
 #
-# A run writes from the commit it was started for. When <base> on the server
-# is no longer that commit, as for a job run again after <base> moved, it
-# changes nothing and says so, since a newer run writes from the newer
-# commit; a run started for a commit <base> no longer holds would otherwise
-# put back a release of fewer notes. <base> can still move between that read
-# and the push, and the run that follows writes again from where it moved.
+# A run writes from the commit the release was written from, which the
+# workflow takes as <base> is when its first job starts. When <base> on the
+# server is no longer that commit, <base> moved during the run: it changes nothing and says so, since
+# the run of the push that moved it starts after this one and writes from the
+# newer commit; this one would otherwise put back a release of fewer notes.
+# <base> can still move between that read and the push, and that run then
+# writes again from where it moved. A failed read of a branch stops it.
 #
 # GITHUB_TOKEN is the token it pushes and calls GitHub with, which needs to
 # write the repository's contents and pull requests. GitHub's REST API is
@@ -60,20 +62,20 @@ if [[ ${1:-} == --open ]]; then
   open=true
   shift
 fi
-(($# == 3)) || die "usage: open-release-pr.sh [--open] <owner/name> <base> <version | none>"
+(($# == 4)) || die "usage: open-release-pr.sh [--open] <owner/name> <base> <version | none> <commit>"
 repository=$1 base=$2 version=$3
 github_needs "$repository"
 git check-ref-format --branch "$base" >/dev/null 2>&1 || die "$base is not a branch's name"
 [[ $version == none || $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   die "$version is not a release's version, nor none"
 branch=changeset-release/$base
-head=$(git rev-parse --verify HEAD) || die "it runs in a checkout of the release's commit"
+head=$(git rev-parse --verify --quiet "$4^{commit}") || die "$4 is not a commit here"
 # The commit the release is written from: the release's parent, or with none
-# the commit checked out.
+# the commit given.
 if [[ $version == none ]]; then
   from=$head
 else
-  from=$(git rev-parse --verify --quiet "HEAD^") || die "the release's commit has no parent"
+  from=$(git rev-parse --verify --quiet "$head^") || die "the release's commit has no parent"
 fi
 server=${GITHUB_SERVER_URL:-https://github.com}
 remote=$server/$repository.git
@@ -118,7 +120,9 @@ if [[ $version == none ]]; then
       "$api/repos/$repository/pulls/$number" || die "pull request #$number could not be closed"
     echo "open-release-pr.sh: no release is planned, so pull request #$number is closed"
   fi
-  if [[ -n $(tip_of "$branch") ]]; then
+  # Read first, so that a failed read stops it rather than reading as no branch.
+  release_tip=$(tip_of "$branch")
+  if [[ -n $release_tip ]]; then
     server_git push --quiet "$remote" --delete "refs/heads/$branch" || die "$branch could not be removed"
     echo "open-release-pr.sh: no release is planned, so $branch is removed"
   fi
@@ -180,8 +184,11 @@ case $status in
   403)
     json 'return /not permitted to create or approve pull requests/u.test(value.message ?? "") ? "" : undefined' \
       <"$work/opened.json" >/dev/null || die "GitHub refused to open the pull request of $branch (403)"
+    # Each name encoded but for its slashes, so that a # or a ? in it is not read as the address's end.
+    compare=$(node -p 'process.argv.slice(1).map((name) => encodeURIComponent(name).replaceAll("%2F", "/")).join("...")' \
+      "$base" "$branch") || die "the address to compare $branch could not be written"
     message="GitHub Actions may not open pull requests in $repository, so the branch $branch is pushed alone:"
-    message+=" open its pull request by hand, $server/$repository/compare/$base...$branch"
+    message+=" open its pull request by hand, $server/$repository/compare/$compare"
     echo "open-release-pr.sh: $message"
     [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$message" >>"$GITHUB_STEP_SUMMARY"
     ;;

@@ -5,11 +5,12 @@
 # open-release-pr.sh makes on the repository o/r, keeping its one pull
 # request in $FAKE_LOG/pull.json while it is open, and listing it only to a
 # query whose base and head, decoded as GitHub decodes a query, are its own.
-# It records each call's
-# arguments in $FAKE_LOG/calls, after a line "--", and what it read from its
-# standard input, the token's header, in $FAKE_LOG/input; each request's body
-# in $FAKE_LOG/<what>-<n>.json, what being opened, patched, closed or graphql
-# and n counting from 1; a pull request closed is no longer kept. Nothing reaches the network. It answers from:
+# It records each call's arguments in $FAKE_LOG/calls, after a line "--", and
+# what it read from its standard input, the token's header, in
+# $FAKE_LOG/input; each request's body in $FAKE_LOG/<what>-<n>.json, what
+# being opened, patched, closed or graphql and n counting from 1; a pull
+# request closed is no longer kept. Nothing reaches the network. It answers
+# from:
 # - FAKE_PULLS_FAIL, set when reading the open pull requests fails;
 # - FAKE_OPEN, how GitHub answers a request to open a pull request: by
 #   default it opens #12, draft as asked; "refused", as GitHub refuses when
