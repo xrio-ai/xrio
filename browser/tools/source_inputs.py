@@ -79,24 +79,24 @@ def git(src, *arguments):
     return command_output(["git", "--no-optional-locks", *arguments], src)
 
 
-COMMAND_PATH = re.compile(
-    r"""(?:(?<=^)|(?<=[\s=,@])|(?<=-I)|(?<=-L))"""
-    r"""(?:"((?:\.\./|/)[^"\n]+)"|'((?:\.\./|/)[^'\n]+)'|((?:\.\./|/)(?:\\.|[^\s\\"'$`;,|<>])+))"""
+SHELL_WORD = re.compile(
+    r"""(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'";&|<>()]+)+"""
 )
+PATH_START = re.compile(r"(?:(?<=^)|(?<=[=,@])|(?<=-I)|(?<=-L))(?:\.\./|/)")
 
 
 def explicit_paths(command):
     """Find absolute and output-relative paths spelled out by a command."""
     # Scanning only path arguments avoids tokenizing long response contents
     # full of generated object paths, which are already in the graph.
-    for match in COMMAND_PATH.finditer(command):
-        double_quoted, single_quoted, unquoted = match.groups()
-        if single_quoted is not None:
-            yield single_quoted
-        elif double_quoted is not None:
-            yield shlex.split(f'"{double_quoted}"')[0] if "\\" in double_quoted else double_quoted
-        else:
-            yield shlex.split(unquoted)[0] if "\\" in unquoted else unquoted
+    for match in SHELL_WORD.finditer(command):
+        word = match[0]
+        if "/" not in word:
+            continue
+        if any(character in word for character in ("'", '"', "\\")):
+            word = shlex.split(word)[0]
+        if start := PATH_START.search(word):
+            yield word[start.start():]
 
 
 def build_paths(src, out, siso, targets):
@@ -231,8 +231,20 @@ def build_tool_files():
     """The Xrio inputs and scripts used to rebuild, relative to the repository."""
     inventory = "browser/source-archive-files.txt"
     paths = (REPOSITORY / inventory).read_text(encoding="utf-8").splitlines()
-    files = [inventory, *(name for name in paths if name and not name.startswith("#"))]
-    return {name: digest_file(REPOSITORY / name) for name in files}
+    files = {inventory, *(name for name in paths if name and not name.startswith("#"))}
+    # Import and export use a series at the root and one in every patched
+    # dependency's directory. A newly exported patch belongs to the archive
+    # as soon as it belongs to a series.
+    patches = REPOSITORY / "browser/patches"
+    for series in patches.rglob("series"):
+        files.add(series.relative_to(REPOSITORY).as_posix())
+        for name in series.read_text(encoding="utf-8").splitlines():
+            if not name.strip() or name.lstrip().startswith("#"):
+                continue
+            if Path(name).name != name or name in (".", ".."):
+                raise SourceArchiveError(f"invalid patch name in {series.name}: {name}")
+            files.add((series.parent / name).relative_to(REPOSITORY).as_posix())
+    return {name: digest_file(REPOSITORY / name) for name in sorted(files)}
 
 
 def prepare_source_manifest(src, out):
@@ -241,7 +253,8 @@ def prepare_source_manifest(src, out):
     for directory in COPIED_DIRECTORIES:
         files.update(path for path in (src / directory).rglob("*") if path.is_file())
     digests = {path.relative_to(src).as_posix(): digest_file(path) for path in sorted(files)}
-    (out / SOURCE_BEFORE).write_text(json.dumps(digests, sort_keys=True) + "\n", encoding="utf-8")
+    before = {"args": digest_file(out / "args.gn"), "files": digests}
+    (out / SOURCE_BEFORE).write_text(json.dumps(before, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def require_build_revisions(record, revisions):
@@ -300,6 +313,9 @@ def source_manifest(src, out, record, system, targets):
     """Record the known inputs from a finished build against its binary record."""
     siso = src / "third_party/siso/cipd/siso"
     before = json.loads((out / SOURCE_BEFORE).read_text(encoding="utf-8"))
+    args = (out / "args.gn").read_bytes()
+    if hashlib.sha256(args).hexdigest() != before["args"]:
+        raise SourceArchiveError("GN arguments changed since before generation")
     paths = build_paths(src, out, siso, targets)
     if system == "win":
         paths.update(src / name for name in ("build/ciopfs", "build/toolchain/win/rc/linux64/rc"))
@@ -325,13 +341,16 @@ def source_manifest(src, out, record, system, targets):
     profile_names, profile_digests = pinned_profiles()
     archived, copied, profiles = {}, {}, {}
     tools, origins, unknown = defaultdict(dict), {}, []
+    matched_siso = 0
     for path in sorted(files):
         name = path.relative_to(src).as_posix()
         if name == "third_party/unrar" or name.startswith("third_party/unrar/"):
             raise SourceArchiveError(f"Chrome has an UnRAR input: {name}")
         digest = digest_file(path)
-        if path in build_digests and digest != build_digests[path]:
-            raise SourceArchiveError(f"source input differs from Siso's build digest: {name}")
+        if path in build_digests:
+            if digest != build_digests[path]:
+                raise SourceArchiveError(f"source input differs from Siso's build digest: {name}")
+            matched_siso += 1
         if path.name.lower() in profile_names:
             if digest not in profile_digests.get(path.stat().st_size, ()):
                 raise SourceArchiveError(f"optimization profile has different bytes: {name}")
@@ -339,7 +358,7 @@ def source_manifest(src, out, record, system, targets):
         elif name in tracked:
             archived[name] = digest
         elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:
-            if before.get(name) != digest:
+            if before["files"].get(name) != digest:
                 raise SourceArchiveError(f"source input changed since the build started: {name}")
             archived[name] = digest
             copied[name] = digest
@@ -361,7 +380,8 @@ def source_manifest(src, out, record, system, targets):
     return {
         "target": system,
         "chromeBuild": digest_file(record),
-        "args": (out / "args.gn").read_text(encoding="utf-8"),
+        "args": args.decode("utf-8"),
+        "matchedSisoDigests": matched_siso,
         "buildTools": build_tool_files(),
         "repositories": revisions,
         "trees": {

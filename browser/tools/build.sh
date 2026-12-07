@@ -204,6 +204,9 @@ if [[ -n $taken ]]; then
   checked=$("$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" $taken)
 fi
 
+if $source_manifest; then
+  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
+fi
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
@@ -269,7 +272,7 @@ case $series_status in
     ;;
   *) die "the checkout's xrio branches cannot be compared with browser/patches (check-series.sh)" ;;
 esac
-rm -f "$src/$out/XRIO_CHROME_BUILD.txt" "$src/$out/xrio-source-manifest.json" "$src/$out/xrio-source-before.json"
+rm -f "$src/$out/XRIO_CHROME_BUILD.txt" "$src/$out/xrio-source-manifest.json"
 rm -rf "$src/$out/xrio-source-files"
 if $source_manifest && ! $recording; then
   die "cannot write a source manifest for an unrecorded build"
@@ -294,9 +297,6 @@ if [[ -n ${XRIO_BUILD_JOBS:-} ]]; then
 fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
-if $source_manifest; then
-  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
-fi
 (cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
 if $chrome_requested; then
   python3 -B "$browser_dir/tools/write-browser-spdx.py" "$src" "$src/$out" "$target_os" "$variant" "$inputs_before"

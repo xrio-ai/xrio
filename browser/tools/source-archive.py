@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import io
 import json
-import lzma
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -77,6 +76,25 @@ Copy the platform's `args.gn` into `out/pgofinal`. Set `chrome_pgo_phase = 2`,
 `v8_enable_builtins_optimization = false`. Run
 `gn gen --fail-on-unused-args out/pgofinal` and `autoninja -C out/pgofinal chrome`.
 
+## Packing a binary archive
+
+Use a Chromium checkout with Git history for packing. From the extracted
+archive root, run `bash browser/tools/sync.sh /path/to/chromium/src` and
+`bash browser/tools/import.sh /path/to/chromium/src` in an existing gclient
+checkout. They select the archived version and apply the archived patch
+series. Compare the checkout's Git trees with the manifest before building.
+Copy the platform's generated source overlay into that checkout. Apply the
+profile settings you chose above to `browser/args/release.gn` in your
+extracted tools, and for training use the profile at the relative path
+that setting names.
+
+Run `bash browser/tools/build.sh --out rebuilt /path/to/chromium/src release chrome`.
+For a Windows cross-build, put `--target-os win` before `--out` and set up
+the Windows toolchain as that script's header describes. The wrapper prepares
+the fonts where used and makes the SPDX document and the browser build
+record. Then run
+`python3 browser/tools/pack.py /path/to/chromium/src . /path/to/chromium/src/out/rebuilt browser-rebuilt.tar.xz`.
+
 GN's and Siso's records cover declared inputs, dependency logs and
 filegroups. The manifest also checks existing absolute and output-relative
 paths explicitly named as command arguments or option values. Other action
@@ -105,7 +123,17 @@ def check_archive(path, expected=None, tracked=None):
     profile_names, profile_digests = pinned_profiles()
     missing = dict(expected or {})
     tree_files = dict(tracked or {})
-    with lzma.open(path, "rb") as uncompressed, tarfile.open(fileobj=uncompressed, mode="r|") as archive:
+    with subprocess.Popen(["xz", "-dc", "--", str(path)], stdout=subprocess.PIPE) as decompress:
+        read_tar(decompress.stdout, profile_names, profile_digests, missing, tree_files, tracked is not None)
+        if decompress.wait():
+            raise SourceArchiveError("XZ end-of-stream validation failed")
+    if missing or tree_files:
+        raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(missing.keys() | tree_files.keys())))
+
+
+def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, comparing):
+    """Validate the tar payload and drain the decompressor through the physical end."""
+    with tarfile.open(fileobj=uncompressed, mode="r|") as archive:
         members = set()
         links = set()
         has_file = False
@@ -118,7 +146,7 @@ def check_archive(path, expected=None, tracked=None):
             if member.isdir():
                 continue
             git_file = tree_files.pop(name, None)
-            if tracked is not None and git_file is None and name not in missing:
+            if comparing and git_file is None and name not in missing:
                 raise SourceArchiveError(f"archive holds a file outside the recorded trees: {name}")
             if member.issym():
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
@@ -126,7 +154,7 @@ def check_archive(path, expected=None, tracked=None):
                     raise SourceArchiveError(f"link leaves the source archive: {name}")
                 refuse_excluded(target, profile_names)
                 links.add(name)
-                if tracked is not None:
+                if comparing:
                     link = os.fsencode(member.linkname)
                     checksum = hashlib.sha1(f"blob {len(link)}\0".encode("ascii") + link).hexdigest()
                     if git_file != ("120000", checksum) or name in missing:
@@ -145,8 +173,6 @@ def check_archive(path, expected=None, tracked=None):
                 raise SourceArchiveError("archive has data after the tar stream")
     if not has_file:
         raise SourceArchiveError("archive contains no nonempty source file")
-    if missing or tree_files:
-        raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(missing.keys() | tree_files.keys())))
     for name in members:
         if any(str(parent) in links for parent in PurePosixPath(name).parents):
             raise SourceArchiveError(f"archive holds a member below a link: {name}")
@@ -367,7 +393,7 @@ def main():
             prepare_source_manifest(args.src, args.out)
         else:
             record_source_manifest(args.src, args.out, args.chrome_build, args.system, args.targets)
-    except (OSError, ValueError, KeyError, EOFError, lzma.LZMAError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, EOFError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"source-archive: {error}\n")
 
 

@@ -57,6 +57,14 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("end-of-stream", result.stderr)
 
+    def test_refuses_a_corrupt_xz_trailer(self):
+        self.assertEqual(self.check("src/input.cc", b"int main() {}\n").returncode, 0)
+        with self.archive.open("ab") as file:
+            file.write(b"after the intact stream")
+        result = self.run_source_tool("check", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("end-of-stream", result.stderr)
+
     def test_refuses_unrar_and_profiles_by_name(self):
         for name, diagnosis in (
             ("src/third_party/unrar/src/unrar.cpp", "UnRAR"),
@@ -77,9 +85,12 @@ class SourceArchiveTests(unittest.TestCase):
     def test_resolves_equivalent_shell_path_spellings(self):
         random = Random(183)
         for _ in range(50):
-            path = f"../../generated/input {random.randrange(123456)}.js"
-            for spelling in (shlex.quote(path), f'"{path}"', path.replace(" ", "\\ ")):
+            path = f"../../generated/input {random.randrange(123456)} file.js"
+            cut = random.randrange(len(path))
+            adjacent = shlex.quote(path[:cut]) + '"' + path[cut:] + '"'
+            for spelling in (shlex.quote(path), f'"{path}"', path.replace(" ", "\\ "), adjacent):
                 self.assertEqual(list(explicit_paths(f"tool --data={spelling}")), [path])
+        self.assertEqual(list(explicit_paths('tool --data=../../some/"real input.js"')), ["../../some/real input.js"])
 
     def test_refuses_the_bytes_of_a_pinned_profile_under_another_name(self):
         tools = self.root / "browser" / "tools"
@@ -124,6 +135,10 @@ class SourceArchiveTests(unittest.TestCase):
         (out / "build.ninja.d").write_text("build.ninja.stamp: ../../BUILD.gn\n", encoding="utf-8")
         (out / "args.gn").write_text("is_official_build = true\n", encoding="utf-8")
         (out / ".siso_filegroups").write_text('{"filegroups": {}}\n', encoding="utf-8")
+        (out / "siso-export.json").write_text(json.dumps({"entries": [{
+            "name": str(src / "input.h"),
+            "digest": {"hash": sha256(b"#pragma once\n").hexdigest()},
+        }]}), encoding="utf-8")
         record = out / "XRIO_CHROME_BUILD.txt"
         record.write_text(f"variant release\nsource {revision}\nchrome {'a' * 64}\n", encoding="utf-8")
         siso = src / "third_party" / "siso" / "cipd" / "siso"
@@ -135,7 +150,7 @@ class SourceArchiveTests(unittest.TestCase):
             "  'query inputs') printf '%s\\n' chrome ../../input.cc;;\n"
             "  'query deps') echo '{\"target\":\"chrome\",\"deps\":[\"../../input.h\"]}';;\n"
             "  'query commands') echo '../../compile.py ../../input.cc --data=\"../../script data.js\"';;\n"
-            "  'fs export') echo '{\"entries\":[]}';;\n"
+            "  'fs export') cat \"$4/siso-export.json\";;\n"
             "  *) exit 1;;\n"
             "esac\n",
             encoding="utf-8",
@@ -164,6 +179,7 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertEqual(data["repositories"]["."], revision)
         self.assertEqual(data["files"]["compile.py"], sha256(b"print('building')\n").hexdigest())
         self.assertEqual(data["files"]["input.h"], sha256(b"#pragma once\n").hexdigest())
+        self.assertEqual(data["matchedSisoDigests"], 1)
         self.assertIn("script data.js", data["files"])
 
     def test_refuses_an_unclassified_hook_input(self):
@@ -241,6 +257,22 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("source input changed since the build started: build/util/LASTCHANGE", result.stderr)
 
+    def test_refuses_gn_arguments_changed_after_generation(self):
+        src, out, record, _ = self.build_fixture()
+        prepared = self.run_source_tool("prepare", src, out)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        (out / "args.gn").write_text("is_official_build = false\n", encoding="utf-8")
+        result = self.run_source_tool("record", src, out, record, "linux")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GN arguments changed since before generation", result.stderr)
+
+    def test_refuses_a_tracked_input_changed_after_siso_digested_it(self):
+        src, out, record, _ = self.build_fixture()
+        (src / "input.h").write_bytes(b"// different input\n")
+        result = self.capture(src, out, record)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source input differs from Siso's build digest: input.h", result.stderr)
+
     def test_refuses_a_patched_dependency_revision_changed_after_the_binary(self):
         src, out, record, _ = self.build_fixture()
         dependency = src / "third_party/angle"
@@ -292,6 +324,10 @@ class SourceArchiveTests(unittest.TestCase):
         for path in ("browser", "infra/ci-runner", "packages/engine/personas"):
             shutil.copytree(TOOLS.parents[1] / path, repo / path, ignore=shutil.ignore_patterns("__pycache__"))
         (repo / "browser/xrio/ignored.py").write_text("# must not enter the archive\n", encoding="utf-8")
+        patch = repo / "browser/patches/fixture.patch"
+        patch.write_bytes(b"new patch in the series\n")
+        with (patch.parent / "series").open("a", encoding="utf-8") as series:
+            series.write("fixture.patch\n")
         font_list = repo / "browser/fonts/sources.txt"
         font_list.write_text(
             "".join(line + "\n" for line in font_list.read_text(encoding="utf-8").splitlines()
@@ -305,6 +341,7 @@ class SourceArchiveTests(unittest.TestCase):
         extracted = self.root / "extracted"
         with tarfile.open(self.archive, "r:xz") as archive:
             self.assertNotIn("browser/xrio/ignored.py", archive.getnames())
+            self.assertEqual(archive.extractfile("browser/patches/fixture.patch").read(), b"new patch in the series\n")
             # This fixture's archives consist only of known regular files.
             for member in archive.getmembers():
                 if member.name.startswith("browser/fonts/") or member.name in (
