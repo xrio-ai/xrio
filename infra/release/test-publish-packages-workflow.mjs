@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
 import { parse } from "yaml"
+import { commandText } from "../ci-runner/shell-commands.mjs"
 import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const directory = new URL("../../.github/workflows/", import.meta.url)
@@ -44,7 +45,7 @@ const input = "${{ inputs.tag }}"
 const npm = "${{ secrets.NPM_TOKEN }}"
 const pypi = "${{ secrets.PYPI_TOKEN }}"
 const token = "${{ github.token }}"
-const [checkRef, checkout, node, prepare, python, publishNpm, publishPyPI] = job.steps
+const [checkRef, checkout, node, prepare, python, stageNpm, publishPyPI] = job.steps
 assert.equal(job.steps.length, 7)
 assert.equal(checkRef.run, "[[ $GITHUB_REF == refs/heads/main ]]")
 for (const [ref, status] of [["refs/heads/main", 0], ["refs/heads/Main", 1], ["refs/tags/main", 1]]) {
@@ -66,8 +67,15 @@ assert.equal(
   "bash infra/release/prepare-package-publish.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$RUNNER_TEMP/packages\""
 )
 assert.equal(python.run, "bash infra/release/install-python.sh")
-assert.deepEqual(publishNpm.env, { TAG: input })
-assert.match(publishNpm.run, /^bash infra\/release\/publish-npm\.sh "\$TAG" "\$RUNNER_TEMP\/packages"$/u)
+assert.deepEqual(stageNpm.env, { TAG: input })
+assert.match(stageNpm.run, /^bash infra\/release\/publish-npm\.sh "\$TAG" "\$RUNNER_TEMP\/packages"$/u)
+const npmCommands = commandText(readFileSync(new URL("publish-npm.sh", import.meta.url), "utf8"))
+assert.ok(!/\bnpm\s+publish\b/u.test(npmCommands), "npm archives must wait for staged approval")
+assert.ok(
+  /\bnpm\s+stage\s+publish\s+"\$archive"\s+--tag="\$tag"/u.test(npmCommands),
+  "stage the checked archive with its tag"
+)
+assert.equal(stageNpm.name, "Stage the npm archives")
 assert.deepEqual(publishPyPI.env, { TAG: input })
 assert.match(publishPyPI.run, /uv --no-config publish --trusted-publishing always --no-attestations/u)
 assert.match(publishPyPI.run, /cd "\$RUNNER_TEMP\/packages"/u)

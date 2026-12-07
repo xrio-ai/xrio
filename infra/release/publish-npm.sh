@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Publishes the npm archives already checked by prepare-package-publish.sh.
-# A partial release can be retried when npm holds the very same bytes.
+# Stages checked npm archives for maintainer approval. A retry can skip
+# an already published archive once its bytes are confirmed.
 set -euo pipefail
 unset CDPATH
 
@@ -26,7 +26,7 @@ for name in xrio-contract xrio-dev xrio-sdk; do
   tag=latest
   if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then
     # A package's first release has no registry entry. Other read failures
-    # leave us unable to tell whether publishing would move latest backward.
+    # leave us unable to tell whether approving the stage would move latest backward.
     node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).error?.code === "E404" ? 0 : 1)' \
       <<<"$latest" || die "cannot read the latest npm version of $name"
     latest=
@@ -39,12 +39,12 @@ for name in xrio-contract xrio-dev xrio-sdk; do
       tag="release-$version"
     fi
   fi
-  if npm publish "$archive" --tag="$tag" --registry="$registry" --access=public --ignore-scripts --provenance=false; then
+  if npm stage publish "$archive" --tag="$tag" --registry="$registry" --access=public --ignore-scripts --provenance=false; then
     continue
   fi
   integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
   existing=$(npm view "$name@$version" dist.integrity --json --prefer-online --registry="$registry") ||
-    die "cannot confirm $name@$version on npm after the failed upload"
+    die "cannot confirm a published copy of $name@$version after staging failed. Check pending stages on npmjs.com before retrying."
   [[ $existing == "\"sha512-$integrity\"" ]] || die "npm does not hold these bytes for $name@$version"
-  echo "npm already holds the checked archive of $name@$version"
+  echo "npm already published the checked archive of $name@$version"
 done

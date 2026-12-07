@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+const shellBoundary = (character) => character === undefined || /[\s;&|()<>]/u.test(character)
+const wordAt = (text, index, word) =>
+  text.startsWith(word, index) && shellBoundary(text[index - 1]) && shellBoundary(text[index + word.length])
+const startsCommand = (text) => /(?:^|[;&|()\n{}])\s*(?:(?:if|then|else|elif|while|until|do|!)\s+)*$/u.test(text)
+
 // Return the end of a quote or parenthesized command, including its closer.
 // Quotes inside a substitution have their own delimiters.
 const shellEnd = (line, start, closer) => {
@@ -7,6 +12,10 @@ const shellEnd = (line, start, closer) => {
   while (index < line.length) {
     const character = line[index]
     if (character === closer) return index + 1
+    if (closer === "esac" && wordAt(line, index, closer)) {
+      const prefix = line.slice(start, index)
+      if (startsCommand(prefix) || /\bin\s*$/u.test(prefix)) return index + closer.length
+    }
     if (closer === "'") {
       index += 1
     } else if (character === "\\") {
@@ -15,6 +24,11 @@ const shellEnd = (line, start, closer) => {
       index = shellEnd(line, index + 2, ")")
     } else if (character === "`" || (closer !== "\"" && (character === "'" || character === "\""))) {
       index = shellEnd(line, index + 1, character)
+    } else if (
+      (closer === ")" || closer === "esac") && wordAt(line, index, "case") && startsCommand(line.slice(start, index))
+    ) {
+      // A case pattern's closing parenthesis does not end a substitution.
+      index = shellEnd(line, index + "case".length, "esac")
     } else if (closer === ")" && character === "(") {
       index = shellEnd(line, index + 1, ")")
     } else {
@@ -98,3 +112,61 @@ export const commandLines = (text, path = "") => {
 
 /** Join logical commands for checks that search the script text. */
 export const commandText = (text, path) => commandLines(text, path).join("\n")
+
+/** Shell redirection operators in longest-first order for use in argument scans. */
+export const shellRedirection = /&>>?|<<<|<<-?|>>|>\||[<>][>&]?/u
+const leadingRedirection = new RegExp(`^(?:${shellRedirection.source})`, "u")
+
+/** Yield commands at shell boundaries, including commands inside substitutions. */
+export function* shellCommands(text) {
+  let start = 0
+  let index = 0
+  let command = ""
+  let doubleQuoted = false
+  while (index < text.length) {
+    const character = text[index]
+    if (character === "\\") {
+      index += 2
+      continue
+    }
+    if (character === "'" && !doubleQuoted) {
+      index = shellEnd(text, index + 1, "'")
+      continue
+    }
+    if (character === "\"") {
+      doubleQuoted = !doubleQuoted
+      index += 1
+      continue
+    }
+    if (text.startsWith("$(", index) || character === "`") {
+      const body = index + (character === "`" ? 1 : 2)
+      const end = shellEnd(text, body, character === "`" ? "`" : ")")
+      yield* shellCommands(text.slice(body, end - 1))
+      // Keep a word in the outer command to mark the computed argument.
+      command += `${text.slice(start, index)}$substitution`
+      start = end
+      index = end
+      continue
+    }
+    const redirection = !doubleQuoted && "<>&".includes(character) && leadingRedirection.exec(text.slice(index))?.[0]
+    if (redirection) {
+      index += redirection.length
+      continue
+    }
+    const before = shellBoundary(text[index - 1])
+    const group = (character === "{" || character === "}") && before && shellBoundary(text[index + 1])
+    const comment = character === "#" && before
+    if (!doubleQuoted && ("();&|\n".includes(character) || group || comment)) {
+      command += text.slice(start, index)
+      if (command.trim()) yield command
+      command = ""
+      const next = comment ? text.indexOf("\n", index) : index
+      start = next < 0 ? text.length : next + 1
+      index = start
+      continue
+    }
+    index += 1
+  }
+  command += text.slice(start)
+  if (command.trim()) yield command
+}
