@@ -40,8 +40,12 @@ fail() {
 # Runs tag-run.sh with the stand-in, and sets status, out and err.
 run() {
   rm -f "$work/answers/asked"
+  local arguments=(o/r "$@")
+  if [[ $1 == --wait-for-artifact ]]; then
+    arguments=("$1" "$2" o/r "${@:3}")
+  fi
   set +e
-  out=$(PATH="$work/bin:$PATH" ANSWERS="$work/answers" bash "$here/tag-run.sh" o/r "$@" 2>"$work/err")
+  out=$(PATH="$work/bin:$PATH" ANSWERS="$work/answers" bash "$here/tag-run.sh" "${arguments[@]}" 2>"$work/err")
   status=$?
   set -e
   err=$(<"$work/err")
@@ -71,7 +75,7 @@ cat >"$runs" <<'EOF'
   {"id": 10, "head_branch": "v0.1.0", "event": "push"}
 ]}
 EOF
-artifacts 20 '{"name": "xrio-image-v0.1.0", "expired": true}, {"name": "xrio-image-v0.1.0", "expired": false}'
+artifacts 20 '{"name": "xrio-image-v0.1.0", "expired": true, "id": 122}, {"name": "xrio-image-v0.1.0", "expired": false, "id": 123}'
 run v0.1.0 "$commit"
 [[ $status == 0 && $out == $'run=20\nversion=0.1.0\nlatest=true' ]] || fail "the tag's newest run: status $status, out '$out', err '$err'"
 grep -qxF "repos/o/r/actions/workflows/image.yml/runs?event=push&status=success&head_sha=$commit&per_page=100" "$work/answers/asked" ||
@@ -102,14 +106,14 @@ for case in \
   [[ $status == 0 && $out == *$'\nlatest='"$expected" ]] || fail "latest with releases '$given': status $status, out '$out', err '$err'"
 done
 # By number: v0.10.0 is newer than v0.2.0, though not as text.
-artifacts 30 '{"name": "xrio-image-v0.2.0", "expired": false}'
+artifacts 30 '{"name": "xrio-image-v0.2.0", "expired": false, "id": 123}'
 releases v0.2.0:false:false v0.10.0:false:false
 run v0.2.0 "$commit"
 [[ $status == 0 && $out == *$'\nlatest=false' ]] || fail "v0.2.0 beside v0.10.0: status $status, out '$out', err '$err'"
 releases v0.1.0:false:false
 
 # A run whose artifact is gone, or never was, is refused, saying to make it again.
-for kept in '{"name": "xrio-image-v0.1.0", "expired": true}' '' '{"name": "xrio-image-v0.1.1", "expired": false}'; do
+for kept in '{"name": "xrio-image-v0.1.0", "expired": true, "id": 122}' '' '{"name": "xrio-image-v0.1.1", "expired": false, "id": 123}'; do
   artifacts 20 "$kept"
   run v0.1.0 "$commit"
   [[ $status == 1 && $err == *"no longer has its artifact xrio-image-v0.1.0, which is kept 3 days: make that run again"* ]] ||
@@ -132,6 +136,25 @@ run v0.1.0 "${commit:0:12}"
 rm "$runs"
 run v0.1.0 "$commit"
 [[ $status != 0 && $out != *run=* ]] || fail "a failed call: status $status, out '$out'"
+
+# A draft waits for a matching tag push that completed successfully, with
+# the exact artifact id. No matching artifact means no package draft.
+draft_run() { # <conclusion>
+  printf '{"workflow_runs":[{"id":20,"head_branch":"v0.1.0","head_sha":"%s","event":"push","status":"completed","conclusion":"%s"}]}\n' \
+    "$commit" "$1" >"$runs"
+  run --wait-for-artifact 0 v0.1.0 "$commit"
+}
+artifacts 20 '{"name":"xrio-image-v0.1.0","expired":false,"id":123}'
+draft_run success
+[[ $status == 0 && $out == $'run=20\nversion=0.1.0\nartifact=123' ]] || fail "the artifact for a draft: $err"
+draft_run failure
+[[ $status == 1 && $err == *"failed: no draft can be made"* ]] || fail "a failed image upload can make a draft"
+artifacts 20 ''
+draft_run success
+[[ $status == 1 && $err == *"kept no usable artifact"* ]] || fail "a missing image artifact can make a draft"
+printf '{"workflow_runs":[{"id":20,"head_branch":"v0.1.0","head_sha":"%s","event":"push","status":"in_progress"}]}\n' "$commit" >"$runs"
+run --wait-for-artifact 0 v0.1.0 "$commit"
+[[ $status == 1 && $err == *"Timed out waiting"* ]] || fail "a draft can be made while its image run is unfinished"
 
 if ((failures > 0)); then
   echo "$failures failure(s)" >&2

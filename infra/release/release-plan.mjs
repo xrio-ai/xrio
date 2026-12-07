@@ -28,6 +28,7 @@
 // It exits 1 when it refuses, saying why, and 2 when it cannot read its
 // files or no fixed group holds xrio-dev.
 import { readFileSync } from "node:fs"
+import { releaseGroup } from "./fixed-group.mjs"
 
 const fail = (why) => {
   process.stderr.write(`release-plan.mjs: ${why}\n`)
@@ -49,13 +50,10 @@ const refusals = []
 // A note's file, as JSON writes a string, so that a name prints no control character.
 const named = (id) => JSON.stringify(`.changeset/${id}.md`)
 
-// A fixed group's pattern, as Changesets' configuration writes one: a name, or one with * for any part of a name.
-const matches = (pattern, name) =>
-  new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join("[^/]*")}$`, "u")
-    .test(name)
-const group = (config.fixed ?? []).find((patterns) => patterns.some((pattern) => matches(pattern, "xrio-dev")))
-if (group === undefined) fail("no fixed group of .changeset/config.json holds xrio-dev, whose version is the release's")
-const released = (name) => group.some((pattern) => matches(pattern, name))
+const released = releaseGroup(config)
+if (released === undefined) {
+  fail("no fixed group of .changeset/config.json holds xrio-dev, whose version is the release's")
+}
 
 for (const id of added) {
   const note = plan.changesets.find((changeset) => changeset.id === id)

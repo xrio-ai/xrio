@@ -51,7 +51,9 @@
           "infra/packages/command-check.mjs",
           "infra/packages/names-check.mjs",
           "infra/packages/repository-paths.mjs",
-          "infra/release/release-plan.mjs"
+          "infra/release/package-notes.mjs",
+          "infra/release/release-plan.mjs",
+          "infra/release/test-package-notes.mjs"
         ],
         "ignoreDependencies": [
           "@arethetypeswrong/cli",

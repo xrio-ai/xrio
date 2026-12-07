@@ -60,9 +60,6 @@ for file in "$@"; do
   [[ ${file##*/} =~ ^[A-Za-z0-9_.-]+$ ]] || die "${file##*/} is not named with letters, digits, dots, dashes and underscores alone"
 done
 
-draft_request=$(mktemp)
-trap 'rm -f "$draft_request"' EXIT
-
 # The newest published browser release, in <releases> as browser_releases
 # printed them, must still be <earlier>, with the same list.
 still_newest() { # <releases> <what to do otherwise>
@@ -85,20 +82,8 @@ read -r what pending <<<"$releases"
 still_newest "$releases" "run the release again"
 named_now "before the draft is made"
 
-# The request goes in a file: curl's standard input carries the token.
-node -e '
-  const [tag, notes] = process.argv.slice(1)
-  const body = require("node:fs").readFileSync(notes, "utf8").replace(/\n+$/u, "")
-  console.log(JSON.stringify({ tag_name: tag, name: tag, body, draft: true, prerelease: false }))
-' "$tag" "$notes" >"$draft_request"
-release=$(github --fail-with-body -X POST --data-binary "@$draft_request" "$api/repos/$repository/releases") ||
-  die "the draft of $tag cannot be made"
-id=$(field id <<<"$release") || die "GitHub's answer names no release"
-[[ $id =~ ^[0-9]+$ ]] || die "GitHub's answer names the release $id, which is no release's id"
-json 'return value.draft === true ? "draft" : undefined' <<<"$release" >/dev/null ||
-  die "the release $id of $tag is not a draft: unpublish it by hand before anyone reads it"
-uploads=$(field upload_url <<<"$release") || die "GitHub's answer names no address for uploads"
-address=$(field html_url <<<"$release") || die "GitHub's answer names no address"
+draft=$(create_draft "$repository" "$tag" "$notes") || die "no draft of $tag was made"
+{ read -r id && read -r uploads && read -r address; } <<<"$draft"
 
 for file in "$@"; do
   upload_asset "$uploads" "$file" "${file##*/}" || die "${file##*/} was not uploaded to the draft $id"
