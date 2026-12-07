@@ -145,6 +145,45 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       assert.strictEqual(pipe.served.connections(), 0)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.effect(
+    "refuse a browser directory given as a junction, and a file not made yet in one, and take a file that is there through one",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* folder
+        const target = join(root, "target")
+        mkdirSync(target)
+        writeFileSync(join(target, "chrome.exe"), "")
+        writeFileSync(join(target, "location.mmdb"), "")
+        const junction = join(root, "junction")
+        symlinkSync(target, junction, "junction")
+        assert.strictEqual(
+          yield* refusedIn(root, ["--browser-directory", junction]),
+          `--browser-directory cannot be used: ${linkAtEnd(true)}`
+        )
+        // The resolve of a file not made yet ends at the nearest part of it that is there: the junction.
+        const later = join(junction, "later.mmdb")
+        const refused = yield* Effect.flip(
+          engineOptionsIn(root, ["--browser", join(target, "chrome.exe"), "--location-database", later])
+        )
+        assert.strictEqual(
+          refused.message,
+          `The location database ${later} cannot be used: ${
+            win32.toNamespacedPath(junction)
+          }, the nearest part of it that is there, is a link or a junction, so what the resolve opens at its end is what `
+            + "it leads to, which is not read before the path is resolved: name the path through what it leads to"
+        )
+        // A file that is there is no link at the path's end, though a junction is above it.
+        const taken = yield* engineOptionsIn(root, [
+          "--browser",
+          join(junction, "chrome.exe"),
+          "--location-database",
+          join(junction, "location.mmdb")
+        ])
+        assert.strictEqual(taken.browser.executablePath, join(target, "chrome.exe"))
+        assert.strictEqual(taken.locationDatabase, join(target, "location.mmdb"))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("pass over a search path's entry Windows reads as a pipe, looking at nothing in it, and name it where the browser is found nowhere", () =>
     Effect.gen(function*() {
       const root = yield* folder

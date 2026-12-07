@@ -65,12 +65,22 @@ const engineIn = (root: string, args: ReadonlyArray<string>, platform: NodeJS.Pl
     return { settings, options, compared: comparable(reads, key, Option.some(options)) }
   })
 
-/** The flags that name the browser, the browser directory and the location database in `folder`. */
-const throughFolder = (folder: string) => [
+/**
+ * On Windows a path whose resolve would meet a link or a junction at its end, a browser directory given as one or a
+ * file not made yet in one, is refused before anything resolves it (SettingsWindowsPaths.test.ts): there such a path
+ * is spelled through the folder itself, and a link stands only before a file that is there.
+ */
+const linksRefusedAtTheirEnd = process.platform === "win32"
+
+/**
+ * The flags that name the browser and the location database in `folder`, and the browser directory `directory`,
+ * `folder` itself unless a case gives another.
+ */
+const throughFolder = (folder: string, directory: string = folder) => [
   "--browser",
   join(folder, "chrome"),
   "--browser-directory",
-  folder,
+  directory,
   "--location-database",
   join(folder, "location.mmdb")
 ]
@@ -114,7 +124,8 @@ describe("path settings", () => {
         const valueAt = (path: string) =>
           Effect.map(engineIn(root, [`--${flag}`, path]), ({ compared }) => compared.values[name])
         const plain = yield* valueAt(at(first))
-        const spellings = [`${first}${sep}.`, `${first}${sep}below${sep}..`, link].map(at)
+        const throughLink = !linksRefusedAtTheirEnd || (entry !== undefined && existsSync(at(first)))
+        const spellings = [`${first}${sep}.`, `${first}${sep}below${sep}..`, ...(throughLink ? [link] : [])].map(at)
         // Windows reads a path's letters whatever their case, in the part that exists, a file's own name's among
         // them; a name not made yet is as written, so only its folder is spelled otherwise.
         if (process.platform === "win32") {
@@ -125,6 +136,7 @@ describe("path settings", () => {
         }
         const other = yield* valueAt(at(second))
         assert.notDeepEqual(other, plain, name)
+        if (!throughLink) continue
         // The link moved to the other folder: that folder's value, though the path is written as before.
         move(second)
         assert.deepStrictEqual(yield* valueAt(at(link)), other, `${name} through the moved link`)
@@ -135,7 +147,8 @@ describe("path settings", () => {
   it.effect("are the files the Engine uses, which a link moved after they were read does not change", () =>
     Effect.gen(function*() {
       const { first, link, move, root, second } = yield* folders
-      const engine = yield* engineIn(root, throughFolder(link))
+      const directory = linksRefusedAtTheirEnd ? first : link
+      const engine = yield* engineIn(root, throughFolder(link, directory))
       // What the Engine launches, installs in and opens: the first folder's, which is what it compares.
       assert.strictEqual(engine.options.browser.executablePath, join(first, "chrome"))
       assert.strictEqual(Option.getOrThrow(engine.settings.browserDirectory), first)
@@ -148,7 +161,7 @@ describe("path settings", () => {
       // read and uses, wherever the link now leads.
       assert.deepStrictEqual((yield* engineIn(root, throughFolder(first))).compared, engine.compared)
       // One through the moved link names the second folder's, which the Engine does not use.
-      const moved = yield* engineIn(root, throughFolder(link))
+      const moved = yield* engineIn(root, throughFolder(link, linksRefusedAtTheirEnd ? second : link))
       for (const name of ["browser", "browserDirectory", "locationDatabase"]) {
         assert.notDeepEqual(moved.compared.values[name], engine.compared.values[name], name)
       }
@@ -157,6 +170,7 @@ describe("path settings", () => {
   it.effect("keep a separator after a browser named as a folder, so that it is refused as it was", () =>
     Effect.gen(function*() {
       const { first, link, root } = yield* folders
+      const via = linksRefusedAtTheirEnd ? first : link
       // The system refuses a file followed by a separator, as a folder that is not there.
       const asFolder = `${join(first, "chrome")}${sep}`
       const engine = yield* engineIn(root, ["--browser", asFolder])
@@ -165,10 +179,10 @@ describe("path settings", () => {
       assert.notDeepEqual(engine.compared.values["browser"], file.compared.values["browser"])
       // One not made yet: its folder resolved and the separator kept, so that a file made there later is refused
       // as the path as written refuses it, rather than run.
-      const later = yield* engineIn(root, ["--browser", `${link}${sep}later${sep}`])
+      const later = yield* engineIn(root, ["--browser", `${via}${sep}later${sep}`])
       assert.strictEqual(later.options.browser.executablePath, `${join(first, "later")}${sep}`)
       // A folder that exists is one value with or without a separator after it.
-      const directory = yield* engineIn(root, ["--browser-directory", `${link}${sep}`])
+      const directory = yield* engineIn(root, ["--browser-directory", `${via}${sep}`])
       assert.strictEqual(Option.getOrThrow(directory.settings.browserDirectory), first)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
