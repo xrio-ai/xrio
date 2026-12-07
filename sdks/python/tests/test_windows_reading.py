@@ -344,7 +344,7 @@ def test_refuses_a_holding_folder_that_is_a_link_or_a_junction_opening_nothing_b
     linked = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), USER, frozenset({"\\\\?\\C:\\a"}))
     why = _windows_door("C:\\a\\state", _Windows(stand_in({}, []), linked.as_calls()))
     assert why == (
-        "the folder it is in, \\\\?\\C:\\a, is a link or a junction, so the folder that holds it is the one that "
+        "the folder it is in, \\\\?\\C:\\a, is a link or a junction, so the folder that holds it is the one it "
         "leads to, which is not read before the client resolves it: name the path through the folder it leads to, or "
         "give the client its key"
     )

@@ -383,7 +383,7 @@ def _holder_refusal(path: str, windows: _Windows) -> str | None:
             if entry.kind == "Link":
                 return (
                     f"the folder it is in, {holder}, is a link or a junction, so the folder that holds it is the one "
-                    "that leads to, which is not read before the client resolves it: name the path through the folder "
+                    "it leads to, which is not read before the client resolves it: name the path through the folder "
                     "it leads to, or give the client its key"
                 )
             problem = parent_problem_of(entry.access_list, entry.owner, windows.calls.user())

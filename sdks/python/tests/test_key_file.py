@@ -705,7 +705,7 @@ def test_on_windows_refuses_a_state_directory_whose_holding_folder_is_a_junction
         read_key(state_directory)
     assert str(refused.value) == (
         f"No key was given, and the Engine's state directory {str(state_directory)!r} is not read: the folder it is "
-        f"in, \\\\?\\{junction}, is a link or a junction, so the folder that holds it is the one that leads to, which "
+        f"in, \\\\?\\{junction}, is a link or a junction, so the folder that holds it is the one it leads to, which "
         "is not read before the client resolves it: name the path through the folder it leads to, or give the client "
         "its key. Give the client its key or another state directory"
     )

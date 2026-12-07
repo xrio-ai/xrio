@@ -308,7 +308,7 @@ describe.runIf(onWindows)(
                 given,
                 `the folder it is in, ${
                   win32.toNamespacedPath(junction)
-                }, is a link or a junction, so the folder that holds it is the one that leads to, which is not read `
+                }, is a link or a junction, so the folder that holds it is the one it leads to, which is not read `
                 + "before the path is resolved: name the path through the folder it leads to"
               ],
               name
