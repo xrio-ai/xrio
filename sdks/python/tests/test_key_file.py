@@ -597,10 +597,10 @@ def test_on_windows_refuses_a_link_to_a_pipe_at_the_state_directorys_name_connec
     served_pipe: tuple[str, Callable[[], int]], tmp_path: Path
 ) -> None:
     # Links at a state directory's name that lead to the pipe, by its name or through the share, which the resolve
-    # would open as the pipe. Made first: on Windows os.symlink asks whether its target is a folder, which opens the
-    # pipe, so the connections the reads may make are counted from after the links are made.
+    # would open as the pipe, and one stored as its path in Windows' object manager. Made first: on Windows os.symlink
+    # asks whether its target is a folder, which opens the pipe, so the connections the reads may make are counted
+    # from after the links are made.
     name, connections = served_pipe
-    rows = {spelling["given"]: spelling for spelling in spellings_at(place_of("C:\\unused", name))}
     links = {link_name: tmp_path / link_name for link_name in ("by-name", "by-share")}
     link_or_skip(links["by-name"], Path(f"\\\\.\\pipe\\{name}"))
     link_or_skip(links["by-share"], Path(f"\\\\localhost\\pipe\\{name}"))
@@ -611,27 +611,9 @@ def test_on_windows_refuses_a_link_to_a_pipe_at_the_state_directorys_name_connec
     # Time for the pipe's server to take the connections making the links made.
     time.sleep(1)
     made = connections()
-    # Refused by the target's own refusal in the table, Windows' reading of it.
-    for link in links.values():
-        # As Windows follows it: a target in the object manager's form, with \??\ before it, names its object in the
-        # extended form.
-        written = os.readlink(link)  # noqa: PTH115 (the target as text, as the client reads it)
-        reached = "\\\\?\\" + written[4:] if written.startswith("\\??\\") else written
-        assert reason_of(rows[reached]) is not None, reached
-        with pytest.raises(KeyFileError) as refused:
-            read_key(link)
-        assert str(refused.value) == (
-            f"No key was given, and the Engine's state directory {str(link)!r} is not read: it leads by a link to "
-            f"{reached}, which is refused: {reason_of(rows[reached])}. Give the client its key or another state "
-            "directory"
-        )
-    # Refused as a target that is neither a full path nor one from the link's folder.
-    with pytest.raises(KeyFileError) as refused:
-        read_key(nt_link)
-    assert str(refused.value).startswith(
-        f"No key was given, and the Engine's state directory {str(nt_link)!r} is not read: the link at {nt_link} has "
-        f"the target {nt_target}, which is neither a full path nor one from the link's folder"
-    )
+    # Refused as links, read as themselves, before anything follows them.
+    for link in (*links.values(), nt_link):
+        assert_link_refused(link)
     # Time for the pipe's server to take a connection any read made.
     time.sleep(1)
     assert connections() == made
@@ -668,6 +650,44 @@ def test_on_windows_takes_the_holding_folder_above_windows_reading_of_the_state_
     assert str(refused.value).startswith(
         f"No key was given, and the Engine's state directory {state_directory!r} is not read: the folder it is in, "
         f"\\\\?\\{holder}: its access list lets S-1-5-32-545 (Users) add, rename or delete what it holds"
+    )
+
+
+LINK_AT_END = (
+    "it is a link or a junction, so what the client's resolve opens at its end is what it leads to, which is not read "
+    "before the client resolves it: name the folder it leads to, or give the client its key"
+)
+"""Why a state directory that is a link or a junction is refused on Windows."""
+
+
+@ON_WINDOWS
+def test_on_windows_refuses_a_state_directory_that_is_a_junction_or_a_link_to_a_folder_users_may_change(
+    tmp_path: Path,
+) -> None:
+    # A folder whose holder lets Users change it, reached by a junction, which any account may make, and by a
+    # symbolic link where this account may make one: another account could swap the folder for a link to a pipe of
+    # its own before the resolve. Each is refused, read as itself, before anything follows it.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+    target = shared / "state"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)], check=True, capture_output=True)
+    assert_link_refused(junction)
+    # Last, since the case is skipped where this account may make no symbolic link.
+    link = tmp_path / "link"
+    link_or_skip(link, target)
+    assert_link_refused(link)
+
+
+def assert_link_refused(state_directory: Path) -> None:
+    """``read_key`` refuses ``state_directory``, a link or a junction, as one."""
+    with pytest.raises(KeyFileError) as refused:
+        read_key(state_directory)
+    assert str(refused.value) == (
+        f"No key was given, and the Engine's state directory {str(state_directory)!r} is not read: {LINK_AT_END}. "
+        "Give the client its key or another state directory"
     )
 
 

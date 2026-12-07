@@ -20,13 +20,15 @@ import type { Answer, Request } from "./WindowsFileReads.ts"
 /** What `request` asks of Windows, made here, as its answer. */
 const answerTo = (request: Request): Effect.Effect<Answer, AccessList.AccessListUnavailable> => {
   const { id, path } = request
-  if (request.kind === "Make") return Effect.map(AccessList.makePrivateFolder(path), (made) => ({ id, made }))
+  if (request.kind === "Make") {
+    return Effect.map(AccessList.makePrivateFolder(path), (made) => ({ id, kind: "Make", made }))
+  }
   const found = request.limit === undefined
     ? AccessList.readEntry(path).pipe(
       Effect.map((entry) => (entry === undefined ? undefined : { ...entry, contents: undefined }))
     )
     : AccessList.readFile(path, request.limit)
-  return Effect.map(found, (read) => ({ id, found: read }))
+  return Effect.map(found, (read) => ({ id, kind: "Read", found: read }))
 }
 
 parentPort?.on("message", (request: Request) => {

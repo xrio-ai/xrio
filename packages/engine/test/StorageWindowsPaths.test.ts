@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result } from "effect"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -43,6 +43,10 @@ const waysIn = {
   openStateDirectory: (path: string) => Effect.asVoid(Storage.openStateDirectory(path)),
   systemPath: (path: string) => Effect.asVoid(Storage.systemPath(path))
 }
+
+/** Why a way in that opens a folder refuses a path whose end is a link or a junction, which the door follows not. */
+const linkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not "
+  + "read before the path is resolved: name the folder it leads to"
 
 /** The ways in that open a folder, and so read the folder that holds it before anything resolves the path. */
 const foldersOpened = {
@@ -92,15 +96,17 @@ const doorWords = [
 
 /**
  * Whether `resolved`, a path as Node resolves it, is a file, as `lstat` of its
- * extended form reads it; not where `lstat` cannot read it, as `C:`, which a
- * hosted runner's `realpath` gave for one of the table's spellings and its
- * `lstat` refused with `EISDIR`, so that such a path is held as a folder is.
+ * extended form reads it; not where `lstat` refuses it with `EISDIR`, as `C:`,
+ * which a hosted runner's `realpath` gave for one of the table's spellings,
+ * so that such a path is held as a folder is. Any other failure fails the
+ * case.
  */
 const isFile = (resolved: string) => {
   try {
     return lstatSync(win32.toNamespacedPath(resolved)).isFile()
-  } catch {
-    return false
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EISDIR") return false
+    throw error
   }
 }
 
@@ -213,9 +219,14 @@ describe.runIf(onWindows)(
             const row = rows.get(reached)
             assert.isDefined(row, reached)
             if (row === undefined) continue
+            // Refused as a link at the door where a way in opens a folder, which follows none; at `systemPath`,
+            // which has no door, by its target's own refusal.
             yield* refusedAtEachWayIn(
               link,
-              () => `it leads by a link to ${reached}, which is refused: ${reasonOf(row)}`
+              (wayIn) =>
+                wayIn === "systemPath"
+                  ? `it leads by a link to ${reached}, which is refused: ${reasonOf(row)}`
+                  : linkAtEnd
             )
           }
           yield* connectionTime
@@ -308,6 +319,31 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
+      "refuses a folder given as a symbolic link or a junction to a folder in one Users may change, at each way in that opens a folder, reading nothing it leads to",
+      () =>
+        Effect.gen(function*() {
+          // Another account could replace `state` with a link to a pipe of its own between the door and the resolve,
+          // which follows the link by its name again; the door follows none, so each is refused as a link.
+          const parent = yield* folder
+          const shared = join(parent, "shared")
+          const target = join(shared, "state")
+          mkdirSync(target, { recursive: true })
+          icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+          const junction = join(parent, "junction")
+          symlinkSync(target, junction, "junction")
+          const link = join(parent, "link")
+          symlinkSync(target, link, "dir")
+          for (const given of [junction, link]) {
+            for (const [name, wayIn] of Object.entries(foldersOpened)) {
+              const refused = yield* Effect.flip(wayIn(given))
+              assert.deepStrictEqual([refused.path, refused.reason], [given, linkAtEnd], `${name}: ${given}`)
+            }
+          }
+          assert.deepStrictEqual(readdirSync(target), [])
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
       "refuses a link stored as the pipe's path in Windows' object manager, at each way in, connecting to none",
       () =>
         Effect.gen(function*() {
@@ -319,7 +355,9 @@ describe.runIf(onWindows)(
           absoluteLink(link, target)
           const followed = WindowsPaths.followed(link, target)
           assert.strictEqual(followed._tag, "Refused")
-          if (followed._tag === "Refused") yield* refusedAtEachWayIn(link, () => followed.reason)
+          if (followed._tag === "Refused") {
+            yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? followed.reason : linkAtEnd))
+          }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

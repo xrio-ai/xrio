@@ -53,16 +53,21 @@ export type Request =
   | { readonly id: number; readonly kind: "Make"; readonly path: string }
 
 /**
- * What the worker answers a request with: what it read, whether it made the
- * folder, or why it could not. A message between two threads of this
- * process, both this package's own code, copied by structured clone, which
- * keeps every value but a `Buffer`'s class: its bytes arrive as a plain
- * `Uint8Array`.
+ * What the worker answers a request with: what it read, or whether it made
+ * the folder, each with the kind of the request it answers, or why it could
+ * not. A message between two threads of this process, both this package's
+ * own code, copied by structured clone, which keeps every value but a
+ * `Buffer`'s class: its bytes arrive as a plain `Uint8Array`.
  */
-export type Answer =
-  | { readonly id: number; readonly found: AccessList.ReadFile | undefined }
-  | { readonly id: number; readonly made: boolean }
-  | { readonly id: number; readonly failure: { readonly path: string; readonly reason: string } }
+export type Answer = Answered | {
+  readonly id: number
+  readonly failure: { readonly path: string; readonly reason: string }
+}
+
+/** An answer that is not a failure, with the kind of the request it answers. */
+export type Answered =
+  | { readonly id: number; readonly kind: "Read"; readonly found: AccessList.ReadFile | undefined }
+  | { readonly id: number; readonly kind: "Make"; readonly made: boolean }
 
 /** A worker this module started, with the calls it was asked and has not answered. */
 interface Started {
@@ -184,7 +189,7 @@ export const throughWorker = (script: URL): Calls => {
   const call = <A>(
     request: (id: number) => Request,
     path: string,
-    taken: (answer: Exclude<Answer, { readonly failure: unknown }>) => A
+    taken: (answer: Answered) => Effect.Effect<A, AccessList.AccessListUnavailable>
   ) =>
     Effect.callback<A, AccessList.AccessListUnavailable>((resume) => {
       const id = asked++
@@ -203,7 +208,7 @@ export const throughWorker = (script: URL): Calls => {
           } else if ("failure" in answer) {
             resume(Effect.fail(new AccessList.AccessListUnavailable(answer.failure)))
           } else {
-            resume(Effect.succeed(taken(answer)))
+            resume(taken(answer))
           }
         })
         refWhileWaited()
@@ -220,18 +225,37 @@ export const throughWorker = (script: URL): Calls => {
   return {
     read: (path, limit) =>
       call((id) => ({ id, kind: "Read", path, limit }), path, (answer) => {
-        const found = "found" in answer ? answer.found : undefined
-        return found?.contents === undefined ? found : {
-          ...found,
-          contents: Buffer.from(found.contents.buffer, found.contents.byteOffset, found.contents.byteLength)
-        }
+        if (answer.kind !== "Read") return mismatched(path, "Read", answer.kind)
+        const found = answer.found
+        return Effect.succeed(
+          found?.contents === undefined ? found : {
+            ...found,
+            contents: Buffer.from(found.contents.buffer, found.contents.byteOffset, found.contents.byteLength)
+          }
+        )
       }).pipe(Effect.withSpan("WindowsFileReads.read")),
     makePrivateFolder: (path) =>
-      call((id) => ({ id, kind: "Make", path }), path, (answer) => "made" in answer && answer.made).pipe(
-        Effect.withSpan("WindowsFileReads.makePrivateFolder")
-      )
+      call(
+        (id) => ({ id, kind: "Make", path }),
+        path,
+        (answer) => answer.kind === "Make" ? Effect.succeed(answer.made) : mismatched(path, "Make", answer.kind)
+      ).pipe(Effect.withSpan("WindowsFileReads.makePrivateFolder"))
   }
 }
+
+/**
+ * The failure of a call about `path` whose answer is of another kind than
+ * its request, `asked`: no answer is read as one it is not, as a make's as
+ * a read that found nothing, which would send a caller on as if the entry
+ * were not there.
+ */
+const mismatched = (path: string, asked: Request["kind"], answered: Answered["kind"]) =>
+  Effect.fail(
+    new AccessList.AccessListUnavailable({
+      path,
+      reason: `the worker answered a request of the kind ${answered} where one of the kind ${asked} was asked`
+    })
+  )
 
 /** The calls through this process's workers, started from the worker script beside this module. */
 const throughOwnWorker = throughWorker(fileReaderWorkerScript)

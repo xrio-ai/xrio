@@ -10,7 +10,6 @@ the state directory, read through the client, is with the key file's other tests
 import json
 import ntpath
 import platform
-import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from test_windows_access import acl_bytes
 
-from xrio._key_file import _followed, _holder_refusal, _Unfollowed, _Windows, _windows_door, _windows_refusal
+from xrio._key_file import _holder_refusal, _Windows, _windows_door, _windows_refusal
 from xrio._windows_access import Calls, ListEntry, Reading, windows_reading
 
 ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows reads a path as Windows does")
@@ -174,43 +173,6 @@ def test_refuses_a_device_path_python_reads_into_the_pipes_where_windows_reads_a
             f"Python, which opens it, reads it as {ntpath.normpath(path)}, and it names no drive and no share, as a "
             "pipe's or another device's name does, and only a file or a folder on a drive or a share is read"
         )
-
-
-@pytest.mark.parametrize(
-    ("link", "target", "reached"),
-    [
-        ("C:\\a\\link", "\\??\\pipe\\xrio", "\\\\?\\pipe\\xrio"),
-        ("C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"),
-        ("C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"),
-        ("C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"),
-        ("C:\\a\\link", "//localhost/share/x", "//localhost/share/x"),
-        ("C:\\a\\link", "D:\\x", "D:\\x"),
-        ("C:\\a\\link", "..\\y", "C:\\y"),
-        ("\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"),
-    ],
-)
-def test_reads_a_links_target_as_windows_follows_it(link: str, target: str, reached: str) -> None:
-    # The object manager's form as the extended one, a full path as written, and any other from the link's folder, as
-    # the Engine reads it (`WindowsPaths.followed`).
-    assert _followed(link, target) == reached
-
-
-@pytest.mark.parametrize("target", ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:", "0:", "0:\\x"])
-def test_refuses_a_target_with_one_separator_at_its_start_or_a_drive_with_none_after_it(target: str) -> None:
-    # An object manager's path or one from the link's drive's root, which the target as read cannot tell apart, and a
-    # drive's current folder, which names no one place: refused in the Engine's words.
-    assert _followed("C:\\a\\link", target) == _Unfollowed(
-        f"the link at C:\\a\\link has the target {target}, which is neither a full path nor one from the link's "
-        "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
-        "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
-        "apart: make the link's target a full path, or one from the link's folder"
-    )
-
-
-@given(st.text())
-def test_follows_a_target_only_to_a_path_from_two_separators_or_a_drive_and_its_separator(target: str) -> None:
-    followed = _followed("C:\\a\\link", target)
-    assert isinstance(followed, _Unfollowed) or re.match(r"[\\/]{2}|[A-Za-z]:[\\/]", followed), target
 
 
 ROOTS = ["C:\\", "\\\\server\\share\\", "\\\\?\\C:\\", "\\\\.\\C:\\", "\\\\?\\UNC\\server\\share\\"]
@@ -387,6 +349,24 @@ def test_refuses_a_holding_folder_that_is_a_link_or_a_junction_opening_nothing_b
         "give the client its key"
     )
     assert linked.opened == ["\\\\?\\C:\\a"]
+
+
+def test_refuses_a_state_directory_that_is_a_link_or_a_junction_opening_nothing_it_leads_to() -> None:
+    # Its folder is private, but the resolve would follow the entry at its end by its name again, to a place the door
+    # did not read: refused, read as itself, with only the folder and the entry opened.
+    linked = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), USER, frozenset({"\\\\?\\C:\\a\\state"}))
+    why = _windows_door("C:\\a\\state\\", _Windows(stand_in({}, []), linked.as_calls()))
+    assert why == (
+        "it is a link or a junction, so what the client's resolve opens at its end is what it leads to, which is not "
+        "read before the client resolves it: name the folder it leads to, or give the client its key"
+    )
+    assert linked.opened == ["\\\\?\\C:\\a", "\\\\?\\C:\\a\\state"]
+
+
+def test_takes_a_state_directory_that_is_no_link_reading_its_folder_and_itself_alone() -> None:
+    private = _Folders(_list_of((0x1F01FF, USER), (0x1F01FF, "S-1-5-18")), USER)
+    assert _windows_door("C:\\a\\state", _Windows(stand_in({}, []), private.as_calls())) is None
+    assert private.opened == ["\\\\?\\C:\\a", "\\\\?\\C:\\a\\state"]
 
 
 def test_refuses_a_state_directory_whose_holding_folder_another_account_owns() -> None:

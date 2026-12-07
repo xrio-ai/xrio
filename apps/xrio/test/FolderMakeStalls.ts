@@ -18,7 +18,7 @@ parentPort?.on("message", (request: WindowsFileReads.Request) => {
   const { id, path } = request
   if (request.kind === "Make") {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000)
-    answer({ id, made: false })
+    answer({ id, kind: "Make", made: false })
     return
   }
   const read = request.limit === undefined
@@ -31,7 +31,7 @@ parentPort?.on("message", (request: WindowsFileReads.Request) => {
     read.pipe(
       Effect.match({
         onFailure: (error) => answer({ id, failure: { path: error.path, reason: error.reason } }),
-        onSuccess: (found) => answer({ id, found })
+        onSuccess: (found) => answer({ id, kind: "Read", found })
       })
     )
   )

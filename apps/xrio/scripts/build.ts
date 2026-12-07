@@ -8,7 +8,7 @@
  *   node scripts/build.ts [--release-list LIST]
  *
  * - `dist/main.js`, the command, the content package's two worker scripts
- *   and `xrio`'s own, which it starts by path, as entry points of their own,
+ *   and the Engine's, which it starts by path, as entry points of their own,
  *   with the modules they share beside them: all in one folder, so that
  *   every lookup a module makes from its own file, as `../package.json`,
  *   `../skill/SKILL.md` and `../personas` are, reaches the package's root

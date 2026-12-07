@@ -60,6 +60,21 @@ describe("WindowsFileReads.throughWorker", () => {
     20_000
   )
 
+  it.live("fails a read or a make whose answer is of the other kind, rather than read it as one it is not", () =>
+    Effect.gen(function*() {
+      const calls = WindowsFileReads.throughWorker(standIn)
+      const read = yield* Effect.flip(calls.read("mismatch"))
+      assert.strictEqual(
+        read.reason,
+        "the worker answered a request of the kind Make where one of the kind Read was asked"
+      )
+      const made = yield* Effect.flip(calls.makePrivateFolder("mismatch"))
+      assert.strictEqual(
+        made.reason,
+        "the worker answered a request of the kind Read where one of the kind Make was asked"
+      )
+    }))
+
   it.live("asks the worker for no bytes where no limit is given, and gives the entry it read alone", () =>
     Effect.gen(function*() {
       const read = WindowsFileReads.throughWorker(standIn).read

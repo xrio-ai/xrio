@@ -75,6 +75,10 @@ const folder = Effect.flatMap(
   systemPath
 )
 
+/** Why the door refuses a state directory that is a link or a junction on Windows. */
+const linkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not "
+  + "read before the path is resolved: name the folder it leads to"
+
 describe("the Engine's private files", () => {
   it.effect("makes a state directory this user made private on Linux, and on Windows once this user has made it private", () =>
     Effect.gen(function*() {
@@ -411,7 +415,7 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses a junction to nothing as a state directory and as a part above it, making nothing",
+    "refuses a junction to nothing as a state directory and as the folder that holds one, at the door, making nothing",
     () =>
       Effect.gen(function*() {
         const parent = yield* folder
@@ -420,12 +424,10 @@ describe("the Engine's private files", () => {
         const junction = join(parent, "state")
         symlinkSync(gone, junction, "junction")
         rmSync(gone, { recursive: true })
-        // Read as missing, since it leads nowhere, and found in the way of each make, it would be made again without
-        // end; each open ends, refused, well before the case's limit. As the folder that holds the path, it is refused
-        // first as a junction, before anything resolves the path.
+        // The door follows no link: as the state directory, and as the folder that holds one, it is refused as a
+        // junction before anything resolves the path, so it is never found in the way of a make.
         const refused = yield* Effect.flip(Storage.openStateDirectory(junction))
-        assert.strictEqual(refused.path, junction)
-        assert.include(refused.reason, `it is a link to ${gone}, which leads to nothing that exists`)
+        assert.deepStrictEqual([refused.path, refused.reason], [junction, linkAtEnd])
         const inner = join(junction, "inner")
         const held = yield* Effect.flip(Storage.openStateDirectory(inner))
         assert.strictEqual(held.path, inner)
@@ -436,33 +438,31 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "opens a junction whose target is made as the open reads it, as a folder that was there",
+    "refuses a junction to a private folder as the state directory at the door, at each way in, leaving the folder",
     () =>
       Effect.gen(function*() {
         const parent = yield* folder
-        const gone = join(parent, "gone")
-        mkdirSync(gone)
+        // The door follows no link: what the resolve would open at the end is what the junction leads to, which the
+        // door does not read, so a junction is refused whatever it leads to. Its target is named instead.
+        const target = join(parent, "target")
+        assert.isTrue(yield* AccessList.makePrivateFolder(target))
         const junction = join(parent, "state")
-        symlinkSync(gone, junction, "junction")
-        rmSync(gone, { recursive: true })
-        // The target is made, private as one the open would take, as the junction is read, after `realpath` found
-        // nothing there.
-        let made = false
-        const opened = yield* Effect.flatMap(FileSystem.FileSystem, (live) =>
-          Storage.openStateDirectory(junction).pipe(
-            Effect.provideService(FileSystem.FileSystem, {
-              ...live,
-              readLink: (at) =>
-                Effect.suspend(() => {
-                  if (at !== junction || made) return live.readLink(at)
-                  made = true
-                  return Effect.andThen(Effect.orDie(AccessList.makePrivateFolder(gone)), live.readLink(at))
-                })
-            })
-          ))
-        assert.isTrue(made)
-        assert.strictEqual(opened, yield* systemPath(gone))
-        yield* AccessList.requirePrivate(opened)
+        symlinkSync(target, junction, "junction")
+        const list = yield* AccessList.read(target)
+        const refusals: ReadonlyArray<
+          Effect.Effect<unknown, Storage.StorageUnavailable, FileSystem.FileSystem | Path.Path>
+        > = [
+          Storage.openStateDirectory(junction),
+          Storage.findStateDirectory(junction),
+          Storage.findOwnFolder(junction)
+        ]
+        for (const refusal of refusals) {
+          const refused = yield* Effect.flip(refusal)
+          assert.deepStrictEqual([refused.path, refused.reason], [junction, linkAtEnd])
+        }
+        assert.deepStrictEqual(readdirSync(target), [])
+        assert.deepStrictEqual(yield* AccessList.read(target), list)
+        assert.strictEqual(yield* Storage.openStateDirectory(target), yield* systemPath(target))
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
@@ -496,7 +496,7 @@ describe("the Engine's private files", () => {
   )
 
   it.effect.runIf(onWindows)(
-    "refuses by its name a state directory a junction leads to whose name ends in a period, beside one without, reading no list",
+    "refuses at the door a junction to a folder whose name ends in a period, beside one without, reading no list",
     () =>
       Effect.gen(function*() {
         const parent = yield* folder
@@ -517,10 +517,10 @@ describe("the Engine's private files", () => {
           Storage.findStateDirectory(junction),
           Storage.findOwnFolder(junction)
         ]
+        // Refused as a junction, before anything resolves it or reads a list of what it leads to.
         for (const refusal of refusals) {
           const refused = yield* Effect.flip(refusal)
-          assert.strictEqual(refused.path, dotted)
-          assert.include(refused.reason, `its part "state." ends in a period or a space`)
+          assert.deepStrictEqual([refused.path, refused.reason], [junction, linkAtEnd])
         }
         // Under the junction, the folder that holds the path is the junction itself, refused first as one.
         const inner = join(junction, "inner")
