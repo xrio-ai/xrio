@@ -5,7 +5,7 @@
 # with: a machine that builds the browser is there to build it as fast as it
 # can. Start it with nice to leave the machine's other work the CPU first.
 #
-#   browser/tools/build.sh [--gen-only] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]
+#   browser/tools/build.sh [--gen-only] [--source-manifest] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]
 #
 # VARIANT names a file in browser/args, whose settings are added to
 # args/common.gn. With no TARGET, builds chrome, the Persona validator and
@@ -33,6 +33,7 @@
 # the checkout and refuses any that is not the one browser/optimization_profiles.txt
 # lists (fetch-profiles.sh).
 # --gen-only writes the settings and stops before compiling.
+# --source-manifest records the source and tool inputs of a release browser.
 # XRIO_BUILD_JOBS caps the number of parallel jobs.
 # Native test records cover executables, not locale packs. Use the plain
 # binary names from unit_tests.txt as targets; Session tests need chrome too.
@@ -43,13 +44,15 @@ unset CDPATH
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
-usage="usage: build.sh [--gen-only] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]"
+usage="usage: build.sh [--gen-only] [--source-manifest] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]"
 gen_only=false
+source_manifest=false
 target_os=$(host_system)
 out_name=
 while (( $# > 0 )); do
   case $1 in
     --gen-only) gen_only=true ;;
+    --source-manifest) source_manifest=true ;;
     --target-os)
       (( $# >= 2 )) || die "$usage"
       target_os=$2
@@ -146,6 +149,9 @@ for target in "${targets[@]}"; do
     chrome|//chrome) chrome_requested=true ;;
   esac
 done
+if $source_manifest && { $gen_only || ! $chrome_requested || [[ $variant != release ]]; }; then
+  die "--source-manifest requires a release build of chrome"
+fi
 # On macOS, a build of chrome also makes the folder the app is signed from.
 packaging_requested=false
 if $chrome_requested && [[ $target_os == mac ]]; then
@@ -188,6 +194,12 @@ mkdir -p "$src/$out"
     cat "$browser_dir/args/$file"
   done
 } >"$src/$out/args.gn"
+
+if $source_manifest; then
+  source_started=$(date +%s)
+  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
+  source_seconds=$(( $(date +%s) - source_started ))
+fi
 
 # The profiles the settings take, each fetched and checked against the list
 # before gn reads it (fetch-profiles.sh), which prints the paths it checked.
@@ -263,7 +275,11 @@ case $series_status in
     ;;
   *) die "the checkout's xrio branches cannot be compared with browser/patches (check-series.sh)" ;;
 esac
-rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
+rm -f "$src/$out/XRIO_CHROME_BUILD.txt" "$src/$out/xrio-source-manifest.json"
+rm -rf "$src/$out/xrio-source-files"
+if $source_manifest && ! $recording; then
+  die "cannot write a source manifest for an unrecorded build"
+fi
 # Ninja copies the packaging folder's files in again, but leaves a file an
 # earlier build copied there, which the signing would then read.
 if $packaging_requested; then
@@ -303,6 +319,15 @@ if $chrome_requested; then
   fi
   if $recording; then
     chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
+    if $source_manifest; then
+      source_targets=(chrome)
+      if $packaging_requested; then source_targets+=(chrome/installer/mac:copies); fi
+      source_started=$(date +%s)
+      python3 -B "$browser_dir/tools/source-archive.py" record "$src" "$src/$out" \
+        "$src/$out/XRIO_CHROME_BUILD.txt.new" "$target_os" "${source_targets[@]}"
+      source_seconds=$(( $(date +%s) - source_started + source_seconds ))
+      echo "== $(date -u +%FT%TZ) recorded source inputs in $source_seconds seconds"
+    fi
     mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
   fi
 fi

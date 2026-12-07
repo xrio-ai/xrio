@@ -55,6 +55,12 @@ cp -R "$repo/packages/engine/personas" "$work/packages/engine/personas"
 cp "$repo/packages/engine/tools/fetch-location-database.sh" "$work/packages/engine/tools/"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/apps/xrio/"
 tools=$work/browser/tools
+while IFS= read -r name; do
+  if [[ -f $work/$name ]]; then printf '%s\n' "$name"; fi
+done <"$repo/browser/source-archive-files.txt" >"$work/browser/source-archive-files.txt"
+# A new input discovered by the compiled graph belongs under browser/xrio
+# in the source archive, independently of the checked-in tool inventory.
+printf 'int new_source() { return 1; }\n' >"$work/browser/xrio/common/new_source.cc"
 version=$(<"$repo/browser/chromium_version.txt")
 name=xrio-browser-$version-$platform
 
@@ -79,6 +85,18 @@ git -C "$src" tag "$version"
 git -C "$src" switch -q -c xrio
 python3 "$here/fixtures/profiles.py" "$src" "$work/browser"
 python3 "$here/fixtures/profiles.py" gn "$work/profiles-gn"
+mkdir -p "$src/third_party/siso/cipd"
+cat >"$src/third_party/siso/cipd/siso" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'version -online=false') echo 'siso v1.6.3' ;;
+  'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
+  'query deps' | 'query commands') ;;
+  'fs export') echo '{"entries":[]}' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$src/third_party/siso/cipd/siso"
 
 # gn: the profiles' stand-in, but for desc, which names chrome's runtime
 # dependencies, as pack.py asks, and records the folder it was asked of.
@@ -88,6 +106,11 @@ if [[ $1 == desc ]]; then
   [[ $# == 4 && $3 == //chrome:chrome && $4 == runtime_deps ]] || { echo "unexpected: gn $*" >&2; exit 1; }
   echo "$2" >>"$XRIO_TEST_DESCRIBED"
   printf '%s\n' ./chrome ./chrome_crashpad_handler ./libffmpeg.so resources.pak icudtl.dat locales/en-US.pak
+  exit 0
+fi
+if [[ $1 == gen && -n ${XRIO_TEST_REFRESH_GN_INPUT:-} ]]; then
+  "$XRIO_TEST_PROFILES_GN" "$@"
+  printf 'changed_during_generation = true\n' >build/config/gclient_args.gni
   exit 0
 fi
 exec "$XRIO_TEST_PROFILES_GN" "$@"
@@ -103,6 +126,7 @@ set -euo pipefail
 out=$2
 shift 2
 echo "$out $*" >>"$XRIO_TEST_BUILDS"
+[[ -s xrio/common/new_source.cc ]] || { echo "the build lacks its new source file" >&2; exit 1; }
 mkdir -p "$out/locales"
 for binary in chrome chrome_crashpad_handler chrome_management_service chrome_sandbox libffmpeg.so; do
   objcopy --add-symbol xrio_test=.text:0 "$(readlink -f "$(command -v bash)")" "$out/$binary"
@@ -112,6 +136,14 @@ printf resources >"$out/resources.pak"
 printf icu >"$out/icudtl.dat"
 printf en >"$out/locales/en-US.pak"
 python3 "$XRIO_TEST_LICENSE_FIXTURE" "$out"
+printf 'build.ninja.stamp: ../../chrome/VERSION\n' >"$out/build.ninja.d"
+if [[ -f build/config/gclient_args.gni ]]; then
+  printf 'build.ninja.stamp: ../../chrome/VERSION ../../build/config/gclient_args.gni\n' >"$out/build.ninja.d"
+fi
+printf '{"filegroups":{}}\n' >"$out/.siso_filegroups"
+if [[ -n ${XRIO_TEST_CHANGE_BUILD_TOOL_MODE:-} ]]; then
+  chmod a-x "$XRIO_TEST_CHANGE_BUILD_TOOL_MODE"
+fi
 [[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
 EOF
 # curl: serves a small database, as DB-IP does, a copy of which it leaves in
@@ -215,6 +247,8 @@ check_record() { # <folder> <run>
   [[ $(field "$record" locationDatabase) == "$database" ]] || die "the record names another database than $1's"
   [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
     die "the record does not hold build.sh's record of the build"
+  [[ $(field "$src/$output/xrio-source-manifest.json" chromeBuild) == "$(sha256sum <"$src/$output/XRIO_CHROME_BUILD.txt" | cut -d' ' -f1)" ]] ||
+    die "the source manifest does not identify this release's browser build"
   [[ $(<"$XRIO_TEST_DESCRIBED") == "$output" ]] || die "pack.py read another folder than $output: $(<"$XRIO_TEST_DESCRIBED")"
 }
 
@@ -243,6 +277,41 @@ grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it
 grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_BUILD.txt" ||
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
+
+# Use the extracted build wrapper and packer as the rebuilding guide does.
+# The fixture checkout supplies the Git history, and the same external tool
+# stand-ins do the compilation. Its no-profile rebuild still writes both
+# the SPDX document and the build record that the packer requires.
+python3 -B "$tools/source-archive.py" pack "$work/source.tar.xz" "$src" --build "$src/$output"
+mkdir "$work/extracted"
+tar -xJf "$work/source.tar.xz" -C "$work/extracted"
+cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
+  die "the archive omitted a compiled input from the wrapper's source tree"
+sed -i 's/^chrome_pgo_phase = 2$/chrome_pgo_phase = 0/' "$work/extracted/browser/args/release.gn"
+bash "$work/extracted/browser/tools/build.sh" --out rebuilt "$src" release chrome >"$work/rebuilt.log" 2>&1 ||
+  { cat "$work/rebuilt.log" >&2; die "the extracted tools could not rebuild the browser"; }
+python3 -B "$work/extracted/browser/tools/pack.py" "$src" "$work/extracted" "$src/out/rebuilt" \
+  "$work/rebuilt.tar.xz" >"$work/repacked.log" 2>&1 ||
+  { cat "$work/repacked.log" >&2; die "the extracted tools could not pack the rebuilt browser"; }
+tar -tJf "$work/rebuilt.tar.xz" | grep -x 'xrio-browser\.spdx\.json' >/dev/null ||
+  die "the packed rebuild lacks the SPDX document"
+
+# The input was present before GN and changed while GN generated the build.
+# The captured source must still match the earlier snapshot.
+mkdir -p "$src/build/config"
+printf 'changed_during_generation = false\n' >"$src/build/config/gclient_args.gni"
+XRIO_TEST_REFRESH_GN_INPUT=1 release_build "$src" "$work/wrong-gn-source" &&
+  die "the release accepted a GN input that changed during generation"
+grep -qF 'source input changed since the build started: build/config/gclient_args.gni' "$work/log" ||
+  { cat "$work/log" >&2; die "the release refused the changed GN input for the wrong reason"; }
+rm "$src/build/config/gclient_args.gni"
+font_tool=$tools/fetch-fonts.sh
+if XRIO_TEST_CHANGE_BUILD_TOOL_MODE=$font_tool release_build "$src" "$work/wrong-tool-mode"; then
+  die "the release accepted a build tool that lost its executable mode"
+fi
+grep -qF 'build tool mode changed since before generation: browser/tools/fetch-fonts.sh' "$work/log" ||
+  { cat "$work/log" >&2; die "the release refused the changed tool mode for the wrong reason"; }
+chmod +x "$font_tool"
 tar -xJOf "$folder/$name.tar.xz" xrio-browser.spdx.json | (
   cd "$repo/apps/xrio"
   # Use the CLI package's pinned Ajv and the SPDX project's draft 7 schema.
