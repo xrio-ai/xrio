@@ -70,7 +70,7 @@ run() {
 }
 
 # A release's files: each archive and the database copied, SHA256SUMS of the
-# archives alone, the database's credit beside it, the release's text with
+# archives and stand-alone license files, the database's credit beside it, the release's text with
 # the credit's line, and the list writer's arguments for the build printed:
 # whether it fixes a security issue, the database, and each archive with
 # its platform. Neither the security file nor a record is among the
@@ -80,8 +80,15 @@ run || {
   cat "$work/stderr" >&2
   fail "A release of this commit's build was refused"
 }
+for file in "$linux" "$mac"; do
+  name=${file##*/}
+  tar -xOf "$file" THIRD_PARTY_NOTICES.html | cmp - "$work/out/${name%.tar.xz}.notices.html" ||
+    fail "The notices beside $name differ from the archive"
+  tar -xOf "$file" xrio-browser.spdx.json | cmp - "$work/out/${name%.tar.xz}.spdx.json" ||
+    fail "The bill of materials beside $name differs from the archive"
+done
 (cd "$work/out" && sha256sum --check --quiet SHA256SUMS) || fail "SHA256SUMS does not check"
-[[ $(wc -l <"$work/out/SHA256SUMS") -eq 2 ]] || fail "SHA256SUMS does not list the two archives alone"
+[[ $(wc -l <"$work/out/SHA256SUMS") -eq 6 ]] || fail "SHA256SUMS does not list both archives and their license files"
 for file in "$linux" "$mac" "$database"; do
   cmp -s "$file" "$work/out/${file##*/}" || fail "${file##*/} was not copied as packed"
 done
@@ -90,7 +97,7 @@ cmp -s "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/out/LOCATION_DATABA
 grep -qF "$credit" "$work/notes.md" || fail "The release's text does not give the database's credit"
 grep -qF "dbip-city-lite-2026-12.mmdb.gz" "$work/notes.md" || fail "The release's text does not name the database"
 grep -qF "Xrio Browser $version" "$work/notes.md" || fail "The release's text does not name the version"
-[[ $(find "$work/out" -type f | wc -l) -eq 5 ]] || fail "The release's files are not the five expected"
+[[ $(find "$work/out" -type f | wc -l) -eq 9 ]] || fail "The release's files are not the nine expected"
 printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
   "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
 cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were not printed"

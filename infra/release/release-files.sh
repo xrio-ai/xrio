@@ -122,12 +122,16 @@ done
 [[ -n $security ]] || die "$folder holds no file security that says yes or no"
 database_sha256=$(sha256sum <"$out/${databases[0]}") || die "${databases[0]} cannot be read"
 database_named=0
+summed=()
 
 for archive in "${archives[@]}"; do
   name=${archive%=*}
   platform=${archive#*=}
   [[ -n ${records[$platform]+set} ]] || die "$name has no record beside it, ${name%.tar.xz}.record.json: build and pack it with browser/tools/release-build.sh"
-  fields=$(python3 -I "$here/read-browser-archive.py" "$out/$name") || exit 1
+  notices=${name%.tar.xz}.notices.html
+  spdx=${name%.tar.xz}.spdx.json
+  fields=$(python3 -I "$here/read-browser-archive.py" "$out/$name" "$out/$notices" "$out/$spdx") || exit 1
+  summed+=("$name" "$notices" "$spdx")
   { read -r built_version && read -r built_inputs && read -r notices_hash && read -r spdx_hash; } <<<"$fields"
   [[ $built_version == "$version" ]] || die "$name holds a build of version $built_version, not $version as named"
   [[ $built_inputs == "$inputs" ]] ||
@@ -198,9 +202,7 @@ done
 
 (
   cd "$out"
-  names=()
-  for archive in "${archives[@]}"; do names+=("${archive%=*}"); done
-  sha256sum --binary -- "${names[@]}" >SHA256SUMS
+  sha256sum --binary -- "${summed[@]}" >SHA256SUMS
 )
 cp -- "$notice" "$out/$notice_name"
 {

@@ -13,6 +13,7 @@ version_number='[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
 # match leaves the version in BASH_REMATCH[1] and the platform in
 # BASH_REMATCH[2].
 archive_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.tar\\.xz\$"
+license_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.(notices\\.html|spdx\\.json)\$"
 # The record browser/tools/release-build.sh writes beside the archive it
 # packed, of the same version and platform, in BASH_REMATCH[1] and [2]. It
 # stays out of a release's files: it names the machine's folders.
@@ -30,7 +31,7 @@ notice_name=LOCATION_DATABASE_NOTICE.txt
 # list: each platform's archive, SHA256SUMS, the list's text and its signed
 # form, the location database and its credit.
 allowed_name() { # <name>
-  [[ $1 =~ $archive_name || $1 =~ $database_name ||
+  [[ $1 =~ $archive_name || $1 =~ $license_name || $1 =~ $database_name ||
     $1 == SHA256SUMS || $1 == release-list.json || $1 == release-list.unsigned.json ||
     $1 == "$notice_name" ]]
 }
