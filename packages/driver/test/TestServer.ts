@@ -1292,6 +1292,24 @@ addEventListener("message", answer)
       return sendWorker(response, "postMessage(readTimezone())")
     case "/scopes-shared.js":
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/beating-shared.js":
+      // A shared worker that reports its timezone every 10 ms while it lives.
+      return sendWorker(
+        response,
+        `setInterval(() => fetch("/report?" + new URLSearchParams({ from: "shared", zone: readTimezone(), when: "beat" })), 10)
+onconnect = (event) => event.ports[0].postMessage("connected")`
+      )
+    case "/beating-shared-page":
+      // Connects to the beating shared worker; `connected` settles once the worker answers.
+      return send(
+        response,
+        200,
+        `<script>window.connected = new Promise((resolve) => {
+  const worker = new SharedWorker("/beating-shared.js")
+  worker.port.onmessage = () => resolve(true)
+  worker.port.start()
+})</script>`
+      )
     case "/scopes-service.js":
       return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
     case "/reporting":
