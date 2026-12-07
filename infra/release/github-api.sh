@@ -103,6 +103,37 @@ upload_asset() { # <uploads> <file> <name>
     "${1%%\{*}?name=$3" >/dev/null
 }
 
+# Makes a draft release of <tag> of <owner/name>, no prerelease, whose text
+# is the file <notes>, its final newlines left out, and prints three lines:
+# its id, the address its files are uploaded to, as GitHub gives it with its
+# {?name,label} template, and its address. It fails, saying why on standard
+# error, where GitHub makes none, or makes one that is no draft, which a
+# person must then unpublish by hand.
+create_draft() { # <owner/name> <tag> <notes>
+  local request release id uploads address
+  # The request goes in a file: curl's standard input carries the token.
+  request=$(mktemp) || return 1
+  if ! node -e '
+    const [tag, notes] = process.argv.slice(1)
+    const body = require("node:fs").readFileSync(notes, "utf8").replace(/\n+$/u, "")
+    console.log(JSON.stringify({ tag_name: tag, name: tag, body, draft: true, prerelease: false }))
+  ' "$2" "$3" >"$request" || ! release=$(github --fail-with-body -X POST --data-binary "@$request" "$api/repos/$1/releases"); then
+    rm -f "$request"
+    echo "the draft of $2 cannot be made" >&2
+    return 1
+  fi
+  rm -f "$request"
+  id=$(field id <<<"$release") || { echo "GitHub's answer names no release" >&2; return 1; }
+  [[ $id =~ ^[0-9]+$ ]] || { echo "GitHub's answer names the release $id, which is no release's id" >&2; return 1; }
+  if ! json 'return value.draft === true ? "draft" : undefined' <<<"$release" >/dev/null; then
+    echo "the release $id of $2 is not a draft: unpublish it by hand before anyone reads it" >&2
+    return 1
+  fi
+  uploads=$(field upload_url <<<"$release") || { echo "GitHub's answer names no address for uploads" >&2; return 1; }
+  address=$(field html_url <<<"$release") || { echo "GitHub's answer names no address" >&2; return 1; }
+  printf '%s\n' "$id" "$uploads" "$address"
+}
+
 # The browser releases of <releases>, as all_releases joins them, in its
 # order, a line each, tab-separated: when it was published, or "draft"; its
 # tag; and its release-list.json's id and last change, or nothing without

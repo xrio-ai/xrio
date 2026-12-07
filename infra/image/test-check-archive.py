@@ -131,6 +131,50 @@ class CheckArchive(unittest.TestCase):
         self.assertNotEqual(len(DOWNLOAD), len(DATABASE))
         self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, unpacked from it", lines)
 
+    def test_release_list_requires_the_same_build(self):
+        path = archive(self.folder.name)
+        release_list = Path(self.folder.name) / "release-list.json"
+        first = pin(security=True, issuedAt=123)
+        release_list.write_text(json.dumps({"builds": [first]}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--release-list", str(release_list), str(path), COMMIT, VERSION],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for field, replacement in (("sha256", "a" * 64), ("build", "1" * 16)):
+            with self.subTest(field=field):
+                other = pin()
+                other["downloads"]["linux-x64"][field] = replacement
+                release_list.write_text(json.dumps({"builds": [other, first]}), encoding="utf-8")
+                with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
+                    check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+        other = pin()
+        other["locationDatabase"]["sha256"] = "b" * 64
+        release_list.write_text(json.dumps({"builds": [other]}), encoding="utf-8")
+        with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
+            check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+
+    def test_refuses_a_replacement_image_for_the_same_release(self):
+        original = archive(self.folder.name)
+        digest = Path(self.folder.name) / "xrio-image.sha256"
+        digest.write_text(hashlib.sha256(original.read_bytes()).hexdigest() + "\n", encoding="ascii")
+        command = [sys.executable, "-B", str(TOOL), "--sha256-file", str(digest), str(original), COMMIT, VERSION]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        new_sum = hashlib.sha256(b"another browser archive").hexdigest()
+        new_pin = pin(downloads={"linux-x64": {"build": "2" * 16, "sha256": new_sum}})
+        replacement = archive(
+            self.folder.name,
+            layers=[layer({PACKAGE_JSON: package(), PIN: json.dumps(new_pin).encode(), DATABASE_PATH: DATABASE})],
+            config_labels=labels(**{"com.xrio.browser-archive.sha256": new_sum}),
+        )
+        self.assertEqual(replacement, original)
+        check_archive.check(replacement, COMMIT, VERSION)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("does not match the SHA-256 recorded in the package release", result.stderr)
+
     def test_refuses_another_commit_or_none(self):
         self.refused(archive(self.folder.name), f"not {'f' * 40}", commit="f" * 40)
         self.refused(

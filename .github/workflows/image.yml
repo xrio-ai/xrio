@@ -25,7 +25,8 @@ name: Image
 # v<version> do the jobs ghcr and then docker-hub run. Each runs on a
 # GitHub-hosted runner used once, so that a registry's credential never
 # reaches a runner that stays and runs every pull request's code. Each
-# fetches the tag's run's artifact, checks it again, and copies it with
+# downloads the tag's artifact and verifies the SHA-256 from the package
+# release before copying it with
 # skopeo, from the runner's image, as <version>, and as latest only while
 # its release is the newest stable one, read in the job's own turn among
 # every version's pushes to that registry, so that neither a prerelease nor
@@ -184,13 +185,21 @@ jobs:
           run-id: ${{ steps.run.outputs.run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/image
+      - name: Read the image digest from the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern xrio-image.sha256 \
+            --output "$RUNNER_TEMP/release-image.sha256"
       - name: Check the archive again
         id: check
         env:
           VERSION: ${{ steps.run.outputs.version }}
         run: |
           cd "$RUNNER_TEMP/image" && sha256sum --check --strict SHA256SUMS
-          python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" xrio-image.tar "$GITHUB_SHA" "$VERSION"
+          python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" --sha256-file "$RUNNER_TEMP/release-image.sha256" \
+            xrio-image.tar "$GITHUB_SHA" "$VERSION"
           echo "archive=$(cut -d' ' -f1 SHA256SUMS)" >>"$GITHUB_OUTPUT"
       - name: Log in to GitHub's registry
         env:
