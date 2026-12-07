@@ -4,6 +4,8 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
@@ -17,17 +19,12 @@ version() {
   git add apps/xrio/package.json
   git commit -qm "version $1"
 }
-refused() {
-  local reason=$1
-  shift
-  if bash "$here/check-package-tag.sh" "$@" 2>"$work/error"; then
-    echo "accepted a tag that should be refused: $*" >&2
-    exit 1
-  fi
-  if ! grep -Fq "$reason" "$work/error"; then
-    cat "$work/error" >&2
-    exit 1
-  fi
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+run() {
+  bash "$here/check-package-tag.sh" "$@" >"$work/stdout" 2>"$work/stderr"
 }
 
 version 0.0.0
@@ -36,9 +33,9 @@ release=$(git rev-parse HEAD)
 git commit -q --allow-empty -m "after the release"
 git update-ref refs/remotes/origin/main HEAD
 bash "$here/check-package-tag.sh" v0.1.0 "$release" public
-refused "must name the commit that introduced 0.1.0" v0.1.0 HEAD public
+refused "must name the commit that introduced 0.1.0" "a commit after the version change" v0.1.0 HEAD public
 git switch -qc scratch
 version 0.1.1
-refused "is not on origin/main" v0.1.1 HEAD public
+refused "is not on origin/main" "a public release from a scratch branch" v0.1.1 HEAD public
 bash "$here/check-package-tag.sh" v0.1.1 HEAD private
 echo "check-package-tag.sh: every case passed"

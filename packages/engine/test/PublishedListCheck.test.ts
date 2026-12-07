@@ -250,6 +250,15 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       assert.strictEqual(yield* check({ served: signed(atOnce(greater ?? 0)) }), "passed")
     }))
 
+  it.effect("keeps fields from served builds even when the Engine does not read them", () =>
+    Effect.gen(function*() {
+      const kept = { ...build("150.0.7800.11"), extra: { version: 1 } }
+      const branch = signed({ ...branchList, builds: [kept] })
+      yield* refuses("leaves out or changes a build already served", { served: signed(releaseList()), branch })
+      const served = signed(releaseList({ builds: [newest, kept] }))
+      assert.strictEqual(yield* check({ served, branch }), "passed")
+    }))
+
   it.effect("refuses where the branch's list is one an Engine refuses, saying what a person does", () =>
     Effect.gen(function*() {
       // As after the signing key was replaced with no list signed by both: the branch's key is not this release's.

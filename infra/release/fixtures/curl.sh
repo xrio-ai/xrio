@@ -36,7 +36,8 @@
 #   "gone" for GitHub's 404, as for a release withdrawn during a write;
 # - FAKE_RUNS, the release workflow's runs on a tag's push, none by default;
 # - FAKE_REFS, the refs that start as the branch release-list's, [] by
-#   default, or FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
+#   default; FAKE_REFS_LATER, the refs from the second read when set;
+#   FAKE_REFS_FAIL, set when reading them fails; FAKE_BRANCH_LIST,
 #   the file the branch's release-list.json gives; FAKE_BRANCH_ENTRIES, the
 #   entries of any tree read, as JSON, by default release-list.json alone as
 #   the blob FAKE_BRANCH_BLOB, zeros by default;
@@ -193,7 +194,12 @@ case "$method $url" in
       echo '{"message": "Server Error"}' | answer
       exit 22
     fi
-    printf '%s\n' "${FAKE_REFS:-[]}" | answer
+    refs=${FAKE_REFS:-[]}
+    if [[ -n ${FAKE_REFS_LATER:-} ]]; then
+      if [[ -e $FAKE_LOG/refs-read ]]; then refs=$FAKE_REFS_LATER; fi
+      touch "$FAKE_LOG/refs-read"
+    fi
+    printf '%s\n' "$refs" | answer
     ;;
   "GET "*/contents/release-list.json\?ref=*)
     answer <"$FAKE_BRANCH_LIST"

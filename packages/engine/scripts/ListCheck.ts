@@ -14,6 +14,7 @@ import { Console, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
+import { decodeReleaseListRecords } from "./ReleaseListWriter.ts"
 
 /** A release's list is refused by one of the checks, and why. */
 export class ListRefused extends Schema.TaggedError<ListRefused>()("ListRefused", {
@@ -40,17 +41,20 @@ export const openedOf = (what: string, served: Uint8Array, keys: ReadonlyArray<R
   )
 }
 
-/** The build records in a verified list, including fields this Engine leaves out. */
-const buildsOf = (list: ReleaseList.Verified): ReadonlyArray<unknown> => JSON.parse(list.text).builds
-
 /**
  * Why `read` cannot replace the branch's list. Release metadata can change,
  * so keep every build the branch serves, with its fields and order intact.
  */
 export const keptBuildsProblem = (read: ReleaseList.Verified, branch: ReleaseList.Verified): string | undefined => {
-  const kept = buildsOf(branch)
+  const listed = decodeReleaseListRecords(read.text)
+  if (Result.isFailure(listed)) return `The list's build records cannot be read: ${listed.failure.message}`
+  const served = decodeReleaseListRecords(branch.text)
+  if (Result.isFailure(served)) {
+    return `The list the branch serves has unreadable build records: ${served.failure.message}`
+  }
+  const kept = served.success.builds
   let next = 0
-  for (const build of buildsOf(read)) {
+  for (const build of listed.success.builds) {
     if (isDeepStrictEqual(build, kept[next])) next += 1
   }
   return next === kept.length

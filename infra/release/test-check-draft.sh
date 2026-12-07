@@ -434,6 +434,9 @@ cmp -s "$work/earlier-list.json" "$work/fetched.json" || fail "Preparation fetch
 FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/earlier-list.json draft_passes "a draft that preserves the served list"
 grep -qx "https://api.example/repos/o/r/contents/release-list.json?ref=$branch_commit" "$work/log/calls" ||
   fail "The served list was not read at the branch commit"
+FAKE_REFS=$branch_refs FAKE_REFS_LATER=${branch_refs/"$branch_commit"/"$moved"} \
+  FAKE_BRANCH_LIST=$work/earlier-list.json draft_refused "the release-list branch changed during the check" \
+  "the release-list branch moves on the final read"
 # A GH_TOKEN of the caller's own, which gh takes before GITHUB_TOKEN, is not
 # the one the attestations are verified with.
 GH_TOKEN=ghs_aTokenOfTheCallersShell0123456789 FAKE_GH_ACCEPTS=$token draft_passes "a GH_TOKEN left in the caller's shell"
