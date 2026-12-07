@@ -55,10 +55,12 @@ release_source_parts() ( # <folder> <version>
 )
 
 # Use the digest emitted after the build-aware source check, before splitting.
-verify_source_checksum() { # <folder> <expected SHA-256> <part name>...
-  local folder=$1 expected=$2 actual
+# Arguments: <folder> <expected SHA-256> <part name>...
+verify_source_checksum() {
+  local folder=$1 expected=$2 actual CDPATH
   shift 2
   [[ $expected =~ ^[0-9a-f]{64}$ ]] || { echo "invalid verified Corresponding Source checksum" >&2; return 1; }
+  unset CDPATH
   actual=$(cd "$folder" && cat -- "$@" | sha256sum) || return 1
   [[ ${actual%% *} == "$expected" ]] || {
     echo "assembled source does not match the verified Corresponding Source checksum" >&2

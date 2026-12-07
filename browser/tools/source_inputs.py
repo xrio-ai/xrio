@@ -8,6 +8,7 @@ filegroups and explicit command arguments. The recorder uses no syscall trace.
 """
 
 import ast
+from base64 import urlsafe_b64decode
 from collections import defaultdict
 import hashlib
 import json
@@ -18,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from zipfile import BadZipFile, ZipFile
 
 
 MANIFEST = "xrio-source-manifest.json"
@@ -349,6 +351,17 @@ def external_tools(src, system):
     return []
 
 
+def is_cipd_instance_id(version):
+    """Distinguish immutable CIPD instance IDs from refs and tags."""
+    if not isinstance(version, str):
+        return False
+    # CIPD uses hex for legacy SHA-1 and base64url for SHA-256 followed by
+    # the hash algorithm byte (2 for SHA-256).
+    if re.fullmatch(r"[0-9a-f]{40}", version):
+        return True
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{44}", version)) and urlsafe_b64decode(version)[-1] == 2
+
+
 def angle_metal_dependency(src, digest):
     """Read the pinned package for the binary cache copied into the macOS app."""
     dependency = "src/" + str(Path(ANGLE_METAL_CACHE).parent)
@@ -359,10 +372,32 @@ def angle_metal_dependency(src, digest):
             continue
         for key, entry in zip(statement.value.keys, statement.value.values):
             if isinstance(key, ast.Constant) and key.value == dependency:
-                for package in ast.literal_eval(entry)["packages"]:
-                    if package["package"] == ANGLE_METAL_PACKAGE and re.fullmatch(r"[A-Za-z0-9_-]+", package["version"]):
-                        return {"package": ANGLE_METAL_PACKAGE, "pin": package["version"], "sha256": digest}
+                for package in ast.literal_eval(entry).get("packages", ()):
+                    pin = package.get("version")
+                    if package.get("package") == ANGLE_METAL_PACKAGE and is_cipd_instance_id(pin):
+                        return {"package": ANGLE_METAL_PACKAGE, "pin": pin, "sha256": digest}
     raise SourceArchiveError("DEPS does not pin the macOS ANGLE shader cache")
+
+
+def verify_angle_metal_cache(src, dependency):
+    """Check the recorded shader bytes against the CIPD package a rebuilder fetches."""
+    member = Path(ANGLE_METAL_CACHE).name
+    with tempfile.TemporaryDirectory() as directory:
+        package = Path(directory) / "shader.cipd"
+        try:
+            command_output(["cipd", "pkg-fetch", dependency["package"], "-version", dependency["pin"],
+                            "-out", str(package)], src)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise SourceArchiveError("could not fetch the pinned macOS ANGLE shader package") from error
+        try:
+            with ZipFile(package) as archive:
+                digest = hashlib.sha256(archive.read(member)).hexdigest()
+        except KeyError as error:
+            raise SourceArchiveError(f"pinned CIPD instance does not contain {member}") from error
+        except BadZipFile as error:
+            raise SourceArchiveError("pinned macOS ANGLE shader package is not a valid ZIP archive") from error
+    if digest != dependency["sha256"]:
+        raise SourceArchiveError("macOS ANGLE shader cache differs from the pinned CIPD instance")
 
 
 def source_manifest(src, out, record, system, targets):
@@ -413,7 +448,9 @@ def source_manifest(src, out, record, system, targets):
                 raise SourceArchiveError(f"optimization profile has different bytes: {name}")
             profiles[name] = digest
         elif system == "mac" and name == ANGLE_METAL_CACHE:
-            fetched[name] = angle_metal_dependency(src, digest)
+            dependency = angle_metal_dependency(src, digest)
+            verify_angle_metal_cache(src, dependency)
+            fetched[name] = dependency
         elif name in tracked:
             archived[name] = digest
         elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:

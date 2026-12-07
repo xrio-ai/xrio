@@ -12,7 +12,7 @@ die() {
 (($# >= 4)) || die "usage: stage-source.sh <release folder> <repository> <chromium src> <build folder>..."
 unset CDPATH
 [[ -d $1 && ! -L $1 ]] || die "$1 is not a release folder"
-folder=$(cd "$1" && pwd)
+folder=$(cd "$1" && pwd -P)
 repository=$2
 src=$3
 shift 3
@@ -25,12 +25,14 @@ prefix=xrio-browser-$version.source
 checksum_path=$folder/$prefix.sha256
 exec {release_lock}<"$folder"
 flock -xn "$release_lock" || die "another source stage holds $folder"
+# Reclaim the previous attempt's archive and split copy under the lock.
+# Scratch stays outside the folder that gathering checks.
+scratch=$folder.source-staging
+rm -rf -- "$scratch"
 [[ ! -e $checksum_path && ! -L $checksum_path ]] || die "$checksum_path exists already"
 shopt -s nullglob
 
-# A forced stop can leave scratch files. Keep them outside the folder
-# gathering checks, on the same filesystem as the parts published below.
-scratch=$(mktemp -d "$folder.source.XXXXXX")
+mkdir -m 700 -- "$scratch"
 published=()
 cleanup() {
   local status=$?

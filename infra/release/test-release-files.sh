@@ -110,6 +110,16 @@ cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were
 # databases' names it takes among them.
 # shellcheck source=release-names.sh
 source "$here/release-names.sh"
+mkdir -p "$work/checksum-source" "$work/elsewhere/checksum-source"
+printf 'verified source\n' >"$work/checksum-source/part"
+printf 'different source\n' >"$work/elsewhere/checksum-source/part"
+checksum=$(sha256sum <"$work/checksum-source/part")
+(
+  cd "$work"
+  export CDPATH="$work/elsewhere"
+  verify_source_checksum checksum-source "${checksum%% *}" part || fail "The checksum followed CDPATH"
+  [[ $CDPATH == "$work/elsewhere" ]] || fail "The checksum changed the caller's CDPATH"
+)
 for name in DB_IP.city-lite.mmdb.gz -.mmdb.gz dbip-city-lite-2026-12.mmdb.gz; do
   packed
   [[ $name == "${database##*/}" ]] || mv "$database" "$work/packed/$name"
