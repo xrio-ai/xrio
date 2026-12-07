@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Checks retrying a partial npm release with a stand-in for npm, without
+# Checks staging and retrying a partial npm release with a stand-in, without
 # a registry request or credential.
 set -euo pipefail
 unset CDPATH
@@ -21,9 +21,10 @@ if [[ $1 == view && $2 == xrio-contract && $3 == dist-tags.latest ]]; then
   "$REAL_NPM" config get userconfig >/dev/null
 fi
 case $1 in
-  publish)
+  stage)
+    [[ $2 == publish ]]
     [[ $* == *--ignore-scripts* && $* == *--provenance=false* ]]
-    archive=${2##*/}
+    archive=${3##*/}
     echo "$archive" >>"$NPM_CALLS"
     if [[ $archive == xrio-contract-0.1.0.tgz ]]; then exit 1; fi
     if [[ $NPM_STATE == newer ]]; then
@@ -31,8 +32,7 @@ case $1 in
         echo "$archive" >>"$NPM_OLDER_UPLOADS"
         exit 0
       fi
-      # npm refuses an older implicit latest. An explicit latest would
-      # replace the newer version.
+      # Model approval of a stage tagged latest after a newer release.
       if [[ $* == *--tag=latest* ]]; then echo 0.1.0 >"$NPM_LATEST"; fi
       exit 1
     fi
@@ -50,6 +50,7 @@ case $1 in
         ;;
       dist.integrity)
         [[ $2 == xrio-contract@0.1.0 ]]
+        if [[ $NPM_STATE == pending ]]; then echo '{"error":{"code":"E404"}}'; exit 1; fi
         printf '"%s"\n' "$NPM_INTEGRITY"
         ;;
       *) exit 1 ;;
@@ -84,19 +85,22 @@ run() {
 echo 0.1.1 >"$work/latest"
 run "sha512-$hash" newer || { cat "$work/stderr" >&2; fail "could not finish the older release"; }
 [[ $(<"$work/older-uploads") == $'xrio-dev-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
-  fail "the older archives were not uploaded under their release tag"
+  fail "the older archives were not staged under their release tag"
 [[ $(<"$work/latest") == 0.1.1 ]] || fail "moved latest backward"
 
 run "sha512-$hash" || { cat "$work/stderr" >&2; fail "could not resume a partial release"; }
 [[ $(<"$work/calls") == $'xrio-contract-0.1.0.tgz\nxrio-dev-0.1.0.tgz\nxrio-sdk-0.1.0.tgz' ]] ||
-  fail "did not publish the packages in order"
+  fail "did not stage the packages in order"
 if run "sha512-wrong"; then fail "accepted a different archive of the same version"; fi
 [[ $(<"$work/calls") == "xrio-contract-0.1.0.tgz" ]] || fail "continued past a different archive"
-run "sha512-$hash" missing || fail "could not publish a package with no registry entry"
+if run "sha512-$hash" pending; then fail "accepted a pending stage as published"; fi
+[[ $(<"$work/calls") == "xrio-contract-0.1.0.tgz" ]] || fail "continued past an unconfirmed stage"
+grep -Fq "Check pending stages on npmjs.com before retrying." "$work/stderr" || fail "gave no pending-stage guidance"
+run "sha512-$hash" missing || fail "could not stage a package with no registry entry"
 if run "sha512-$hash" unavailable; then fail "continued without knowing latest"; fi
 [[ ! -s $work/calls ]] || fail "attempted an upload after a registry read error"
 chmod -x "$work/bin/npm"
 if PATH="$work/fallback:$PATH" run "sha512-$hash"; then fail "accepted a non-executable fixture"; fi
 [[ $(<"$work/stderr") == "npm did not resolve to the fixture" && ! -s $work/calls ]] ||
   fail "did not reject the non-executable fixture before invoking the publisher"
-echo "publish-npm.sh retries matching archives and preserves latest when completing older releases"
+echo "publish-npm.sh stages npm archives, retries matching published archives and preserves latest for older releases"

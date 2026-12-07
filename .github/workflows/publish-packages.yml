@@ -13,14 +13,14 @@ on:
 
 permissions: {}
 
-# Serialize uploads across versions because npm updates a shared dist-tag.
+# Serialize package upload runs across release versions.
 concurrency:
   group: publish-packages
   cancel-in-progress: false
 
 jobs:
   publish:
-    name: the checked release archives, published to npm and PyPI
+    name: the checked release archives, staged on npm and published to PyPI
     # The maintainer's numeric account ID survives a rename. On a rerun the
     # account starting that attempt must also be the original dispatcher.
     if: >-
@@ -61,7 +61,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: bash infra/release/prepare-package-publish.sh "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/packages"
       - run: bash infra/release/install-python.sh
-      - name: Publish the npm archives
+      - name: Stage the npm archives
         env:
           TAG: ${{ inputs.tag }}
         run: bash infra/release/publish-npm.sh "$TAG" "$RUNNER_TEMP/packages"

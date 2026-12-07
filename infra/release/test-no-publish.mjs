@@ -49,6 +49,7 @@ const registryPublishers = [
   /\bskopeo\b.*\bcopy\b/u,
   /\b(?:crane|oras)\b.*\b(?:push|copy|cp)\b/u
 ]
+const npmStageApproval = /\bnpm\s+stage\s+approve\b/u
 const statusFunction = /\b(?:always|cancelled|failure|success)\s*\(/u
 const releaseEvent = /^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*'release'\s*(?:&&|(?:\}\})?\s*$)/u
 const releaseEndpoint = /(?:[\s/"']|^)releases\b(?![\w-]|\/(?:assets|generate-notes)\b)/u
@@ -67,6 +68,9 @@ const npmFixtureCall = [
   "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
   "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
 ].join(" ")
+const packageWorkflowTest = "infra/release/test-publish-packages-workflow.mjs"
+const readNpmPublisher =
+  "const npmCommands = commandText(readFileSync(new URL(\"publish-npm.sh\", import.meta.url), \"utf8\"))"
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
@@ -152,6 +156,8 @@ const publishingLine = (run, directory, read, gated) => {
       .filter((line) =>
         path !== "infra/release/test-publish-npm.sh" || line.trim().replace(/\s+/gu, " ") !== npmFixtureCall
       )
+      // The workflow test reads the publisher as text.
+      .filter((line) => path !== packageWorkflowTest || line !== readNpmPublisher)
       // Ignore the asserted message, keeping any commands after grep.
       .map((line) =>
         path === "infra/release/test-check-draft.sh"
@@ -162,6 +168,7 @@ const publishingLine = (run, directory, read, gated) => {
     if (!isTestData(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
+        || npmStageApproval.test(line)
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
       )
       if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
@@ -271,6 +278,18 @@ const edits = [
     `${workflows}/${manualPackages}`,
     "on:\n",
     "on:\n  workflow_call:\n"
+  ],
+  [
+    "a workflow approves an npm stage even after manual dispatch",
+    `${workflows}/${manualPackages}`,
+    "      - name: Publish the Python wheel and source archive\n",
+    "      - run: npm stage approve staged-id\n      - name: Publish the Python wheel and source archive\n"
+  ],
+  [
+    "the workflow test executes the publisher it usually reads",
+    packageWorkflowTest,
+    readNpmPublisher,
+    "spawnSync(\"bash\", [new URL(\"publish-npm.sh\", import.meta.url).pathname])"
   ],
   [
     "npm publish in the package release's draft job",
