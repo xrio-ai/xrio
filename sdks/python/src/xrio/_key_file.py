@@ -663,8 +663,12 @@ def _c_library() -> _CLibrary | None:
 
     ``ctypes`` is imported here and not as the module is, so that a Python
     built without libffi, which has none, still imports the SDK; a C library
-    without either symbol gives ``None`` too.
+    without either symbol gives ``None`` too. Windows gives ``None`` without
+    trying: it has no ``realpath(3)``, and there ``ctypes.CDLL(None)`` raises
+    ``TypeError`` rather than open the process's own symbols.
     """
+    if sys.platform == "win32":
+        return None
     try:
         import ctypes  # noqa: PLC0415 (a Python built without libffi has none, and the SDK still imports there)
     except ImportError:
