@@ -305,7 +305,7 @@ class BrowserInputsTest(unittest.TestCase):
                 self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\n", result.stdout)
                 self.assertIn(f"\n{identity} ", result.stdout)
 
-    def test_mac_record_names_the_packaging_folder(self):
+    def test_mac_record_names_the_packaging_folder_only_for_release(self):
         command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" "${3:-release}"',
                    "fixture", str(self.browser / "tools/common.sh"), str(self.root)]
         environment = self.system("Darwin")
