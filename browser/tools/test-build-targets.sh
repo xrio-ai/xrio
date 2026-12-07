@@ -162,7 +162,9 @@ check_chrome_record() {
   local variant=$1 identity
   if building_for_mac; then
     identity="chrome_app $(hash_directory "$src/out/xrio-$variant/Chromium.app")"
-    identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
+    if [[ $variant == release ]]; then
+      identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
+    fi
   else
     identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
   fi
@@ -213,8 +215,8 @@ for variant in release dcheck; do
     [[ ! -e $XRIO_TEST_PROFILE_FETCHES ]] || die "the $variant build fetched profiles"
   fi
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
-  # On macOS, a build of chrome also builds its packaging folder.
-  if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
+  # On macOS, a release build of chrome also builds its packaging folder.
+  if building_for_mac && [[ $variant == release ]]; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
   diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
@@ -598,6 +600,19 @@ grep -qF "fixture license scan failed" "$work/build.log"
   printf '%s\n' content_unittests | diff -u - "$XRIO_TEST_TARGETS" ||
     die "a build on macOS of other targets than chrome built the packaging folder"
   [[ -f $packaging/signing/pipeline.py ]] || die "a build on macOS of other targets than chrome removed the packaging folder"
+  # Only a release build is packed and signed, so a build of chrome of
+  # another variant asks for no packaging folder, whose tools need not
+  # compile under its settings, and its record names the app alone, as
+  # check-build-records.sh reads it.
+  for variant in dcheck asan; do
+    "$work/browser/tools/build.sh" "$src" "$variant" >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+    printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests | diff -u - "$XRIO_TEST_TARGETS" ||
+      die "a $variant build of chrome on macOS asked for the packaging folder"
+    [[ ! -e $src/out/xrio-$variant/Chromium\ Packaging ]] || die "a $variant build of chrome on macOS built the packaging folder"
+    check_chrome_record "$variant"
+    "$work/browser/tools/check-build-records.sh" "$src" "$variant" >"$work/records.log" 2>&1 ||
+      { cat "$work/records.log" >&2; die "check-build-records.sh took a $variant build on macOS for another"; }
+  done
   # A file or link of the bundle, or a file of the packaging folder, that
   # cannot be read leaves no record.
   for unreadable in /fixture.pak /current.pak /pipeline.py; do

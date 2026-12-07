@@ -236,7 +236,9 @@ The linker-defined executable header may remain as the sole local entry.
 The archive packs on the Mac, with the checkout it was built in. Beside the bundle,
 it takes the packaging folder, Chromium Packaging, whose scripts and
 entitlements files a release signs the app with, the same way, held to the
-record's checksum of that folder: --signed leaves it out. To them it adds
+record's checksum of that folder: --signed leaves it out. build.sh makes
+that folder for a release build alone, so a macOS build of another variant
+is refused, by --list too. To them it adds
 the Persona library and the build file, and no fonts, since a macOS build
 applies no Persona and a Session on a Mac presents the Mac's own.
 
@@ -1241,6 +1243,12 @@ def read_record(out, variant):
         raise PackError(f"{path} names the target system {' '.join(systems)}, which pack.py does not pack")
     else:
         system = MACOS if "chrome_app" in fields else LINUX
+    variants = fields.get("variant", [])
+    if system is MACOS and variants != ["release"]:
+        raise PackError(
+            f"{path} is of a {' '.join(variants) or 'unnamed'} build for macOS, and pack.py packs a release one "
+            "alone, the variant build.sh makes the packaging folder for"
+        )
     checksums = {}
     for identifying in (*system.identity, *LICENSE_IDENTITIES):
         values = fields.get(identifying.line, [])

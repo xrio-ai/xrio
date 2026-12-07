@@ -306,7 +306,7 @@ class BrowserInputsTest(unittest.TestCase):
                 self.assertIn(f"\n{identity} ", result.stdout)
 
     def test_mac_record_names_the_packaging_folder(self):
-        command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" release',
+        command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" "${3:-release}"',
                    "fixture", str(self.browser / "tools/common.sh"), str(self.root)]
         environment = self.system("Darwin")
         result = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
@@ -319,6 +319,13 @@ class BrowserInputsTest(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True, check=False, env=environment)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("chrome_packaging", result.stdout)
+        # Only a release build is signed, so build.sh makes the folder for
+        # no other variant, whose record names the app alone.
+        result = subprocess.run([*command, "dcheck"], capture_output=True, text=True, check=False, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [line.split(" ")[0] for line in result.stdout.splitlines()]
+        self.assertEqual(names[-1], "chrome_app")
+        self.assertNotIn("chrome_packaging", names)
 
     def test_record_writers_propagate_hash_failure_without_errexit(self):
         writers = ("browser_native_tests_record", "chrome_build_record", "persona_validator_build_record")
