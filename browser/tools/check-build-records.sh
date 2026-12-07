@@ -54,16 +54,20 @@ native_binaries() {
   done <<<"$list"
 }
 
-# Whether a record holds what the function after it would write now. A
-# record or a file it names that is missing differs; one that is there and
-# cannot be read, or a record that cannot be written for another reason,
-# stops the command.
+# Whether a record holds what the function after its files would write now:
+# same_record RECORD COUNT FILE... FUNCTION ARGUMENT..., where the COUNT
+# files are those the record names. A record or a file it names that is
+# missing differs; one that is there and cannot be read, or a record that
+# cannot be written again for another reason, stops the command.
 same_record() {
-  local record=$1 named=$2 file expected
+  local record=$1 count=$2 file expected
   shift 2
   [[ -e $record ]] || return 1
   [[ -r $record ]] || die "$record cannot be read"
-  for file in $named; do
+  while (( count > 0 )); do
+    file=$1
+    shift
+    count=$((count - 1))
     [[ -e $file ]] || return 1
     [[ -r $file ]] || die "$file cannot be read"
   done
@@ -72,25 +76,31 @@ same_record() {
 }
 
 binaries=$(native_binaries) || die "$browser_dir/unit_tests.txt cannot be read"
-native_files=
+native_files=()
 while IFS= read -r binary; do
-  if [[ -n $binary ]]; then native_files+=" $out/$binary"; fi
+  if [[ -n $binary ]]; then native_files+=("$out/$binary"); fi
 done <<<"$binaries"
-chrome_file=$(chrome_executable "$out")
-# The app bundle as a whole, which its record names on macOS.
-if building_for_mac; then chrome_file=$out/Chromium.app; fi
+# What chrome's record names: on macOS the app bundle as a whole and the
+# packaging folder beside it, which a release signs it with.
+if building_for_mac; then
+  chrome_files=("$out/Chromium.app" "$(mac_packaging_folder "$out")")
+else
+  chrome_files=("$(chrome_executable "$out")")
+fi
 
 differing=0
-# Paths in out/ are single words: the variant's name and the binaries'.
-if ! same_record "$out/XRIO_CHROME_BUILD.txt" "$chrome_file" chrome_build_record "$src" "$out" "$variant"; then
+if ! same_record "$out/XRIO_CHROME_BUILD.txt" "${#chrome_files[@]}" "${chrome_files[@]}" \
+  chrome_build_record "$src" "$out" "$variant"; then
   echo chrome
   differing=1
 fi
-if ! same_record "$out/XRIO_NATIVE_TESTS_BUILD.txt" "$native_files" browser_native_tests_record "$src" "$out" "$variant"; then
+# An empty list's array is written so, as Bash 3.2 takes it under set -u.
+if ! same_record "$out/XRIO_NATIVE_TESTS_BUILD.txt" "${#native_files[@]}" ${native_files[@]+"${native_files[@]}"} \
+  browser_native_tests_record "$src" "$out" "$variant"; then
   echo 'native tests'
   differing=1
 fi
-if ! same_record "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$out/xrio_persona_validator_fixture" \
+if ! same_record "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" 1 "$out/xrio_persona_validator_fixture" \
   persona_validator_build_record "$src" "$out" "$variant"; then
   echo 'Persona validator'
   differing=1

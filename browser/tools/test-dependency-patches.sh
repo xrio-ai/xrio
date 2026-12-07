@@ -480,8 +480,8 @@ git -C "$src" checkout -q side -- .
 git -C "$src" rm -q --cached README.md
 rm "$src/README.md"
 git -C "$src" commit -q -m "A merge that takes back src's patch" -m "$trailers"
-check "it names src for a branch that holds a merge" series_says 3 "patches src"
-check "and says so" grep -qF "the xrio branch of $src holds a merge" "$work/series.err"
+check "it names src for a branch with a merge that takes a patch back" series_says 3 "patches src"
+check "and says so" grep -qF "the xrio branch of $src does not hold exactly the patches of $copy/patches" "$work/series.err"
 git -C "$src" reset -q --hard "$src_xrio"
 git -C "$src" branch -q -D side
 # The dependency's patches on a revision before the one the release pins,
@@ -490,11 +490,43 @@ git -C "$dependency" switch -q -c xrio-earlier "$dependency_pinned~1"
 git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
 git -C "$dependency" branch -q -f xrio xrio-earlier
 check "it names a dependency whose branch starts from another revision" series_says 3 "patches third_party/dep"
-check "and says so" grep -qF "the xrio branch of $dependency does not start from $dependency_pinned" "$work/series.err"
+check "and says so" grep -qF "the xrio branch of $dependency does not hold exactly the patches of $copy/patches/third_party/dep" "$work/series.err"
 git -C "$dependency" branch -q -f xrio "$dependency_xrio"
 git -C "$dependency" switch -q xrio
 git -C "$dependency" branch -q -D xrio-earlier
 check "the branches hold the series again" series_says 0 same
+# The same change at another of two places that read alike: a patch's place
+# is part of what it changes.
+printf 'An entry.\nA repeated line.\nAnother entry.\nA repeated line.\n' >"$src/twice.txt"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "A file with a repeated line" -m "$trailers"
+sed -i.bak '4s/A repeated line/The second of two/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "The second of the repeated lines" -m "$trailers"
+check "export.sh writes the change to the second line" "$tools/export.sh" "$src"
+check "the series holds it" series_says 0 same
+second_xrio=$(git -C "$src" rev-parse xrio)
+git -C "$src" reset -q --hard HEAD~1
+sed -i.bak '2s/A repeated line/The second of two/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "The second of the repeated lines" -m "$trailers"
+check "it names src for the same change at the first of the two lines" series_says 3 "patches src"
+# A series entry whose hunk counts no longer fit its lines is damaged, and
+# gives no tree: git apply refuses it.
+git -C "$src" reset -q --hard "$second_xrio"
+second=$(grep -l 'The second of two' "$copy"/patches/*.patch)
+sed -i.bak 's/^@@ -1,4 +1,4 @@/@@ -1,4 +1,5 @@/' "$second" && rm "$second.bak"
+check "it names src where a series entry's hunk counts are damaged" series_says 3 "patches src"
+check "and says it does not apply" grep -qF "does not apply" "$work/series.err"
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the branches hold the series again" series_says 0 same
+# Without the release tag, the base cannot be read: that is no difference.
+release=$(git -C "$src" rev-parse "refs/tags/$version")
+git -C "$src" tag -d "$version" >/dev/null
+check "it fails, neither 0 nor 3, without the release tag" series_fails "$version"
+git -C "$src" tag "$version" "$release"
 # A binary file, which export.sh writes with its whole blob ids and import.sh
 # applies: the series still holds the branch it was exported from.
 printf 'A binary file\000\001\002\n' >"$src/fixture.bin"

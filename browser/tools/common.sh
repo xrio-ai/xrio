@@ -552,7 +552,7 @@ build_record_head() {
 # bundle's files with that toolchain and no other folder a caller names.
 browser_native_tests_record() {
   local src=$1 out=$2 variant=$3 target_os=${4:-} toolchain=${5:-} binary
-  local filter extra exe
+  local filter extra exe sum
   exe=$(executable_suffix "$target_os")
   build_record_head "$src" "$variant" "$target_os" || return
   if [[ $target_os == win ]]; then
@@ -565,7 +565,9 @@ browser_native_tests_record() {
     echo "$binary"
   done <"$browser_dir/unit_tests.txt" | LC_ALL=C sort -u | while read -r binary; do
     built_executable "$out/$binary$exe" "$target_os" || die "$out has no executable $binary$exe"
-    echo "$binary $(sha256sum <"$out/$binary$exe" | cut -d' ' -f1)"
+    # Apart from the echo, whose status would hide a read that failed.
+    sum=$(sha256sum <"$out/$binary$exe") || exit 1
+    echo "$binary ${sum%% *}"
   done
 }
 
@@ -650,10 +652,12 @@ chrome_build_record() {
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {
-  local src=$1 out=$2 variant=$3 target_os=${4:-} exe
+  local src=$1 out=$2 variant=$3 target_os=${4:-} exe sum
   exe=$(executable_suffix "$target_os")
   build_record_head "$src" "$variant" "$target_os" || return
-  echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture$exe" | cut -d' ' -f1)"
+  # Apart from the echo, whose status would hide a read that failed.
+  sum=$(sha256sum <"$out/xrio_persona_validator_fixture$exe") || return
+  echo "unstripped_validator_sha256 ${sum%% *}"
 }
 
 # Runs `docker run --name <name> <argument>...` with this shell's input and
