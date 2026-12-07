@@ -11,8 +11,8 @@ import {
   linuxSessionsFor,
   operatingSystemSessionsFor,
   readBothSessions,
-  readLinuxSessions,
-  readSessions
+  readEachSession,
+  readKeyboard
 } from "./Sessions.ts"
 import { windowScopes } from "./Site.ts"
 
@@ -39,11 +39,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
     "a Linux Session's page reads its keyboard layout's map, which a cross-site frame may not read",
     () =>
       Effect.gen(function*() {
-        const { results } = yield* readLinuxSessions
+        const { results } = yield* readEachSession(linuxSessionsFor, readKeyboard)
         for (const { session, report } of results) {
           // The US layout gives 48 keys under Wayland and X11 alike, with no IntlYen.
-          assert.deepStrictEqual(report.page.view?.keyboardLayout, usKeyboardLayout, session.persona.id)
-          assert.isNull(report.frame.view?.keyboardLayout, `${session.persona.id} frame`)
+          assert.deepStrictEqual(report.page, usKeyboardLayout, session.persona.id)
+          assert.isNull(report.frame, `${session.persona.id} frame`)
         }
       }).pipe(Effect.scoped)
   )
@@ -60,16 +60,17 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         Effect.gen(function*() {
           // Each Windows identity, and the Linux Sessions read at once beside
           // them, so that neither system's map reaches the other's Sessions.
-          const { results } = yield* readSessions(
+          // They read the keyboard page, whose page and cross-site frame read
+          // only the map: sixteen Sessions reading the full probe page at once
+          // came within a few hundred MiB of an ASan run's memory limit.
+          const { results } = yield* readEachSession(
             (version) => [...operatingSystemSessionsFor(version), ...linuxSessionsFor(version)],
+            readKeyboard,
             headless
           )
           // One comparison of every Session, so that a failure lists each one that differs.
           assert.deepStrictEqual(
-            Object.fromEntries(results.map(({ report, session }) => [session.persona.id, {
-              page: report.page.view?.keyboardLayout,
-              frame: report.frame.view?.keyboardLayout
-            }])),
+            Object.fromEntries(results.map(({ report, session }) => [session.persona.id, report])),
             Object.fromEntries(results.map(({ session }) => [session.persona.id, {
               page: session.persona.operatingSystem.name === "windows" ? windowsUsKeyboardLayout : usKeyboardLayout,
               frame: null

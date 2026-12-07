@@ -8,6 +8,7 @@ import { type MeasuredWindow, measuredWindows } from "./Measured.ts"
 import { laptopPhysicalMemory } from "./MeasuredLinux.ts"
 import {
   GeometryReport,
+  KeyboardReport,
   MediaReport,
   Report,
   ScreenDetailsReport,
@@ -335,6 +336,25 @@ export const readWebAuthn = Effect.fn("Sessions.readWebAuthn")(function*(
     name: "WebAuthn",
     schema: WebAuthnReport,
     timeout
+  })
+  return report
+}, Effect.scoped)
+
+/**
+ * Reads, in a Session's new BrowserContext, what the keyboard page and its
+ * cross-site frame read of the keyboard layout map: the probe page's two
+ * windows' readings of it, without the probe's other surfaces, whose
+ * renderers' memory would bound how many Sessions an ASan run reads at once.
+ */
+export const readKeyboard = Effect.fn("Sessions.readKeyboard")(function*(
+  browser: Browser.Browser,
+  site: Site,
+  session: BrowserContext.SessionSettings
+) {
+  const { report } = yield* readReport(browser, site, session, {
+    path: "/keyboard",
+    name: "keyboard",
+    schema: KeyboardReport
   })
   return report
 }, Effect.scoped)
