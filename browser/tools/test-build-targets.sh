@@ -253,6 +253,27 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
   die "a ninja file the build no longer reads refused it"
 }
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+# GN escapes each byte of a character outside ASCII apart, so a ninja file can
+# hold bytes that are not UTF-8, as a crate's author's name does in Chromium's
+# own: in a UTF-8 locale, macOS's awk and sed stop at them. Read: such a line
+# in a file build.ninja reaches, and a profile of the builder's own whose path
+# holds them, which is left to the builder.
+[[ $(LC_ALL=C.UTF-8 locale charmap) == UTF-8 ]] || die "this system has no locale C.UTF-8, which the build's reading of bytes that are not UTF-8 is checked in"
+release_out=$src/out/xrio-release
+cp "$release_out/build.ninja" "$work/build.ninja.saved"
+echo 'subninja obj/escaped.ninja' >>"$release_out/build.ninja"
+read_escaped() {
+  LC_ALL=C.UTF-8 "$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || {
+    cat "$work/build.log" >&2
+    die "a release build was refused for $1"
+  }
+}
+printf 'rustenv = CARGO_PKG_AUTHORS=Volker\\$ Str\\\303\\\266bel\n' >"$release_out/obj/escaped.ninja"
+read_escaped "a generated file that holds bytes that are not UTF-8"
+printf 'cflags = -fprofile-use=../../../Str\\\303\\\266bel/own.profdata\n' >"$release_out/obj/escaped.ninja"
+read_escaped "a profile of the builder's own whose path holds bytes that are not UTF-8"
+mv "$work/build.ninja.saved" "$release_out/build.ninja"
+rm "$release_out/obj/escaped.ninja"
 
 # What a build does on macOS, on every system: a stand-in uname says the build
 # runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot
