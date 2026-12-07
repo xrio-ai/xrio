@@ -23,6 +23,7 @@
 #include "base/test/test_timeouts.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/viz/test/test_gpu_service_holder.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/gles2_implementation.h"
@@ -39,6 +40,12 @@
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/gl/gl_implementation.h"
+
+// On Windows the WebGPU decoder takes its adapter by the LUID of ANGLE's
+// Direct3D 11 device (CreatePreferredAdapter), and ANGLE on SwiftShader has
+// none, so Chrome there offers no WebGPU over this GL: these tests' subject
+// does not exist on Windows.
+#if !BUILDFLAG(IS_WIN)
 
 namespace xrio {
 namespace {
@@ -448,3 +455,5 @@ TEST_F(WebGpuCanvasReadbackTest, MakesItsGlContextAgainOnceLost) {
 
 }  // namespace
 }  // namespace xrio
+
+#endif  // !BUILDFLAG(IS_WIN)
