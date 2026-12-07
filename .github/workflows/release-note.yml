@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Release note
+
+# Holds that a pull request that changes what a release ships adds a release
+# note to .changeset/, as check-release-note.sh says: the notes the release
+# pull request writes the changelog and the version from.
+#
+# Off until the first release, before which pull requests add no note: until
+# then it runs only when a person starts it, on a branch, against the base
+# they name, as a rehearsal does. It is turned on by the pull_request line
+# below, in the change that asks every pull request for a note; the job then
+# checks the pull request's merge with its base against that base, and runs
+# as it does now. The same change updates the two tests that hold this file
+# as it is:
+# test-release-note-workflow.mjs, which holds the line commented, and
+# test-public-text-workflow.mjs, which holds every workflow file's blob.
+#
+# The job can read the repository and nothing else, names no secret, and runs
+# on a runner GitHub hosts and discards after the job. A pull request's run,
+# a fork's among them, runs the pull request's own copy of the check, as every
+# check of the code does, and finds nothing to reach with it. Changesets reads
+# the notes, so the job installs the Node and pnpm our own runners' image
+# pins, and the workspace.
+# test-release-note-workflow.mjs holds the workflow to these rules.
+on:
+  # pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The commit the branch is checked against, as a pull request's base: a SHA, or origin/<branch>"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A newer run of the same pull request or branch replaces the one in progress.
+concurrency:
+  group: release-note-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-note:
+    name: release note
+    runs-on: ubuntu-24.04
+    # The install takes most of a run; the limit bounds a stuck one.
+    timeout-minutes: 15
+    steps:
+      # The commit the run is of: for a pull request, its merge with the base
+      # GitHub runs the workflow from, which holds the check whatever the
+      # pull request's branch was made from; for a run a person starts, the
+      # branch's. With the whole history, which the check needs for the merge
+      # base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Node and pnpm
+        run: bash infra/release/install-node.sh
+      - run: pnpm install --frozen-lockfile
+      # Changesets compares with main, its configuration's base branch, which
+      # a checkout of one commit does not make: made here, at the base.
+      - name: Check for a release note
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+          HEAD: ${{ github.sha }}
+        run: |
+          git branch main "$BASE"
+          bash infra/release/check-release-note.sh "$BASE" "$HEAD"

@@ -50,7 +50,8 @@
           "infra/packages/boundary-check.mjs",
           "infra/packages/command-check.mjs",
           "infra/packages/names-check.mjs",
-          "infra/packages/repository-paths.mjs"
+          "infra/packages/repository-paths.mjs",
+          "infra/release/release-plan.mjs"
         ],
         "ignoreDependencies": [
           "@arethetypeswrong/cli",
