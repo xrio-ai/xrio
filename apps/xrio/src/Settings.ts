@@ -1143,6 +1143,17 @@ const flaggedSettings = {
     schema: Schema.toType(Politeness.SiteLimits.fields.maxBackoffMs),
     description: "The longest hold, in milliseconds, for a Site's errors in a row: 60000 by default"
   }, siteLimit("maxBackoffMs")),
+  siteHonorRetryAfter: withDefault({
+    key: ["siteLimits", "honorRetryAfter"],
+    flag: "site-honor-retry-after",
+    // A file found in the working directory may not turn off the waits the user's own settings ask for.
+    kind: "relaxes",
+    variable: "XRIO_SITE_HONOR_RETRY_AFTER",
+    metavar: "boolean",
+    schema: Schema.Boolean,
+    description: "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks: true or false, false "
+      + "by default, when the Site's errors hold it by the backoff alone"
+  }, siteLimit("honorRetryAfter")),
   siteMaxRetryAfterMs: optional({
     key: ["siteLimits", "maxRetryAfterMs"],
     flag: "site-max-retry-after-ms",
@@ -1151,7 +1162,8 @@ const flaggedSettings = {
     metavar: "integer",
     schema: Politeness.SiteLimits.fields.maxRetryAfterMs.schema,
     description: "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the "
-      + "Site this long. By default every one is honored in full"
+      + "Site this long. Refused when honorRetryAfter is false; with it true and no cap, a 429's or a 503's "
+      + "Retry-After holds the Site as long as it asks, up to the latest time a date can hold"
   }),
   playbookForgetAfterMs: withDefault({
     key: ["playbooks", "forgetAfterMs"],
@@ -1921,7 +1933,7 @@ export const readSettings = Effect.fn("Settings.read")(
           ),
           Effect.mapError((error) => new SettingProblem({ message: error.message }))
         )
-    const { autoUpdate, releaseCheck, releaseList } = reads
+    const { autoUpdate, releaseCheck, releaseList, siteHonorRetryAfter, siteMaxRetryAfterMs } = reads
     if (releaseCheck.value && Option.isNone(releaseList.value)) {
       return yield* new SettingProblem({
         message: `${describeSource(releaseCheck.names, releaseCheck.source)} turns the release check on, and no `
@@ -1934,6 +1946,14 @@ export const readSettings = Effect.fn("Settings.read")(
         message: `${describeSource(autoUpdate.names, autoUpdate.source)} turns autoUpdate on, and the release check, `
           + "whose finding it installs, is off: turn it on with --release-check true, XRIO_RELEASE_CHECK or "
           + "releaseCheck in xrio.yaml"
+      })
+    }
+    // Refused, rather than left to cap nothing, so that a user who sets the cap learns that Retry-After is not honored.
+    if (Option.isSome(siteMaxRetryAfterMs.value) && !siteHonorRetryAfter.value) {
+      return yield* new SettingProblem({
+        message: `${describeSource(siteMaxRetryAfterMs.names, siteMaxRetryAfterMs.source)} caps the Retry-After `
+          + "honored, and Retry-After is not honored: turn it on with --site-honor-retry-after true, "
+          + "XRIO_SITE_HONOR_RETRY_AFTER or siteLimits.honorRetryAfter in xrio.yaml"
       })
     }
     return {
@@ -2186,6 +2206,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     intervalMs: settings.siteIntervalMs,
     backoffMs: settings.siteBackoffMs,
     maxBackoffMs: settings.siteMaxBackoffMs,
+    honorRetryAfter: settings.siteHonorRetryAfter,
     ...Option.match(settings.siteMaxRetryAfterMs, {
       onNone: () => ({}),
       onSome: (maxRetryAfterMs) => ({ maxRetryAfterMs })

@@ -7,6 +7,8 @@ only coverage for action inputs absent from the graph, dependency log,
 filegroups and explicit command arguments. The recorder uses no syscall trace.
 """
 
+import ast
+from base64 import urlsafe_b64decode
 from collections import defaultdict
 import hashlib
 import json
@@ -17,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from zipfile import BadZipFile, ZipFile
 
 
 MANIFEST = "xrio-source-manifest.json"
@@ -25,6 +28,8 @@ SOURCE_BEFORE = "xrio-source-before.json"
 BUILD_RECORD = "XRIO_CHROME_BUILD.txt"
 REPOSITORY = Path(__file__).resolve().parents[2]
 PROFILE_LIST = REPOSITORY / "browser" / "optimization_profiles.txt"
+ANGLE_METAL_CACHE = "ui/gl/resources/angle-metal/gpu_shader_cache.bin"
+ANGLE_METAL_PACKAGE = "chromium/gpu/angle-metal-shader-libraries"
 COPIED_INPUTS = frozenset((
     "build/config/gclient_args.gni",
     "build/util/LASTCHANGE",
@@ -129,7 +134,15 @@ def build_paths(src, out, siso, targets):
     named.update(out / path for path in shlex.split(dependencies.replace("\\\n", "")))
     groups = json.loads((out / ".siso_filegroups").read_text(encoding="utf-8"))["filegroups"]
     for files in groups.values():
-        named.update(src / path for path in files)
+        # Siso uses null for an empty filegroup, including the Rust toolchain group on macOS.
+        if files is None:
+            continue
+        for name in files:
+            path = src / name
+            # Toolchain filegroups list aliases for other architectures whose libraries
+            # are absent. A path already named by the build graph still has to resolve.
+            if not (path.is_symlink() and not path.exists()):
+                named.add(path)
     command_paths = set()
     with subprocess.Popen(
         prefix + ["commands", *build, *targets], cwd=src, stdout=subprocess.PIPE,
@@ -194,6 +207,8 @@ TOOL_ORIGINS = {
 
 def tool_origin(path):
     """Return the named class and fetch recipe for an untracked tool input."""
+    if path == "tools/clang/dsymutil/bin/dsymutil":
+        return "dsymutil", "DEPS: dsymutil_mac_arm64 and dsymutil_mac_x64 hooks"
     if match := re.match(r"build/linux/(debian_[^/]+-sysroot)/", path):
         return match[1], "build/linux/sysroot_scripts/sysroots.json"
     windows = {
@@ -219,10 +234,14 @@ def tool_version(name, src, siso, name_paths):
     if name.endswith("-sysroot"):
         versions = json.loads((src / "build/linux/sysroot_scripts/sysroots.json").read_text(encoding="utf-8"))
         return next(version for version in versions.values() if version["SysrootDir"] == name)
-    executables = {"Python": "python3", "Node": "node", "GN": "gn", "gperf": "gperf", "esbuild": "esbuild"}
+    executables = {"Python": "python3", "Node": "node", "GN": "gn", "gperf": "gperf", "esbuild": "esbuild",
+                   "dsymutil": "dsymutil"}
     executable = next((path for path in sorted(name_paths) if Path(path).name == executables.get(name)), None)
     if executable:
-        return command_output([str(src / executable), "--version"], src).splitlines()[0]
+        lines = command_output([str(src / executable), "--version"], src).splitlines()
+        if name == "dsymutil":
+            return next(line.strip() for line in lines if line.strip().startswith("LLVM version "))
+        return lines[0]
     if name == "TypeScript":
         package = next((path for path in sorted(name_paths) if path.endswith("/src/package.json")), None)
         if package:
@@ -311,8 +330,13 @@ def external_tools(src, system):
             "Xcode": command_output(["xcodebuild", "-version"], src).splitlines(),
             "SDK": command_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], src).strip(),
         }
+        mac_version = {
+            "macOS": command_output(["sw_vers", "-productVersion"], src).strip(),
+            "build": command_output(["sw_vers", "-buildVersion"], src).strip(),
+        }
         return [(Path(sdk).resolve(strict=True), "macOS SDK", "Xcode", version),
-                (root, "Xcode", "Apple's Xcode distribution", version)]
+                (root, "Xcode", "Apple's Xcode distribution", version),
+                (Path("/bin/cp").resolve(strict=True), "macOS cp", "macOS system executable", mac_version)]
     if system == "win":
         configuration = json.loads((src / "build/win_toolchain.json").read_text(encoding="utf-8"))
         root = Path(configuration["path"]).resolve(strict=True)
@@ -325,6 +349,55 @@ def external_tools(src, system):
         }
         return [(root, "Windows toolchain", "Chromium's Windows cross-compilation guide", versions)]
     return []
+
+
+def is_cipd_instance_id(version):
+    """Distinguish immutable CIPD instance IDs from refs and tags."""
+    if not isinstance(version, str):
+        return False
+    # CIPD uses hex for legacy SHA-1 and base64url for SHA-256 followed by
+    # the hash algorithm byte (2 for SHA-256).
+    if re.fullmatch(r"[0-9a-f]{40}", version):
+        return True
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{44}", version)) and urlsafe_b64decode(version)[-1] == 2
+
+
+def angle_metal_dependency(src, digest):
+    """Read the pinned package for the binary cache copied into the macOS app."""
+    dependency = "src/" + str(Path(ANGLE_METAL_CACHE).parent)
+    parsed = ast.parse((src / "DEPS").read_text(encoding="utf-8"))
+    for statement in parsed.body:
+        if not (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Dict)
+                and any(isinstance(name, ast.Name) and name.id == "deps" for name in statement.targets)):
+            continue
+        for key, entry in zip(statement.value.keys, statement.value.values):
+            if isinstance(key, ast.Constant) and key.value == dependency:
+                for package in ast.literal_eval(entry).get("packages", ()):
+                    pin = package.get("version")
+                    if package.get("package") == ANGLE_METAL_PACKAGE and is_cipd_instance_id(pin):
+                        return {"package": ANGLE_METAL_PACKAGE, "pin": pin, "sha256": digest}
+    raise SourceArchiveError("DEPS does not pin the macOS ANGLE shader cache")
+
+
+def verify_angle_metal_cache(src, dependency):
+    """Check the recorded shader bytes against the CIPD package a rebuilder fetches."""
+    member = Path(ANGLE_METAL_CACHE).name
+    with tempfile.TemporaryDirectory() as directory:
+        package = Path(directory) / "shader.cipd"
+        try:
+            command_output(["cipd", "pkg-fetch", dependency["package"], "-version", dependency["pin"],
+                            "-out", str(package)], src)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise SourceArchiveError("could not fetch the pinned macOS ANGLE shader package") from error
+        try:
+            with ZipFile(package) as archive:
+                digest = hashlib.sha256(archive.read(member)).hexdigest()
+        except KeyError as error:
+            raise SourceArchiveError(f"pinned CIPD instance does not contain {member}") from error
+        except BadZipFile as error:
+            raise SourceArchiveError("pinned macOS ANGLE shader package is not a valid ZIP archive") from error
+    if digest != dependency["sha256"]:
+        raise SourceArchiveError("macOS ANGLE shader cache differs from the pinned CIPD instance")
 
 
 def source_manifest(src, out, record, system, targets):
@@ -349,7 +422,8 @@ def source_manifest(src, out, record, system, targets):
             continue
         for root, tool, _, _ in platform_tools:
             if path.is_relative_to(root):
-                external[tool][path.relative_to(root).as_posix()] = digest_file(path)
+                name = path.name if path == root else path.relative_to(root).as_posix()
+                external[tool][name] = digest_file(path)
                 break
         else:
             raise SourceArchiveError(f"build input is outside the source tree: {path}")
@@ -357,7 +431,7 @@ def source_manifest(src, out, record, system, targets):
     require_build_revisions(record, revisions)
     build_digests = siso_source_digests(src, out, siso)
     profile_names, profile_digests = pinned_profiles()
-    archived, copied, profiles = {}, {}, {}
+    archived, copied, profiles, fetched = {}, {}, {}, {}
     tools, origins, unknown = defaultdict(dict), {}, []
     matched_siso = 0
     for path in sorted(files):
@@ -373,6 +447,10 @@ def source_manifest(src, out, record, system, targets):
             if digest not in profile_digests.get(path.stat().st_size, ()):
                 raise SourceArchiveError(f"optimization profile has different bytes: {name}")
             profiles[name] = digest
+        elif system == "mac" and name == ANGLE_METAL_CACHE:
+            dependency = angle_metal_dependency(src, digest)
+            verify_angle_metal_cache(src, dependency)
+            fetched[name] = dependency
         elif name in tracked:
             archived[name] = digest
         elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:
@@ -412,6 +490,7 @@ def source_manifest(src, out, record, system, targets):
         },
         "files": archived,
         "copied": copied,
+        "fetched": fetched,
         "profiles": profiles,
         "tools": tool_records,
     }

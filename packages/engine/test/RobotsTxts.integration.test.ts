@@ -445,7 +445,9 @@ describe.skipIf(executablePath === undefined)("RobotsTxts with a browser", () =>
   )
 
   layer(
-    fetcherLayer(echo, { siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 } }),
+    fetcherLayer(echo, {
+      siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
+    }),
     { excludeTestServices: true }
   )("and a Site's Retry-After honored in full", (it) => {
     it.effect("holds the Site by a robots.txt's Retry-After, as by any answer of its", () =>
@@ -462,6 +464,25 @@ describe.skipIf(executablePath === undefined)("RobotsTxts with a browser", () =>
         )
         assert.strictEqual(error._tag, "Timeout")
         assert.include(error.message, "its errors or its Retry-After hold it until")
+      })))
+  })
+
+  layer(
+    fetcherLayer(echo, { siteLimits: { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 } }),
+    { excludeTestServices: true }
+  )("and a Site's Retry-After not honored, as by default", (it) => {
+    it.effect("holds the Site by no robots.txt's Retry-After", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const site = yield* makeTextSite({
+          "/robots.txt": { status: 429, body: "", headers: { "retry-after": "60" } },
+          "/public": { status: 200, body: "public" }
+        })
+        const fetcher = yield* Fetcher.Fetcher
+        const robots = yield* RobotsTxts.make(fetcher)
+        assert.isTrue(yield* allows(robots, site.origin, "/private"))
+        // The 429 is an error all the same, whose backoff of 0 holds the Site for none.
+        const fetched = yield* fetcher.fetch(yield* request({ url: `${site.origin}/public`, timeoutMs: 2_000 }))
+        assert.strictEqual(fetched.meta.status, 200)
       })))
   })
 })

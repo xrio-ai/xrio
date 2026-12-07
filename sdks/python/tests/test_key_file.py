@@ -520,6 +520,19 @@ def test_reads_a_state_directory_whose_name_is_longer_than_the_system_takes_whol
     assert read_key(long) == KEY
 
 
+def test_finds_no_c_library_to_call_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows has no realpath(3), and there ctypes.CDLL(None) raises TypeError rather than open the process's own
+    # symbols; the lookup gives None without trying, so that the tests' conditions on it, read as this file is
+    # collected, hold there too.
+    monkeypatch.setattr(sys, "platform", "win32")
+    _c_library.cache_clear()
+    try:
+        assert _c_library() is None
+    finally:
+        monkeypatch.undo()
+        _c_library.cache_clear()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows reads a .. by the name's text, as the Engine there does")
 @pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
 def test_refuses_a_state_directory_past_the_systems_limit_that_goes_up_from_a_file(tmp_path: Path) -> None:

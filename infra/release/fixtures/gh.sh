@@ -25,4 +25,11 @@ if [[ -n ${FAKE_ATTEST_FAILS:-} && ${3##*/} == "$FAKE_ATTEST_FAILS" ]]; then
   echo "Error: verifying with issuer \"sigstore.dev\"" >&2
   exit 1
 fi
+if [[ -n ${FAKE_ATTEST_SUMS:-} ]]; then
+  digest=$(sha256sum <"$3")
+  grep -qxF "${digest%% *} *${3##*/}" "$FAKE_ATTEST_SUMS" || {
+    echo "No attestation for this file's digest" >&2
+    exit 1
+  }
+fi
 echo "${3##*/} was attested by:"

@@ -331,7 +331,7 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
 
   // One page of a Site in flight at a time, with Retry-After honored in
   // full; each case in an Engine of its own, since each holds 127.0.0.1.
-  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
   layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
     excludeTestServices: true,
     timeout: 120_000

@@ -10,10 +10,10 @@
 # file of the signed app the job macos gave, already checked against the
 # SHA-256 it gave. <name> is a macOS archive's name as release-names.sh
 # gives it, and <release>/SHA256SUMS must name it and check against the
-# archives as they are. browser/tools/pack.py --signed checks the signed app
+# gathered browser and compliance files as they are. browser/tools/pack.py --signed checks the signed app
 # against the unsigned archive's and writes the signed archive, which then
 # takes the unsigned one's name. Then it writes <release>/SHA256SUMS again,
-# with the archives in the order it gave them, so that the release list,
+# with the same names in order, so that the release list,
 # the draft and the attestation are those of the signed archive. Nothing in
 # <release> changes unless the signed archive was written whole.
 set -euo pipefail
@@ -36,7 +36,7 @@ source "$here/release-names.sh"
 [[ $name =~ $archive_name && ${BASH_REMATCH[2]} == darwin-* ]] || die "$name is not a macOS archive's name"
 [[ -f $release/$name && ! -L $release/$name ]] || die "$release holds no archive $name"
 
-# Each line as sha256sum --binary writes it, for the archives release-files.sh
+# Each line as sha256sum --binary writes it, for the files release-files.sh
 # gathered.
 line='^[0-9a-f]{64} \*(.+)$'
 names=()
