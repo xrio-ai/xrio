@@ -4,7 +4,7 @@
  * archives, one per platform, as `browser/tools/pack.py` makes them:
  *
  *   node scripts/write-release-list.ts --downloads-at URL --security yes|no
- *     --location-database FILE [--previous LIST] --out LIST PLATFORM=ARCHIVE...
+ *     --location-database FILE [--channel stable|next] [--previous LIST] --out LIST PLATFORM=ARCHIVE...
  *
  * Each archive's download is its file's name in the folder `--downloads-at`
  * names, with its length and SHA-256, and its build's version and identifier
@@ -47,6 +47,7 @@ import { archiveOf, releaseList, ReleaseListProblem } from "./ReleaseListWriter.
 const run = Effect.fn("writeReleaseList")(function*(input: {
   readonly downloadsAt: string
   readonly security: "yes" | "no"
+  readonly channel: "stable" | "next"
   readonly locationDatabase: string
   readonly previous: Option.Option<string>
   readonly out: string
@@ -71,6 +72,7 @@ const run = Effect.fn("writeReleaseList")(function*(input: {
     locationDatabase: input.locationDatabase,
     downloadsAt: input.downloadsAt,
     security: input.security === "yes",
+    channel: input.channel === "next" ? "next" : undefined,
     previous,
     copiesIn: dirname(input.out)
   })
@@ -92,6 +94,10 @@ const command = Command.make("write-release-list", {
   ),
   security: Flag.Literals("security", ["yes", "no"]).pipe(
     Flag.withDescription("Whether the build fixes a security issue, as each weekly Chromium update does")
+  ),
+  channel: Flag.Literals("channel", ["stable", "next"]).pipe(
+    Flag.withDefault("stable"),
+    Flag.withDescription("The channel of the build added to the release list")
   ),
   locationDatabase: Flag.File("location-database", { mustExist: true }).pipe(
     Flag.withDescription("The location database the build's release is tested with, DB-IP Lite City's .mmdb.gz")

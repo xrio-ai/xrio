@@ -472,7 +472,7 @@ const listedProblem = (
  *   download `xrio browser update` takes.
  * - Every earlier build is kept as it was, with every field of it and of the
  *   list, those the Engine does not read yet among them; the list must be
- *   one the Engine reads, and name none of these archives' identifiers or
+ *   one the Engine reads, contain only builds of this channel and name none of these archives' identifiers or
  *   URLs, nor the database's URL for another file (`listedProblem`).
  * - The build gives `database`, the location database its release is tested
  *   with, as its `locationDatabase`, at a URL none of its archives has.
@@ -487,6 +487,7 @@ const withBuild = (
   archives: ReadonlyArray<ArchiveRead>,
   database: ReleaseList.LocationDatabaseDownload,
   security: boolean,
+  channel: "next" | undefined,
   now: number
 ): Result.Result<string, string> => {
   const [first] = archives
@@ -511,6 +512,9 @@ const withBuild = (
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
+  if (list.success.builds.some((build) => build.channel !== channel)) {
+    return Result.fail("The earlier list contains builds from another channel")
+  }
   const listed = listedProblem(list.success, archives, database)
   if (listed !== undefined) return Result.fail(listed)
   if (now <= list.success.issuedAt) {
@@ -521,6 +525,7 @@ const withBuild = (
   }
   const build = {
     version: first.version,
+    channel,
     security,
     downloads: Object.fromEntries(archives.map(({ download, platform }) => [platform, download])),
     locationDatabase: database
@@ -548,6 +553,8 @@ export interface WriteOptions {
   readonly downloadsAt: string
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   readonly security: boolean
+  /** The nightly channel. Omit it for a stable build. */
+  readonly channel?: "next" | undefined
   /** The bytes of the list it is added to, as it is served, signed (`ReleaseList.verifiedText`), if any. */
   readonly previous?: Uint8Array | undefined
   /**
@@ -580,6 +587,13 @@ export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(
     (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
   )
   const database = yield* readDatabase(options.locationDatabase, options.downloadsAt, options.copiesIn)
-  const text = withBuild(previous.success, archives, database, options.security, yield* Clock.currentTimeMillis)
+  const text = withBuild(
+    previous.success,
+    archives,
+    database,
+    options.security,
+    options.channel,
+    yield* Clock.currentTimeMillis
+  )
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

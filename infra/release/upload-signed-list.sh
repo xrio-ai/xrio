@@ -15,8 +15,10 @@
 # - a release <draft> that is gone, is not <tag>'s, or is published, so that
 #   the list goes only to the draft this run made, never to one made again
 #   under the same tag;
-# - a draft whose release-list.unsigned.json is not that text, by the
-#   SHA-256 GitHub keeps for it, or that holds a release-list.json already;
+# - a draft whose unsigned list is not that text, by the SHA-256 GitHub
+#   keeps for it, or that already holds its signed list. Stable drafts use
+#   release-list.unsigned.json and release-list.json. Nightly drafts use
+#   release-list.next.unsigned.json and release-list.next.json;
 # - a tag that no longer names <commit>, the commit the run ran on.
 # It prints the draft's address.
 #
@@ -40,6 +42,9 @@ list=$6
 source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
 [[ $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "the tag $tag is not of letters, digits, dots, dashes and underscores"
+channel=$(browser_channel "$tag")
+browser_release_version "$tag" "$channel" >/dev/null || die "$tag is not a browser release tag"
+name=$(browser_list_name "$channel")
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ $draft =~ ^[0-9]+$ ]] || die "$draft is not a release's id"
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$sha256 is not a SHA-256 in hexadecimal"
@@ -56,19 +61,21 @@ trap 'rm -rf "$work"' EXIT
 github --fail-with-body --output "$work/draft.json" "$api/repos/$repository/releases/$draft" ||
   die "the release $draft, the draft this run made, cannot be read: it may have been removed"
 json '
-  const [id, tag] = args
-  return String(value.id) === id && value.tag_name === tag && value.draft === true ? "" : undefined
-' "$draft" "$tag" <"$work/draft.json" >/dev/null || die "the release $draft is not a draft of $tag"
+  const [id, tag, channel] = args
+  return String(value.id) === id && value.tag_name === tag && value.draft === true
+    && (channel !== "next" || value.prerelease === true) ? "" : undefined
+' "$draft" "$tag" "$channel" <"$work/draft.json" >/dev/null || die "the release $draft is not a draft of $tag"
 json '
+  const [sha256, name] = args
   const assets = value.assets ?? []
-  const unsigned = assets.filter((asset) => asset.name === "release-list.unsigned.json")
-  if (unsigned.length !== 1 || unsigned[0].digest !== "sha256:" + args[0]) return undefined
-  return assets.some((asset) => asset.name === "release-list.json") ? undefined : ""
-' "$sha256" <"$work/draft.json" >/dev/null ||
-  die "the draft of $tag holds no release-list.unsigned.json of the text the run wrote, or holds a release-list.json already"
+  const unsigned = assets.filter((asset) => asset.name === name + ".unsigned.json")
+  if (unsigned.length !== 1 || unsigned[0].digest !== "sha256:" + sha256) return undefined
+  return assets.some((asset) => asset.name === name + ".json") ? undefined : ""
+' "$sha256" "$name" <"$work/draft.json" >/dev/null ||
+  die "the draft of $tag holds no $name.unsigned.json of the text the run wrote, or holds a $name.json already"
 named=$(tag_commit "$repository" "$tag") || die "the commit $tag names cannot be read"
 [[ $named == "$commit" ]] || die "$tag names $named, not $commit, the commit the run ran on"
 uploads=$(field upload_url <"$work/draft.json") || die "the draft names no address for uploads"
 address=$(field html_url <"$work/draft.json") || die "the draft names no address"
-upload_asset "$uploads" "$list" release-list.json || die "release-list.json was not uploaded to the draft of $tag"
-echo "Uploaded the signed release-list.json to the draft release of $tag: $address"
+upload_asset "$uploads" "$list" "$name.json" || die "$name.json was not uploaded to the draft of $tag"
+echo "Uploaded the signed $name.json to the draft release of $tag: $address"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds release.yml to the rules its header gives:
-// 1. it starts on a push of a tag of the two forms alone, browser-<version>
-//    and browser-<version>-<n>, so that no pull request, a fork's among
+// 1. it starts on a push of a stable or nightly browser tag alone, so
+//    that no pull request, a fork's among
 //    them, no other event and no other tag starts the self-hosted job: its
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
@@ -200,8 +200,16 @@ const tagPattern = (pattern) => {
   }
   return new RegExp(`^${expression}$`, "u")
 }
-const tagsTaken = ["browser-150.0.7800.12", "browser-1.2.3.4-2", "browser-150.0.7800.12-10"]
+const tagsTaken = [
+  "browser-150.0.7800.12",
+  "browser-1.2.3.4-2",
+  "browser-150.0.7800.12-10",
+  "browser-150.0.7800.12-next.20261207"
+]
 const tagsLeft = [
+  "browser-150.0.7800.12-next.2026120",
+  "browser-150.0.7800.12-next.202612070",
+  "browser-150.0.7800.12-next.20261207-1",
   "browser-150.0.7800.12-typo",
   "browser-150.0.7800",
   "browser-150.0.7800.12.1",
@@ -604,6 +612,10 @@ const problems = (text) => {
   if (listPlacedAt === -1 || listWrittenAt <= listPlacedAt || handedAt <= listWrittenAt) {
     found.push("6: list does not write the list once the signed macOS archive is in place, and before the hand-off")
   }
+  const write = listOrder[listWrittenAt]
+  if (write?.env?.CHANNEL !== "${{ steps.gather.outputs.channel }}" || !write?.run.includes("--channel \"$CHANNEL\"")) {
+    found.push("6: the writer does not receive the channel of the gathered build")
+  }
   for (const [name, job] of Object.entries(jobs)) {
     if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
       found.push(`6: ${name} runs release-files.sh itself, not through gather-release.sh`)
@@ -629,8 +641,9 @@ const problems = (text) => {
     upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$EARLIER\" \\\n")
     || upload[0].env?.EARLIER !== "${{ needs.list.outputs.earlier }}"
     || jobs.list?.outputs?.earlier !== "${{ steps.earlier.outputs.earlier }}"
+    || earlier.env?.CHANNEL !== "${{ steps.gather.outputs.channel }}"
     || !(earlier.run ?? "").includes(
-      "earlier-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/earlier-list.json\" >\"$RUNNER_TEMP/earlier\"\n"
+      "earlier-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/earlier-list.json\" \"$CHANNEL\" >\"$RUNNER_TEMP/earlier\"\n"
         + "echo \"earlier=$(<\"$RUNNER_TEMP/earlier\")\" >>\"$GITHUB_OUTPUT\""
     )
   ) {
@@ -781,6 +794,15 @@ const problems = (text) => {
   // 12. The macOS archive's hand-off.
   const files = jobs.files ?? {}
   const fileSteps = files.steps ?? []
+  const nightlyCheck = fileSteps.findIndex((step) => step.name === "Check the nightly tag is on main")
+  if (
+    nightlyCheck < 1 || nightlyCheck >= fileSteps.findIndex((step) => step.id === "gather")
+    || fileSteps[nightlyCheck].if !== isPublic + " && contains(github.ref_name, '-next.')"
+    || fileSteps[nightlyCheck].run !== "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main"
+    || fileSteps[0].with?.["fetch-depth"] !== "${{ contains(github.ref_name, '-next.') && '0' || '1' }}"
+  ) {
+    found.push("6: public nightly tags must be on main before files are gathered")
+  }
   const unsigned = artifact(files, "upload", "macos-unsigned")
   const named = fileSteps.find((step) => step.id === "macos")?.run ?? ""
   if (

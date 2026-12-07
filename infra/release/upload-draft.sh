@@ -14,10 +14,10 @@
 # it, so it refuses, reading every page of the repository's releases:
 # - a tag that has a release already, a draft among them, so that a second
 #   run makes no second draft;
-# - another browser-* tag's draft, not yet published or removed: published
+# - another draft of the same channel, not yet published or removed: published
 #   after this one, its list would leave out this one's build, and published
 #   before it, this one's list would leave out its build;
-# - a newest published browser release other than <earlier>, as
+# - a newest published release of the channel other than <earlier>, as
 #   browser_releases in github-api.sh reads it, or whose list is another
 #   file than <earlier>'s, as when one was published, or its list replaced,
 #   since the list was written;
@@ -26,8 +26,9 @@
 # again once the files are uploaded, so that a change during the run fails
 # it while the draft is still a draft; a change after that is a person's to
 # see before publishing.
-# Each file is uploaded under its own name, which must be of letters,
-# digits, dots, dashes and underscores alone, as GitHub keeps it. It prints
+# GitHub keeps the names as given, with the nightly unsigned list uploaded
+# as release-list.next.unsigned.json. Names use letters, digits, dots,
+# dashes and underscores. It prints
 # the draft's id on standard output, for the job that uploads the signed
 # list to this draft and no other; what it did, and the draft's address, go
 # to standard error.
@@ -52,6 +53,11 @@ shift 5
 source "$(dirname "$0")/github-api.sh"
 github_needs "$repository"
 [[ $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "the tag $tag is not of letters, digits, dots, dashes and underscores"
+channel=$(browser_channel "$tag")
+browser_release_version "$tag" "$channel" >/dev/null || die "$tag is not a browser release tag"
+prerelease=false
+[[ $channel != next ]] || prerelease=true
+list=$(browser_list_name "$channel")
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a commit's full SHA-1"
 [[ -z $earlier || $earlier =~ ^[A-Za-z0-9_.-]+\ [0-9]+$ ]] || die "the earlier release $earlier is not its tag and its list's id"
 [[ -f $notes ]] || die "$notes is not a file"
@@ -74,7 +80,7 @@ named_now() { # <when>
   [[ $named == "$commit" ]] || die "$tag names $named $1, not $commit, the commit the files were checked against"
 }
 
-releases=$(browser_releases "$repository" "$tag") || die "the releases of $repository cannot be read"
+releases=$(browser_releases "$repository" "$tag" "" "$channel") || die "the releases of $repository cannot be read"
 read -r what pending <<<"$releases"
 [[ $what != same ]] || die "$tag has a release already, draft or not: remove it, or tag the build again"
 [[ $what != pending ]] ||
@@ -82,15 +88,17 @@ read -r what pending <<<"$releases"
 still_newest "$releases" "run the release again"
 named_now "before the draft is made"
 
-draft=$(create_draft "$repository" "$tag" "$notes") || die "no draft of $tag was made"
+draft=$(create_draft "$repository" "$tag" "$notes" "$prerelease") || die "no draft of $tag was made"
 { read -r id && read -r uploads && read -r address; } <<<"$draft"
 
 for file in "$@"; do
-  upload_asset "$uploads" "$file" "${file##*/}" || die "${file##*/} was not uploaded to the draft $id"
-  echo "Uploaded ${file##*/}" >&2
+  name=${file##*/}
+  [[ $name != release-list.unsigned.json ]] || name=$list.unsigned.json
+  upload_asset "$uploads" "$file" "$name" || die "$name was not uploaded to the draft $id"
+  echo "Uploaded $name" >&2
 done
 named_now "after the upload: remove the draft $address"
-releases=$(browser_releases "$repository" "$tag") ||
+releases=$(browser_releases "$repository" "$tag" "" "$channel") ||
   die "the releases of $repository cannot be read after the upload: remove the draft $address"
 still_newest "$releases" "remove the draft $address, then run the release again"
 echo "The draft release of $tag, which a person publishes: $address" >&2
