@@ -49,12 +49,13 @@ const generatedFiles: ReadonlySet<string> = new Set(["pnpm-lock.yaml", "sdks/pyt
 
 /**
  * The `LICENSE` files of Xrio's own, by their paths from the root: the
- * repository's, and that of each package Xrio publishes. Any other is
- * another project's.
+ * repository's, that of each package Xrio publishes, and the copy Xrio
+ * Browser's credits show. Any other is another project's.
  */
 const ownLicenseFiles: ReadonlySet<string> = new Set([
   "LICENSE",
   "apps/xrio/LICENSE",
+  "browser/xrio/notices/xrio-browser/LICENSE",
   "packages/contract/LICENSE",
   "packages/sdk/LICENSE",
   "sdks/python/LICENSE"

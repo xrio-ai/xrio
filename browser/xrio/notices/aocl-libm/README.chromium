@@ -1,0 +1,11 @@
+Name: AOCL-LibM
+URL: https://github.com/amd/aocl-libm-ose
+Version: 29fd054f383e6c5e2dec2fce781d5220059f1836
+License: BSD-3-Clause
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+xrio/common/windows_log10f.cc is a port of this library's FMA3 log10f,
+with its tables. LICENSE is the library's own, at the revision above.

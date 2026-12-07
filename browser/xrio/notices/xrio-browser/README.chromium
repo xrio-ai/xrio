@@ -1,0 +1,12 @@
+Name: Xrio Browser
+URL: https://github.com/xrio-dev/xrio
+Version: N/A
+License: AGPL-3.0-only
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Xrio Browser is Chromium with Xrio's patches and Xrio's own code. Its
+source, the patches and that code among it, is at the URL above. LICENSE
+is the repository's own.

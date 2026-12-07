@@ -51,6 +51,22 @@ disable_fieldtrial_testing_config = true
 # release must ship.
 generate_about_credits = true
 
+# Adds Xrio's own entries to chrome://credits, each a folder of xrio/notices
+# with its README.chromium, as Chromium's license tool reads them: Xrio
+# Browser itself, and code in the browser that the tool does not find, or
+# whose license its copy gives in older words. The patch "Declare the credits'
+# extra notice folders" declares this setting, which Chromium's credits rule
+# reads.
+extra_third_party_notice_dirs = [
+  "xrio/notices/aocl-libm",
+  "xrio/notices/fft2d",
+  "xrio/notices/rust-std",
+  "xrio/notices/siphash",
+  "xrio/notices/utf8-decoder",
+  "xrio/notices/valgrind",
+  "xrio/notices/xrio-browser",
+]
+
 # No pseudo-locale packs, en-XA and ar-XB, which Chromium makes to test its
 # translations and Chrome does not ship: an unofficial build makes them by
 # default (build/config/locales.gni). The archive's packer and CI's staging

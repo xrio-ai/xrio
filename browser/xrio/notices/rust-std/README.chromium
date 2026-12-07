@@ -1,0 +1,15 @@
+Name: The Rust Standard Library
+URL: https://github.com/rust-lang/rust
+Version: N/A
+License: Apache-2.0, MIT
+License File: /third_party/rust-toolchain/share/doc/rustc/COPYRIGHT-library.html
+Security Critical: yes
+Shipped: yes
+
+Description:
+Chromium builds Rust's core, alloc and std from the source its Rust
+toolchain carries and links them into the browser. Chromium's license tool
+leaves the toolchain's folder out, so this entry adds them. The license
+file is the Rust project's own list of the copyright notices and licenses
+of the library's files and of the crates it is built with, as the
+toolchain ships it.

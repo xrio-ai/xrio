@@ -1,0 +1,13 @@
+Name: 2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package
+URL: https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html
+Version: N/A
+License: FFT2D
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+The license its author, Takuya Ooura, now gives the package, in the License
+section of the page above, which lets modified copies be distributed.
+Chromium's own entry for third_party/fft2d keeps the package's original
+wording. Debian records the change in its oourafft package's copyright file.

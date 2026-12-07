@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 08:44:25 +0000
+Subject: Declare the credits' extra notice folders
+
+Chromium's credits rule passes extra_third_party_notice_dirs to its
+license tool when the setting is defined, but no build file declares it,
+so a value in a build's arguments never reaches the rule. Declaring it,
+empty by default, lets the build's arguments add entries of their own to
+chrome://credits.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/Credits.test.ts
+---
+ components/resources/BUILD.gn | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/components/resources/BUILD.gn b/components/resources/BUILD.gn
+index fd2fb05219e396333661c94319545aa546191fb6..3accbe5221bb00f48c501a5b3967018b18a4db75 100644
+--- a/components/resources/BUILD.gn
++++ b/components/resources/BUILD.gn
+@@ -17,6 +17,10 @@ declare_args() {
+   # Generating the credits page requires a filesystem traversal for licenses
+   # that is slow in some environments.
+   generate_about_credits = is_official_build
++
++  # Folders, from the source root, whose README.chromium files add entries
++  # to the credits page beside those the traversal finds.
++  extra_third_party_notice_dirs = []
+ }
+ 
+ buildflag_header("generate_about_credits_header") {
