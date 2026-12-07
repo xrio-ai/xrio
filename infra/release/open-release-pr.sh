@@ -17,10 +17,11 @@
 # description made the release's. A pull request that GitHub Actions' token
 # moves starts no check, so it stays a draft until a person marks it ready,
 # which starts its checks once, on what it holds then. It is made a draft
-# before the branch moves, so that a refusal leaves the branch as it was, and
-# read again once the branch moved and it was updated, and made a draft again
-# if a person marked it ready in between, whose checks read the branch as it
-# was: once it has been read so, marking it ready checks the new branch.
+# before the branch moves, so that a refusal leaves the branch as it was;
+# and read again once the branch moved, before its text is updated, and made
+# a draft again if a person marked it ready in between, whose checks read
+# the branch as it was. Marked ready after that read, its checks read the
+# branch as it now is. One a person closed meanwhile is passed over.
 # With no such pull request, --open opens one, as a draft. GitHub refuses
 # that when the repository does not let GitHub Actions create pull requests;
 # the branch is then pushed alone, and it says so, with where to open the
@@ -191,16 +192,21 @@ node -e '
 ' "$title" "$base" "$from" "$version" >"$work/text.json" || die "the pull request's text could not be written"
 
 if [[ -n $number ]]; then
-  github --fail-with-body --output /dev/null -X PATCH --data-binary @"$work/text.json" \
-    "$api/repos/$repository/pulls/$number" || die "pull request #$number could not be updated"
-  # Read again: a person may have marked it ready since the first read, whose
-  # checks then read the branch as it was before the push.
+  # Read again before its text: a person may have marked it ready since the
+  # first read, whose checks then read the branch as it was before the push.
   github --fail-with-body --output "$work/pull.json" "$api/repos/$repository/pulls/$number" ||
     die "pull request #$number could not be read again"
+  state=$(field state <"$work/pull.json") || die "the state of pull request #$number could not be read"
+  if [[ $state != open ]]; then
+    echo "open-release-pr.sh: pull request #$number was closed meanwhile, so it is passed over"
+    exit 0
+  fi
   was_ready=$(draft_if_ready "$work/pull.json")
   if [[ $was_ready == true ]]; then
-    echo "open-release-pr.sh: pull request #$number was marked ready while it was updated, and is a draft again"
+    echo "open-release-pr.sh: pull request #$number was marked ready while the branch moved, and is a draft again"
   fi
+  github --fail-with-body --output /dev/null -X PATCH --data-binary @"$work/text.json" \
+    "$api/repos/$repository/pulls/$number" || die "pull request #$number could not be updated"
   echo "open-release-pr.sh: pull request #$number is the release's, a draft"
   exit 0
 fi

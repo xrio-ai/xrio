@@ -14,16 +14,12 @@ name: Release pull request
 # changes nothing, and a later run, of a push or started by a person, writes
 # the release.
 #
-# A run of main opens the release pull request when a release is planned and
-# none is open, however it was started; on another branch, as a rehearsal's
-# scratch branch, it opens one only when the person who starts it asks, by
-# `open`, so that a rehearsal can leave it off.
-#
 # Off until the first release, before which pull requests add no note: until
 # then it runs only when a person starts it, on a branch, main among them, as
-# a rehearsal on a scratch branch does. It is turned on by the two push lines
-# below, in the change that turns release-note.yml on; it then runs on each
-# push to main as well. The same change updates the two tests that
+# a rehearsal on a scratch branch does, and opens a pull request only when
+# they ask. It is turned on by the two push lines below, in the change that
+# turns release-note.yml on; it then runs on each push to main, and opens the
+# pull request when none is open. The same change updates the two tests that
 # hold this file as it is: test-release-pr-workflow.mjs, which holds the
 # lines commented, and test-public-text-workflow.mjs, which holds every
 # workflow file's blob.
@@ -58,7 +54,7 @@ on:
   workflow_dispatch:
     inputs:
       open:
-        description: "On a branch other than main, open the release pull request when none is open; a rehearsal leaves it off"
+        description: "Open the release pull request when none is open; a rehearsal leaves it off"
         required: false
         type: boolean
         default: false
@@ -66,14 +62,20 @@ on:
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
 
-# Runs of a branch go one at a time, each to its end, a newer one waiting
-# while one runs. Each writes from the branch as it is when its first job
-# starts, not from the commit its event names, so that a run that takes
-# another's place in the queue, as one run again for an older push does,
-# still writes the newest commit.
+# Runs of a branch go one at a time, each to its end, every newer one
+# waiting while one runs, and none replacing another, as GitHub's default
+# queue of one waiting run would: a run made again, or one of a branch
+# whose name differs only by case, which GitHub reads as the same group,
+# would otherwise cancel the run waiting for the newest commit. Past 100
+# waiting runs, GitHub cancels each further one, and the next run that
+# starts writes what it would have. They run in an order GitHub does not
+# promise, and each writes from the branch as it is when its first job
+# starts, not from the commit its event names, so the last to run writes
+# the newest commit.
 concurrency:
   group: release-pr-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   write:
@@ -165,7 +167,7 @@ jobs:
         env:
           FROM: ${{ needs.write.outputs.from }}
           GITHUB_TOKEN: ${{ github.token }}
-          OPEN: ${{ github.ref == 'refs/heads/main' || inputs.open }}
+          OPEN: ${{ github.event_name == 'push' || inputs.open }}
           VERSION: ${{ needs.write.outputs.version }}
         run: |
           release=$FROM

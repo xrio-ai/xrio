@@ -31,8 +31,9 @@
 //    SHA-256, and, when it took a release or none is planned,
 //    open-release-pr.sh with the version and the release's commit, or none
 //    and the commit write examined, so that an open release no longer
-//    planned at it is closed, with --open on main or when the person asks;
-// 7. runs of a branch go one at a time, each to its end.
+//    planned at it is closed, with --open on a push or when the person asks;
+// 7. runs of a branch go one at a time, each to its end, none replacing
+//    another that waits.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -45,8 +46,7 @@ const turnedOn = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
 const dispatch = {
   inputs: {
     open: {
-      description:
-        "On a branch other than main, open the release pull request when none is open; a rehearsal leaves it off",
+      description: "Open the release pull request when none is open; a rehearsal leaves it off",
       required: false,
       type: "boolean",
       default: false
@@ -113,7 +113,7 @@ const expectedSteps = {
       env: {
         FROM: "${{ needs.write.outputs.from }}",
         GITHUB_TOKEN: "${{ github.token }}",
-        OPEN: "${{ github.ref == 'refs/heads/main' || inputs.open }}",
+        OPEN: "${{ github.event_name == 'push' || inputs.open }}",
         VERSION: "${{ needs.write.outputs.version }}"
       },
       run: pushRun
@@ -256,8 +256,14 @@ const problems = (text, on = false) => {
   }
 
   // 7. One run of a branch at a time, each to its end.
-  if (!same(workflow.concurrency, { "group": "release-pr-${{ github.ref }}", "cancel-in-progress": false })) {
-    found.push("7: runs of a branch do not go one at a time, each to its end")
+  if (
+    !same(workflow.concurrency, {
+      "group": "release-pr-${{ github.ref }}",
+      "cancel-in-progress": false,
+      "queue": "max"
+    })
+  ) {
+    found.push("7: runs of a branch do not go one at a time, each to its end, none replacing another")
   }
   return found
 }
@@ -333,8 +339,8 @@ const edits = [
   ],
   ["6", "          git branch -f main HEAD\n", ""],
   ["6", "          git checkout -q --detach\n", ""],
-  ["6", "${{ github.ref == 'refs/heads/main' || inputs.open }}", "true"],
-  ["6", "${{ github.ref == 'refs/heads/main' || inputs.open }}", "${{ github.event_name == 'push' || inputs.open }}"],
+  ["6", "${{ github.event_name == 'push' || inputs.open }}", "true"],
+  ["6", "${{ github.event_name == 'push' || inputs.open }}", "${{ github.ref == 'refs/heads/main' || inputs.open }}"],
   ["6", "            release=refs/xrio/release\n", ""],
   [
     "6",
@@ -348,6 +354,8 @@ const edits = [
   ],
   ["6", "      sha256: ${{ steps.write.outputs.sha256 }}\n", ""],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
+  ["7", "  queue: max\n", ""],
+  ["7", "  queue: max\n", "  queue: single\n"],
   ["7", "  group: release-pr-${{ github.ref }}", "  group: release-pr-${{ github.sha }}"]
 ]
 

@@ -205,13 +205,18 @@ passes "a rehearsal with the pull request open" main "$second"
 
 # Marked ready by a person after it was read as a draft and before the push,
 # whose checks then read the branch before it moved: read again after the
-# update, and made a draft again.
-FAKE_MARK_READY=1 passes "marked ready while it is updated" main "$second" --open
+# push, and made a draft again before its text is updated, so that a failed
+# update leaves it a draft too.
+FAKE_MARK_READY=1 passes "marked ready while the branch moves" main "$second" --open
 [[ $(field "$work/log/graphql-2.json" 'value.variables.id') == PR_twelve ]] ||
-  fail "a pull request marked ready while it is updated is not made a draft again"
+  fail "a pull request marked ready while the branch moves is not made a draft again"
 [[ $(field "$work/log/pull.json" 'value.draft') == true ]] || fail "the pull request marked ready is not a draft again"
-grep -qF "was marked ready while it was updated, and is a draft again" "$work/stdout" ||
+grep -qF "was marked ready while the branch moved, and is a draft again" "$work/stdout" ||
   fail "it does not say the pull request marked ready is a draft again"
+FAKE_MARK_READY=1 FAKE_PATCH_FAIL=1 stopped "pull request #12 could not be updated" \
+  "marked ready while the branch moves, its text's update failing" main "$second" --open
+[[ -e $work/log/graphql-3.json && $(field "$work/log/pull.json" 'value.draft') == true ]] ||
+  fail "a pull request marked ready whose text's update fails is not made a draft again"
 
 # GitHub cannot make it a draft: stopped, the branch left as it was.
 mark_ready
@@ -282,6 +287,17 @@ note plus '"xrio-dev": minor' "$rehearsal"
 passes "a rehearsal branch with a plus, again" "$rehearsal" "$(tip "$rehearsal")" --open
 [[ $(count opened) == "$opened" ]] || fail "a second pull request of the rehearsal branch was opened"
 grep -qF "is the release's, a draft" "$work/stdout" || fail "the rehearsal's pull request is not updated"
+# Closed by a person after it was read: the branch pushed, the pull request
+# passed over, neither made a draft nor updated.
+patched=$(count patched) drafted=$(count graphql)
+note closed '"xrio-dev": patch' "$rehearsal"
+FAKE_CLOSE=1 passes "a pull request closed meanwhile" "$rehearsal" "$(tip "$rehearsal")" --open
+grep -qF "pull request #12 was closed meanwhile, so it is passed over" "$work/stdout" ||
+  fail "a pull request closed meanwhile is not passed over"
+[[ $(count patched) == "$patched" && $(count graphql) == "$drafted" ]] ||
+  fail "a pull request closed meanwhile is updated or made a draft"
+[[ $(git -C "$server" rev-parse "refs/heads/changeset-release/$rehearsal^") == "$(tip "$rehearsal")" ]] ||
+  fail "the release of a pull request closed meanwhile is not pushed"
 
 # A base whose name holds a #, where Actions may not open pull requests: the
 # address to open it by hand encodes the names, so that the # is not read as

@@ -14,6 +14,8 @@
 # - FAKE_PULLS_FAIL, set when reading the open pull requests fails;
 # - FAKE_MARK_READY, set when a person marks the pull request ready right
 #   after the open pull requests are read, the answer listing it as it was;
+# - FAKE_CLOSE, set when a person closes it right after that read;
+# - FAKE_PATCH_FAIL, set when updating its title and description fails;
 # - FAKE_OPEN, how GitHub answers a request to open a pull request: by
 #   default it opens #12, draft as asked; "refused", as GitHub refuses when
 #   the repository does not let GitHub Actions create pull requests; or
@@ -79,14 +81,17 @@ case "$method $url" in
       const { readFileSync } = require("node:fs")
       const query = new URLSearchParams(process.argv[1].split("?")[1])
       const pull = JSON.parse(readFileSync(process.argv[2], "utf8"))
-      const listed = query.get("state") === "open" && query.get("base") === pull.base.ref && query.get("head") === `o:${pull.head.ref}`
+      const listed = query.get("state") === "open" && pull.state === "open" && query.get("base") === pull.base.ref
+        && query.get("head") === `o:${pull.head.ref}`
       console.log(listed ? `[${JSON.stringify(pull)}]` : "[]")
     ' "$url" "$pull")
-    if [[ -n ${FAKE_MARK_READY:-} ]]; then
+    if [[ -n ${FAKE_MARK_READY:-}${FAKE_CLOSE:-} ]]; then
       node -e '
         const { readFileSync, writeFileSync } = require("node:fs")
-        writeFileSync(process.argv[1], JSON.stringify({ ...JSON.parse(readFileSync(process.argv[1], "utf8")), draft: false }) + "\n")
-      ' "$pull"
+        const pull = JSON.parse(readFileSync(process.argv[1], "utf8"))
+        const changed = { ...pull, ...(process.argv[2] ? { draft: false } : {}), ...(process.argv[3] ? { state: "closed" } : {}) }
+        writeFileSync(process.argv[1], JSON.stringify(changed) + "\n")
+      ' "$pull" "${FAKE_MARK_READY:-}" "${FAKE_CLOSE:-}"
     fi
     answer 200 <<<"$listed"
     ;;
@@ -103,8 +108,8 @@ case "$method $url" in
       invalid) answer 422 <<<'{"message": "Validation Failed", "status": "422"}' ;;
     esac
     echo '{}' >"$pull"
-    change 'return { number: 12, node_id: "PR_twelve", title: request.title, body: request.body, draft: request.draft,
-      head: { ref: request.head }, base: { ref: request.base } }'
+    change 'return { number: 12, node_id: "PR_twelve", state: "open", title: request.title, body: request.body,
+      draft: request.draft, head: { ref: request.head }, base: { ref: request.base } }'
     answer 201 <"$pull"
     ;;
   "PATCH https://api.example/repos/o/r/pulls/12")
@@ -114,6 +119,7 @@ case "$method $url" in
       answer 200 <<<'{"number": 12, "state": "closed"}'
     fi
     keep patched
+    [[ -z ${FAKE_PATCH_FAIL:-} ]] || answer 502 <<<'{"message": "Server Error"}'
     change 'return { title: request.title, body: request.body }'
     answer 200 <"$pull"
     ;;
