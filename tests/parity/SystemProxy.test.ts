@@ -76,7 +76,7 @@ const readPage = Effect.fn("SystemProxy.readPage")(function*(
 
 layer(NodeServices.layer, { excludeTestServices: true })("A system proxy setting", (it) => {
   for (const form of sessionForms) {
-    it.effect(`reaches neither the browser's own contexts nor a Session's proxy, ${form.name}`, (test) =>
+    it.effect(`is neither fetched nor used, and a Session keeps its own proxy, ${form.name}`, (test) =>
       Effect.gen(function*() {
         test.skip(form.skip !== undefined, form.skip)
         const site = yield* fixture()
