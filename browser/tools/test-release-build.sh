@@ -10,6 +10,14 @@
 # archive by, which it then takes; that a run the build wrapper starts
 # again in the same scope goes on in the folder it made; and what it
 # refuses before it builds. A macOS build's packing is test-pack.py's.
+#
+# Its stand-in for strip ends pack.py with SIGKILL, as the memory limit
+# would, and only once it has read its parent's command line and found it
+# to be this test's own pack.py; with any other parent, it signals nothing.
+# Since it sends a signal, the test runs only in a container of its own, as
+# CI's static part runs it, and never on a machine shared with other work,
+# a single case or a probe of it included. A case makes a folder read-only,
+# so it runs as a user other than root, as the CI runner's image does.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -26,9 +34,10 @@ case $(uname -s)-$(uname -m) in
   Linux-aarch64) platform=linux-arm64 ;;
   *) die "runs on Linux alone, on x86_64 or aarch64" ;;
 esac
+(($(id -u) != 0)) || die "runs as a user other than root, who could write into a read-only folder"
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 # A copy of the repository with what a build and its packing read, its
 # browser/ without patches to dependencies, which the fixture checkout does
 # not pin, as test-build-targets.sh has it.
@@ -113,11 +122,24 @@ cp "$output" "$XRIO_TEST_SERVED"
 printf 200
 EOF
 # strip: the system's, which pack.py runs; with XRIO_TEST_KILL_PACK, it ends
-# pack.py with SIGKILL first, as the memory limit would, so that pack.py
-# leaves its scratch folder where it packed.
+# pack.py with SIGKILL instead, as the memory limit would, so that pack.py
+# leaves its scratch folder where it packed. It reads its parent's command
+# line right before, and signals it only when it is python3 -B running this
+# test's own pack.py, as release-build.sh starts it; any other parent, one
+# that took pack.py's place once pack.py ended among them, it leaves alone,
+# and fails.
 cat >"$work/bin/strip" <<EOF
 #!/usr/bin/env bash
-if [[ -n \${XRIO_TEST_KILL_PACK:-} ]]; then kill -KILL "\$PPID"; exit 1; fi
+if [[ -n \${XRIO_TEST_KILL_PACK:-} ]]; then
+  parent=()
+  mapfile -d '' -t parent 2>/dev/null </proc/\$PPID/cmdline
+  if [[ \${parent[0]:-} == python3 && \${parent[1]:-} == -B && \${parent[2]:-} == $(printf %q "$tools/pack.py") ]]; then
+    kill -KILL "\$PPID"
+  else
+    echo "strip: \$PPID is not this test's pack.py; signalled nothing" >&2
+  fi
+  exit 1
+fi
 exec $(printf %q "$(command -v strip)") "\$@"
 EOF
 chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl" "$work/bin/strip"
@@ -132,6 +154,13 @@ mkdir -p "$work/font-cache/downloads"
 cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.invalid/Fixture.ttf | sha256sum | cut -c1-32)"
 export XRIO_FONT_CACHE=$work/font-cache
 unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT
+
+# The stand-in strip, asked to end pack.py, signals no other parent: started
+# from a shell of the test's own, it fails, and that shell lives on.
+alive=$(XRIO_TEST_KILL_PACK=1 bash -c '"$1"; echo "alive $?"' bash "$work/bin/strip" 2>"$work/strip.log") || true
+[[ $alive == "alive 1" ]] || die "the stand-in strip ended a parent other than pack.py, or did not fail: '$alive'"
+grep -qF "is not this test's pack.py; signalled nothing" "$work/strip.log" ||
+  die "the stand-in strip did not say it signalled nothing: $(<"$work/strip.log")"
 
 # Runs release-build.sh from the test's folder, where a relative FOLDER lies.
 release_build() { # [<argument>...]
@@ -231,6 +260,16 @@ mkdir -p "$work/other"
 touch "$work/other/dbip-city-lite-2026-11.mmdb.gz"
 refused "holds a location database already" "a folder with a database" --location-database "$src" "$work/other"
 rm -r "$work/other"
+# With --location-database, a FOLDER.mmdb that is a folder, or a link,
+# which mv would put the database inside.
+mkdir "$work/other.mmdb"
+refused "$work/other.mmdb exists and is not a regular file" "a folder at FOLDER.mmdb" \
+  --location-database "$src" "$work/other"
+rmdir "$work/other.mmdb"
+ln -s "$work/served" "$work/other.mmdb"
+refused "$work/other.mmdb exists and is not a regular file" "a link at FOLDER.mmdb" \
+  --location-database "$src" "$work/other"
+rm "$work/other.mmdb"
 mkdir -p "$src/out/release-unmade"
 XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory the run did not make" \
   "$src" "$work/other"
@@ -278,5 +317,20 @@ grep -qF "the run $unit goes on in $src/out/release-$unit, which it made at $mad
 check_record "$work/retried" "$unit"
 [[ $(field "$work/retried/$name.record.json" outputMade) == "$made" ]] ||
   die "the record does not give the time the run made its folder"
+
+# A run whose database it cannot write beside FOLDER, whose parent the
+# builder cannot write into: it fails with nothing of the build in FOLDER,
+# and the same command, once that parent is writable, passes.
+mkdir -p "$work/locked/release"
+chmod a-w "$work/locked"
+release_build --location-database "$src" "$work/locked/release" && die "a run that could not hand off its database passed"
+[[ -z $(ls -A "$work/locked/release") && ! -e $work/locked/release.mmdb ]] ||
+  die "a run that could not hand off its database left something: $(ls -A "$work/locked" "$work/locked/release")"
+chmod u+w "$work/locked"
+rm -f "$XRIO_TEST_DESCRIBED"
+built "the same command once the database could be handed off" --location-database "$src" "$work/locked/release"
+run=$(sed -n 's/^out\/release-\(local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
+check_record "$work/locked/release" "$run"
+[[ $(<"$work/locked/release.mmdb") == database ]] || die "the database was not written beside the release's folder"
 
 echo "release-build.sh: every case passed"

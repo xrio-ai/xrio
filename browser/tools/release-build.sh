@@ -45,8 +45,11 @@
 # FOLDER. Once the archive is packed, it puts DB-IP's file, as DB-IP
 # publishes it, in FOLDER as dbip-city-lite.mmdb.gz, which the release lists
 # beside its build, and the database unpacked beside FOLDER, as FOLDER.mmdb,
-# for the release's checks, which name it in XRIO_LOCATION_DATABASE. FOLDER
-# must hold no database before it. On the build server, FOLDER is the
+# for the release's checks, which name it in XRIO_LOCATION_DATABASE; both
+# before it moves the archive into FOLDER, so that a database it cannot
+# hand off leaves nothing of the build in FOLDER. FOLDER must hold no
+# database before it, and FOLDER.mmdb, where it exists, must be a regular
+# file, which the database replaces. On the build server, FOLDER is the
 # release's own, ~/xrio/ci/releases/<tag>; a macOS build's run names a
 # folder of the Mac's and takes no database, and its archive and record are
 # copied into the release's folder.
@@ -75,7 +78,7 @@ folder=$2
 [[ $folder == /* ]] || folder=$PWD/$folder
 folder=${folder%"${folder##*[!/]}"}
 case ${folder##*/} in
-  "" | . | ..) die "$2 does not end in a folder's own name: name the folder the release's files go in so" ;;
+  "" | . | ..) die "$2 does not end in a folder's own name: name the release's folder itself, not . or .." ;;
 esac
 
 case $(uname -s)-$(uname -m) in
@@ -106,6 +109,10 @@ if $fetch_database; then
   for file in "$folder"/*.mmdb.gz; do
     [[ ! -e $file && ! -L $file ]] || die "$folder holds a location database already, $file"
   done
+  # mv would put the database inside a folder or a link's target there,
+  # and the release's checks would name no database.
+  [[ ! -e $folder.mmdb && ! -L $folder.mmdb ]] || [[ -f $folder.mmdb && ! -L $folder.mmdb ]] ||
+    die "$folder.mmdb exists and is not a regular file: the unpacked database is written there"
 fi
 
 if [[ -e $output || -L $output ]]; then
@@ -136,14 +143,17 @@ pack_started=$(now)
 rm -f "$output/$name.tar.xz"
 python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$output/$name.tar.xz"
 pack_ended=$(now)
-mv "$output/$name.tar.xz" "$archive"
 
+# The database first, beside FOLDER and then in it, so that a database it
+# cannot hand off leaves the archive in the output directory and no archive
+# or record in FOLDER, and the same command can run again.
 database=
 if $fetch_database; then
   database=$folder/dbip-city-lite.mmdb.gz
   mv -f "$download/dbip-city-lite.mmdb" "$folder.mmdb"
   mv "$download/dbip-city-lite.mmdb.gz" "$database"
 fi
+mv "$output/$name.tar.xz" "$archive"
 
 # The record is made new, never written over; its text is JSON that Python
 # writes, whatever the build's record holds.

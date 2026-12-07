@@ -27,10 +27,6 @@ fail() {
 # repository, as gather-release.sh promises, takes the archive below.
 echo >>"$work/repo/browser/unit_tests.txt"
 inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
-# The dependencies the copy's patches change, whose revisions a release
-# build's record gives, as build.sh lists them.
-# shellcheck disable=SC2016 # Expanded by the inner shell.
-dependencies=$(bash -c 'source "$1" && patched_dependencies' bash "$work/repo/browser/tools/common.sh")
 [[ $inputs != "$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$repo")" ]] ||
   fail "The copy's browser inputs are this repository's"
 
@@ -47,7 +43,7 @@ printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$vers
 printf 'chrome\n' >"$work/tree/chrome"
 tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome
 printf 'database' | gzip >"$work/packed/$database"
-python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$inputs" "$dependencies" "$work/packed/$database"
+python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$work/repo" "$inputs" "$work/packed/$database"
 echo no >"$work/packed/security"
 
 run() { # <tag>

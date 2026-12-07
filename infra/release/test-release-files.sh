@@ -14,11 +14,6 @@ mkdir -p "$work/repo/apps/xrio"
 cp -R "$repo/browser" "$work/repo/browser"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
 inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
-# The dependencies the copy's patches change, whose revisions a release
-# build's record gives, as build.sh lists them.
-# shellcheck disable=SC2016 # Expanded by the inner shell.
-dependencies=$(bash -c 'source "$1" && patched_dependencies' bash "$work/repo/browser/tools/common.sh")
-[[ -n $dependencies ]] || { echo "the copy's patches change no dependency, so no case below holds their revisions" >&2; exit 1; }
 version=150.0.7800.12
 credit='IP Geolocation by DB-IP (https://db-ip.com)'
 
@@ -38,10 +33,10 @@ archive() { # <file> <version> <inputs> [<build file text>]
   rm -r "$tree"
 }
 # The record release-build.sh writes beside an archive it packed, as
-# fixtures/release-record.py writes it, with a revision of each of
-# $dependencies.
+# fixtures/release-record.py writes it, with a revision of each dependency
+# the copy's patches change.
 record() { # <archive> <inputs> <database or ""> [<field> <JSON value>]...
-  python3 "$here/fixtures/release-record.py" "$1" "$2" "$dependencies" "${@:3}"
+  python3 "$here/fixtures/release-record.py" "$1" "$work/repo" "$2" "${@:3}"
 }
 linux=$work/packed/xrio-browser-$version-linux-x64.tar.xz
 mac=$work/packed/xrio-browser-$version-darwin-arm64.tar.xz
@@ -190,11 +185,13 @@ mv "${mac%.tar.xz}.record.json" "$work/packed/xrio-browser-150.0.7800.13-darwin-
 refused "is neither an archive of $version" "a record of another version"
 
 # A record that does not show the archive built from an empty output
-# directory and packed in the same run, field by field: each <field> <JSON
-# value, with INPUTS for the archive's inputs> <what the refusal says>.
+# directory and packed in the same run, a whole record with one field
+# changed, or one line of build.sh's record, chromeBuild: each <field, or
+# chromeBuild:<the line's first word>> <JSON value, or - to drop it> <what
+# the refusal says>.
 while IFS='|' read -r field value says; do
   packed
-  record "$linux" "$inputs" "$database" "$field" "${value//INPUTS/$inputs}"
+  record "$linux" "$inputs" "$database" "$field" "$value"
   refused "the record of xrio-browser-$version-linux-x64.tar.xz $says" "a record with $field $value"
 done <<'CASES'
 packEnded|-|has the fields archive, buildEnded, buildStarted, chromeBuild, locationDatabase, outputMade, packStarted, run, sha256, not
@@ -208,27 +205,21 @@ outputMade|"2026-13-99T30:75:80Z"|gives a time that is not one
 buildStarted|"2026-02-30T06:00:01Z"|gives a time that is not one
 packStarted|"2026-12-07T06:39:59Z"|gives the times 2026-12-07T06:00:00Z, 2026-12-07T06:00:01Z, 2026-12-07T06:40:00Z, 2026-12-07T06:39:59Z, 2026-12-07T06:48:00Z, not in the order outputMade, buildStarted, buildEnded, packStarted, packEnded
 outputMade|"2026-12-07T06:00:02Z"|gives the times 2026-12-07T06:00:02Z, 2026-12-07T06:00:01Z,
-chromeBuild|"inputs 0000\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"|gives no whole record of a release build of the inputs the archive gives for linux-x64
-chromeBuild|"inputs INPUTS\nvariant dcheck\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"|gives no whole record of a release build
-chromeBuild|"inputs INPUTS\nvariant release\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"|gives no whole record of a release build
-chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"|gives no whole record of a release build
-chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome_app cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\nchrome_packaging dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n"|gives no whole record of a release build
-chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"|gives no whole record of a release build
-chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome 0\n"|gives no whole record of a release build
+chromeBuild:inputs|"inputs 0000"|gives no whole record of a release build of the inputs the archive gives for linux-x64
+chromeBuild:variant|"variant dcheck"|gives no whole record of a release build
+chromeBuild:source|-|gives no whole record of a release build
+chromeBuild:dependency|-|gives no whole record of a release build
+chromeBuild:chrome|"dependency third_party/unpatched eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
+chromeBuild:chrome|-|gives no whole record of a release build
+chromeBuild:chrome|"chrome_app cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\nchrome_packaging dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"|gives no whole record of a release build
+chromeBuild:chrome|"chrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
+chromeBuild:chrome|"chrome 0"|gives no whole record of a release build
 locationDatabase|"0000000000000000000000000000000000000000000000000000000000000000"|names another location database than the one in the folder
 CASES
-# A build record without the revision of a dependency the patches change,
-# or with one of a dependency they do not change.
-packed
-dependencies=$(sed 1d <<<"$dependencies") record "$linux" "$inputs" "$database"
-refused "gives no whole record of a release build" "a build record without a patched dependency's revision"
-packed
-dependencies=$dependencies$'\nthird_party/unpatched' record "$linux" "$inputs" "$database"
-refused "gives no whole record of a release build" "a build record with an unpatched dependency's revision"
 # The macOS record holds the app's and the packaging folder's checksums,
 # and refuses Linux's.
 packed
-record "$mac" "$inputs" "" chromeBuild "\"inputs $inputs\\nvariant release\\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n\""
+record "$mac" "$inputs" "" chromeBuild:chrome_app '"chrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' chromeBuild:chrome_packaging -
 refused "gives no whole record of a release build of the inputs the archive gives for darwin-arm64" "a macOS record of a Linux build"
 # The database is named by one record alone: none, or two, is refused.
 packed
