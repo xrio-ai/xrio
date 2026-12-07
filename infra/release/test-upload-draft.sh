@@ -98,6 +98,10 @@ node -e '
 grep -qxF release-list.next.unsigned.json "$work/log/uploaded" || fail "The nightly list used the stable asset name"
 tag=$nightly refused "not marked as a prerelease" "GitHub returned a stable draft for a nightly tag"
 [[ ! -e $work/log/uploaded ]] || fail "Files were uploaded to a nightly draft that was not marked as a prerelease"
+mistyped_stable_draft='{"id":6,"tag_name":"brower-150.0.7800.11","draft":true,"assets":[{"name":"release-list.json"}]}'
+FAKE_RELEASES="[$mistyped_stable_draft]" refused "brower-150.0.7800.11 has a draft release not yet published or removed" \
+  "a stable draft retagged with a mistyped prefix"
+no_draft "a stable draft retagged with a mistyped prefix"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.

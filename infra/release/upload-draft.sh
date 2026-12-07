@@ -14,10 +14,10 @@
 # it, so it refuses, reading every page of the repository's releases:
 # - a tag that has a release already, a draft among them, so that a second
 #   run makes no second draft;
-# - another browser-* tag's draft, not yet published or removed: published
+# - another draft of the same channel, not yet published or removed: published
 #   after this one, its list would leave out this one's build, and published
 #   before it, this one's list would leave out its build;
-# - a newest published browser release other than <earlier>, as
+# - a newest published release of the channel other than <earlier>, as
 #   browser_releases in github-api.sh reads it, or whose list is another
 #   file than <earlier>'s, as when one was published, or its list replaced,
 #   since the list was written;
@@ -26,8 +26,9 @@
 # again once the files are uploaded, so that a change during the run fails
 # it while the draft is still a draft; a change after that is a person's to
 # see before publishing.
-# Each file is uploaded under its own name, which must be of letters,
-# digits, dots, dashes and underscores alone, as GitHub keeps it. It prints
+# GitHub keeps the names as given, with the nightly unsigned list uploaded
+# as release-list.next.unsigned.json. Names use letters, digits, dots,
+# dashes and underscores. It prints
 # the draft's id on standard output, for the job that uploads the signed
 # list to this draft and no other; what it did, and the draft's address, go
 # to standard error.

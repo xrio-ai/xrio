@@ -97,6 +97,20 @@ FAKE_RELEASES=$damaged_listing passes "stable history with a damaged nightly pre
 FAKE_RELEASES=$damaged_listing list_refused "is not a valid browser release tag" \
   "nightly history with a damaged prerelease" next
 [[ ! -e $work/log/downloaded ]] || fail "Nightly history fell back to an older release"
+latest_nightly_tag=browser-149.0.7700.2-next.20261202
+for stray in release-list.json release-list.unsigned.json; do
+  both_lists=$(release "$latest_nightly_tag" false 2026-12-02T10:00:00Z 43 release-list.next.json "$stray")
+  marked=${both_lists/\"draft\":false/\"draft\":false,\"prerelease\":true}
+  FAKE_RELEASES="[$newer, $nightly, $marked]" passes "stable history with a stray $stray on a nightly release"
+  [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the nightly release"
+  FAKE_RELEASES="[$newer, $nightly, $marked]" passes "the newest nightly release with a stray $stray" next
+  [[ $(<"$work/stdout") == "$latest_nightly_tag 43" ]] || fail "Nightly history selected the older list"
+  for channel in stable next; do
+    FAKE_RELEASES="[$newer, $nightly, $both_lists]" list_refused "holds list assets for both channels" \
+      "ambiguous channel metadata with both list types" "$channel"
+    [[ ! -e $work/log/downloaded ]] || fail "Fetched a predecessor with ambiguous channel metadata"
+  done
+done
 
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.

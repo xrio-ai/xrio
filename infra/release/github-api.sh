@@ -199,15 +199,23 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       if (!draft && !published) continue
       const assets = release.assets ?? []
       const hasList = (base) => assets.some((asset) => asset.name === base + ".json" || asset.name === base + ".unsigned.json")
-      // Stable list assets retain their standing even if the release was
-      // retagged. The prerelease flag and nightly tag or name also keep a
-      // damaged nightly release in its history when its assets are missing.
+      const stableList = hasList("release-list")
+      const nightlyList = hasList("release-list.next")
+      const nightlyName = nightlyTag.test(tag)
+      // Both asset names are ambiguous unless the nightly tag and flag
+      // agree. Refuse ambiguous metadata before looking for a predecessor.
+      if (stableList && nightlyList && !(nightlyName && release.prerelease === true)) {
+        console.error(tag + " holds list assets for both channels without a nightly tag and prerelease flag")
+        return undefined
+      }
+      // When assets are missing, keep a damaged nightly tag or a retagged
+      // nightly title in its history so that history cannot skip the release.
       const nightlyHint = release.prerelease === true
         && ((browserPrefix.test(tag) && tag.includes("-next")) || nightlyTag.test(release.name ?? ""))
-      const nightly = !hasList("release-list") && (hasList("release-list.next") || nightlyTag.test(tag) || nightlyHint)
+      const nightly = nightlyList || (!stableList && (nightlyName || nightlyHint))
       if (nightly !== (channel === "next")) continue
-      if (draft && !browserPrefix.test(tag) && !nightly) continue
-      if (published && !tag.startsWith("browser-") && !hasList(list) && !nightly) continue
+      const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
+      if (!browserTag && !stableList && !nightly) continue
       const lists = assets.filter((asset) => asset.name === list + ".json")
       if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([

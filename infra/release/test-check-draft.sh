@@ -450,6 +450,10 @@ nightly_draft() {
 }
 nightly_draft
 save || fail "The stable history could not be saved again"
+earlier_list 'list.builds[0].channel = "next"'
+signed_list "$tag"
+draft_refused "the draft list does not match the stable channel" "a stable draft carrying a nightly predecessor"
+earlier_list
 signed_list "$tag"
 
 # The served list remains evidence when GitHub's release listing no longer is.
