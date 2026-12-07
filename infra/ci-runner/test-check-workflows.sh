@@ -125,8 +125,10 @@ expect "concurrency's key queue in a file other than release-pr.yml" 1 'unexpect
 
 workflow "$passing"
 cp "$repo/.github/actionlint.yaml" "$work/actionlint.yaml"
-printf 'paths:\n  x.yml:\n    ignore:\n      - "("\n' >>"$repo/.github/actionlint.yaml"
-expect "settings actionlint cannot read" 3 "could not parse config file"
+# The settings' own ignore entry, as an expression that does not compile.
+sed -i "s/- 'unexpected key .*'/- '('/" "$repo/.github/actionlint.yaml"
+grep -qF -- "- '('" "$repo/.github/actionlint.yaml" || fail "the settings hold no ignore entry to replace"
+expect "settings actionlint cannot read" 3 "invalid regular expression"
 rm "$repo/.github/actionlint.yaml"
 expect "no settings" 2 "actionlint.yaml is missing"
 cp "$work/actionlint.yaml" "$repo/.github/"
