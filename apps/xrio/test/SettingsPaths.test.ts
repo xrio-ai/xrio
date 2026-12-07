@@ -81,7 +81,9 @@ const problemIn = (folder: string, args: ReadonlyArray<string>, platform: NodeJS
     settingsReadOrProblem(
       { workingDirectory: folder, platform, home: folder },
       args,
-      platform === "win32" ? { XDG_CONFIG_HOME: "C:\\config", LOCALAPPDATA: "C:\\local" } : {}
+      platform === "win32"
+        ? { XDG_CONFIG_HOME: "C:\\config", LOCALAPPDATA: "C:\\local" }
+        : {}
     ),
     ({ problem }) => Option.match(problem, { onNone: () => "taken", onSome: ({ message }) => message })
   )
@@ -221,8 +223,12 @@ describe("path settings", () => {
         ] as const
         for (const [flag, path] of cases) {
           assert.strictEqual(yield* problemIn(root, [flag, path], "win32"), `${flag} cannot be used: ${why}`, path)
-          // Elsewhere a backslash and a colon are a name's characters, read from the working directory.
-          assert.strictEqual(yield* problemIn(root, [flag, path], "linux"), "taken", path)
+          // Elsewhere a backslash and a colon are a name's characters, read from the working directory; asked on a
+          // host that is not Windows, since on Windows Storage's own doors read the path as Windows does, whatever
+          // system the settings are read for.
+          if (process.platform !== "win32") {
+            assert.strictEqual(yield* problemIn(root, [flag, path], "linux"), "taken", path)
+          }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
