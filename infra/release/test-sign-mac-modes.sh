@@ -37,6 +37,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 # Readable again, so that the folder can be removed.
 trap 'chmod -R u+rw "$work" 2>/dev/null; rm -rf "$work"' EXIT
@@ -282,19 +284,6 @@ for name, entitlements in granted.items():
 run() { # <sign-mac-app.py's arguments>
   PATH=$work/bin:$PATH FAKE_SIGNATURES=$work/signatures.json python3 -I "$work/script/sign-mac-app.py" "$@" \
     >"$work/stdout" 2>"$work/stderr"
-}
-passes() { # <the case> <sign-mac-app.py's arguments>
-  run "${@:2}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> <sign-mac-app.py's arguments>
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
 }
 # Fails unless the last refusal names <problem> exactly once.
 named_once() { # <problem> <the case>

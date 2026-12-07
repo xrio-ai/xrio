@@ -7,6 +7,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -65,13 +67,6 @@ packed() {
 run() {
   bash "$here/release-files.sh" "$work/repo" "$version" "$work/packed" "$work/out" "$work/notes.md" \
     >"$work/stdout" 2>"$work/stderr"
-}
-refused() { # <what the refusal says> <the case>
-  if run; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
 }
 
 # A release's files: each archive and the database copied, SHA256SUMS of the

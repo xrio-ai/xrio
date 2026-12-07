@@ -384,7 +384,8 @@ const EarlierList = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)]
 )
 
-const decodeEarlier = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
+/** Reads a release list's JSON without dropping fields unknown to this Engine. */
+export const decodeReleaseListRecords = Schema.decodeUnknownResult(Schema.fromJsonString(EarlierList))
 
 const decodeList = Schema.decodeUnknownResult(ReleaseList.ReleaseList)
 
@@ -504,7 +505,9 @@ const withBuild = (
   if (archives.some(({ download }) => download.url === database.url)) {
     return Result.fail("Name the location database and the archives by different file names")
   }
-  const earlier = previous === undefined ? Result.succeed({ issuedAt: 0, builds: [] }) : decodeEarlier(previous)
+  const earlier = previous === undefined
+    ? Result.succeed({ issuedAt: 0, builds: [] })
+    : decodeReleaseListRecords(previous)
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)

@@ -10,6 +10,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -152,19 +154,6 @@ not_called() { # <the case> <a call's text>
     calls >&2
     fail "$1: a call matches $2"
   fi
-}
-passes() { # <the case> [<name>=<value>...] <mode>
-  run "${@:2}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> [<name>=<value>...] <mode>
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
 }
 # The keychain and the folder holding the secrets' files are gone, and no
 # secret's text is in what the script printed or in a call but the one that

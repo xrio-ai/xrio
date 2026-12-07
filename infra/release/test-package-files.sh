@@ -13,6 +13,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 changelog=$work/CHANGELOG.md
@@ -77,12 +79,8 @@ run() { # <tag> [<pin>]
   rm -rf "$work/out"
   bash "$here/package-files.sh" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
 }
-refused() { # <what the refusal says> <the case> <run's arguments>...
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+pin_refused() { # <what the refusal says> <the case> <run's arguments>...
+  refused "$@"
   if [[ -L $work/original-pin ]]; then
     [[ -L $pin_file && $(readlink "$pin_file") == "$(readlink "$work/original-pin")" ]] ||
       fail "It changed the existing pin before refusing: $2"
@@ -93,10 +91,10 @@ refused() { # <what the refusal says> <the case> <run's arguments>...
   fi
 }
 
-refused "the tag v$version-rc.1 is not v<version>" "a prerelease's tag" "v$version-rc.1"
-refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
-refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
-refused "the list of browser-$browser is refused" "a published release's list signed by nothing" "v$version" "$work/published"
+pin_refused "the tag v$version-rc.1 is not v<version>" "a prerelease's tag" "v$version-rc.1"
+pin_refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
+pin_refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
+pin_refused "the list of browser-$browser is refused" "a published release's list signed by nothing" "v$version" "$work/published"
 rm -rf "$work/out" && mkdir "$work/out"
 if bash "$here/package-files.sh" o/r "v$version" "$work/draft" "$work/out" "$changelog" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
 grep -qF "cannot be made: name a new folder" "$work/stderr" || fail "Refused without saying why: an <out> that exists"

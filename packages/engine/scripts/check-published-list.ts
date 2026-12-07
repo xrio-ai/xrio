@@ -11,10 +11,9 @@
  * its newest build must be VERSION, the release tag's, with every file of it
  * in the folder URL, the release's own under its tag, and among ASSETS, the
  * release's files as GitHub gives them in JSON, of the SHA-256 and size the
- * list gives. BRANCH is the list the
- * branch serves now, if the branch exists: an Engine that kept it must take
- * LIST. It exits 0 only when every check passes, and otherwise prints why and
- * exits 1.
+ * list gives. If the branch serves BRANCH, LIST must also keep its builds
+ * and be taken by an Engine that kept BRANCH. It exits 0 only when every
+ * check passes, and otherwise prints why and exits 1.
  */
 import { main } from "./PublishedListCheck.ts"
 

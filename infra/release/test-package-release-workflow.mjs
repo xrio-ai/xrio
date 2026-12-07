@@ -21,6 +21,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/package-release.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
@@ -201,15 +202,9 @@ const picked = (step, keys) =>
 const stepsHold = (steps, name, keys) =>
   steps.length === expectedSteps[name].length
   && steps.every((step, index) => same(picked(step, keys), picked(expectedSteps[name][index], keys)))
-// Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
-const stringsOf = (value) => {
-  if (typeof value === "string") return [value]
-  if (Array.isArray(value)) return value.flatMap(stringsOf)
-  if (value !== null && typeof value === "object") {
-    return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsOf(inner)])
-  }
-  return []
-}
+
+const tokenNames = (value) =>
+  stringsOf(value).filter((string) => /github\.token|\b(?:GITHUB_TOKEN|GH_TOKEN)\b/iu.test(string))
 
 // The rules each broken in <text>.
 const problems = (text) => {
@@ -270,8 +265,6 @@ const problems = (text) => {
 
   // 5. No secret. Tokens go only to the steps that call GitHub.
   if (/\bsecrets\b/iu.test([text, ...stringsOf(workflow)].join("\n"))) found.push("5: a secret is named")
-  const tokenNames = (value) =>
-    stringsOf(value).filter((string) => /github\.token|\b(?:GITHUB_TOKEN|GH_TOKEN)\b/iu.test(string))
   const tokens = tokenNames(workflow)
   const expectedTokens = names.flatMap((name) => tokenNames(expectedSteps[name]))
   if (!same(tokens, expectedTokens)) found.push("5: job tokens are named outside their GitHub steps")

@@ -30,6 +30,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release-list.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
@@ -55,15 +56,6 @@ const writeRun = [
 const group = "release-list-${{ github.event.release.id }}"
 const token = "${{ github.token }}"
 
-// Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
-const stringsOf = (value) => {
-  if (typeof value === "string") return [value]
-  if (Array.isArray(value)) return value.flatMap(stringsOf)
-  if (value !== null && typeof value === "object") {
-    return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsOf(inner)])
-  }
-  return []
-}
 // Whether <read> names the secrets context, in any letter case, as secrets.<name>, secrets[...] or toJSON(secrets).
 const namesSecrets = (read) => /\bsecrets\b/iu.test(read)
 // Whether <job> runs on a runner GitHub hosts, used for one job and discarded.

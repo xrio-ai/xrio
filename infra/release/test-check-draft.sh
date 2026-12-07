@@ -13,6 +13,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 repository=$(cd "$here/../.." && pwd)
 # The names of a release's files, as check-draft.sh allows them.
 # shellcheck source=release-names.sh
@@ -36,7 +38,7 @@ fail() {
 
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
-ln -s "$here/check-draft.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
+ln -s "$here/check-draft.sh" "$here/earlier-list.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
 # in place of the keys a release trusts.
@@ -50,6 +52,8 @@ const key = trustedKey(process.env.FAKE_RELEASE_KEY ?? "")
 if (key._tag !== "Success") throw new Error(`FAKE_RELEASE_KEY: ${key.failure}`)
 main([key.success])
 EOF
+sed 's|scripts/DraftListCheck.ts|scripts/check-predecessor-list.ts|' \
+  "$work/repo/packages/engine/scripts/check-draft-list.ts" >"$work/repo/packages/engine/scripts/check-predecessor-list.ts"
 ln -s "$repository/packages/engine/scripts/check-build-library.ts" "$work/repo/packages/engine/scripts/"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
@@ -204,7 +208,7 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
 
 # The releases as GitHub lists them: <earlier>, published, with its list,
 # unless R_PUBLISHED is "none", its list last changed at R_EARLIER_CHANGED;
-# and, unless R_DRAFT is "none", this tag's draft, with the credit in its
+# and, unless R_DRAFT is "none", this tag's draft, or R_DRAFT_TAG's, with the credit in its
 # text, or R_BODY, holding each file of $work/draft, uploaded by the
 # workflow's token during the run, by its SHA-256. R_REPLACED names a file
 # whose SHA-256 is R_DIGEST instead; R_BY a file uploaded by someone else;
@@ -220,7 +224,7 @@ releases() {
     if (env.R_DRAFT !== "none") {
       const names = fs.readdirSync(folder).sort()
       releases.push({
-        id: Number(env.R_RELEASE_ID ?? 7), tag_name: tag, draft: true, published_at: null,
+        id: Number(env.R_RELEASE_ID ?? 7), tag_name: env.R_DRAFT_TAG ?? tag, draft: true, published_at: null,
         body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
           id: i + Number(env.R_FIRST_ASSET ?? 1), name, updated_at: "2026-12-05T01:00:00Z",
@@ -232,8 +236,13 @@ releases() {
     }
     if (env.R_PUBLISHED !== "none") {
       releases.push({
-        tag_name: earlier, draft: false, published_at: "2026-11-30T00:00:00Z",
-        assets: [{ id: 500, name: "release-list.json", updated_at: env.R_EARLIER_CHANGED ?? "2026-11-30T00:00:00Z" }]
+        id: 6, tag_name: env.R_EARLIER_TAG ?? earlier, draft: false, published_at: "2026-11-30T00:00:00Z",
+        assets: [{
+          id: 500, name: "release-list.json", updated_at: env.R_EARLIER_CHANGED ?? "2026-11-30T00:00:00Z",
+          digest: "sha256:" + (fs.existsSync(folder + "/../earlier-list.json")
+            ? createHash("sha256").update(fs.readFileSync(folder + "/../earlier-list.json")).digest("hex")
+            : "0".repeat(64))
+        }]
       })
     }
     releases.push({ tag_name: "v0.1.0", draft: false, published_at: "2026-12-01T00:00:00Z", assets: [] })
@@ -251,7 +260,10 @@ assets() {
     i=$((i + 1))
     cp "$work/draft/$name" "$work/assets/$i"
   done < <(find "$work/draft" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
-  if [[ -f $work/earlier-list.json ]]; then cp "$work/earlier-list.json" "$work/assets/500"; fi
+  if [[ -f $work/earlier-list.json ]]; then
+    cp "$work/earlier-list.json" "$work/assets/500"
+    if [[ ${TAMPER_EARLIER:-} == yes ]]; then printf ' \n' >>"$work/assets/500"; fi
+  fi
 }
 
 run_json() { # <conclusion> [<head branch>] [<path>] [<event>]
@@ -292,25 +304,22 @@ run() {
     bash "$work/repo/infra/release/check-draft.sh" check o/r "$tag" 4242 "$work/saved" "${CHECK_FOLDER:-$work/folder}") \
     >"$work/stdout" 2>"$work/stderr"
 }
-passes() { # <the case>
-  run || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
+
+draft_passes() {
+  passes "$@"
   grep -qF "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R o/r --draft=false" \
     "$work/stdout" || fail "Passed without saying how to publish: $1"
 }
-refused() { # <what the refusal says> <the case>
-  if run; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+draft_refused() {
+  refused "$@"
   if grep -qF "Every check passed" "$work/stdout"; then fail "Said every check passed: $2"; fi
 }
-token_kept() { # <the case>
-  if grep -qF "$token" "$work/log/calls" "$work/log/gh"; then fail "The token was an argument: $1"; fi
-  if grep -qF "$token" "$work/stdout" "$work/stderr"; then fail "The token was printed: $1"; fi
+# Run preparation on the same signed history that the draft check reads.
+fetch_predecessor() {
+  rm -f "$work/fetched.json"
+  PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+    FAKE_RELEASES=$(R_DRAFT=none releases) FAKE_ASSETS_DIR=$work/assets FAKE_RELEASE_KEY=$key FAKE_REPOSITORY=$repository \
+    bash "$work/repo/infra/release/earlier-list.sh" o/r "$work/fetched.json" >"$work/stdout" 2>"$work/stderr"
 }
 # The releases as releases gives them, with <release>, JSON, added.
 with_release() { # <release>
@@ -321,13 +330,24 @@ with_release() { # <release>
 # The save: the browser releases, a line each, sorted; none for none.
 draft_files
 save || fail "The save was refused: $(<"$work/stderr")"
-printf '2026-11-30T00:00:00Z\t%s\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
+printf '2026-11-30T00:00:00Z\t%s\t6\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
   fail "The save did not write the published browser release alone, with its list's id and last change"
 R_PUBLISHED=none save || fail "The save of no release was refused"
 [[ ! -s $work/saved ]] || fail "The save of no release wrote a line"
 if FAKE_RELEASES=$(releases) save; then fail "The save went on while a browser tag's draft waits"; fi
 grep -qF "$tag has a draft release not yet published or removed" "$work/stderr" || fail "The save's refusal of a draft is not said"
 [[ ! -e $work/saved ]] || fail "The save refused a draft and wrote its file all the same"
+if FAKE_RELEASES=$(R_DRAFT_TAG="$tag-2a" releases) save; then
+  fail "The save went on while a mistyped browser draft waited"
+fi
+grep -qF "$tag-2a has a draft release not yet published or removed" "$work/stderr" ||
+  fail "The mistyped draft was not named"
+if R_EARLIER_TAG="$earlier-2a" save; then
+  fail "The save went on after the published predecessor was retagged"
+fi
+grep -qF "$earlier-2a is not a valid browser release tag" "$work/stderr" ||
+  fail "The retagged predecessor was not named"
+[[ ! -e $work/saved ]] || fail "The save wrote a listing after refusing the retagged predecessor"
 # A page that cannot be read, after a full first page, leaves no file.
 hundred=$(node -e 'console.log(JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ tag_name: "notes-" + i, draft: false }))))')
 if FAKE_RELEASES=$hundred FAKE_PAGE_FAILS=2 save; then fail "The save went on without its second page"; fi
@@ -376,8 +396,8 @@ fi
 save
 earlier_list
 signed_list "$tag"
-passes "a draft that holds what the run made"
-token_kept "a draft that passed"
+draft_passes "a draft that holds what the run made"
+token_kept "a draft that passed" "$work/log/gh"
 tr '\n' ' ' <"$work/log/gh" |
   grep -qF -- "$archive -R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit" ||
   fail "The attestation was not asked for with the workflow, the tag and the run's commit"
@@ -393,10 +413,36 @@ node -e '
   if (JSON.stringify(request) !== JSON.stringify({ tag_name: "check-draft-push-probe", target_commitish: "main" })) process.exit(1)
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
+# The served list remains evidence when GitHub's release listing no longer is.
+branch_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+branch_refs='[{"ref":"refs/heads/release-list","object":{"type":"commit","sha":"'$branch_commit'"}}]'
+earlier_list 'list.builds[0].version = "150.0.7800.10"'
+cp "$work/earlier-list.json" "$work/branch-list.json"
+earlier_list
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/branch-list.json draft_refused \
+  "leaves out or changes a build already served by the release-list branch" \
+  "a draft written on an older release after the latest release lost its identifying tag and assets"
+if FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/branch-list.json fetch_predecessor; then
+  fail "Preparation fetched an earlier list that leaves out a served build"
+fi
+grep -qF "leaves out or changes a build already served by the release-list branch" "$work/stderr" ||
+  fail "Preparation did not say which list it could not use: $(<"$work/stderr")"
+[[ ! -e $work/fetched.json ]] || fail "Preparation left a predecessor after refusing it"
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/earlier-list.json fetch_predecessor ||
+  fail "Preparation refused a predecessor that preserves the served build: $(<"$work/stderr")"
+cmp -s "$work/earlier-list.json" "$work/fetched.json" || fail "Preparation fetched another list than the predecessor"
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/earlier-list.json draft_passes "a draft that preserves the served list"
+grep -qx "https://api.example/repos/o/r/contents/release-list.json?ref=$branch_commit" "$work/log/calls" ||
+  fail "The served list was not read at the branch commit"
+FAKE_REFS=$branch_refs FAKE_REFS_LATER=${branch_refs/"$branch_commit"/"$moved"} \
+  FAKE_BRANCH_LIST=$work/earlier-list.json draft_refused "the release-list branch changed during the check" \
+  "the release-list branch moves on the final read"
 # A GH_TOKEN of the caller's own, which gh takes before GITHUB_TOKEN, is not
 # the one the attestations are verified with.
-GH_TOKEN=ghs_aTokenOfTheCallersShell0123456789 FAKE_GH_ACCEPTS=$token passes "a GH_TOKEN left in the caller's shell"
-token_kept "a GH_TOKEN left in the caller's shell"
+GH_TOKEN=ghs_aTokenOfTheCallersShell0123456789 FAKE_GH_ACCEPTS=$token draft_passes "a GH_TOKEN left in the caller's shell"
+token_kept "a GH_TOKEN left in the caller's shell" "$work/log/gh"
+FAKE_RELEASES=$(R_REPLACED=release-list.json R_DIGEST="$(printf 'f%.0s' {1..64})" releases) \
+  draft_refused "as downloaded, is not the file GitHub keeps" "a draft file whose download differs from its digest"
 
 # A token that cannot push, to which GitHub lists no draft, is refused before
 # anything else is read, with that reason rather than a draft not found.
@@ -409,132 +455,134 @@ done
 # The first release: none published before it, and a list of its build alone.
 R_PUBLISHED=none save
 signed_list "$tag" none
-FAKE_RELEASES=$(R_PUBLISHED=none releases) passes "the first release"
+FAKE_RELEASES=$(R_PUBLISHED=none releases) draft_passes "the first release"
 signed_list "$tag"
-FAKE_RELEASES=$(R_PUBLISHED=none releases) refused "It holds builds before its newest" "a first release whose list holds an earlier build"
+FAKE_RELEASES=$(R_PUBLISHED=none releases) draft_refused "It holds builds before its newest" "a first release whose list holds an earlier build"
 
 # 1: the releases as saved, and this tag's draft beside them.
 save
-FAKE_RELEASES=$(R_PUBLISHED=none releases) refused "are not those of $work/saved with this draft" "the earlier release removed since the save"
-FAKE_RELEASES=$(R_DRAFT=none releases) refused "$tag has no draft among the browser releases at the start" "no draft"
+FAKE_RELEASES=$(R_PUBLISHED=none releases) draft_refused "are not those of $work/saved with this draft" "the earlier release removed since the save"
+FAKE_RELEASES=$(R_DRAFT=none releases) draft_refused "$tag has no draft among the browser releases at the start" "no draft"
 [[ ! -e $work/folder ]] || fail "A folder was made for a draft that failed its first check"
 R_PUBLISHED=none save
-refused "are not those of $work/saved with this draft" "a release published since the save"
+draft_refused "are not those of $work/saved with this draft" "a release published since the save"
 
 # 2: the run, every job passed, and the tag on its commit.
 save
-FAKE_RUN=$(run_json failure) refused "is not a completed, passed run" "a failed run"
-FAKE_RUN=$(run_json success browser-150.0.7800.12-2) refused "is not a completed, passed run" "a run of another tag"
-FAKE_RUN=$(run_json success "$tag" .github/workflows/ci.yml) refused "is not a completed, passed run" "a run of another workflow"
-FAKE_RUN=$(run_json success "$tag" "" workflow_dispatch) refused "is not a completed, passed run" "a run not of a tag's push"
-FAKE_JOBS=$(jobs_json skipped) refused "a run whose attestation was skipped or failed is not published" "a skipped attestation"
-FAKE_JOBS=$(jobs_json success failure) refused "not every job of the run 4242 passed" "a failed job"
-FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$draft_job]}" refused "\"an attestation of each archive\" among them" "a run with no attestation job"
-FAKE_JOBS=$(jobs_json success success 3) refused "not every job of the run 4242 passed" "a run with more jobs than one page lists"
-FAKE_JOBS=$(jobs_json success skipped) refused "not every job of the run 4242 passed" "a skipped job other than the macOS app's"
-FAKE_JOBS=$(macos_jobs_json failure) refused "not every job of the run 4242 passed" "a failed signing of the macOS app"
-FAKE_JOBS=$(macos_jobs_json cancelled) refused "not every job of the run 4242 passed" "a cancelled signing of the macOS app"
-FAKE_JOBS=$(macos_jobs_json skipped) passes "the macOS app's signing skipped, with no macOS archive in the draft"
+FAKE_RUN=$(run_json failure) draft_refused "is not a completed, passed run" "a failed run"
+FAKE_RUN=$(run_json success browser-150.0.7800.12-2) draft_refused "is not a completed, passed run" "a run of another tag"
+FAKE_RUN=$(run_json success "$tag" .github/workflows/ci.yml) draft_refused "is not a completed, passed run" "a run of another workflow"
+FAKE_RUN=$(run_json success "$tag" "" workflow_dispatch) draft_refused "is not a completed, passed run" "a run not of a tag's push"
+FAKE_JOBS=$(jobs_json skipped) draft_refused "a run whose attestation was skipped or failed is not published" "a skipped attestation"
+FAKE_JOBS=$(jobs_json success failure) draft_refused "not every job of the run 4242 passed" "a failed job"
+FAKE_JOBS="{\"total_count\": 1, \"jobs\": [$draft_job]}" draft_refused "\"an attestation of each archive\" among them" "a run with no attestation job"
+FAKE_JOBS=$(jobs_json success success 3) draft_refused "not every job of the run 4242 passed" "a run with more jobs than one page lists"
+FAKE_JOBS=$(jobs_json success skipped) draft_refused "not every job of the run 4242 passed" "a skipped job other than the macOS app's"
+FAKE_JOBS=$(macos_jobs_json failure) draft_refused "not every job of the run 4242 passed" "a failed signing of the macOS app"
+FAKE_JOBS=$(macos_jobs_json cancelled) draft_refused "not every job of the run 4242 passed" "a cancelled signing of the macOS app"
+FAKE_JOBS=$(macos_jobs_json skipped) draft_passes "the macOS app's signing skipped, with no macOS archive in the draft"
 # A macOS archive is in the draft only from a run that signed its app.
 darwin=xrio-browser-150.0.7800.12-darwin-arm64.tar.xz
 cp "$work/draft/$archive" "$work/draft/$darwin"
-FAKE_JOBS=$(macos_jobs_json skipped) refused "the draft holds $darwin, a macOS archive, and the run's job \"the macOS app, signed\" was skipped" \
+FAKE_JOBS=$(macos_jobs_json skipped) draft_refused "the draft holds $darwin, a macOS archive, and the run's job \"the macOS app, signed\" was skipped" \
   "a macOS archive from a run that skipped its signing"
 FAKE_JOBS=$(macos_jobs_json success) run || true
 if grep -qF "a macOS archive, and the run's job" "$work/stderr"; then
   fail "A macOS archive from a run that signed its app is refused as unsigned"
 fi
 rm "$work/draft/$darwin"
-FAKE_TAG_SHAS=$moved refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
+FAKE_TAG_SHAS=$moved draft_refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
 
 # 3: the draft's files, each uploaded by this run, and its text.
-R_LATE=$archive refused "the draft's $archive was not uploaded by the run 4242, between" \
+R_LATE=$archive draft_refused "the draft's $archive was not uploaded by the run 4242, between" \
   "a draft made again under the same tag and commit, checked with the earlier run"
-R_BY=release-list.json refused "the draft's release-list.json was not uploaded by the run 4242" "a file uploaded by someone else"
+R_BY=release-list.json draft_refused "the draft's release-list.json was not uploaded by the run 4242" "a file uploaded by someone else"
 printf 'more' >"$work/draft/notes.sh"
-refused "the draft holds notes.sh, which a release run does not upload" "a file a release run does not upload"
+draft_refused "the draft holds notes.sh, which a release run does not upload" "a file a release run does not upload"
 rm "$work/draft/notes.sh"
 rm "$work/draft/release-list.json"
-refused "the draft holds no release-list.json" "a draft without the signed list"
+draft_refused "the draft holds no release-list.json" "a draft without the signed list"
 signed_list "$tag"
 rm "$work/draft/LOCATION_DATABASE_NOTICE.txt"
-refused "the draft holds no LOCATION_DATABASE_NOTICE.txt" "a draft without the database's credit"
+draft_refused "the draft holds no LOCATION_DATABASE_NOTICE.txt" "a draft without the database's credit"
 draft_files
 signed_list "$tag"
-R_BODY="The notes." refused "the draft's text does not give DB-IP's credit line" "a draft whose text lost the credit"
+R_BODY="The notes." draft_refused "the draft's text does not give DB-IP's credit line" "a draft whose text lost the credit"
 printf 'The credit, without its line.\n' >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
-refused "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit" "a credit file without DB-IP's line"
+draft_refused "LOCATION_DATABASE_NOTICE.txt gives no line of DB-IP's credit" "a credit file without DB-IP's line"
 draft_files
 signed_list "$tag"
 FAKE_RELEASES=$(node -e 'const r = JSON.parse(process.argv[1]); r.push({ ...r[0], id: 8 }); console.log(JSON.stringify(r))' "$(releases)") \
-  refused "$tag has no draft release, or more than one release" "two drafts of the tag"
-FAKE_RELEASES=$(releases | sed 's/"draft":true/"draft":false/') refused "$tag has no draft" "a release of the tag already published"
+  draft_refused "$tag has no draft release, or more than one release" "two drafts of the tag"
+FAKE_RELEASES=$(releases | sed 's/"draft":true/"draft":false/') draft_refused "$tag has no draft" "a release of the tag already published"
 
 # 4: SHA256SUMS.
 printf 'another archive' >"$work/draft/$archive"
-refused "an archive does not match SHA256SUMS" "an archive SHA256SUMS does not match"
+draft_refused "an archive does not match SHA256SUMS" "an archive SHA256SUMS does not match"
 draft_files
 printf 'x' >"$work/draft/xrio-browser-150.0.7800.12-linux-arm64.tar.xz"
 signed_list "$tag"
-refused "SHA256SUMS does not name each archive of the draft and no other file" "an archive SHA256SUMS does not name"
+draft_refused "SHA256SUMS does not name each archive of the draft and no other file" "an archive SHA256SUMS does not name"
 draft_files
 rm "$work/draft/SHA256SUMS"
 signed_list "$tag"
-refused "the draft holds no SHA256SUMS" "no SHA256SUMS"
+draft_refused "the draft holds no SHA256SUMS" "no SHA256SUMS"
 draft_files
 printf 'x' >"$work/draft/other.mmdb.gz"
 signed_list "$tag"
-refused "the draft holds 2 location databases" "two location databases"
+draft_refused "the draft holds 2 location databases" "two location databases"
 draft_files
 signed_list "$tag"
 rm "$work/draft/$archive"
-refused "the draft holds no archive" "no archive"
+draft_refused "the draft holds no archive" "no archive"
 draft_files
 signed_list "$tag"
 
 # 5: each archive's attestation.
-FAKE_ATTEST_FAILS=$archive refused "$archive has no attestation of .github/workflows/release.yml for $tag at $commit" \
+FAKE_ATTEST_FAILS=$archive draft_refused "$archive has no attestation of .github/workflows/release.yml for $tag at $commit" \
   "an archive without its attestation"
 
 # 6: the signed list, read as an Engine reads it, on the earlier list.
 signed_list "$tag" earlier unsigned
-refused "its signature is refused: it is not signed" "an unsigned list"
+draft_refused "its signature is refused: it is not signed" "an unsigned list"
 signed_list "$tag" earlier other
-refused "it is signed by no key this release of xrio trusts" "a list signed by another key"
+draft_refused "it is signed by no key this release of xrio trusts" "a list signed by another key"
 signed_list "$tag" earlier signed 'list.padding = "x".repeat(1024 * 1024)'
-refused "bytes long, past the 1048576 an Engine reads" "a list longer than an Engine reads"
+draft_refused "bytes long, past the 1048576 an Engine reads" "a list longer than an Engine reads"
 # A retry's draft holding the list of a discarded draft of another tag, of
 # the same files, is refused by its URLs, whatever its SHA-256s.
 signed_list browser-150.0.7800.12-1
-refused "is not $archive of this release, but https://github.com/o/r/releases/download/browser-150.0.7800.12-1/" \
+draft_refused "is not $archive of this release, but https://github.com/o/r/releases/download/browser-150.0.7800.12-1/" \
   "the list of a discarded draft, under its tag"
 signed_list "$tag" earlier signed 'list.issuedAt = 1763000000000'
-refused "An Engine that kept the earlier list refuses it: it was issued at" "a list issued before the earlier one"
+draft_refused "An Engine that kept the earlier list refuses it: it was issued at" "a list issued before the earlier one"
 signed_list "$tag" earlier signed 'list.builds[1].security = true'
-refused "It is not the earlier list with one build added first" "a list whose earlier build was changed"
+draft_refused "It is not the earlier list with one build added first" "a list whose earlier build was changed"
 signed_list "$tag" earlier signed 'delete list.note'
-refused "It is not the earlier list with one build added first" "a list that left out a field of the earlier list"
+draft_refused "It is not the earlier list with one build added first" "a list that left out a field of the earlier list"
 signed_list "$tag" earlier signed '
   const build = list.builds[0]
   const archive = build.downloads["linux-x64"]
   build.downloads["linux-x64"] = { ...archive, ...build.locationDatabase, buildEpoch: undefined }
   build.locationDatabase = { ...build.locationDatabase, url: archive.url, sha256: archive.sha256, size: archive.size }
 '
-refused "Its newest build's download for linux-x64 is not $archive of this release" "the archive's and the database's records swapped"
+draft_refused "Its newest build's download for linux-x64 is not $archive of this release" "the archive's and the database's records swapped"
 signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].sha256 = "e".repeat(64)'
-refused "gives $archive other sha256 than the list's writer reads from the file" "a list naming another SHA-256"
+draft_refused "gives $archive other sha256 than the list's writer reads from the file" "a list naming another SHA-256"
 # An executable the archive does not hold, which an Engine would fail to run once installed.
 signed_list "$tag" earlier signed 'list.builds[0].downloads["linux-x64"].executable = "chrome-wrapper"'
-refused "gives $archive other executable than the list's writer reads from the file" "a list naming another executable"
+draft_refused "gives $archive other executable than the list's writer reads from the file" "a list naming another executable"
 # A predecessor in the saved file, and a list of the newest build alone, as a first release's.
 signed_list "$tag" none
-refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
+draft_refused "It is not the earlier list with one build added first" "a list of its build alone, with a release published before"
 # The lookup of that release failing stops the check, rather than taking the list as a first release's.
-FAKE_TOOL_FAILS=awk FAKE_TOOL_FAILS_ON='*/saved' refused "the newest published release in $work/saved cannot be read" \
+FAKE_TOOL_FAILS=awk FAKE_TOOL_FAILS_ON='*/saved' draft_refused "the newest published release in $work/saved cannot be read" \
   "a list of its build alone, with the lookup of the release published before failing"
 signed_list "$tag"
+TAMPER_EARLIER=yes draft_refused "release-list.json of the release, as downloaded, is not the file GitHub keeps" \
+  "a predecessor download with different bytes"
 rm "$work/earlier-list.json"
-refused "the release-list.json of $earlier cannot be downloaded" "an earlier list that cannot be downloaded"
+draft_refused "the release-list.json of $earlier could not be verified and downloaded" "an earlier list that cannot be downloaded"
 earlier_list
 # The signed list says the build fixes no security issue, where the writer's text says it does.
 signed_list "$tag" earlier signed 'list.builds[0].security = false'
@@ -544,19 +592,19 @@ node -e '
   list.builds[0].security = true
   fs.writeFileSync(process.argv[1], JSON.stringify(list))
 ' "$work/draft/release-list.unsigned.json"
-refused "The draft's list does not sign, byte for byte, the text the list's writer wrote in the run" \
+draft_refused "The draft's list does not sign, byte for byte, the text the list's writer wrote in the run" \
   "a signed list that says another security than the writer's text"
 signed_list "$tag"
 rm "$work/draft/release-list.unsigned.json"
-refused "the draft holds no release-list.unsigned.json" "a draft without the writer's text"
+draft_refused "the draft holds no release-list.unsigned.json" "a draft without the writer's text"
 signed_list "$tag"
 earlier_list 'list.builds[0].version = "150.0.7800.10"'
-refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"
+draft_refused "It is not the earlier list with one build added first" "a list written on another list than the earlier release's"
 earlier_list
 FAKE_RELEASES=$(R_DRAFT=none releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
   save
 FAKE_RELEASES=$(releases | sed 's/"release-list.json","updated_at":"2026-11-30/"other.json","updated_at":"2026-11-30/') \
-  refused "$earlier, the newest published release, has no release-list.json" "a newest published release without its list"
+  draft_refused "$earlier, the newest published release, has no release-list.json" "a newest published release without its list"
 # Nor is one written on a newest published release with two files of that
 # name, as earlier-list.sh refuses one.
 two_lists() { # <releases JSON>
@@ -568,7 +616,7 @@ two_lists() { # <releases JSON>
 }
 FAKE_RELEASES=$(two_lists "$(R_DRAFT=none releases)") save
 FAKE_RELEASES=$(two_lists "$(releases)") \
-  refused "$earlier, the newest published release, has no release-list.json" "a newest published release with two lists"
+  draft_refused "$earlier, the newest published release, has no release-list.json" "a newest published release with two lists"
 # A release that is no draft and has no time published is no published
 # release's, so with no other published, a list of its build alone passes.
 untimed() { # <releases JSON>
@@ -580,68 +628,68 @@ untimed() { # <releases JSON>
 }
 FAKE_RELEASES=$(untimed "$(R_DRAFT=none releases)") save
 signed_list "$tag" none
-FAKE_RELEASES=$(untimed "$(releases)") passes "a release with no time published as the only one not a draft"
+FAKE_RELEASES=$(untimed "$(releases)") draft_passes "a release with no time published as the only one not a draft"
 save
 signed_list "$tag"
 
 # 7: each archive's library, loaded as this checkout's Engine loads it.
 draft_files 'entry.device = { ...entry.device, browserVersion: "150.0.7800.13" }'
 signed_list "$tag"
-refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: The Persona library " \
+draft_refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: The Persona library " \
   "an archive whose library is for another version"
 grep -qF "the device is for Chrome 150.0.7800.13, not 150.0.7800.12" "$work/stderr" ||
   fail "The refusal of a library for another version did not give the Engine's reason"
 draft_files 'entry.laterField = true'
 signed_list "$tag"
-refused "$archive carries a Persona library this checkout's Engine refuses: " "an archive whose library has a field this Engine does not know"
+draft_refused "$archive carries a Persona library this checkout's Engine refuses: " "an archive whose library has a field this Engine does not know"
 draft_files none
 signed_list "$tag"
-refused "$archive cannot be unpacked for its Persona library: " "an archive with no library"
+draft_refused "$archive cannot be unpacked for its Persona library: " "an archive with no library"
 # A library in another Persona schema than this Engine reads, which the
 # list says of the archive, is refused, not skipped: an Engine that reads it
 # checks it.
 other_schema=$((schema + 1))
 draft_files "entry.device = { ...entry.device, schemaVersion: $other_schema }" "$other_schema"
 signed_list "$tag" earlier signed "list.builds[0].downloads[\"linux-x64\"].personaSchema = $other_schema"
-refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: " \
+draft_refused "$archive carries a Persona library this checkout's Engine refuses: check-build-library: " \
   "an archive whose library is in another Persona schema"
 grep -qF "xrio-build.json gives Persona schema $other_schema, and this Engine reads schema $schema: check it from a checkout whose Engine reads the archive's schema" \
   "$work/stderr" || fail "The refusal of a library in another schema did not name both schemas"
 # Each archive is checked, not the first alone: $arm64, first by name, passes, and $archive is refused.
 ALSO_ARM64='' draft_files 'entry.laterField = true'
 signed_list "$tag"
-refused "$archive carries a Persona library this checkout's Engine refuses: " "a draft whose second archive's library is refused"
+draft_refused "$archive carries a Persona library this checkout's Engine refuses: " "a draft whose second archive's library is refused"
 if grep -qF "$arm64" "$work/stderr"; then fail "The refusal of the second archive's library named the first"; fi
 ALSO_ARM64='' draft_files
 signed_list "$tag"
-passes "a draft of two archives, each library passing"
+draft_passes "a draft of two archives, each library passing"
 # A relative folder with a colon before its first slash, which GNU tar reads as a host's archive.
-CHECK_FOLDER=draft-05:00 passes "a draft downloaded into a relative folder with a colon"
+CHECK_FOLDER=draft-05:00 draft_passes "a draft downloaded into a relative folder with a colon"
 # The caller's TAR_OPTIONS do not reach tar: with them, nothing would be unpacked.
 draft_files
 signed_list "$tag"
-TAR_OPTIONS=--to-stdout passes "a draft checked with TAR_OPTIONS set"
+TAR_OPTIONS=--to-stdout draft_passes "a draft checked with TAR_OPTIONS set"
 
 # 8: read again at the end, from one answer.
 signed_list "$tag"
-later=$(with_release '{"tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
-FAKE_RELEASES_LATER=$later refused "the browser releases at the end are not those of" "a release published during the check"
+later=$(with_release '{"id": 9, "tag_name": "browser-150.0.7800.9", "draft": false, "published_at": "2026-12-04T00:00:00Z", "assets": []}')
+FAKE_RELEASES_LATER=$later draft_refused "the browser releases at the end are not those of" "a release published during the check"
 # The earlier release's list replaced only in the last answer.
 FAKE_RELEASES_LATER=$(R_EARLIER_CHANGED=2026-12-05T01:30:00Z releases) \
-  refused "the browser releases at the end are not those of" "the earlier release's list replaced during the check"
+  draft_refused "the browser releases at the end are not those of" "the earlier release's list replaced during the check"
 FAKE_RELEASES_LATER=$(R_REPLACED=release-list.json R_DIGEST="$(printf 'f%.0s' {1..64})" releases) \
-  refused "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked" \
+  draft_refused "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked" \
   "the signed list replaced during the check"
-FAKE_RELEASES_LATER=$(R_REPLACED=$archive R_DIGEST=none releases) refused "are not the files checked" "a file GitHub keeps no SHA-256 for"
+FAKE_RELEASES_LATER=$(R_REPLACED=$archive R_DIGEST=none releases) draft_refused "are not the files checked" "a file GitHub keeps no SHA-256 for"
 # A draft made again with the same files and text during the check, or one file uploaded again.
 FAKE_RELEASES_LATER=$(R_RELEASE_ID=8 R_FIRST_ASSET=101 releases) \
-  refused "the draft at the end is not the release checked, with the same files by their ids" "a draft made again during the check"
+  draft_refused "the draft at the end is not the release checked, with the same files by their ids" "a draft made again during the check"
 FAKE_RELEASES_LATER=$(R_FIRST_ASSET=101 releases) \
-  refused "the draft at the end is not the release checked" "the draft's files uploaded again during the check"
+  draft_refused "the draft at the end is not the release checked" "the draft's files uploaded again during the check"
 FAKE_RELEASES_LATER=$(R_BODY="The notes. $credit. And a line more." releases) \
-  refused "the draft's text changed during the check" "the draft's text changed during the check"
-FAKE_TAG_SHAS="$commit $moved" refused "$tag names $moved at the end, not $commit" "a tag moved during the check"
-token_kept "a tag moved during the check"
+  draft_refused "the draft's text changed during the check" "the draft's text changed during the check"
+FAKE_TAG_SHAS="$commit $moved" draft_refused "$tag names $moved at the end, not $commit" "a tag moved during the check"
+token_kept "a tag moved during the check" "$work/log/gh"
 
 # Arguments: a folder that exists, a run that is no id, no token.
 rm -rf "$work/folder"

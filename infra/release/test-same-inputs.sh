@@ -12,6 +12,8 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -62,12 +64,8 @@ prints() { # <the case> <commit> <what it must print>
   }
   [[ $(<"$work/stdout") == "$3" ]] || fail "It printed '$(<"$work/stdout")', not '$3': $1"
 }
-refused() { # <what the refusal says> <the case> <commit>
-  if (cd "$repository" && bash "$here/same-inputs.sh" "$3") >"$work/stdout" 2>"$work/stderr"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+run() {
+  (cd "$repository" && bash "$here/same-inputs.sh" "$1") >"$work/stdout" 2>"$work/stderr"
 }
 
 prints "a commit beside the inputs" "$outside" "browser-1.0.0.0 $first"$'\n'"browser-1.0.0.0-2 $outside"

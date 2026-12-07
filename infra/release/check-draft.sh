@@ -23,8 +23,9 @@
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
 #    run's; it holds only the files a release run uploads and the signed
-#    list, release-list.json, which are downloaded once, the location
-#    database's credit among them, and its text gives the credit's line.
+#    list, release-list.json. Each file is downloaded once and checked
+#    against GitHub's SHA-256. The draft holds the location database's
+#    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
 #    only if the job that signs the macOS app passed. SHA256SUMS names each
 #    archive and no other file, and each archive matches it.
@@ -38,7 +39,8 @@
 #    writer wrote is the one signed; its newest build the one the list's
 #    writer writes from the archives and the location database; and the rest
 #    of it the list of the newest published release in <saved>, which is
-#    downloaded, or nothing with none published.
+#    downloaded and checked against GitHub's SHA-256, or nothing with none
+#    published.
 # 7. Each archive's Persona library passes this checkout's Engine, as it
 #    loads the library of each build it starts (check-build-library.ts in
 #    this repository's packages/engine/scripts): its xrio-build.json and
@@ -50,7 +52,8 @@
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit.
+#    <tag> still names the run's commit, and the release-list branch still
+#    serves the list checked in step 6.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -166,6 +169,7 @@ if [[ ${1-} == save ]]; then
   fi
   pending=$(pending_draft "$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
+  release_predecessor "$work/lines" >/dev/null || die "the previous browser release cannot be used"
   cp -- "$work/lines" "$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
   exit 0
@@ -179,7 +183,7 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ $browser_tag && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
+[[ $tag =~ $browser_tag_prefix && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
@@ -248,10 +252,10 @@ mkdir -m 700 -- "$folder"
 # Each file by its id and name, as identity lists them after the release's id.
 {
   read -r _
-  while read -r id name; do
+  while read -r _ name; do
     allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
-    github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
-      "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
+    release_asset "$repository" "$work/draft.json" "$name" "$folder/$name" >/dev/null ||
+      die "$name of the draft could not be verified and downloaded"
   done
 } <"$work/identity"
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
@@ -295,15 +299,24 @@ for archive in "${archives[@]}"; do
     die "${archive##*/} has no attestation of $workflow for $tag at $commit"
 done
 
-# 6: the signed list, read as an Engine reads it, on the newest published release's list.
-newest=$(newest_published "$saved") || die "the newest published release in $saved cannot be read"
+# 6: the signed list, based on the predecessor and keeping what the branch serves.
+newest=$(release_predecessor "$saved") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
-  read -r earlier list <<<"$newest"
-  [[ $list != none ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
-  github --fail --location --header "Accept: application/octet-stream" --output "$work/earlier-list.json" \
-    "$api/repos/$repository/releases/assets/$list" || die "the release-list.json of $earlier cannot be downloaded"
+  read -r _ earlier earlier_id lists <<<"$newest"
+  [[ $(list_asset_id "$lists") != none ]] ||
+    die "$earlier, the newest published release, has no release-list.json: no list is written on it"
+  release_by_id "$work/releases.json" "$earlier_id" >"$work/earlier.json" ||
+    die "the release $earlier cannot be read"
+  release_asset "$repository" "$work/earlier.json" release-list.json "$work/earlier-list.json" >/dev/null ||
+    die "the release-list.json of $earlier could not be verified and downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
+fi
+branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+if [[ $branch != none ]]; then
+  branch_list_at "$repository" "$branch" "$work/branch-list.json" ||
+    die "the list the release-list branch serves at $branch cannot be read"
+  earlier_list+=(--branch "$work/branch-list.json")
 fi
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
@@ -344,6 +357,8 @@ cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
 tag_on_run "at the end"
+branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
+[[ $branch_now == "$branch" ]] || die "the release-list branch changed during the check: run the check again"
 
 # gh takes GH_TOKEN, then GITHUB_TOKEN, before its stored login, so a
 # read-only token left in the shell would publish nothing: the command clears

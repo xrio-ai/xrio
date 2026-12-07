@@ -9,6 +9,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -36,7 +38,7 @@ published() { # <n> [<bytes of notes>] [<list's id>]
     const [n, bytes] = [Number(process.argv[1]), Number(process.argv[2])]
     const list = Number(process.argv[3] || 1000 + n)
     console.log(JSON.stringify({
-      tag_name: "browser-149.0.7700." + n, draft: false,
+      id: 1 + n, tag_name: "browser-149.0.7700." + n, draft: false,
       published_at: new Date(Date.UTC(2026, 10, 1) + n * 60_000).toISOString().replace(".000", ""),
       body: "n".repeat(bytes), assets: [{ name: "SHA256SUMS", id: 2000 + n }, { name: "release-list.json", id: list }]
     }))
@@ -62,34 +64,13 @@ run() { # [<earlier release, as "<tag> <list id>">]
     bash "$here/upload-draft.sh" o/r "$tag" "$commit" "${1:-}" "$work/notes.md" \
     "$work/files/xrio-browser-150.0.7800.12-linux-x64.tar.xz" "$work/files/SHA256SUMS" >"$work/stdout" 2>"$work/stderr"
 }
-passes() { # <the case> [<earlier release>]
-  run "${2:-}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> [<earlier release>]
-  if run "${3:-}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
-}
-# The token reaches curl on its standard input alone, never as an argument,
-# and nothing the script prints holds it.
-token_kept() {
-  if grep -qF "$token" "$work/log/calls"; then fail "The token was an argument of curl: $1"; fi
-  if grep -qF "$token" "$work/stdout" "$work/stderr"; then fail "The token was printed: $1"; fi
-}
 no_draft() { [[ ! -e $work/log/request ]] || fail "A draft was asked for: $1"; }
 
 # A draft made of the tag, with the notes as its text, and each file
 # uploaded; the tag read before the draft and after the upload.
 passes "a first release"
 token_kept "a run that passed"
-calls=$(grep -c '^--$' "$work/log/calls")
-[[ $(grep -c "^Authorization: Bearer $token\$" "$work/log/input") -eq $calls ]] ||
-  fail "Not every call read the token's header from its standard input"
+authorization_read "a run that passed"
 node -e '
   const fs = require("node:fs")
   const request = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
@@ -138,6 +119,9 @@ FAKE_RELEASES="[{\"tag_name\": \"$tag\", \"draft\": false}]" refused "has a rele
 FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1", "draft": true}]' refused \
   "browser-149.0.7700.1 has a draft release not yet published" "another tag's draft"
 no_draft "another tag's draft"
+FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1-2a", "draft": true}]' refused \
+  "browser-149.0.7700.1-2a has a draft release not yet published" "a mistyped browser draft"
+no_draft "a mistyped browser draft"
 FAKE_RELEASES='[{"tag_name": "browser-notes", "draft": true}]' passes "a draft of a tag that is no browser build's"
 
 # The list is written on the newest published browser release, by when it
@@ -211,15 +195,11 @@ FAKE_FAILS=SHA256SUMS refused "SHA256SUMS was not uploaded" "a failed upload"
 token_kept "a failed upload"
 
 # No token; a commit that is no full SHA-1; a file name GitHub would change; a link.
-refused_args() { # <what the refusal says> <the case> <argument>...
-  if GITHUB_TOKEN=${TOKEN-$token} bash "$here/upload-draft.sh" "${@:3}" 2>"$work/stderr"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
-}
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/SHA256SUMS"
-refused_args "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc "" "$work/notes.md" "$work/files/SHA256SUMS"
+TOKEN='' refused_args "$here/upload-draft.sh" "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/SHA256SUMS"
+refused_args "$here/upload-draft.sh" "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc "" "$work/notes.md" "$work/files/SHA256SUMS"
 printf 'x' >"$work/files/a b.txt"
-refused_args "is not named with letters" "a file name with a space" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/a b.txt"
+refused_args "$here/upload-draft.sh" "is not named with letters" "a file name with a space" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/a b.txt"
 ln -s "$work/files/SHA256SUMS" "$work/files/link"
-refused_args "is not a regular file" "a link" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/link"
+refused_args "$here/upload-draft.sh" "is not a regular file" "a link" o/r "$tag" "$commit" "" "$work/notes.md" "$work/files/link"
 
 echo "upload-draft.sh: every case passed"

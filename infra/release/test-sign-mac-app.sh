@@ -33,6 +33,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 
 fail() {
   echo "$*" >&2
@@ -247,15 +249,9 @@ developer_id_refuses "app-mode-app carries com.apple.security.get-task-allow, wh
   "a part that carries get-task-allow"
 
 # A packaging folder whose entitlements differ from the record is refused.
-refused() { # <what the refusal says> <the case>
+run() {
   rm -rf "$work/out"
-  if bash "$here/sign-mac.sh" ad-hoc "$work/input" "$work/out" >"$work/refused.log" 2>&1; then
-    fail "Not refused: $2"
-  fi
-  grep -qF -- "$1" "$work/refused.log" || {
-    cat "$work/refused.log" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+  bash "$here/sign-mac.sh" ad-hoc "$work/input" "$work/out" >"$work/stderr" 2>&1
 }
 # Sets the entitlement <key> of the plist <file> to the JSON <value>, or
 # removes it for none; plutil would read the dots in an entitlement's name

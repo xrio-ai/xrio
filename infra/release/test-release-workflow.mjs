@@ -138,6 +138,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
@@ -211,15 +212,6 @@ const tagsLeft = [
   "browser-150.0.7800.12-"
 ]
 
-// Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
-const stringsOf = (value) => {
-  if (typeof value === "string") return [value]
-  if (Array.isArray(value)) return value.flatMap(stringsOf)
-  if (value !== null && typeof value === "object") {
-    return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsOf(inner)])
-  }
-  return []
-}
 // An env that gives each secret of <names> by its own name.
 const secretsEnv = (names) => Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`]))
 // How many times <read> names the secrets context, in any letter case.
