@@ -221,12 +221,16 @@ fi
 # has it.
 settings=$(cd "$src" && gn args "$out" --list --short) || die "gn cannot list the build's settings"
 widevine=$(sed -n 's/^enable_widevine = //p' <<<"$settings")
-[[ -n $widevine ]] || die "gn gives no enable_widevine for the build"
 cpu=$(sed -n 's/^target_cpu = "\(.*\)"$/\1/p' <<<"$settings")
 [[ -n $cpu ]] || cpu=$(sed -n 's/^host_cpu = "\(.*\)"$/\1/p' <<<"$settings")
-if [[ $widevine != false && ! ($target_os == linux && $cpu == x64) ]]; then
-  die "the $target_os ${cpu:-unknown processor} build has Widevine support on ($widevine): only Linux x64 builds may have it"
-fi
+case $widevine in
+  false) ;;
+  true)
+    [[ $target_os == linux && $cpu == x64 ]] ||
+      die "the $target_os ${cpu:-unknown processor} build has Widevine support on: only Linux x64 builds may have it"
+    ;;
+  *) die "gn gives enable_widevine as '$widevine', which the build cannot read as on or off" ;;
+esac
 # The profiles of Chromium's and V8's the generated build reads, by the
 # compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be
 # exactly those checked above. So a profile taken by a default the reader above

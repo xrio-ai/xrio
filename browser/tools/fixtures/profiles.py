@@ -17,8 +17,9 @@ has OUT/build.ninja reach that file by subninja:
 or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
 is given last, and whose args reports the license fixture's one notice folder,
 and, for --list --short, enable_widevine and target_cpu as the output folder's
-args.gn last sets them, false and "" where it does not, with host_cpu, which
-XRIO_TEST_HOST_CPU gives or else the machine's:
+args.gn last sets them, where it does not "" for target_cpu and for
+enable_widevine the default XRIO_TEST_WIDEVINE_DEFAULT gives or else false,
+with host_cpu, which XRIO_TEST_HOST_CPU gives or else the machine's:
 
     python3 profiles.py gn BIN
 
@@ -102,7 +103,7 @@ if [[ $1 == args && ${{3:-}} == --list && ${{4:-}} == --short && -z ${{5:-}} ]];
   for name in enable_widevine target_cpu; do
     setting=$(grep "^$name = " "$2/args.gn" | tail -n 1) || true
     if [[ -n $setting ]]; then echo "$setting"
-    elif [[ $name == enable_widevine ]]; then echo 'enable_widevine = false'
+    elif [[ $name == enable_widevine ]]; then echo "enable_widevine = ${{XRIO_TEST_WIDEVINE_DEFAULT:-false}}"
     else echo 'target_cpu = ""'; fi
   done
   host_cpu=${{XRIO_TEST_HOST_CPU:-$(uname -m)}}
