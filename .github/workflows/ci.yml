@@ -135,6 +135,7 @@ jobs:
       - run: python3 -B infra/ci-runner/test-check-memory.py
       - run: python3 -B browser/tools/test-linux-font-set.py
       - run: python3 -B browser/tools/test-pack.py
+      - run: python3 -B browser/tools/test-source-archive.py
       - run: python3 -B infra/image/test-check-archive.py
       - run: bash infra/image/test-tag-run.sh
       - run: node infra/image/test-image-workflow.mjs
