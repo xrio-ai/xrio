@@ -22,14 +22,23 @@ from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles,
 
 
 PROFILE_DIRECTORIES = ("/chrome/build/pgo_profiles/", "/v8/tools/builtins-pgo/profiles/")
-# These Git-tracked DXC inputs test llvm-cov, independently of browser PGO.
+DXC_SOURCE = "src/third_party/dawn/third_party/directx-shader-compiler/src"
+# LLVM tools and Clang tests keep indexed profiles in Git. Match both the
+# path and the bytes so other profiles with that header still fail.
 PROFILE_FIXTURES = {
-    "highlightedRanges.profdata": "c4f8ce109e157eb6ce974de97cb42db2e299e948b0358c5617008d1daa87b807",
-    "report.profdata": "a0ae80ff4f4c67ac385734a69ad181f7a7ec0c66f7a46680b4ced6bd611e1a86",
-    "showExpansions.profdata": "6b29dfab9b021d2ee85e81b6bab4d8709d459cff537dfad13e5ea6a5bc071e7e",
-    "templateInstantiations.profdata": "9393761e0c0a4b309e9d0eb5e99226f6b53e977e257b3f9d76434e083b256c9e",
+    f"{DXC_SOURCE}/test/tools/llvm-cov/Inputs/highlightedRanges.profdata":
+        "c4f8ce109e157eb6ce974de97cb42db2e299e948b0358c5617008d1daa87b807",
+    f"{DXC_SOURCE}/test/tools/llvm-cov/Inputs/report.profdata":
+        "a0ae80ff4f4c67ac385734a69ad181f7a7ec0c66f7a46680b4ced6bd611e1a86",
+    f"{DXC_SOURCE}/test/tools/llvm-cov/Inputs/showExpansions.profdata":
+        "6b29dfab9b021d2ee85e81b6bab4d8709d459cff537dfad13e5ea6a5bc071e7e",
+    f"{DXC_SOURCE}/test/tools/llvm-cov/Inputs/templateInstantiations.profdata":
+        "9393761e0c0a4b309e9d0eb5e99226f6b53e977e257b3f9d76434e083b256c9e",
+    f"{DXC_SOURCE}/test/tools/llvm-profdata/Inputs/compat.profdata.v1":
+        "54f755d2f381a1947bcab7bb2aae4d452e830cb06e981a9094978a9b8213012c",
+    f"{DXC_SOURCE}/tools/clang/test/Profile/Inputs/c-general.profdata.v1":
+        "710f7e0b7ad782f7a18abf94538537682d261ca7833f7806139ae2b046f854c3",
 }
-PROFILE_FIXTURE_DIRECTORY = "src/third_party/dawn/third_party/directx-shader-compiler/src/test/tools/llvm-cov/Inputs/"
 REBUILDING = """# Rebuilding Xrio Browser
 
 The archive contains the patched Chromium source and the Xrio build scripts.
@@ -258,11 +267,11 @@ def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, 
 
 def verify_contents(name, member, head, contents, profiles, missing, git_file, checkout):
     """Check the file against Git and the build's digest, where recorded."""
-    profile_header = head.startswith(PROFILE_HEADS)
-    if profile_header and not name.startswith(PROFILE_FIXTURE_DIRECTORY):
+    fixture_digest = PROFILE_FIXTURES.get(name)
+    if fixture_digest is None and head.startswith(PROFILE_HEADS):
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
     build_digest = missing.pop(name, None)
-    check_sha256 = profile_header or build_digest is not None or member.size in profiles
+    check_sha256 = fixture_digest is not None or build_digest is not None or member.size in profiles
     if git_file is None and not check_sha256:
         return
     sha1 = hashlib.sha1(f"blob {member.size}\0".encode("ascii")) if git_file else None
@@ -278,9 +287,10 @@ def verify_contents(name, member, head, contents, profiles, missing, git_file, c
             sha256.update(block)
     if sha256:
         checksum = sha256.hexdigest()
-        unexpected_profile = profile_header and PROFILE_FIXTURES.get(PurePosixPath(name).name) != checksum
-        if unexpected_profile or checksum in profiles.get(member.size, ()):
+        if checksum in profiles.get(member.size, ()):
             raise SourceArchiveError(f"archive holds an optimization profile: {name}")
+        if fixture_digest is not None and fixture_digest != checksum:
+            raise SourceArchiveError(f"DXC fixture differs from its recorded SHA-256: {name}")
         if build_digest is not None and build_digest != checksum:
             raise SourceArchiveError(f"archive input differs from the build: {name}")
     if sha1:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-from base64 import urlsafe_b64encode
+from base64 import b64decode, urlsafe_b64encode
 from hashlib import sha256
 import io
 import json
@@ -45,6 +45,32 @@ class SourceArchiveTests(unittest.TestCase):
     def test_accepts_an_unrelated_profile_fixture_tracked_by_chromium(self):
         result = self.check("src/android_webview/tools/captured_sites_tests/test/data/us.profile", b'{"profile": []}')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_checks_the_dxc_profile_format_fixtures_at_their_recorded_paths(self):
+        data = TOOLS.parents[1] / "tests/fixtures/dxc-profile-formats/fixtures.json"
+        fixtures = json.loads(data.read_text(encoding="utf-8"))
+        root = "src/third_party/dawn/third_party/directx-shader-compiler/src"
+        for path in (
+            "test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+            "tools/clang/test/Profile/Inputs/c-general.profdata.v1",
+        ):
+            name = f"{root}/{path}"
+            contents = b64decode(fixtures[path], validate=True)
+            with self.subTest(name=name):
+                result = self.check(name, contents)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            sibling = f"{root}/test/tools/llvm-cov/Inputs/{Path(path).name}"
+            fixture_error = "DXC fixture differs from its recorded SHA-256"
+            for archive_path, payload, diagnosis in (
+                (name, bytes([contents[0] ^ 1]) + contents[1:], fixture_error),
+                (name, contents[:-1] + bytes([contents[-1] ^ 1]), fixture_error),
+                (sibling, contents, "archive holds an optimization profile"),
+            ):
+                with self.subTest(name=archive_path, changed_header=payload[0] != contents[0]):
+                    result = self.check(archive_path, payload)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{diagnosis}: {archive_path}", result.stderr)
 
     def test_refuses_the_downloaded_mac_angle_shader_cache(self):
         result = self.check("src/ui/gl/resources/angle-metal/gpu_shader_cache.bin", b"precompiled shader")
@@ -140,9 +166,14 @@ class SourceArchiveTests(unittest.TestCase):
             f"version 100.0.0.0\nv8 x64.profile {len(profile)} {sha256(profile).hexdigest()}\n",
             encoding="utf-8",
         )
-        result = self.check("src/third_party/dependency/data.bin", profile, tools)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("optimization profile", result.stderr)
+        for name in (
+            "src/third_party/dependency/data.bin",
+            "src/third_party/dawn/third_party/directx-shader-compiler/src/test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+        ):
+            with self.subTest(name=name):
+                result = self.check(name, profile, tools)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"archive holds an optimization profile: {name}", result.stderr)
         other = self.check("src/third_party/dependency/data.bin", profile.upper(), tools)
         self.assertEqual(other.returncode, 0, other.stderr)
 

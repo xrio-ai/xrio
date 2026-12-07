@@ -73,6 +73,7 @@ const unmarkedFromOtherProjects: ReadonlyMap<string, string> = new Map([
   ["packages/driver/protocol/browser_protocol.json", "converted from Chromium's protocol definition"],
   ["packages/driver/protocol/js_protocol.json", "converted from V8's protocol definition"],
   ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"],
+  ["tests/fixtures/dxc-profile-formats/fixtures.json", "LLVM's version 1 indexed-profile test inputs"],
   ["tests/fixtures/spdx-2.2.schema.json", "the SPDX Workgroup's SPDX 2.2 JSON schema"]
 ])
 
