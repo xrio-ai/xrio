@@ -1858,7 +1858,13 @@ const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*
  * caller asks it before anything opens, stats or resolves the path.
  */
 export const windowsProblemOf = Effect.fn("Storage.windowsProblemOf")(function*(path: string) {
-  return yield* heldToWindowsReading(path).pipe(
+  const held = onWindows
+    ? Effect.andThen(
+      heldToWindowsReading(path),
+      Effect.flatMap(windowsNameOf(path), ({ name }) => refuseAnotherEntry(path, name))
+    )
+    : Effect.void
+  return yield* held.pipe(
     Effect.as<string | undefined>(undefined),
     Effect.catchTag("StorageUnavailable", (refused) => Effect.succeed(refused.reason))
   )
@@ -2026,16 +2032,16 @@ const resolvedPath = Effect.fn("Storage.resolvedPath")(function*(path: string) {
 /**
  * Why a door, or the walk after it, refuses a path whose resolve would meet a
  * link or a junction at its end: `what`, the path or a part of it and how it
- * is one, then what follows from it, then `instead`, what to name in its
- * place. One sentence for each such refusal, so that they say it alike.
+ * is one, then what follows from it, said of `where` the resolve meets it,
+ * then `instead`, what to name in its place. One sentence for each such refusal, so that they say it alike.
  */
-const linkAtEnd = (what: string, instead: string) =>
-  `${what}, so what the resolve opens at its end is what it leads to, which is not read before the path is resolved: `
+const linkAtEnd = (what: string, instead: string, where = "at its end") =>
+  `${what}, so what the resolve opens ${where} is what it leads to, which is not read before the path is resolved: `
   + instead
 
 /** Why a link at `link`, which came since the door read the path, is refused (`missingPartAt`). */
 const linkAppeared = (link: string) =>
-  linkAtEnd(`${link} became a link or a junction after the path was read`, "name what it leads to")
+  linkAtEnd(`${link} became a link or a junction after the path was read`, "name what it leads to", "there")
 
 /**
  * A door's refusal of `path` as the setting's (`RefusedAtDoor`): the door
@@ -2062,19 +2068,12 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
  * browser directory is, as the system reads it where it reaches
  * (`resolvedPath`), once, on Windows, it passes the door a state directory
  * passes (`refuseAtDoor`), with each part of it held to how Windows reads it
- * (`refusePartsByReading`) and Node's reading of it naming the entry the
- * door read (`refuseAnotherEntry`): `xrio` writes into it what it then runs,
+ * (`refusePartsByReading`): `xrio` writes into it what it then runs,
  * so the folder that holds it is judged, and no link or junction is
  * followed at its end. Its refusals are the setting's (`RefusedAtDoor`).
  */
 export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: string) {
-  yield* refusePartsByReading(path).pipe(
-    Effect.andThen(refuseAtDoor(path)),
-    Effect.andThen(
-      onWindows ? Effect.flatMap(windowsNameOf(path), ({ name }) => refuseAnotherEntry(path, name)) : Effect.void
-    ),
-    Effect.mapError(refusedAtDoor)
-  )
+  yield* refusePartsByReading(path).pipe(Effect.andThen(refuseAtDoor(path)), Effect.mapError(refusedAtDoor))
   return yield* resolvedPath(path)
 })
 
@@ -2236,25 +2235,35 @@ const judgeParent = Effect.fn("Storage.judgeParent")(function*(parent: string, f
 /**
  * On Windows, refuses `path`, a path a setting names, where a part of it the
  * resolve reads, the path itself or a folder above it as written, up to its
- * root, is refused by how Windows reads it (`heldToWindowsReading`), naming
- * that part: the walk to the part that is there reads each, and `realpath`
- * opens it, so that a part Windows reads as a device, as the `NUL` of
- * `<folder>\NUL\state` is, would be opened as one. Reads text and opens
- * nothing.
+ * root as Windows reads it, which no part is, is refused by how Windows
+ * reads it (`heldToWindowsReading`), naming that part: the walk to the part
+ * that is there reads each, and `realpath` opens it, so that a part Windows
+ * reads as a device, as the `NUL` of `<folder>\NUL\state` is, would be
+ * opened as one. Reads text and opens nothing.
  */
 const refusePartsByReading = Effect.fn("Storage.refusePartsByReading")(function*(path: string) {
   if (!onWindows) return undefined
   const paths = yield* Path.Path
-  for (let part = path;; part = paths.dirname(part)) {
+  yield* heldToWindowsReading(path)
+  const { root } = yield* windowsNameOf(path)
+  for (let part = paths.dirname(path);; part = paths.dirname(part)) {
     const at = part
+    // The root of the drive or the share, as Windows reads it, holds every part and is no part of its own: Node's
+    // `dirname` walks past a share's root, and gives an extended drive's root in a form Node reads as the volume.
+    if (WindowsPaths.isRoot(openedByNode(at), root)) return undefined
     yield* heldToWindowsReading(at).pipe(
-      Effect.mapError((refused) =>
-        at === path ? refused : new StorageUnavailable({ path, reason: `its part ${at}: ${refused.reason}` })
-      )
+      Effect.mapError((refused) => new StorageUnavailable({ path, reason: `its part ${at}: ${refused.reason}` }))
     )
     if (paths.dirname(at) === at) return undefined
   }
 })
+
+/**
+ * `path` as Node's file calls open it on Windows, in the extended form
+ * (`win32.toNamespacedPath`), a device path's `\\.\` read as `\\?\`, as
+ * the contract writes Windows' reading of it.
+ */
+const openedByNode = (path: string) => win32.toNamespacedPath(path).replace(/^\\\\\.\\/u, "\\\\?\\")
 
 /** `name`, a name in the extended form, as `refuseAnotherEntry` compares it: without its ending separators, in one case. */
 const comparableName = (name: string) => WindowsPaths.withoutEndingSeparators(name).toUpperCase()
@@ -2269,16 +2278,14 @@ const comparableName = (name: string) => WindowsPaths.withoutEndingSeparators(na
  * separators at their end and in one letter case. Reads text and opens
  * nothing.
  */
-const refuseAnotherEntry = (path: string, judged: string) => {
-  const opened = win32.toNamespacedPath(path).replace(/^\\\\\.\\/u, "\\\\?\\")
-  return comparableName(opened) === comparableName(judged) ? Effect.void : Effect.fail(
-    new StorageUnavailable({
-      path,
-      reason: `Windows reads it as ${judged}, and Node, which resolves it, as ${opened}, another entry: name it as `
-        + "Windows reads it, without a period or a space at the end of a part"
-    })
-  )
-}
+const refuseAnotherEntry = Effect.fn("Storage.refuseAnotherEntry")(function*(path: string, judged: string) {
+  const opened = openedByNode(path)
+  return comparableName(opened) === comparableName(judged) ? undefined : yield* new StorageUnavailable({
+    path,
+    reason: `Windows reads it as ${judged}, and Node, which resolves it, as ${opened}, another entry: name it as `
+      + "Windows reads it, without a period or a space at the end of a part"
+  })
+})
 
 /**
  * On Windows, `path` as Windows reads it, in the extended form, with the root
@@ -2385,6 +2392,7 @@ const refuseLinkAtEnd = Effect.fn("Storage.refuseLinkAtEnd")(function*(path: str
 const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
   if (!onWindows) return undefined
   const named = yield* windowsNameOf(path)
+  yield* refuseAnotherEntry(path, named.name)
   // The entry at the path's end, by its name without the separators a folder's name may end with. A drive's or a
   // share's root, which no folder holds and which is no link, has nothing to read.
   const end = WindowsPaths.withoutEndingSeparators(named.name)

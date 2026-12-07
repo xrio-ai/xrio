@@ -811,8 +811,9 @@ const flaggedSettings = {
     anchor: anchoredCommand,
     description: "The browser to run, a build of Xrio Browser: by default the build xrio browser install or update "
       + "made the default for this release, in --browser-directory. A name without a /, such as chrome, is looked "
-      + "up in PATH, or in /usr/bin:/bin without it, and the first file of that name is the one run: one that cannot run fails the "
-      + "start, which tries no later folder"
+      + "up in PATH, or in /usr/bin:/bin without it but on Windows, and the first file of that name is the one run: "
+      + "one that cannot run fails the start, which tries no later folder; on Windows an entry of PATH that is not "
+      + "fully qualified is passed over, and without PATH a name alone is found nowhere"
       + relativePathClause
   }),
   // Made from its default only where it is needed (`browserDirectoryOf`), so that a default that cannot be made,
@@ -1850,11 +1851,19 @@ const fileKeys = allSettings.map((setting) => setting.names.key)
  * be run, as one whose executable is gone, and so must not fail on it; and
  * for the commands that start no browser, `xrio status`, `xrio stop` and
  * `xrio browser apparmor-profile`, which a default build that is refused, as
- * one whose folder is not this user's alone, must not stop.
+ * one whose folder is not this user's alone, must not stop. On Windows such a
+ * read also leaves the browser directory as written, unresolved, for the
+ * same reason.
  */
 export const readSettings = Effect.fn("Settings.read")(
   function*(config: Option.Option<string>, flags: SettingsFlags, options: { readonly resolveDefault?: boolean } = {}) {
-    const files = yield* load(config, fileKeys, yield* Place)
+    const place = yield* Place
+    const files = yield* load(config, fileKeys, place)
+    // On Windows, a read without the default build leaves the browser directory as written, unresolved: each command
+    // that reads so either uses no browser directory, as `xrio status` and `xrio stop`, or opens it through a door of
+    // its own, as `xrio browser install`'s open, so its door here could only refuse, or wait on a share that stalls,
+    // where the command does not need it.
+    const asWritten = options.resolveDefault === false && place.platform === "win32"
     const reads = yield* Effect.all({
       ...flags,
       proxy: proxy.read,
@@ -1867,17 +1876,11 @@ export const readSettings = Effect.fn("Settings.read")(
       // options are made (`engineOptionsFor`), the location database's setting kept as written for
       // `xrio browser update`, which writes there; the state directory as Storage opens it.
       Effect.flatMap((read) =>
-        Effect.map(
+        asWritten ? Effect.succeed(read) : Effect.map(
           Effect.transposeOption(Option.map(
             read.browserDirectory.value,
             (directory) =>
               ownFolderPathOf(directory, describeSource(read.browserDirectory.names, read.browserDirectory.source))
-                .pipe(
-                  // A command that starts no browser uses no browser directory, and a refused one must not stop it,
-                  // as a refused default build does not: the door refused it before anything opened it.
-                  Effect.catchTag("SettingProblem", (problem) =>
-                    options.resolveDefault === false ? Effect.succeed(directory) : Effect.fail(problem))
-                )
           )),
           (value) => ({ ...read, browserDirectory: { ...read.browserDirectory, value } })
         )

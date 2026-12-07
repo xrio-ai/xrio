@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { WindowsSecurity } from "@xrio-dev/engine"
+import { WindowsEntryCalls, WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
-import { Effect, Option, Result } from "effect"
+import { Duration, Effect, Option, Result } from "effect"
+import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
 import { folderNameOf, nameOf } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
 import { browserFileOf, engineOptionsFor, valuesOf } from "../src/Settings.ts"
@@ -349,5 +351,62 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       const reads = Option.getOrThrow(read.reads)
       assert.deepStrictEqual(reads.browserDirectory.value, Option.some(directory))
       assert.isFalse(existsSync(directory))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "take, for a read without the default build, a browser directory as written, waiting on no read of it that stalls",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* folder
+        const directory = join(root, "browsers")
+        // Every call of Windows' about an entry stalls for 30 seconds, as on a share that stalls at an open: a read
+        // that waited on one would not end within the case's bound.
+        const stalled = WindowsEntryCalls.throughWorker(new URL("./EveryCallStalls.ts", import.meta.url))
+        const read = yield* readIn(root, ["--browser-directory", directory], { resolveDefault: false }).pipe(
+          Effect.provideService(WindowsEntryCalls.Calls, stalled),
+          Effect.timeout(Duration.seconds(10))
+        )
+        assert.isTrue(Option.isNone(read.problem))
+        assert.deepStrictEqual(Option.getOrThrow(read.reads).browserDirectory.value, Option.some(directory))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("pass over a search path entry that Windows and Node read as two folders, naming it", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      // The browser is in `bin` alone; Windows reads `bin.` as `bin`, and Node's file calls would look in `bin.`.
+      mkdirSync(join(root, "bin"))
+      writeFileSync(join(root, "bin", "chrome.exe"), "")
+      const entry = join(root, "bin.")
+      const place = { workingDirectory: root, platform: process.platform, home: root }
+      const refused = yield* outcomeOf(browserFileOf("chrome.exe", entry).pipe(Effect.provideService(Place, place)))
+      assert.include(
+        refused,
+        `Passed over, as Windows would not read it as written: ${entry}, since Windows reads it as `
+      )
+      assert.include(refused, ", another entry: name it as Windows reads it")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("find a browser named alone in the search path Windows gives as Path, when no search path is given", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const holds = join(root, "bin")
+      mkdirSync(holds)
+      writeFileSync(join(holds, "chrome.exe"), "")
+      // A process given its search path as Windows gives it, `Path`, and no `PATH`.
+      const printed = yield* Effect.callback<string, Error>((resume) => {
+        const child = execFile(
+          process.execPath,
+          [fileURLToPath(new URL("./NamedAloneLookup.ts", import.meta.url)), "chrome.exe"],
+          {
+            cwd: root,
+            timeout: 30_000,
+            env: { Path: holds, SystemRoot: process.env["SystemRoot"] ?? "C:\\Windows" }
+          },
+          (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim()) : Effect.fail(error))
+        )
+        return Effect.sync(() => child.kill())
+      })
+      assert.strictEqual(printed, join(holds, "chrome.exe"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

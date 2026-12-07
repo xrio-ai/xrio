@@ -66,9 +66,27 @@ const linkAtEnd = "it is a link or a junction, so what the resolve opens at its 
 const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is "
   + "not read before the path is resolved: name what it leads to"
 
+/**
+ * Whether Windows' reading of `given`, the table's `answer`, names another entry than Node's reading of it, which the
+ * resolve opens: a part that ends in a period or a space. A path in the extended form is opened as written, so
+ * Windows is not asked to read it, and is none such.
+ */
+const readsAsTwoEntries = (given: string, answer: string | undefined) => {
+  if (answer === undefined || /^\\\\[?.]\\/u.test(given)) return false
+  const extended = /^[A-Za-z]:\\/u.test(answer)
+    ? `\\\\?\\${answer}`
+    : answer.startsWith("\\\\")
+    ? `\\\\?\\UNC\\${answer.slice(2)}`
+    : answer
+  return comparableName(win32.toNamespacedPath(given)) !== comparableName(extended)
+}
+
+/** `name` without the separators at its end, in one letter case, as the door compares two readings of a path. */
+const comparableName = (name: string) => name.replace(/\\+$/u, "").toUpperCase()
+
 /** Why the walk refuses a link or a junction at `part` that appeared after the door read the path, following it not. */
 const appeared = (part: string) =>
-  `${part} became a link or a junction after the path was read, so what the resolve opens at its end is what it leads to, `
+  `${part} became a link or a junction after the path was read, so what the resolve opens there is what it leads to, `
   + "which is not read before the path is resolved: name what it leads to"
 
 /** The ways in of a folder of `xrio`'s own, which read the folder that holds it before anything resolves the path. */
@@ -435,6 +453,44 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
+      "refuses at each way in that opens a folder a path whose part ends in a period, which Windows and Node read as two folders",
+      () =>
+        Effect.gen(function*() {
+          // `State` and `State.` are two folders: Windows reads `State.\child` as `State\child`, whose holder the door
+          // would judge, and Node's `realpath` would open `State.\child`.
+          const parent = yield* folder
+          for (const made of ["State", "State."]) {
+            mkdirSync(win32.toNamespacedPath(join(parent, made, "child")), { recursive: true })
+          }
+          const given = join(parent, "State.", "child")
+          for (const [name, wayIn] of Object.entries(foldersOpened)) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.strictEqual(refused.path, given, name)
+            assert.include(refused.reason, ", another entry: name it as Windows reads it", name)
+          }
+          assert.deepStrictEqual(readdirSync(win32.toNamespacedPath(join(parent, "State.", "child"))), [])
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes a path given in the extended form, on a drive and through a share, whose parts are its own, reading no root as a part",
+      () =>
+        Effect.gen(function*() {
+          // Node's `dirname` walks past a share's root, and gives a drive's root in the extended form as Node reads
+          // the volume: neither is a part of the path, and neither refuses it.
+          const parent = realpathSync.native(yield* folder)
+          mkdirSync(join(parent, "inside"))
+          const onShare = `\\\\?\\UNC\\localhost\\${parent[0]}$\\${parent.slice(3)}\\inside`
+          for (const given of [win32.toNamespacedPath(join(parent, "inside")), onShare]) {
+            for (const wayIn of [waysIn.systemPath, waysIn.ownFolderPath]) {
+              const found = yield* Effect.result(wayIn(given))
+              assert.isTrue(Result.isSuccess(found), `${given}: ${Result.isFailure(found) ? found.failure.reason : ""}`)
+            }
+          }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
       "holds each spelling of the contract's table to the rule as a state directory, and reaches what Node reaches for one it takes, connecting to no pipe",
       () =>
         Effect.gen(function*() {
@@ -481,6 +537,13 @@ describe.runIf(onWindows)(
             }
             if (unserved.has(given)) {
               assert.strictEqual(refusal?.path, given, given)
+              continue
+            }
+            // A part that ends in a period or a space, which Windows' reading drops and Node's keeps, names two
+            // entries: refused at the door, before anything is opened (`refuseAnotherEntry`).
+            if (readsAsTwoEntries(given, spelling.answer)) {
+              assert.strictEqual(refusal?.path, given, given)
+              assert.include(refusal?.reason, ", another entry: name it as Windows reads it", given)
               continue
             }
             // Taken: the look reaches what Node's own lstat and realpath reach. A folder found is given, or refused by its

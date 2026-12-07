@@ -73,6 +73,12 @@ const engineIn = (root: string, args: ReadonlyArray<string>, platform: NodeJS.Pl
 const linksRefusedAtTheirEnd = process.platform === "win32"
 
 /**
+ * On Windows, where through a share a file opens by a name with a separator at its end, a file a setting names so is
+ * refused before anything opens it (SettingsWindowsPaths.test.ts); elsewhere the separator is kept.
+ */
+const separatorAfterFileRefused = process.platform === "win32"
+
+/**
  * The problem the settings read with `args` in `folder` are refused with on `platform`, or "taken"; on Windows with
  * the variables its folders are read from, each a full path of Windows' that names nothing here.
  */
@@ -187,9 +193,7 @@ describe("path settings", () => {
     Effect.gen(function*() {
       const { first, link, root } = yield* folders
       const via = linksRefusedAtTheirEnd ? first : link
-      // On Windows, where through a share a file opens by a name with a separator at its end, a file a setting names
-      // so is refused before anything opens it (SettingsWindowsPaths.test.ts); elsewhere the separator is kept.
-      if (!linksRefusedAtTheirEnd) {
+      if (!separatorAfterFileRefused) {
         // The system refuses a file followed by a separator, as a folder that is not there.
         const asFolder = `${join(first, "chrome")}${sep}`
         const engine = yield* engineIn(root, ["--browser", asFolder])

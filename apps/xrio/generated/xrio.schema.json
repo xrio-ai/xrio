@@ -11,7 +11,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(?:[^\\u0000\\uFFFD\\uD800-\\uDFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF])+$",
-      "description": "The browser to run, a build of Xrio Browser: by default the build xrio browser install or update made the default for this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH, or in /usr/bin:/bin without it, and the first file of that name is the one run: one that cannot run fails the start, which tries no later folder; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder; on Windows a path from a drive's current folder, as C:folder, or from the current drive's root, as \\folder, is refused"
+      "description": "The browser to run, a build of Xrio Browser: by default the build xrio browser install or update made the default for this release, in --browser-directory. A name without a /, such as chrome, is looked up in PATH, or in /usr/bin:/bin without it but on Windows, and the first file of that name is the one run: one that cannot run fails the start, which tries no later folder; on Windows an entry of PATH that is not fully qualified is passed over, and without PATH a name alone is found nowhere; a relative path is read from the config file's folder, or for a flag or a variable from the working directory, and in the file a leading ~/ is the home folder; on Windows a path from a drive's current folder, as C:folder, or from the current drive's root, as \\folder, is refused"
     },
     "browserDirectory": {
       "type": "string",
