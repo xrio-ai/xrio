@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Holds the manual release gate and both registry credentials to the
+// hosted job's two publishing steps. No workflow or registry is invoked.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { parse } from "yaml"
+
+const path = new URL("../../.github/workflows/publish-packages.yml", import.meta.url)
+const source = readFileSync(path, "utf8")
+const workflow = parse(source)
+assert.deepEqual(workflow.on, {
+  workflow_dispatch: {
+    inputs: {
+      tag: { description: "Published stable release tag (vMAJOR.MINOR.PATCH)", required: true, type: "string" }
+    }
+  }
+})
+assert.deepEqual(workflow.permissions, {})
+assert.deepEqual(workflow.concurrency, { group: "publish-packages", "cancel-in-progress": false })
+assert.equal(workflow.env, undefined)
+
+assert.deepEqual(Object.keys(workflow.jobs), ["publish"])
+const job = workflow.jobs.publish
+assert.equal(
+  job.if,
+  [
+    "github.event_name == 'workflow_dispatch'",
+    "github.repository == 'xrio-dev/xrio'",
+    "github.event.repository.visibility == 'public'",
+    "github.ref == 'refs/heads/main'",
+    "github.actor_id == '107770894'",
+    "github.triggering_actor == github.actor"
+  ].join(" && ")
+)
+assert.equal(job["runs-on"], "ubuntu-24.04")
+assert.deepEqual(job.permissions, { contents: "read" })
+assert.equal(job.env, undefined)
+
+const input = "${{ inputs.tag }}"
+const npm = "${{ secrets.NPM_TOKEN }}"
+const pypi = "${{ secrets.PYPI_TOKEN }}"
+const token = "${{ github.token }}"
+const [checkout, node, prepare, python, publishNpm, publishPyPI] = job.steps
+assert.equal(job.steps.length, 6)
+assert.match(checkout.uses, /^actions\/checkout@[0-9a-f]{40}$/u)
+assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false })
+assert.equal(node.run, "bash infra/release/install-node.sh")
+assert.deepEqual(prepare.env, { GITHUB_TOKEN: token, TAG: input })
+assert.equal(
+  prepare.run,
+  "bash infra/release/prepare-package-publish.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$RUNNER_TEMP/packages\""
+)
+assert.equal(python.run, "bash infra/release/install-python.sh")
+assert.deepEqual(publishNpm.env, { NODE_AUTH_TOKEN: npm, TAG: input })
+assert.equal(publishNpm.run, "bash infra/release/publish-npm.sh \"$TAG\" \"$RUNNER_TEMP/packages\"")
+assert.deepEqual(publishPyPI.env, { UV_PUBLISH_TOKEN: pypi, TAG: input })
+assert.match(publishPyPI.run, /uv --no-config publish --trusted-publishing never --no-attestations/u)
+assert.match(publishPyPI.run, /cd "\$RUNNER_TEMP\/packages"/u)
+assert.match(
+  publishPyPI.run,
+  /--publish-url https:\/\/upload\.pypi\.org\/legacy\/ --check-url https:\/\/pypi\.org\/simple\//u
+)
+assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$version\.tar\.gz"\n$/u)
+assert.deepEqual(source.match(/\bsecrets\b/gu), ["secrets", "secrets"])
+assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
+assert.equal(job["continue-on-error"], undefined)
+process.stdout.write(
+  "publish-packages.yml keeps registry tokens in the upload steps of a manually started hosted job\n"
+)

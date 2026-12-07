@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Gives the registry steps the five archives of the published stable
+# release. Check the version tag, asset digests and SHA256SUMS before any
+# registry credential is available.
+set -euo pipefail
+
+die() {
+  echo "prepare-package-publish.sh: $*" >&2
+  exit 1
+}
+
+(($# == 3)) || die "usage: prepare-package-publish.sh <owner/name> <tag> <out>"
+repository=$1
+tag=$2
+out=$3
+here=$(dirname "$0")
+# shellcheck source=github-api.sh
+source "$here/github-api.sh"
+github_needs "$repository"
+
+[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "expected a stable v<version> tag"
+version=${BASH_REMATCH[1]}
+commit=$(git rev-parse --verify "refs/tags/$tag^{commit}") || die "$tag is not in the checkout"
+bash "$here/check-package-tag.sh" "$tag" "$commit" public
+[[ ! -e $out && ! -L $out ]] || die "$out already exists"
+
+work=$(mktemp -d -- "$(dirname "$out")/package-publish.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/packages"
+
+read_release() {
+  github --fail --output "$work/release.json" "$api/repos/$repository/releases/tags/$tag" || return 1
+  json '
+    const stable = value.tag_name === args[0] && value.draft === false && value.prerelease === false
+      && typeof value.published_at === "string" && value.published_at.length > 0
+      && Number.isSafeInteger(value.id) && Array.isArray(value.assets)
+    return stable ? value.id : undefined
+  ' "$tag" <"$work/release.json"
+}
+
+id=$(read_release) || die "$tag has no published stable release"
+assets=$(assets_digest <"$work/release.json")
+npm=(xrio-contract xrio-dev xrio-sdk)
+for name in "SHA256SUMS" "${npm[@]/%/-$version.tgz}" "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"; do
+  release_asset "$repository" "$work/release.json" "$name" "$work/packages/$name" >/dev/null ||
+    die "cannot verify $name of $tag"
+done
+mv -- "$work/packages/SHA256SUMS" "$work/SHA256SUMS"
+bash "$here/check-sums.sh" "$work/packages" "$work/SHA256SUMS"
+
+for name in "${npm[@]}"; do
+  archive="$work/packages/$name-$version.tgz"
+  tar -xzOf "$archive" package/package.json | json '
+    const [name, version] = args
+    const publishable = value.private === undefined || value.private === false
+    return value.name === name && value.version === version && publishable ? "" : undefined
+  ' "$name" "$version" >/dev/null || die "$name-$version.tgz is not a publishable package of this release"
+done
+
+[[ $(read_release) == "$id" && $(assets_digest <"$work/release.json") == "$assets" ]] ||
+  die "$tag's release changed while downloading its packages"
+tag_names "$repository" "$tag" "$commit" || die "$tag no longer names the checked commit"
+mv -T -- "$work/packages" "$out"

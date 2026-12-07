@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds every workflow of the repository to publishing only on a person's
-// action: a step that publishes runs only in a job that nothing but a
-// release's publishing starts, `release: published`, which a person does,
-// since no workflow publishes a release.
+// action: a step that publishes runs only after release publication or in
+// the dedicated manual package publishing workflow. No workflow publishes
+// a GitHub release.
 //
 // An unlisted action may create a release. Local reusable workflows are
 // checked in the caller's event context. For a shell step,
@@ -26,6 +26,7 @@ import { commandLines } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const workflows = ".github/workflows"
+const manualPackages = "publish-packages.yml"
 
 // These actions do not publish a release, package or image. Attestation
 // writes a transparency record when the repository is public.
@@ -133,15 +134,16 @@ const publishingLine = (run, directory, read, gated) => {
   const pending = [{ path: "", directory }]
   while (pending.length > 0) {
     const { path, directory: workingDirectory } = pending.shift()
+    // Tests can invoke the real publishing script with a stand-in registry
+    // command, or quote an invocation while checking a workflow's text.
+    if (isTest(path)) continue
     const lines = commandLines(path ? read(path) : run, path)
+    const match = lines.find((line, index) =>
+      publishesRelease(line, lines[index - 1] ?? "", path)
+      || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
+    )
+    if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
     const script = lines.join("\n")
-    if (!isTest(path)) {
-      const match = lines.find((line, index) =>
-        publishesRelease(line, lines[index - 1] ?? "", path)
-        || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
-      )
-      if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
-    }
     if (path === "" || /\.(?:sh|mjs|py)$/u.test(path)) {
       for (const folder of directories(script, workingDirectory)) {
         for (const named of namedFiles(script, new Set([folder, dirname(path), ""]))) {
@@ -166,8 +168,8 @@ const publishing = (step, directory, read, gated) => {
     : undefined
 }
 
-// The publishing steps of every workflow that run on more than a release's
-// publishing, as "<file>: <job>, step <n>", with the files <edited> gives.
+// The publishing steps of every workflow that run on more than a person's
+// action, as "<file>: <job>, step <n>", with the files <edited> gives.
 const problems = (edited = {}) => {
   const read = reader(edited)
   const found = []
@@ -188,6 +190,8 @@ const problems = (edited = {}) => {
     const on = workflow.on ?? workflow[true]
     const direct = ancestors.length === 0
     const onlyPublished = direct && JSON.stringify(on) === JSON.stringify({ release: { types: ["published"] } })
+    const onlyDispatched = direct && file === manualPackages && Object.keys(on ?? {}).length === 1
+      && Object.hasOwn(on, "workflow_dispatch")
     const releaseTypes = on?.release?.types
     const publishedAlone = direct
       && Array.isArray(releaseTypes) && releaseTypes.length === 1 && releaseTypes[0] === "published"
@@ -199,7 +203,7 @@ const problems = (edited = {}) => {
       const job = jobs[name] ?? {}
       const condition = typeof job.if === "string" ? job.if : ""
       const needs = [job.needs ?? []].flat()
-      const result = inheritedGate || onlyPublished
+      const result = inheritedGate || onlyPublished || onlyDispatched
         || (publishedAlone && releaseEvent.test(condition) && !condition.includes("||"))
         || (!statusFunction.test(condition) && needs.some((need) => isGated(need)))
       gates.set(name, result)
@@ -234,6 +238,18 @@ const problems = (edited = {}) => {
 const text = (path) => readFileSync(join(root, path), "utf8")
 // Each edit: what it does, the file, the text it replaces and its replacement.
 const edits = [
+  [
+    "npm and PyPI publication also started by a tag push",
+    `${workflows}/${manualPackages}`,
+    "on:\n",
+    "on:\n  push:\n    tags: ['v*']\n"
+  ],
+  [
+    "npm and PyPI publication also callable by another workflow",
+    `${workflows}/${manualPackages}`,
+    "on:\n",
+    "on:\n  workflow_call:\n"
+  ],
   [
     "npm publish in the package release's draft job",
     `${workflows}/package-release.yml`,
