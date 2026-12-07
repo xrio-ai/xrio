@@ -5776,10 +5776,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { drawnSizes, html, navigation } = retained
         if (navigation.response === undefined) return undefined
-        return yield* judge({ html, url: navigation.url }, request.url, navigation.response, "headless", drawnSizes).pipe(
-          Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
-          Effect.orElseSucceed(() => undefined)
-        )
+        return yield* judge({ html, url: navigation.url }, request.url, navigation.response, "headless", drawnSizes)
+          .pipe(
+            Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
+            Effect.orElseSucceed(() => undefined)
+          )
       })
       // Every wait on the page from here to the last capture, as one, raced
       // with the browser's failure of the page, so that the failure ends
@@ -5897,10 +5898,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
-        : yield* judge({ html, url }, request.url, navigation.response, "headless", drawnSizes).pipe(Effect.catch((error) => {
-          operationError = recordFailure(error)
-          return Effect.succeed("error" as const)
-        }))
+        : yield* judge({ html, url }, request.url, navigation.response, "headless", drawnSizes).pipe(
+          Effect.catch((error) => {
+            operationError = recordFailure(error)
+            return Effect.succeed("error" as const)
+          })
+        )
       // An `error` with no failure beside it is a page that loaded and says it failed, which a reader of the
       // result would otherwise take for a navigation that failed.
       if (verdict === "error" && operationError === undefined) {

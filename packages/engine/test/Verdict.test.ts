@@ -176,7 +176,8 @@ describe("judge", () => {
   it("calls a sign-in page that the page asked for led to, at an address that names a check for bots, blocked", () => {
     const home = "https://jobs.test/"
     // Where a refused page replaced itself once its check ran, or a redirect led, on the site's accounts host.
-    const botDetection = "https://accounts.jobs.test/auth?continue=https%3A%2F%2Fjobs.test%2F&from=bot-detection-anonymous"
+    const botDetection =
+      "https://accounts.jobs.test/auth?continue=https%3A%2F%2Fjobs.test%2F&from=bot-detection-anonymous"
     assert.strictEqual(signInAt(botDetection, home), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt(botDetection, home, 401), "blocked")
