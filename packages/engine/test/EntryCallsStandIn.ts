@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A stand-in for `FileReaderWorker.ts`, which `WindowsFileReads.throughWorker`
-// starts in its place in WindowsFileReads.test.ts: it reads no file, and
+// A stand-in for `EntryCallsWorker.ts`, which `WindowsEntryCalls.throughWorker`
+// starts in its place in WindowsEntryCalls.test.ts: it reads no file, and
 // answers each request by what its path asks, on any system.
 // - `hold:<ms>`: holds this thread in one synchronous wait of that long, as a
 //   call through `node:ffi` to a file system that stalls would, then answers
@@ -14,7 +14,7 @@
 //   access list, or, for a read that asks for no bytes, the file alone; and
 //   to a request to make a folder, that it made it.
 import { parentPort } from "node:worker_threads"
-import type { Answer, Request } from "../src/WindowsFileReads.ts"
+import type { Answer, Request } from "../src/WindowsEntryCalls.ts"
 
 // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker thread's port, which takes no origin; the rule is for a window's.
 const answer = (given: Answer) => parentPort?.postMessage(given)

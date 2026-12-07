@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // On Windows, Storage reads an entry's owner and list, and makes a private
 // folder, through synchronous calls through `node:ffi`, made on a worker
-// (`WindowsFileReads.Calls`), so that a file system that stalls at an open
+// (`WindowsEntryCalls.Calls`), so that a file system that stalls at an open
 // holds that worker and not the thread whose deadline is waiting. These cases
 // give a worker that holds each call, or each make alone, past the wait
-// (FileReaderStalls.ts, FolderMakeStalls.ts), as a share that stalls would.
+// (EveryCallStalls.ts, FolderMakeStalls.ts), as a share that stalls would.
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { WindowsFileReads } from "@xrio-dev/engine"
+import { WindowsEntryCalls } from "@xrio-dev/engine"
 import { systemPath } from "@xrio-dev/engine/test/Paths"
 import { Duration, Effect, FileSystem } from "effect"
 import { existsSync } from "node:fs"
@@ -23,14 +23,14 @@ const stateDirectory = Effect.flatMap(
 
 /** Runs `effect` with every read of an entry's owner and list held in its worker for 30 seconds. */
 const stalled = Effect.provideService(
-  WindowsFileReads.Calls,
-  WindowsFileReads.throughWorker(new URL("./FileReaderStalls.ts", import.meta.url))
+  WindowsEntryCalls.Calls,
+  WindowsEntryCalls.throughWorker(new URL("./EveryCallStalls.ts", import.meta.url))
 )
 
 /** Runs `effect` with each read made as the worker makes it, and each make of a folder held in it for 30 seconds. */
 const makeStalled = Effect.provideService(
-  WindowsFileReads.Calls,
-  WindowsFileReads.throughWorker(new URL("./FolderMakeStalls.ts", import.meta.url))
+  WindowsEntryCalls.Calls,
+  WindowsEntryCalls.throughWorker(new URL("./FolderMakeStalls.ts", import.meta.url))
 )
 
 describe.runIf(process.platform === "win32")("the state directory's reads on Windows, held where they stall", () => {

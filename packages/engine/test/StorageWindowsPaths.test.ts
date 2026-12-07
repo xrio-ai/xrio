@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Result } from "effect"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { Effect, FileSystem, Result } from "effect"
+import { execFileSync } from "node:child_process"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -41,6 +52,7 @@ const waysIn = {
   findStateDirectory: (path: string) => Effect.asVoid(Storage.findStateDirectory(path)),
   findOwnFolder: (path: string) => Effect.asVoid(Storage.findOwnFolder(path)),
   openStateDirectory: (path: string) => Effect.asVoid(Storage.openStateDirectory(path)),
+  ownFolderPath: (path: string) => Effect.asVoid(Storage.ownFolderPath(path)),
   systemPath: (path: string) => Effect.asVoid(Storage.systemPath(path))
 }
 
@@ -48,11 +60,24 @@ const waysIn = {
 const linkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not "
   + "read before the path is resolved: name the folder it leads to"
 
-/** The ways in that open a folder, and so read the folder that holds it before anything resolves the path. */
+/**
+ * Why `systemPath`, the way in of a file a setting names, refuses a path whose end is a link or a junction, which its
+ * door follows not either.
+ */
+const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is "
+  + "not read before the path is resolved: name what it leads to"
+
+/** Why the walk refuses a link or a junction at `part` that appeared after the door read the path, following it not. */
+const appeared = (part: string) =>
+  `${part} became a link or a junction after the path was read, so what the resolve opens there is what it leads to, `
+  + "which is not read before the path is resolved: name what it leads to"
+
+/** The ways in of a folder of `xrio`'s own, which read the folder that holds it before anything resolves the path. */
 const foldersOpened = {
   findStateDirectory: waysIn.findStateDirectory,
   findOwnFolder: waysIn.findOwnFolder,
-  openStateDirectory: waysIn.openStateDirectory
+  openStateDirectory: waysIn.openStateDirectory,
+  ownFolderPath: waysIn.ownFolderPath
 }
 
 /** Whether `spelling` is one the folder's rule refuses: all the read refuses but a separator at the end, which a folder may have. */
@@ -64,6 +89,27 @@ const folder = Effect.acquireRelease(
   Effect.sync(() => mkdtempSync(join(tmpdir(), "storage-windows-paths-"))),
   (made) => Effect.sync(() => rmSync(win32.toNamespacedPath(made), { recursive: true, force: true }))
 )
+
+/** Windows' own `subst.exe`, by its full path. */
+const subst = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "subst.exe")
+
+/**
+ * A drive of its own whose root is `target`, a folder this case made private, so that the root passes the rule on the
+ * folder that holds a path, as the runner's own drives' roots, where Users may add folders, do not: a letter read as
+ * free, mapped by Windows' own `subst.exe` and unmapped when the scope closes, however the case ends. Gives the drive,
+ * as `Z:`.
+ */
+const privateDrive = (target: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const letter = "ZYXWVUTSRQPONMLKJIHG".split("").find((candidate) => !existsSync(`${candidate}:\\`))
+      assert.isDefined(letter, "a free drive letter")
+      const drive = `${letter}:`
+      execFileSync(subst, [drive, target])
+      return drive
+    }),
+    (drive) => Effect.sync(() => execFileSync(subst, [drive, "/D"]))
+  )
 
 /** Time for the pipe's server to take a connection any way in made. */
 const connectionTime = Effect.promise(() => setTimeout(1_000))
@@ -88,8 +134,6 @@ const doorWords = [
   "Windows could not read it as a path",
   "reading the full path Windows reads it as failed",
   "Node, which opens it",
-  "it leads by a link to",
-  "which is neither a full path nor one from the link's folder",
   "the folder it is in",
   "no folder above it is there"
 ]
@@ -176,19 +220,13 @@ describe.runIf(onWindows)(
             `\\\\?\\${place.drive}\\..\\pipe\\${pipe}`,
             `\\\\?\\UNC\\localhost\\${place.shareName}\\..\\pipe\\${pipe}`
           ]
-          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of it, where a
-          // way in reads the path whole first, as each that opens a folder does; at `systemPath`, by the walk's own
-          // refusal of a `..` in the extended form, which comes first there. Either way before anything opens it.
+          // Refused in the words of the rule (`WindowsPaths.problemOf`), which name Node's own reading of it, at each
+          // way in's door, which reads the path whole before anything opens it.
           const reading = yield* WindowsSecurity.reading(place.base)
-          const walked = "its part \"..\" is not read in a path given in its extended form, where Windows and the path "
-            + "module may read it otherwise: name the folder without it"
           for (const given of byNode) {
             const rule = WindowsPaths.problemOf(given, reading)
             assert.include(rule, `Node, which opens it, reads it as ${win32.toNamespacedPath(given)}`, given)
-            yield* refusedAtEachWayIn(
-              given,
-              (name) => (name === "systemPath" ? walked : rule)
-            )
+            yield* refusedAtEachWayIn(given, () => rule)
           }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
@@ -202,32 +240,17 @@ describe.runIf(onWindows)(
           const pipe = `xrio-storage-link-${process.pid}-${Date.now()}`
           const served = yield* servedPipe(pipe)
           const parent = yield* folder
-          const rows = new Map(
-            spellingsAt(placeOf(join(parent, "norm"), pipe)).filter(refusedAsFolder).map((row) => [row.given, row])
-          )
-          // A symbolic link to a file's name, which `realpath` opens as the pipe it names, as a hosted runner showed.
-          // Each target as Windows follows it, a row of the contract's table: Node's `readlink` gives the first as
-          // `\??\pipe\<name>`, which names it in the extended form.
+          // A symbolic link to a file's name, which `realpath` opens as the pipe it names, as a hosted runner showed,
+          // refused as a link at each way in's door, which follows none, and reads nothing it leads to.
           for (
-            const [name, target, reached] of [
-              ["by-name", `\\\\.\\pipe\\${pipe}`, `\\\\?\\pipe\\${pipe}`],
-              ["by-share", `\\\\localhost\\pipe\\${pipe}`, `\\\\localhost\\pipe\\${pipe}`]
+            const [name, target] of [
+              ["by-name", `\\\\.\\pipe\\${pipe}`],
+              ["by-share", `\\\\localhost\\pipe\\${pipe}`]
             ] as const
           ) {
             const link = join(parent, name)
             symlinkSync(target, link, "file")
-            const row = rows.get(reached)
-            assert.isDefined(row, reached)
-            if (row === undefined) continue
-            // Refused as a link at the door where a way in opens a folder, which follows none; at `systemPath`,
-            // which has no door, by its target's own refusal.
-            yield* refusedAtEachWayIn(
-              link,
-              (wayIn) =>
-                wayIn === "systemPath"
-                  ? `it leads by a link to ${reached}, which is refused: ${reasonOf(row)}`
-                  : linkAtEnd
-            )
+            yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? fileLinkAtEnd : linkAtEnd))
           }
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
@@ -353,11 +376,7 @@ describe.runIf(onWindows)(
           const link = join(yield* folder, "nt-link")
           const target = `\\Device\\NamedPipe\\${pipe}`
           absoluteLink(link, target)
-          const followed = WindowsPaths.followed(link, target)
-          assert.strictEqual(followed._tag, "Refused")
-          if (followed._tag === "Refused") {
-            yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? followed.reason : linkAtEnd))
-          }
+          yield* refusedAtEachWayIn(link, (wayIn) => (wayIn === "systemPath" ? fileLinkAtEnd : linkAtEnd))
           yield* connectionTime
           assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -371,12 +390,151 @@ describe.runIf(onWindows)(
           const given = join(device, "state")
           const reason = reasonOf({ given: device, answer: "\\\\.\\NUL", refused: "noDisk" })
           // Windows reads the folder that holds it, by the full path, as the entry named `NUL`, which is missing, so
-          // the folder above is read in its place; then each way in refuses the part by Windows' reading of it alone,
-          // as the walk to the missing folder reaches it.
-          for (const wayIn of [waysIn.openStateDirectory, waysIn.systemPath]) {
-            const refused = yield* Effect.flip(wayIn(given))
-            assert.deepStrictEqual([refused.path, refused.reason], [device, reason])
+          // the folder above is read in its place; then the state directory's open refuses the part by Windows'
+          // reading of it alone, as the walk to the missing folder reaches it, and the ways in of a path a setting
+          // names refuse the path itself by that part, before the walk, so that the setting is refused with it.
+          const refused = yield* Effect.flip(waysIn.openStateDirectory(given))
+          assert.deepStrictEqual([refused.path, refused.reason], [device, reason])
+          for (const wayIn of [waysIn.systemPath, waysIn.ownFolderPath]) {
+            const refusedAsSetting = yield* Effect.flip(wayIn(given))
+            assert.deepStrictEqual(
+              [refusedAsSetting.path, refusedAsSetting.reason],
+              [given, `its part ${device}: ${reason}`]
+            )
           }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a link or a junction that appears at a missing part after the door read the path, following neither, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const pipe = `xrio-storage-appeared-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          const parent = realpathSync.native(yield* folder)
+          const target = join(parent, "target")
+          mkdirSync(target)
+          // Each link is made once, as the walk reads the missing part, after the door found nothing there.
+          const appearing = (part: string, make: () => void): FileSystem.FileSystem => {
+            let made = false
+            return {
+              ...fileSystem,
+              readLink: (at) =>
+                Effect.suspend(() => {
+                  if (at === part && !made) {
+                    made = true
+                    make()
+                  }
+                  return fileSystem.readLink(at)
+                })
+            }
+          }
+          const cases = [
+            ["junction", (part: string) => symlinkSync(target, part, "junction")],
+            ["to-pipe", (part: string) => symlinkSync(`\\\\.\\pipe\\${pipe}`, part, "file")]
+          ] as const
+          for (const [name, make] of cases) {
+            const part = join(parent, `${name}-file`)
+            const resolved = yield* Effect.flip(
+              Storage.systemPath(join(part, "x")).pipe(
+                Effect.provideService(FileSystem.FileSystem, appearing(part, () => make(part)))
+              )
+            )
+            assert.deepStrictEqual([resolved._tag, resolved.reason], ["RefusedAtDoor", appeared(part)], name)
+            const folderPart = join(parent, `${name}-folder`)
+            const opened = yield* Effect.flip(
+              Storage.openStateDirectory(join(folderPart, "state")).pipe(
+                Effect.provideService(FileSystem.FileSystem, appearing(folderPart, () => make(folderPart)))
+              )
+            )
+            assert.deepStrictEqual([opened.path, opened.reason], [folderPart, appeared(folderPart)], name)
+          }
+          assert.deepStrictEqual(readdirSync(target), [])
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses at each way in that opens a folder a path whose part ends in a period, which Windows and Node read as two folders",
+      () =>
+        Effect.gen(function*() {
+          // `State` and `State.` are two folders: Windows reads `State.\child` as `State\child`, whose holder the door
+          // would judge, and Node's `realpath` would open `State.\child`.
+          const parent = yield* folder
+          for (const made of ["State", "State."]) {
+            mkdirSync(win32.toNamespacedPath(join(parent, made, "child")), { recursive: true })
+          }
+          const given = join(parent, "State.", "child")
+          for (const [name, wayIn] of Object.entries(foldersOpened)) {
+            const refused = yield* Effect.flip(wayIn(given))
+            assert.strictEqual(refused.path, given, name)
+            assert.include(refused.reason, ", another entry: name it as Windows reads it", name)
+          }
+          assert.deepStrictEqual(readdirSync(win32.toNamespacedPath(join(parent, "State.", "child"))), [])
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes a path given in the extended form, on a drive and through a share, whose parts are its own, reading no root as a part",
+      () =>
+        Effect.gen(function*() {
+          // Node's `dirname` walks past a share's root, and gives a drive's root in the extended form as Node reads
+          // the volume: neither is a part of the path, and neither refuses it.
+          const parent = realpathSync.native(yield* folder)
+          mkdirSync(join(parent, "inside"))
+          const onShare = `\\\\?\\UNC\\localhost\\${parent[0]}$\\${parent.slice(3)}\\inside`
+          for (const given of [win32.toNamespacedPath(join(parent, "inside")), onShare]) {
+            for (const wayIn of [waysIn.systemPath, waysIn.ownFolderPath]) {
+              const found = yield* Effect.result(wayIn(given))
+              assert.isTrue(Result.isSuccess(found), `${given}: ${Result.isFailure(found) ? found.failure.reason : ""}`)
+            }
+          }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes a file not made yet whose first part is missing, given in the extended form on a drive and through a share, as written",
+      () =>
+        Effect.gen(function*() {
+          // The walk to the part that is there reaches the root itself, which Node gives on a drive as `\\?\D:\`, the
+          // volume to `realpath`, and on a share without its separator: the root is taken as there, not resolved.
+          const drive = realpathSync.native(yield* folder).slice(0, 2)
+          const missing = `storage-windows-missing-${process.pid}-${Date.now()}`
+          const onDrive = `\\\\?\\${drive}\\${missing}\\location.mmdb`
+          const onShare = `\\\\?\\UNC\\localhost\\${drive.slice(0, 1)}$\\${missing}\\location.mmdb`
+          for (const given of [onDrive, onShare]) {
+            const found = yield* Effect.result(Storage.systemPath(given))
+            assert.strictEqual(Result.isSuccess(found) ? found.success : found.failure.reason, given)
+          }
+          assert.isFalse(existsSync(`${drive}\\${missing}`))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes a browser directory not made yet at the root of a drive whose root passes the holding folder's rule, given in the extended form, as written",
+      () =>
+        Effect.gen(function*() {
+          // The door passes the drive's root as the folder that holds it, so the walk to the part that is there reaches
+          // the root, which Node gives as `\\?\Z:\`, the volume to `realpath`: the root is taken as there, not resolved.
+          const target = join(realpathSync.native(yield* folder), "private")
+          assert.isTrue(yield* AccessList.makePrivateFolder(target))
+          const given = `\\\\?\\${yield* privateDrive(target)}\\browsers`
+          assert.strictEqual(yield* Storage.ownFolderPath(given), given)
+          assert.isFalse(existsSync(join(target, "browsers")))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "makes a state directory not made yet at the root of a drive whose root passes the holding folder's rule, given in the extended form",
+      () =>
+        Effect.gen(function*() {
+          // As above: the walk reaches the drive's root, which is taken as there, and the folder is made in it.
+          const target = join(realpathSync.native(yield* folder), "private")
+          assert.isTrue(yield* AccessList.makePrivateFolder(target))
+          const given = `\\\\?\\${yield* privateDrive(target)}\\state`
+          assert.strictEqual(yield* Storage.openStateDirectory(given), join(target, "state"))
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 
@@ -405,6 +563,18 @@ describe.runIf(onWindows)(
           ])
           // Through a share this machine does not serve, whose folder the look cannot read before it resolves the path.
           const unserved = new Set([`\\\\localhost\\pipe.\\${pipe}`, `\\\\localhost\\pipe \\${pipe}`])
+          // Named here, not worked out by the comparison the door makes: the six spellings whose part ends in a period
+          // or a space, which Windows' reading drops and Node's keeps, so that the two name two entries, each refused at
+          // the door before anything is opened (`refuseAnotherEntry`).
+          const twoEntries = new Set([
+            `${base}\\State.\\engine.key`,
+            `${base}\\State.`,
+            `${base}\\State `,
+            `${base}\\key.`,
+            `${base}\\key `,
+            `${base}\\key. .`
+          ])
+          let refusedAsTwo = 0
           // A device's name is read as each release reads it, so its rows hold only on the release they were recorded on.
           const recordedHere = release() === recordedRelease
           for (const spelling of spellings) {
@@ -427,6 +597,12 @@ describe.runIf(onWindows)(
             }
             if (unserved.has(given)) {
               assert.strictEqual(refusal?.path, given, given)
+              continue
+            }
+            if (twoEntries.has(given)) {
+              assert.strictEqual(refusal?.path, given, given)
+              assert.include(refusal?.reason, ", another entry: name it as Windows reads it", given)
+              refusedAsTwo += 1
               continue
             }
             // Taken: the look reaches what Node's own lstat and realpath reach. A folder found is given, or refused by its
@@ -455,6 +631,8 @@ describe.runIf(onWindows)(
               assert.deepStrictEqual([refusal?.path, refusal?.reason], [given, reached.message], given)
             }
           }
+          // Each of the six is in the table and was held to the door's refusal.
+          assert.strictEqual(refusedAsTwo, twoEntries.size)
           // A private folder beside them, made as `xrio` makes one, is taken by the look whole.
           const made = join(base, "private")
           assert.isTrue(yield* AccessList.makePrivateFolder(made))

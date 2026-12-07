@@ -24,14 +24,14 @@ import type * as Connection from "effect/sql/SqlConnection"
 import { LockTimeoutError, SqlError, UnknownError } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
 import { statfsSync, statSync } from "node:fs"
-import { lstat, readlink, realpath } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { join, win32 } from "node:path"
-import { folderNameOf, type WindowsReading } from "xrio-contract/windows"
+import { folderNameOf, nameOf, type NameToOpen, type WindowsReading } from "xrio-contract/windows"
 import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 import * as SystemErrors from "./SystemErrors.ts"
-import * as WindowsFileReads from "./WindowsFileReads.ts"
+import * as WindowsEntryCalls from "./WindowsEntryCalls.ts"
 import * as WindowsPaths from "./WindowsPaths.ts"
 import * as WindowsSecurity from "./WindowsSecurity.ts"
 
@@ -41,6 +41,18 @@ import * as WindowsSecurity from "./WindowsSecurity.ts"
  * user, or its database could not be opened as a SQLite database.
  */
 export class StorageUnavailable extends Schema.TaggedError<StorageUnavailable>()("StorageUnavailable", {
+  path: Schema.String,
+  reason: Schema.String
+}) {}
+
+/**
+ * A path a setting names, refused before anything opens it on Windows, as a
+ * pipe's name, or a link or a junction where its resolve would follow one
+ * to a place not read first (`systemPath`, `ownFolderPath`): the setting
+ * cannot be used as written, so its reader refuses it with this reason,
+ * rather than give the path as written to what opens it next.
+ */
+export class RefusedAtDoor extends Schema.TaggedError<RefusedAtDoor>()("RefusedAtDoor", {
   path: Schema.String,
   reason: Schema.String
 }) {}
@@ -1816,70 +1828,41 @@ const refusedByReading = Effect.fn("Storage.refusedByReading")(function*(path: s
   return problem === undefined ? undefined : yield* new StorageUnavailable({ path, reason: problem })
 })
 
-/** The most links `heldToWindowsReading` follows from one path, as Windows follows at most 63. */
-const maxLinks = 63
-
 /**
- * On Windows, the target of the link at `path`, as `readlink` gives it, or
- * `undefined` where nothing is there or it is no link or junction: read by
- * `lstat` and `readlink`, which open the link itself and follow nothing,
- * as a hosted runner showed of a link to a pipe, which neither connected to.
- */
-const linkTargetOf = (path: string) =>
-  Effect.tryPromise({
-    try: () =>
-      lstat(path).then(
-        (found) => (found.isSymbolicLink() ? readlink(path) : undefined),
-        (cause: unknown) => (SystemErrors.isMissing(cause) ? undefined : Promise.reject(cause))
-      ),
-    catch: (cause) => new StorageUnavailable({ path, reason: cause instanceof Error ? cause.message : String(cause) })
-  })
-
-/**
- * On Windows, refuses `path`, a state directory, a browser directory or a
- * part of one's path, before anything opens, stats or resolves it, where
- * Windows' reading of it, or the reading Node's own file calls open, is not
- * a folder on one drive or share (`WindowsPaths.problemOf`): a path that is
- * not fully qualified, one read as naming no drive and no share, as a
- * pipe's, a mailslot's, the null device's or a volume's name does, one in a
- * share of pipes, and one Node would open elsewhere than Windows reads it.
- * On Windows `realpath` and `readlink` open the path, and opening a pipe's
- * name connects to whatever process serves it. A link or a junction at the
- * path is opened by `realpath` as what it leads to, and a link to a pipe's
- * name connects as the name itself does, so each link the path leads
- * through at its end, read without following it (`linkTargetOf`), is held
- * to the same rule as Windows follows it (`WindowsPaths.followed`), up to
- * `maxLinks` of them. That following serves `systemPath` alone, which has no
- * door yet: the ways in that open a folder refuse a link or a junction at
- * the path's end before anything resolves it (`refuseAtDoor`), so it never
- * meets one there, and it goes once `systemPath` has a door of its own. A
- * link within the path, before its end, is opened as a folder, which a pipe
- * is not: no part of a path beyond it reaches one. Elsewhere nothing is
- * refused here.
+ * On Windows, refuses `path`, a state directory, a browser directory, a file
+ * a setting names or a part of one's path, before anything opens, stats or
+ * resolves it, where Windows' reading of it, or the reading Node's own file
+ * calls open, is not one on a drive or share (`WindowsPaths.problemOf`): a
+ * path that is not fully qualified, one read as naming no drive and no
+ * share, as a pipe's, a mailslot's, the null device's or a volume's name
+ * does, one in a share of pipes, and one Node would open elsewhere than
+ * Windows reads it. On Windows `realpath` and `readlink` open the path, and
+ * opening a pipe's name connects to whatever process serves it. No link is
+ * followed here: each way in refuses a link or a junction where the
+ * resolve would meet one at its end before anything resolves the path, at
+ * its door, the read of the path a way in makes before anything opens it
+ * (`refuseAtDoor`, `refuseLinkAtEnd`), and a link within the path, before
+ * its end, is opened as a folder, which a pipe is not, so no part of a path
+ * beyond it reaches one. Elsewhere nothing is refused here.
  */
 const heldToWindowsReading = Effect.fn("Storage.heldToWindowsReading")(function*(path: string) {
   if (!onWindows) return undefined
-  const windows = yield* windowsReading(path)
-  let reached = path
-  for (let links = 0;; links++) {
-    const current = reached
-    yield* refusedByReading(current, windows).pipe(
-      Effect.mapError((refused) =>
-        current === path ? refused : new StorageUnavailable({
-          path,
-          reason: `it leads by a link to ${current}, which is refused: ${refused.reason}`
-        })
-      )
-    )
-    const target = yield* linkTargetOf(current)
-    if (target === undefined) return undefined
-    if (links === maxLinks) {
-      return yield* new StorageUnavailable({ path, reason: `it leads through more than ${maxLinks} links` })
-    }
-    const next = WindowsPaths.followed(current, target)
-    if (next._tag === "Refused") return yield* new StorageUnavailable({ path, reason: next.reason })
-    reached = next.path
-  }
+  return yield* refusedByReading(path, yield* windowsReading(path))
+})
+
+/**
+ * On Windows, why `path`, a file or a folder a command names, would not be
+ * opened as written, by how Windows reads it and Node opens it
+ * (`heldToWindowsReading`), as a pipe's name would not; `undefined` where it
+ * would be, and on every other system. Reads text and opens nothing, so a
+ * caller asks it before anything opens, stats or resolves the path.
+ */
+export const windowsProblemOf = Effect.fn("Storage.windowsProblemOf")(function*(path: string) {
+  return yield* windowsNameOf(path).pipe(
+    Effect.flatMap((named) => named === undefined ? Effect.void : refuseAnotherEntry(path, named.name)),
+    Effect.as<string | undefined>(undefined),
+    Effect.catchTag("StorageUnavailable", (refused) => Effect.succeed(refused.reason))
+  )
 })
 
 /**
@@ -1947,11 +1930,16 @@ const dotInExtended = (path: string) =>
  * Windows, a path given in its extended form with a `.` or `..` part is
  * refused first, by that part (`dotInExtended`), before any part is read or
  * dropped, so that neither the open nor a setting resolved through
- * `systemPath` reads it as the folder itself or the one above. Only a
- * missing entry counts as missing; any other failure of the system's is the
- * path's refusal.
+ * `systemPath` reads it as the folder itself or the one above. There `root`,
+ * the root of the drive or the share Windows reads the path as on, which a
+ * door read (`windowsNameOf`), ends the walk up as a part that is there,
+ * taken as written and not resolved: Node's `dirname` gives a drive's root
+ * in the extended form, `\\?\C:\`, which `realpath` opens as the volume
+ * `\\?\C:`, and walks past a share's root. Elsewhere `root` is `undefined`.
+ * Only a missing entry counts as missing; any other failure of the system's
+ * is the path's refusal.
  */
-const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
+const existingPart = Effect.fn("Storage.existingPart")(function*(path: string, root: string | undefined) {
   const paths = yield* Path.Path
   const dot = dotInExtended(path)
   if (dot !== undefined) {
@@ -1969,6 +1957,8 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
     // A `.` names the folder it is in, as the system reads it, and so no part of its own.
     if (name !== ".") missing.unshift(name)
     reached = paths.dirname(reached)
+    // Node's reading of a part and Windows' are held to one drive or share at the door (`refusedByReading`).
+    if (root !== undefined && WindowsPaths.isRoot(openedByNode(reached), root)) break
     resolved = yield* realPathOf(reached)
   }
   const up = missing.indexOf("..")
@@ -1986,7 +1976,9 @@ const existingPart = Effect.fn("Storage.existingPart")(function*(path: string) {
  * junction to `target`, which leads to nothing that exists, as `realpath(3)`
  * finds no entry there, though the link is one; or `Resolved`, a link that
  * resolves by now, as when its target was made between the read that found
- * the part missing and this one, so that the path is read again.
+ * the part missing and this one, so that the path is read again; on Windows,
+ * `Appeared` for any link there, which came since the door read the path
+ * (`refuseLinkAtEnd`), and which is not followed.
  */
 const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -1994,6 +1986,9 @@ const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string)
   yield* heldToWindowsReading(link)
   const target = yield* fileSystem.readLink(link).pipe(Effect.option)
   if (Option.isNone(target)) return { _tag: "Missing" } as const
+  // On Windows the door found no link at the end of the part that is there, so this one came since, and it is not
+  // followed: `realpath` would open what it leads to, which nothing read first.
+  if (onWindows) return { _tag: "Appeared" } as const
   return (yield* realPathOf(link)) === undefined
     ? { _tag: "Dangling", target: target.value } as const
     : { _tag: "Resolved" } as const
@@ -2008,17 +2003,23 @@ const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string)
  * that leads to nothing that exists, itself or through a chain of links, is
  * refused, naming what it names: `realpath(3)` finds no entry there, though
  * the link is one, and once its target is made the path reaches that
- * target, which the path as written does not name.
+ * target, which the path as written does not name. Each of its callers
+ * reads the path at a door first (`systemPath`, `ownFolderPath`), which
+ * gives `root`, the root of its drive or share as Windows reads it, on
+ * Windows alone (`existingPart`): there the door finds no link at the end of
+ * the part that is there, so one met here came since, and is refused, not
+ * followed (`missingPartAt`).
  */
-export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
+const resolvedPath = Effect.fn("Storage.resolvedPath")(function*(path: string, root: string | undefined) {
   const paths = yield* Path.Path
   for (;;) {
-    const { reached, resolved, missing } = yield* existingPart(path)
+    const { reached, resolved, missing } = yield* existingPart(path, root)
     const [first] = missing
     if (first !== undefined) {
       // As written, so that a `..` before it is read as the walk read it.
       const link = `${reached.endsWith(paths.sep) ? reached : `${reached}${paths.sep}`}${first}`
       const part = yield* missingPartAt(link)
+      if (part._tag === "Appeared") return yield* new RefusedAtDoor({ path, reason: linkAppeared(link) })
       if (part._tag === "Dangling") {
         return yield* new StorageUnavailable({
           path,
@@ -2030,6 +2031,62 @@ export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string
     }
     return missing.length === 0 ? resolved : paths.join(resolved, ...missing)
   }
+})
+
+/**
+ * Why a door, or the walk after it, refuses a path whose resolve would meet a
+ * link or a junction at its end: `what`, the path or a part of it and how it
+ * is one, then what follows from it, said of `where` the resolve meets it,
+ * then `instead`, what to name in its place. One sentence for each such refusal, so that they say it alike.
+ */
+const linkAtEnd = (what: string, instead: string, where = "at its end") =>
+  `${what}, so what the resolve opens ${where} is what it leads to, which is not read before the path is resolved: `
+  + instead
+
+/** Why a link at `link`, which came since the door read the path, is refused (`missingPartAt`). */
+const linkAppeared = (link: string) =>
+  linkAtEnd(`${link} became a link or a junction after the path was read`, "name what it leads to", "there")
+
+/**
+ * A door's refusal of `path` as the setting's (`RefusedAtDoor`): the door
+ * fails only where the path is not to be opened as written.
+ */
+const refusedAtDoor = (refused: StorageUnavailable) => new RefusedAtDoor({ path: refused.path, reason: refused.reason })
+
+/**
+ * `path`, a file a setting names that `xrio` runs or reads and does not keep
+ * private, the browser's or the location database's, as the system reads it
+ * where it reaches (`resolvedPath`), once, on Windows, it passes the door of
+ * such a file: its reading as Windows reads a file's path, made once
+ * (`windowsNameOf` by `nameOf`) and passed on, each part of it
+ * held to how Windows reads it (`refusePartsByReading`), and no link or
+ * junction where the resolve meets the path's end (`refuseLinkAtEnd`). Its
+ * refusals are the setting's (`RefusedAtDoor`).
+ */
+export const systemPath = Effect.fn("Storage.systemPath")(function*(path: string) {
+  const named = yield* windowsNameOf(path, nameOf).pipe(
+    Effect.tap((read) => Effect.andThen(refusePartsByReading(path, read), refuseLinkAtEnd(path, read))),
+    Effect.mapError(refusedAtDoor)
+  )
+  return yield* resolvedPath(path, named?.root)
+})
+
+/**
+ * `path`, a folder of `xrio`'s own that is no state directory, as the
+ * browser directory is, as the system reads it where it reaches
+ * (`resolvedPath`), once, on Windows, it passes the door a state directory
+ * passes (`refuseAtDoor`), with each part of it held to how Windows reads it
+ * (`refusePartsByReading`), both given the one reading of the path
+ * (`windowsNameOf`): `xrio` writes into it what it then runs, so the folder
+ * that holds it is judged, and no link or junction is followed at its end.
+ * Its refusals are the setting's (`RefusedAtDoor`).
+ */
+export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: string) {
+  const named = yield* windowsNameOf(path).pipe(
+    Effect.tap((read) => Effect.andThen(refusePartsByReading(path, read), refuseAtDoor(path, read))),
+    Effect.mapError(refusedAtDoor)
+  )
+  return yield* resolvedPath(path, named?.root)
 })
 
 /**
@@ -2105,7 +2162,7 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   let resolved = yield* realPathOf(directory)
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
-    yield* existingPart(directory)
+    yield* existingPart(directory, undefined)
     yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
       Effect.mapError(unavailable(directory))
     )
@@ -2130,13 +2187,13 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
 /**
  * On Windows, what the entry at `path` is, read from one handle on it as
  * `AccessList.readEntry` reads it, on this process's worker thread
- * (`WindowsFileReads.Calls`): those are synchronous calls through
+ * (`WindowsEntryCalls.Calls`): those are synchronous calls through
  * `node:ffi`, and a file system that stalls at an open, as a share can,
  * then holds the worker and not this thread, so that a caller's deadline,
  * as `xrio status`'s look or a client's wait for an Engine sets, still ends
  * the call.
  */
-const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsFileReads.Calls, ({ read }) => read(path))
+const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsEntryCalls.Calls, ({ read }) => read(path))
 
 /**
  * On Windows, makes the folder `folder`, missing, private in the call that
@@ -2145,7 +2202,7 @@ const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsFileRead
  * made, `false` where an entry of that name appeared meanwhile.
  */
 const makePrivateFolder = (folder: string) =>
-  Effect.flatMap(WindowsFileReads.Calls, (calls) => calls.makePrivateFolder(folder))
+  Effect.flatMap(WindowsEntryCalls.Calls, (calls) => calls.makePrivateFolder(folder))
 
 /**
  * Refuses `folder`, a state directory or a browser directory, or a part of
@@ -2188,19 +2245,147 @@ const judgeParent = Effect.fn("Storage.judgeParent")(function*(parent: string, f
 })
 
 /**
- * The folder above `name`, a name in the extended form as `folderNameOf`
- * gives it, within `root`, the root of its drive or share it starts with:
- * by Windows' reading, which splits such a name at `\` alone, without the
- * separators a doubled one leaves at its end, and never above `root`, which
- * no folder holds; `undefined` where `name` is that root.
+ * On Windows, refuses `path`, a path a setting names, which its door read as
+ * `named` (`windowsNameOf`), where a folder above it as written, up to its
+ * root as Windows reads it, which no part is, is refused by how Windows
+ * reads it (`heldToWindowsReading`), naming that part: the walk to the part
+ * that is there reads each, and `realpath` opens it, so that a part Windows
+ * reads as a device, as the `NUL` of `<folder>\NUL\state` is, would be
+ * opened as one. The path itself was held to it in its reading. Reads text
+ * and opens nothing; elsewhere, where `named` is `undefined`, refuses
+ * nothing.
  */
-const folderAbove = (name: string, root: string) => {
-  const bare = root.replace(/\\$/u, "")
-  const trimmed = name.replace(/\\+$/u, "")
-  if (trimmed.length <= bare.length) return undefined
-  const above = trimmed.slice(0, trimmed.lastIndexOf("\\")).replace(/\\+$/u, "")
-  return above.length <= bare.length ? root : above
-}
+const refusePartsByReading = Effect.fn("Storage.refusePartsByReading")(function*(
+  path: string,
+  named: WindowsName | undefined
+) {
+  if (named === undefined) return undefined
+  const paths = yield* Path.Path
+  for (let part = paths.dirname(path);; part = paths.dirname(part)) {
+    const at = part
+    // The root of the drive or the share, as Windows reads it, holds every part and is no part of its own: Node's
+    // `dirname` walks past a share's root, and gives an extended drive's root in a form Node reads as the volume.
+    // Node's reading of a part and Windows' are held to one drive or share in the path's (`refusedByReading`).
+    if (WindowsPaths.isRoot(openedByNode(at), named.root)) return undefined
+    yield* heldToWindowsReading(at).pipe(
+      Effect.mapError((refused) => new StorageUnavailable({ path, reason: `its part ${at}: ${refused.reason}` }))
+    )
+    if (paths.dirname(at) === at) return undefined
+  }
+})
+
+/**
+ * `path` as Node's file calls open it on Windows, in the extended form
+ * (`win32.toNamespacedPath`), a device path's `\\.\` read as `\\?\`, as
+ * the contract writes Windows' reading of it.
+ */
+const openedByNode = (path: string) => win32.toNamespacedPath(path).replace(/^\\\\\.\\/u, "\\\\?\\")
+
+/** `name`, a name in the extended form, as `refuseAnotherEntry` compares it: without its ending separators, in one case. */
+const comparableName = (name: string) => WindowsPaths.withoutEndingSeparators(name).toUpperCase()
+
+/**
+ * Refuses `path` where Node's file calls, which resolve it, would reach
+ * another entry than `judged`, Windows' reading of it in the extended form,
+ * which a door read: a part that ends in a period or a space, which Windows
+ * drops and Node keeps, so that `<folder>\State.\file` is Windows'
+ * `<folder>\State\file` and Node's `<folder>\State.\file`. The two are
+ * compared in the extended form, `\\.\` read as `\\?\`, without the
+ * separators at their end and in one letter case. Reads text and opens
+ * nothing.
+ */
+const refuseAnotherEntry = Effect.fn("Storage.refuseAnotherEntry")(function*(path: string, judged: string) {
+  const opened = openedByNode(path)
+  return comparableName(opened) === comparableName(judged) ? undefined : yield* new StorageUnavailable({
+    path,
+    reason: `Windows reads it as ${judged}, and Node, which resolves it, as ${opened}, another entry: name it as `
+      + "Windows reads it, without a period or a space at the end of a part"
+  })
+})
+
+/** A path as Windows reads it, in the extended form, with the root of its drive or share (`windowsNameOf`). */
+type WindowsName = Extract<NameToOpen, { readonly _tag: "Open" }>
+
+/**
+ * On Windows, `path` as Windows reads it, in the extended form, with the root
+ * of its drive or share, by `rule`, a folder's (`folderNameOf`) unless a
+ * caller gives a file's (`nameOf`), which also refuses a separator at the
+ * end, once it is held to how Windows reads it and Node opens it
+ * (`refusedByReading`), so that a pipe's name is refused as one; reads text
+ * and opens nothing. Each door makes this reading once and passes the result
+ * on to its checks and its walks. Within it Windows is asked for the path's
+ * full path twice, by the rule on its and Node's readings and by `rule`, and
+ * each `realpath` after it still holds what it opens (`realPathOf`).
+ * Elsewhere `undefined`.
+ */
+const windowsNameOf = Effect.fn("Storage.windowsNameOf")(function*(
+  path: string,
+  rule: (path: string, windows: WindowsReading) => NameToOpen = folderNameOf
+) {
+  if (!onWindows) return undefined
+  const windows = yield* windowsReading(path)
+  yield* refusedByReading(path, windows)
+  const named = yield* Effect.try({
+    try: () => rule(path, windows),
+    catch: (cause) =>
+      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
+  })
+  // `refusedByReading` holds the same rule and refuses first; refused here too, failing closed.
+  return named._tag === "Refused" ? yield* new StorageUnavailable({ path, reason: named.reason }) : named
+})
+
+/**
+ * On Windows, refuses `path`, a file a setting names that `xrio` runs or
+ * reads, the browser's or the location database's, before anything resolves
+ * it, where the resolve would meet a link or a junction at its end: given
+ * `named`, its reading as Windows reads a file's path, which its door read
+ * (`windowsNameOf` by `nameOf`) and which refuses a separator at its end,
+ * since through a share Windows opens a file by such a name, and held to
+ * Node's reading of it naming the same entry (`refuseAnotherEntry`), the
+ * nearest entry of its path that
+ * is there, from its own name up, read as itself from one handle, must be
+ * no link or junction, since the resolve would follow one by its name to a
+ * place not read first, and a link to a pipe's name connects as the name
+ * does. Unlike a folder of `xrio`'s own (`refuseAtDoor`), the folder that
+ * holds it is not judged: a browser's is often one the system's installer
+ * may change, as one under `Program Files` is, and an account that may
+ * change it may replace the file itself, which `xrio` runs or reads, though
+ * it could also put a link in place between this read and the resolve. A
+ * link or a junction above that entry is opened as a folder, which a pipe is
+ * not. Elsewhere, where `named` is `undefined`, nothing is refused here.
+ */
+const refuseLinkAtEnd = Effect.fn("Storage.refuseLinkAtEnd")(function*(path: string, named: WindowsName | undefined) {
+  if (named === undefined) return undefined
+  yield* refuseAnotherEntry(path, named.name)
+  const end = WindowsPaths.withoutEndingSeparators(named.name)
+  for (
+    let at = end;
+    !WindowsPaths.isRoot(at, named.root);
+    at = WindowsPaths.folderAbove(at, named.root) ?? named.root
+  ) {
+    const entry = at
+    const read = yield* readEntry(entry).pipe(
+      Effect.mapError((unread) =>
+        new StorageUnavailable({
+          path,
+          reason: `${entry === end ? "it" : `${entry}, a part of it,`} cannot be read: ${unread.reason}`
+        })
+      )
+    )
+    if (read === undefined) continue
+    if (!read.reparsePoint) return undefined
+    return yield* new StorageUnavailable({
+      path,
+      reason: entry === end
+        ? linkAtEnd("it is a link or a junction", "name what it leads to")
+        : linkAtEnd(
+          `${entry}, the nearest part of it that is there, is a link or a junction`,
+          "name the path through what it leads to"
+        )
+    })
+  }
+  return undefined
+})
 
 /**
  * On Windows, refuses `path`, a state directory or a browser directory as
@@ -2210,7 +2395,9 @@ const folderAbove = (name: string, root: string) => {
  * on:
  *
  * - the path is held to how Windows reads it and Node opens it
- *   (`refusedByReading`), so that a pipe's name is refused as one;
+ *   (`refusedByReading`), so that a pipe's name is refused as one, in
+ *   `named`, its reading, which its caller read (`windowsNameOf`), and to
+ *   Node's reading of it naming the same entry (`refuseAnotherEntry`);
  * - the folder that holds it, the one above Windows' reading of it
  *   (`folderNameOf`), not above its text, so that the folder that holds
  *   `<folder>\state\.` is `<folder>`, or, where that is not there yet, the
@@ -2226,24 +2413,17 @@ const folderAbove = (name: string, root: string) => {
  * leads to. Each is read, and named in a refusal, in the extended form, which
  * Windows opens as written. A link or a junction above the folder that holds
  * the path is still followed by the resolve, and no folder above that one is
- * read, as `openStateDirectory` says. Elsewhere nothing is refused here.
+ * read, as `openStateDirectory` says. Elsewhere, where `named` is
+ * `undefined`, nothing is refused here.
  */
-const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
-  if (!onWindows) return undefined
-  const windows = yield* windowsReading(path)
-  yield* refusedByReading(path, windows)
-  const named = yield* Effect.try({
-    try: () => folderNameOf(path, windows),
-    catch: (cause) =>
-      new StorageUnavailable({ path, reason: `reading the full path Windows reads it as failed: ${String(cause)}` })
-  })
-  // `refusedByReading` holds the same rule and refuses first; refused here too, failing closed.
-  if (named._tag === "Refused") return yield* new StorageUnavailable({ path, reason: named.reason })
+const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string, named: WindowsName | undefined) {
+  if (named === undefined) return undefined
+  yield* refuseAnotherEntry(path, named.name)
   // The entry at the path's end, by its name without the separators a folder's name may end with. A drive's or a
   // share's root, which no folder holds and which is no link, has nothing to read.
-  const end = named.name.replace(/\\+$/u, "")
-  if (end.length <= named.root.replace(/\\$/u, "").length) return undefined
-  let holder = folderAbove(named.name, named.root)
+  const end = WindowsPaths.withoutEndingSeparators(named.name)
+  if (WindowsPaths.isRoot(end, named.root)) return undefined
+  let holder = WindowsPaths.folderAbove(named.name, named.root)
   while (holder !== undefined) {
     const at = holder
     const read = yield* readEntry(at).pipe(
@@ -2262,7 +2442,7 @@ const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
       yield* judgeParent(at, path, read)
       break
     }
-    holder = folderAbove(at, named.root)
+    holder = WindowsPaths.folderAbove(at, named.root)
   }
   if (holder === undefined) return yield* new StorageUnavailable({ path, reason: "no folder above it is there" })
   const found = yield* readEntry(end).pipe(
@@ -2271,8 +2451,7 @@ const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
   return found?.reparsePoint === true
     ? yield* new StorageUnavailable({
       path,
-      reason: "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not "
-        + "read before the path is resolved: name the folder it leads to"
+      reason: linkAtEnd("it is a link or a junction", "name the folder it leads to")
     })
     : undefined
 })
@@ -2319,8 +2498,9 @@ const anotherName = (path: string, part: string) =>
  * is made, from the top down, private in the call that makes it
  * (`AccessList.makePrivateFolder`), each in a folder that lets no other
  * account change what it holds; a part that appears meanwhile is taken as
- * one that was there before. A part that is a link or a junction to nothing
- * that exists is refused, naming it. A folder that was there is then used
+ * one that was there before. A part that reads as missing but is a link or
+ * a junction, which came since the door read the path, is refused, naming
+ * it, and not followed. A folder that was there is then used
  * only where it is private already, with all it holds
  * (`AccessList.requirePrivate`), and owned by this user, the system or the
  * administrators (`checkOwnFolder`); otherwise it is refused and left as it
@@ -2332,10 +2512,11 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
   options: StateDirectoryOptions
 ) {
   const paths = yield* Path.Path
-  yield* refuseAtDoor(directory)
+  const named = yield* windowsNameOf(directory)
+  yield* refuseAtDoor(directory, named)
   for (;;) {
     // Refused for a `..` among the parts still missing.
-    const { missing, resolved: reached } = yield* existingPart(directory)
+    const { missing, resolved: reached } = yield* existingPart(directory, named?.root)
     const [next] = missing
     if (next === undefined) break
     // Made by an ordinary path, which drops such an end, a part would be made under another name, and found missing
@@ -2345,17 +2526,11 @@ const openOnWindows = Effect.fn("Storage.openOnWindows")(function*(
     yield* refuseAnotherName(reached)
     yield* refuseSharedParent(reached, directory)
     const part = paths.join(reached, next)
-    // A link or a junction that leads to nothing that exists reads as a missing part, and each make would find it
-    // there, without end. One whose target appeared meanwhile is read again, as a part that was there.
-    const missingPart = yield* missingPartAt(part)
-    if (missingPart._tag === "Dangling") {
-      return yield* new StorageUnavailable({
-        path: part,
-        reason: `it is a link to ${missingPart.target}, which leads to nothing that exists: remove it, or name `
-          + "another folder"
-      })
+    // The door found no link at the path's end, and the folder that holds it lets no other account change it, so a
+    // link here came since by this user's or the system's hand; it is refused, naming it, and not followed.
+    if ((yield* missingPartAt(part))._tag === "Appeared") {
+      return yield* new StorageUnavailable({ path: part, reason: linkAppeared(part) })
     }
-    if (missingPart._tag === "Resolved") continue
     const placed = yield* makePrivateFolder(part).pipe(Effect.mapError(fromAccessList))
     // An entry that appeared meanwhile is taken as one there before, once it resolves; one that does not is refused.
     if (!placed && (yield* realPathOf(part)) === undefined) {
@@ -2492,7 +2667,7 @@ export const findOwnFolder = Effect.fn("Storage.findOwnFolder")(function*(
   directory: string,
   options: StateDirectoryOptions = {}
 ) {
-  yield* refuseAtDoor(directory)
+  yield* refuseAtDoor(directory, yield* windowsNameOf(directory))
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return Option.none<string>()
   yield* refuseAnotherName(resolved)
@@ -2523,7 +2698,7 @@ export const findStateDirectory = Effect.fn("Storage.findStateDirectory")(functi
   directory: string,
   options: StateDirectoryOptions = {}
 ) {
-  yield* refuseAtDoor(directory)
+  yield* refuseAtDoor(directory, yield* windowsNameOf(directory))
   const resolved = yield* realPathOf(directory)
   if (resolved === undefined) return undefined
   yield* refuseAnotherName(resolved)

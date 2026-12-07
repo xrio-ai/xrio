@@ -1,0 +1,41 @@
+{
+  "description": "Names in the extended form, as the contract's folderNameOf gives them, each with the root of the drive or the share it starts with and the folder above it, by Windows' reading, which splits such a name at \\ alone, without the separators a doubled one leaves at its end, and never above the root, which no folder holds: null where the name is that root. The Engine's WindowsPaths.folderAbove and the Python client's _folder_above are both held to it.",
+  "cases": [
+    {
+      "name": "a state directory in a folder on a drive",
+      "path": "\\\\?\\C:\\a\\state",
+      "root": "\\\\?\\C:\\",
+      "above": "\\\\?\\C:\\a"
+    },
+    {
+      "name": "a name whose doubled separators within and at its end Windows' reading leaves",
+      "path": "\\\\?\\C:\\a\\\\state\\\\",
+      "root": "\\\\?\\C:\\",
+      "above": "\\\\?\\C:\\a"
+    },
+    {
+      "name": "a folder at a drive's root",
+      "path": "\\\\?\\C:\\a",
+      "root": "\\\\?\\C:\\",
+      "above": "\\\\?\\C:\\"
+    },
+    {
+      "name": "a drive's root, which no folder holds",
+      "path": "\\\\?\\C:\\",
+      "root": "\\\\?\\C:\\",
+      "above": null
+    },
+    {
+      "name": "a folder at a share's root",
+      "path": "\\\\?\\UNC\\server\\share\\a",
+      "root": "\\\\?\\UNC\\server\\share\\",
+      "above": "\\\\?\\UNC\\server\\share\\"
+    },
+    {
+      "name": "a share's root, which no folder holds",
+      "path": "\\\\?\\UNC\\server\\share",
+      "root": "\\\\?\\UNC\\server\\share",
+      "above": null
+    }
+  ]
+}

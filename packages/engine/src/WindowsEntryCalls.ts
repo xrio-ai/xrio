@@ -10,7 +10,7 @@
  * are synchronous calls through `node:ffi`, and a file system that stalls,
  * as a network share or a filter driver can at an open, would hold the
  * thread that makes them. So they are made on a worker thread
- * (`FileReaderWorker.ts`), and a caller waits for its answer, which a time
+ * (`EntryCallsWorker.ts`), and a caller waits for its answer, which a time
  * limit or an exit it watches for can cut short, as it could cut Node's own
  * open: the caller returns, and the worker finishes the call it holds, whose
  * answer no one takes, while later calls go to another (`throughWorker`).
@@ -18,7 +18,7 @@
 import { Context, Effect } from "effect"
 import { Worker } from "node:worker_threads"
 import * as AccessList from "./AccessList.ts"
-import { fileReaderWorkerScript } from "./Scripts.ts"
+import { entryCallsWorkerScript } from "./Scripts.ts"
 
 /**
  * A read of the entry at `path` through one handle on it: with its bytes up
@@ -233,13 +233,13 @@ export const throughWorker = (script: URL): Calls => {
             contents: Buffer.from(found.contents.buffer, found.contents.byteOffset, found.contents.byteLength)
           }
         )
-      }).pipe(Effect.withSpan("WindowsFileReads.read")),
+      }).pipe(Effect.withSpan("WindowsEntryCalls.read")),
     makePrivateFolder: (path) =>
       call(
         (id) => ({ id, kind: "Make", path }),
         path,
         (answer) => answer.kind === "Make" ? Effect.succeed(answer.made) : mismatched(path, "Make", answer.kind)
-      ).pipe(Effect.withSpan("WindowsFileReads.makePrivateFolder"))
+      ).pipe(Effect.withSpan("WindowsEntryCalls.makePrivateFolder"))
   }
 }
 
@@ -258,13 +258,13 @@ const mismatched = (path: string, asked: Request["kind"], answered: Answered["ki
   )
 
 /** The calls through this process's workers, started from the worker script beside this module. */
-const throughOwnWorker = throughWorker(fileReaderWorkerScript)
+const throughOwnWorker = throughWorker(entryCallsWorkerScript)
 
 /**
  * How a file of the Engine's own, or a folder Storage judges, is read on
  * Windows, and how Storage makes a private folder there: through this
  * process's workers, unless a test gives its own.
  */
-export const Calls = Context.Reference<Calls>("xrio/engine/WindowsFileReads/Calls", {
+export const Calls = Context.Reference<Calls>("xrio/engine/WindowsEntryCalls/Calls", {
   defaultValue: () => throughOwnWorker
 })

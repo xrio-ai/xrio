@@ -7,6 +7,6 @@
 /**
  * The worker that makes Windows' calls about an entry on Windows: the reads of
  * the Engine's own files and of the folders Storage judges, and the making of
- * a private folder (`WindowsFileReads.ts`).
+ * a private folder (`WindowsEntryCalls.ts`).
  */
-export const fileReaderWorkerScript: URL = new URL("./FileReaderWorker.ts", import.meta.url)
+export const entryCallsWorkerScript: URL = new URL("./EntryCallsWorker.ts", import.meta.url)

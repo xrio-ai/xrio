@@ -9,6 +9,23 @@ import { folderNameOf, type WindowsReading } from "xrio-contract/windows"
 const bareRoot = (root: string) => root.replace(/\\$/u, "")
 
 /**
+ * `name`, a name in the extended form as `folderNameOf` gives it, without the
+ * separators that end it, which Windows' reading of a folder's name leaves
+ * out.
+ */
+export const withoutEndingSeparators = (name: string) => name.replace(/\\+$/u, "")
+
+/**
+ * Whether `name`, a name in the extended form, is no more than `root`, the
+ * root of the drive or the share it starts with, which no folder holds and
+ * which is no link. It compares lengths alone, so `name` must be on that
+ * drive or share: Windows' reading as `folderNameOf` gives it, or Node's
+ * reading of a path (`toNamespacedPath`) that is held to name the same drive
+ * or share as Windows' first, as Storage's walks of a path's parts are.
+ */
+export const isRoot = (name: string, root: string) => withoutEndingSeparators(name).length <= bareRoot(root).length
+
+/**
  * Why the Engine refuses to open `path`, a folder's path, on Windows, or
  * `undefined` where it opens it, by how Windows reads it and how Node opens
  * it, as `windows` gives Windows' reading (`windowsReadingOf`). Node's file
@@ -47,40 +64,16 @@ export const problemOf = (path: string, windows: WindowsReading): string | undef
   )
 }
 
-/** The path a link leads to, or why it is not read. */
-export type Followed =
-  | { readonly _tag: "Followed"; readonly path: string }
-  | { readonly _tag: "Refused"; readonly reason: string }
-
 /**
- * The path Windows follows the link at `link` to, whose target, as
- * `readlink` gives it, is `target`: one in the object manager's form,
- * `\??\` before it, as a symbolic link to a device's or a pipe's name holds
- * it, in the extended form, which names the same; one in the extended form or
- * fully qualified as written; and any other with no separator at its start
- * read from the folder the link is in, as Windows reads a relative target,
- * by the text in place of the link's own name. Refused, failing closed: a
- * target with one separator at its start, which Windows follows as a path of
- * its object manager, as `\Device\NamedPipe\<name>`, where the link is
- * absolute, and from the root of the link's drive where it is relative, and
- * which the target as `readlink` gives it cannot tell apart, as a hosted
- * runner showed of a link stored as `\Device\NamedPipe\<name>`, which
- * `readlink` gave as it is and `realpath` opened as the pipe; and one whose
- * second character is a colon but that starts with no drive's letter and
- * separator, which a drive's current folder, or no drive at all, would be
- * read from, and which Python's own path module reads as a drive of its own.
+ * The folder above `name`, a name in the extended form as `folderNameOf`
+ * gives it, within `root`, the root of its drive or share it starts with:
+ * by Windows' reading, which splits such a name at `\` alone, without the
+ * separators a doubled one leaves at its end, and never above `root`, which
+ * no folder holds; `undefined` where `name` is that root.
  */
-export const followed = (link: string, target: string): Followed => {
-  const named = target.startsWith("\\??\\") ? `\\\\?\\${target.slice(4)}` : target
-  if (/^(?:[\\/]{2}|[A-Za-z]:[\\/])/u.test(named)) return { _tag: "Followed", path: named }
-  if (/^(?:[\\/]|[\s\S]:)/u.test(named)) {
-    return {
-      _tag: "Refused",
-      reason: `the link at ${link} has the target ${target}, which is neither a full path nor one from the link's `
-        + "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
-        + "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
-        + "apart: make the link's target a full path, or one from the link's folder"
-    }
-  }
-  return { _tag: "Followed", path: win32.resolve(win32.dirname(link), named) }
+export const folderAbove = (name: string, root: string) => {
+  if (isRoot(name, root)) return undefined
+  const trimmed = withoutEndingSeparators(name)
+  const above = withoutEndingSeparators(trimmed.slice(0, trimmed.lastIndexOf("\\")))
+  return isRoot(above, root) ? root : above
 }

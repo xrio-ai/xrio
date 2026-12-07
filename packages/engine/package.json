@@ -24,6 +24,7 @@
     "./test/Presenting": "./test/Presenting.ts",
     "./test/ProcessListeners": "./test/ProcessListeners.ts",
     "./test/RequestIdentity": "./test/RequestIdentity.ts",
+    "./test/ServedPipe": "./test/ServedPipe.ts",
     "./test/Servers": "./test/Servers.ts",
     "./test/Signals": "./test/Signals.ts",
     "./test/ReleaseFiles": "./test/ReleaseFiles.ts",

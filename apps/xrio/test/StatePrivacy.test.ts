@@ -540,18 +540,20 @@ describe("the Engine's private files", () => {
       Effect.gen(function*() {
         const parent = yield* folder
         // An ordinary path drops the end, and the extended form keeps it, so a make by the one would leave the other
-        // missing; each open ends, refused, well before the case's limit.
+        // missing; each open ends, refused, well before the case's limit. Windows reads an ordinary path without the
+        // end, and Node's file calls keep it, so the door refuses that as two entries; one in the extended form,
+        // which Windows reads as written, is refused by its part's name.
         for (
-          const given of [
-            win32.toNamespacedPath(join(parent, "state.")),
-            join(parent, "state."),
-            join(parent, "state "),
-            join(parent, "work.", "state")
-          ]
+          const [given, words] of [
+            [win32.toNamespacedPath(join(parent, "state.")), "ends in a period or a space"],
+            [join(parent, "state."), "another entry: name it as Windows reads it, without a period or a space"],
+            [join(parent, "state "), "another entry: name it as Windows reads it, without a period or a space"],
+            [join(parent, "work.", "state"), "another entry: name it as Windows reads it, without a period or a space"]
+          ] as const
         ) {
           const refused = yield* Effect.flip(Storage.openStateDirectory(given))
           assert.strictEqual(refused.path, given)
-          assert.include(refused.reason, "ends in a period or a space", given)
+          assert.include(refused.reason, words, given)
           assert.deepStrictEqual(readdirSync(parent), [], given)
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

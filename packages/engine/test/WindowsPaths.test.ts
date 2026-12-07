@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Arbitrary, Schema } from "effect"
+import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
 import { reasonOf, recorded, type Refusal, type Spelling, spellingsAt } from "xrio-contract/test/Spellings"
 import type { WindowsReading } from "xrio-contract/windows"
@@ -107,47 +108,69 @@ describe("WindowsPaths.problemOf", () => {
   )
 })
 
-describe("WindowsPaths.followed", () => {
-  it("reads a link's target as Windows follows it: the object manager's form as the extended one, a full path as written, and any other from the link's folder", () => {
-    for (
-      const [link, target, reached] of [
-        ["C:\\a\\link", "\\??\\pipe\\xrio", "\\\\?\\pipe\\xrio"],
-        ["C:\\a\\link", "\\??\\C:\\b", "\\\\?\\C:\\b"],
-        ["C:\\a\\link", "\\\\?\\C:\\x\\..\\y", "\\\\?\\C:\\x\\..\\y"],
-        ["C:\\a\\link", "\\\\localhost\\pipe\\xrio", "\\\\localhost\\pipe\\xrio"],
-        ["C:\\a\\link", "//localhost/share/x", "//localhost/share/x"],
-        ["C:\\a\\link", "D:\\x", "D:\\x"],
-        ["C:\\a\\link", "..\\y", "C:\\y"],
-        ["\\\\server\\share\\a\\link", "b\\c", "\\\\server\\share\\a\\b\\c"]
-      ] as const
-    ) {
-      assert.deepStrictEqual(
-        WindowsPaths.followed(link, target),
-        { _tag: "Followed", path: reached },
-        `${link} -> ${target}`
-      )
-    }
-  })
+/**
+ * A name in the extended form as the contract's `folderNameOf` gives it, with
+ * the root of its drive or share: the root, then parts that hold no `\`, an
+ * empty one standing for a doubled separator, then separators at its end.
+ */
+const ExtendedName = Schema.Struct({
+  share: Schema.Boolean,
+  parts: Schema.Array(Schema.String).check(Schema.isMaxLength(5)),
+  ending: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))
+})
 
-  it("refuses a target with one separator at its start, an object manager's path or one from the drive's root, and one with a colon second and no drive's root", () => {
-    for (const target of ["\\Device\\NamedPipe\\xrio", "\\x", "/x", "D:x", "D:", "0:", "0:\\x"]) {
-      assert.deepStrictEqual(WindowsPaths.followed("C:\\a\\link", target), {
-        _tag: "Refused",
-        reason:
-          `the link at C:\\a\\link has the target ${target}, which is neither a full path nor one from the link's `
-          + "folder: Windows may follow a target that starts with one separator as a path of its object manager, as "
-          + "\\Device\\NamedPipe\\<name>, or from the root of the link's drive, which the target as read cannot tell "
-          + "apart: make the link's target a full path, or one from the link's folder"
-      }, target)
-    }
-  })
+const extendedName = ({ share, parts, ending }: typeof ExtendedName.Type) => {
+  const named = parts.map((part) => part.replaceAll("\\", ""))
+  const bare = share ? "\\\\?\\UNC\\server\\share" : "\\\\?\\C:"
+  const rest = `${named.join("\\")}${"\\".repeat(ending)}`
+  // A drive's root always ends in its separator; a share's only where more of the name follows it.
+  const root = share && rest === "" ? bare : `${bare}\\`
+  return { name: `${root}${rest}`, root }
+}
 
+/**
+ * The table of names and the folder above each, `FolderAbove.cases.json` in the contract's tests, which the Python
+ * client's tests read too, so that both clients split a name alike.
+ */
+const FolderAboveCases = Schema.Struct({
+  description: Schema.String,
+  cases: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    path: Schema.String,
+    root: Schema.String,
+    above: Schema.NullOr(Schema.String)
+  }))
+})
+
+describe("WindowsPaths.folderAbove", () => {
   it.prop(
-    "follows a target only to a path that starts with two separators or a drive and its separator, or refuses it",
-    [Schema.String],
-    ([target]) => {
-      const next = WindowsPaths.followed("C:\\a\\link", target)
-      if (next._tag === "Followed") assert.match(next.path, /^(?:[\\/]{2}|[A-Za-z]:[\\/])/u, target)
+    "gives the root, or a proper prefix of the name that ends just before a separator and is longer than the root",
+    [Arbitrary.schema(ExtendedName)],
+    ([drawn]) => {
+      const { name, root } = extendedName(drawn)
+      const bare = root.replace(/\\$/u, "")
+      const above = WindowsPaths.folderAbove(name, root)
+      if (name.replace(/\\+$/u, "").length <= bare.length) {
+        assert.isUndefined(above, name)
+        return
+      }
+      assert.isDefined(above, name)
+      if (above === root) return
+      assert.isTrue(name.startsWith(above) && above.length < name.length, `${above} is a proper prefix of ${name}`)
+      assert.strictEqual(name[above.length], "\\", `${above} ends just before a separator of ${name}`)
+      assert.isFalse(above.endsWith("\\"), `${above} keeps no separator at its end`)
+      assert.isAbove(above.length, bare.length, `${above} is longer than the root ${root}`)
     }
   )
+
+  it("reads the folder above each name of the table both clients read, as Windows splits a name in the extended form", () => {
+    const table = Schema.decodeUnknownSync(FolderAboveCases, { onExcessProperty: "error" })(
+      JSON.parse(readFileSync(new URL("../../contract/test/FolderAbove.cases.json", import.meta.url), "utf8"))
+    )
+    // More than five, so that a table that moved or lost its cases fails here rather than checking none.
+    assert.isAbove(table.cases.length, 5)
+    for (const { name, path, root, above } of table.cases) {
+      assert.strictEqual(WindowsPaths.folderAbove(path, root), above ?? undefined, name)
+    }
+  })
 })

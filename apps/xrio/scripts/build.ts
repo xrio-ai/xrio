@@ -105,7 +105,7 @@ const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
             main: path.join(packageFolder, "src", "main.ts"),
             [entryName(BundledFiles.workerScript)]: fileURLToPath(WorkspaceFiles.workerScript),
             [entryName(BundledFiles.memoryWatchScript)]: fileURLToPath(WorkspaceFiles.memoryWatchScript),
-            [entryName(BundledScripts.fileReaderWorkerScript)]: fileURLToPath(WorkspaceScripts.fileReaderWorkerScript)
+            [entryName(BundledScripts.entryCallsWorkerScript)]: fileURLToPath(WorkspaceScripts.entryCallsWorkerScript)
           },
           platform: "node",
           plugins: [bundledModulesInPlace]
