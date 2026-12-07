@@ -18,18 +18,20 @@
 // 4. every action is pinned by its commit; each job checks out the branch
 //    as it is when the job starts, not the commit its event names, with the
 //    whole history, and push names nothing of write's there; write hands on
-//    the bundle for a day and push downloads it; neither keeps the token in
-//    Git's settings, and they use no other action;
+//    the bundle for a day, in place of an earlier attempt's, and push
+//    downloads it; neither keeps the token in Git's settings, and they use no
+//    other action;
 // 5. nothing names a secret, and the job's token is named once, as push's
 //    last step's GITHUB_TOKEN;
 // 6. write runs install-node.sh, the workspace's install, and then, from a
 //    branch, after making main at the commit checked out, detached,
-//    version-release.sh and release-bundle.sh write, handing on the version
-//    or none and the bundle's SHA-256 alone; push runs no install and
-//    nothing but release-bundle.sh take, held to that SHA-256, and, when it
-//    took a release or none is planned, open-release-pr.sh with the version,
-//    or none so that an open release no longer planned is closed, and the
-//    release's commit, with --open on a push or when the person asks;
+//    version-release.sh and release-bundle.sh write, handing on the commit
+//    it examined, the version or none and the bundle's SHA-256 alone; push
+//    runs no install and nothing but release-bundle.sh take, held to that
+//    SHA-256, and, when it took a release or none is planned,
+//    open-release-pr.sh with the version and the release's commit, or none
+//    and the commit write examined, so that an open release no longer
+//    planned at it is closed, with --open on main or when the person asks;
 // 7. runs of a branch go one at a time, each to its end.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
@@ -43,7 +45,8 @@ const turnedOn = "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"
 const dispatch = {
   inputs: {
     open: {
-      description: "Open the release pull request when none is open; a rehearsal leaves it off",
+      description:
+        "On a branch other than main, open the release pull request when none is open; a rehearsal leaves it off",
       required: false,
       type: "boolean",
       default: false
@@ -58,6 +61,7 @@ const writeRun = [
   "[[ $GITHUB_REF == refs/heads/* ]] || { echo \"a release is written from a branch, not $GITHUB_REF\" >&2; exit 1; }",
   "git checkout -q --detach",
   "git branch -f main HEAD",
+  "echo \"from=$(git rev-parse HEAD)\" >>\"$GITHUB_OUTPUT\"",
   "bash infra/release/version-release.sh \"$RUNNER_TEMP/version\"",
   "version=none sha256=",
   "if [[ -e $RUNNER_TEMP/version ]]; then",
@@ -69,7 +73,7 @@ const writeRun = [
 ].join("\n")
 const takeRun = "bash infra/release/release-bundle.sh take \"$RUNNER_TEMP/release/release.bundle\" \"$SHA256\""
 const pushRun = [
-  "release=HEAD",
+  "release=$FROM",
   "if [[ $VERSION != none ]]; then",
   "  release=refs/xrio/release",
   "  git rev-parse --verify --quiet \"$release\" >/dev/null || exit 0",
@@ -92,7 +96,8 @@ const expectedSteps = {
         "name": "release-bundle",
         "path": "${{ runner.temp }}/release.bundle",
         "if-no-files-found": "error",
-        "retention-days": 1
+        "retention-days": 1,
+        "overwrite": true
       }
     }
   ],
@@ -106,8 +111,9 @@ const expectedSteps = {
     { if: noRelease("needs.write"), env: { SHA256: "${{ needs.write.outputs.sha256 }}" }, run: takeRun },
     {
       env: {
+        FROM: "${{ needs.write.outputs.from }}",
         GITHUB_TOKEN: "${{ github.token }}",
-        OPEN: "${{ github.event_name == 'push' || inputs.open }}",
+        OPEN: "${{ github.ref == 'refs/heads/main' || inputs.open }}",
         VERSION: "${{ needs.write.outputs.version }}"
       },
       run: pushRun
@@ -115,6 +121,7 @@ const expectedSteps = {
   ]
 }
 const writeOutputs = {
+  from: "${{ steps.write.outputs.from }}",
   version: "${{ steps.write.outputs.version }}",
   sha256: "${{ steps.write.outputs.sha256 }}"
 }
@@ -239,7 +246,7 @@ const problems = (text, on = false) => {
     }
   }
   if (!same(jobs.write?.outputs, writeOutputs)) {
-    found.push("6: write hands on other than the commit, version and SHA-256")
+    found.push("6: write hands on other than the commit it examined, the version and the SHA-256")
   }
   if (stringsOf(stepsOf("push")[0]).some((string) => /\bneeds\b/u.test(string))) {
     found.push("4: push's checkout names something of write's")
@@ -293,16 +300,21 @@ const edits = [
   [
     "4",
     "          ref: ${{ github.ref }}\n          fetch-depth: 0\n          persist-credentials: false\n      - name: Download",
-    "          ref: ${{ needs.write.outputs.version }}\n          fetch-depth: 0\n          persist-credentials: false\n      - name: Download"
+    "          ref: ${{ needs.write.outputs.from }}\n          fetch-depth: 0\n          persist-credentials: false\n      - name: Download"
   ],
   [
     "4",
     "          fetch-depth: 0\n          persist-credentials: false\n      - name: Download",
     "          persist-credentials: false\n      - name: Download"
   ],
-  ["6", "    outputs:\n", "    outputs:\n      from: ${{ steps.write.outputs.from }}\n"],
+  ["6", "    outputs:\n", "    outputs:\n      head: ${{ github.sha }}\n"],
+  ["6", "      from: ${{ steps.write.outputs.from }}\n", ""],
+  ["6", "          echo \"from=$(git rev-parse HEAD)\" >>\"$GITHUB_OUTPUT\"\n", ""],
+  ["6", "          release=$FROM\n", "          release=HEAD\n"],
+  ["6", "          FROM: ${{ needs.write.outputs.from }}\n", ""],
   ["6", "            git rev-parse --verify --quiet \"$release\" >/dev/null || exit 0\n", ""],
   ["4", "          retention-days: 1\n", "          retention-days: 90\n"],
+  ["4", "          overwrite: true\n", ""],
   [
     "4",
     "      - name: Write the release\n",
@@ -321,7 +333,8 @@ const edits = [
   ],
   ["6", "          git branch -f main HEAD\n", ""],
   ["6", "          git checkout -q --detach\n", ""],
-  ["6", "${{ github.event_name == 'push' || inputs.open }}", "true"],
+  ["6", "${{ github.ref == 'refs/heads/main' || inputs.open }}", "true"],
+  ["6", "${{ github.ref == 'refs/heads/main' || inputs.open }}", "${{ github.event_name == 'push' || inputs.open }}"],
   ["6", "            release=refs/xrio/release\n", ""],
   [
     "6",

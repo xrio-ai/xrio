@@ -12,6 +12,8 @@
 # request closed is no longer kept. Nothing reaches the network. It answers
 # from:
 # - FAKE_PULLS_FAIL, set when reading the open pull requests fails;
+# - FAKE_MARK_READY, set when a person marks the pull request ready right
+#   after the open pull requests are read, the answer listing it as it was;
 # - FAKE_OPEN, how GitHub answers a request to open a pull request: by
 #   default it opens #12, draft as asked; "refused", as GitHub refuses when
 #   the repository does not let GitHub Actions create pull requests; or
@@ -73,13 +75,24 @@ case "$method $url" in
     [[ -z ${FAKE_PULLS_FAIL:-} ]] || answer 500 <<<'{"message": "Server Error"}'
     [[ -e $pull ]] || answer 200 <<<'[]'
     # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
-    answer 200 <<<"$(node -e '
+    listed=$(node -e '
       const { readFileSync } = require("node:fs")
       const query = new URLSearchParams(process.argv[1].split("?")[1])
       const pull = JSON.parse(readFileSync(process.argv[2], "utf8"))
       const listed = query.get("state") === "open" && query.get("base") === pull.base.ref && query.get("head") === `o:${pull.head.ref}`
       console.log(listed ? `[${JSON.stringify(pull)}]` : "[]")
-    ' "$url" "$pull")"
+    ' "$url" "$pull")
+    if [[ -n ${FAKE_MARK_READY:-} ]]; then
+      node -e '
+        const { readFileSync, writeFileSync } = require("node:fs")
+        writeFileSync(process.argv[1], JSON.stringify({ ...JSON.parse(readFileSync(process.argv[1], "utf8")), draft: false }) + "\n")
+      ' "$pull"
+    fi
+    answer 200 <<<"$listed"
+    ;;
+  "GET https://api.example/repos/o/r/pulls/12")
+    [[ -e $pull ]] || answer 404 <<<'{"message": "Not Found"}'
+    answer 200 <"$pull"
     ;;
   "POST https://api.example/repos/o/r/pulls")
     keep opened

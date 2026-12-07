@@ -20,9 +20,9 @@
 # The commit the bundle needs is read from its header, which Git writes as
 # text: when it is a commit before the one checked out, the branch moved
 # since the release was written, so take keeps nothing, says so and passes,
-# and the run of the newer commit writes the release. When it is neither,
-# the branch was rewritten since, or the bundle is not this run's release,
-# and take refuses it, naming both.
+# and a later run, of a push or started by a person, writes the release.
+# When it is neither, the branch was rewritten since, or the bundle is not
+# this run's release, and take refuses it, naming both.
 #
 # Exits 0 once it wrote or took the bundle, or found the branch moved, 1 when
 # take refuses one, saying why, and 2 when it cannot.
@@ -65,7 +65,7 @@ needs=$(sed -n '2,/^$/s/^-\([0-9a-f]\{40\}\).*/\1/p' "$bundle") || die "the bund
 if [[ $needs =~ ^[0-9a-f]{40}$ && $needs != "$from" ]]; then
   if git merge-base --is-ancestor "$needs" "$from" 2>/dev/null; then
     echo "release-bundle.sh: the release was written from $needs, and the branch has moved to $from since:" \
-      "nothing is taken, and the run of the newer commit writes the release"
+      "nothing is taken, and a later run, of a push or started by a person, writes the release"
     exit 0
   fi
   refuse "the release was written from $needs, which is neither $from, checked out, nor a commit before it:" \

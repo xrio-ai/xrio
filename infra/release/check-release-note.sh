@@ -50,9 +50,9 @@
 # none, and changes no shipped file but a CHANGELOG.md, or a package.json or
 # pyproject.toml in its version line alone, a comment that ends the line
 # kept as it was, passes as such a release when every version it moves goes
-# to one version, and none from below 1.0.0 to 1.0.0 or above. Whether that version is the one the removed notes plan is
-# not checked here: that is for the workflow that writes the release pull
-# request.
+# to one version, and none from below 1.0.0 to 1.0.0 or above. Whether that
+# version is the one the removed notes plan is not checked here: that is for
+# the workflow that writes the release pull request.
 #
 # Exits 0 when the head passes, 1 when it is refused, saying why, and 2 when
 # it cannot check.

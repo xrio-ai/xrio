@@ -3,8 +3,9 @@
 #
 # Keeps the release pull request of <base> in <owner/name> as <commit> has
 # it: the release version-release.sh wrote on <base>'s tip, or, with none,
-# <base>'s tip itself, from whose notes no release is planned. Run in a
-# checkout that holds <commit>; nothing of <commit> is checked out or run:
+# the id of <base>'s tip itself, from whose notes no release is planned. Run
+# in a checkout of <base> that holds <commit>; nothing of <commit> is checked
+# out or run:
 #
 #   open-release-pr.sh [--open] <owner/name> <base> <version | none> <commit>
 #
@@ -16,24 +17,32 @@
 # description made the release's. A pull request that GitHub Actions' token
 # moves starts no check, so it stays a draft until a person marks it ready,
 # which starts its checks once, on what it holds then. It is made a draft
-# before the branch moves, so that a refusal leaves the branch as it was.
+# before the branch moves, so that a refusal leaves the branch as it was, and
+# read again once the branch moved and it was updated, and made a draft again
+# if a person marked it ready in between, whose checks read the branch as it
+# was: once it has been read so, marking it ready checks the new branch.
 # With no such pull request, --open opens one, as a draft. GitHub refuses
 # that when the repository does not let GitHub Actions create pull requests;
 # the branch is then pushed alone, and it says so, with where to open the
 # pull request by hand, and passes. Without --open, as in a rehearsal, no
 # pull request is opened.
 #
-# With none, no release is planned, as when the last note is reverted: the
-# open pull request is closed and the branch removed, so that no release
-# stays open that the notes no longer plan.
+# With none, no release is planned at <commit>, as when the last note is
+# reverted: the open pull request is closed and the branch removed, so that
+# no release stays open that the notes no longer plan. <commit> is then held
+# to a commit's full id and to the commit checked out, since it comes from
+# the job that examined it: when it is another, the branch moved since, and
+# it changes nothing and says so, since the commit checked out may plan a
+# release.
 #
 # A run writes from the commit the release was written from, which the
 # workflow takes as <base> is when its first job starts. When <base> on the
-# server is no longer that commit, <base> moved during the run: it changes nothing and says so, since
-# the run of the push that moved it starts after this one and writes from the
-# newer commit; this one would otherwise put back a release of fewer notes.
-# <base> can still move between that read and the push, and that run then
-# writes again from where it moved. A failed read of a branch stops it.
+# server is no longer that commit, <base> moved during the run: it changes
+# nothing and says so, since this run would otherwise put back a release of
+# fewer notes, and a later run, of a push or started by a person, writes from
+# the newer commit. <base> can still move between that read and the push,
+# and that later run then writes from where it moved. A failed read of a
+# branch stops it.
 #
 # GITHUB_TOKEN is the token it pushes and calls GitHub with, which needs to
 # write the repository's contents and pull requests. GitHub's REST API is
@@ -69,6 +78,15 @@ git check-ref-format --branch "$base" >/dev/null 2>&1 || die "$base is not a bra
 [[ $version == none || $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   die "$version is not a release's version, nor none"
 branch=changeset-release/$base
+if [[ $version == none ]]; then
+  [[ $4 =~ ^[0-9a-f]{40}$ ]] || die "$4 is not a commit's full id, which none takes"
+  checked_out=$(git rev-parse HEAD) || die "it runs in a checkout of $base"
+  if [[ $4 != "$checked_out" ]]; then
+    echo "open-release-pr.sh: no release is planned at $4, and $base has moved to $checked_out since: it changes" \
+      "nothing, and a later run, of a push or started by a person, keeps the release"
+    exit 0
+  fi
+fi
 head=$(git rev-parse --verify --quiet "$4^{commit}") || die "$4 is not a commit here"
 # The commit the release is written from: the release's parent, or with none
 # the commit given.
@@ -99,7 +117,7 @@ tip_of() { # <name>
 now=$(tip_of "$base")
 if [[ $now != "$from" ]]; then
   echo "open-release-pr.sh: $base is at ${now:-nothing}, not $from, the commit this run writes from: it changes" \
-    "nothing, and the run of $base's newer commit keeps the release"
+    "nothing, and a later run, of a push or started by a person, keeps the release"
   exit 0
 fi
 
@@ -130,16 +148,30 @@ if [[ $version == none ]]; then
   exit 0
 fi
 
-if [[ -n $number && $(json 'return String(value[0].draft === true)' <"$work/pulls.json") == false ]]; then
+# Makes pull request #$number a draft when <pull>, the file of GitHub's JSON
+# of it, says it is ready, as GitHub's GraphQL API alone can; prints whether
+# it was ready.
+draft_if_ready() { # <pull>
+  if [[ $(json 'return String(value.draft === true)' <"$1") == true ]]; then
+    echo false
+    return
+  fi
   # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
   json 'return JSON.stringify({
     query: "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
-    variables: { id: value[0].node_id }
-  })' <"$work/pulls.json" >"$work/draft.json" || die "pull request #$number has no node id"
+    variables: { id: value.node_id }
+  })' <"$1" >"$work/draft.json" || die "pull request #$number has no node id"
   github --fail-with-body --output "$work/drafted.json" -X POST --data-binary @"$work/draft.json" "$graphql" ||
     die "pull request #$number could not be made a draft"
   json 'return value.data?.convertPullRequestToDraft?.pullRequest?.isDraft === true ? "" : undefined' \
     <"$work/drafted.json" >/dev/null || die "GitHub did not make pull request #$number a draft"
+  echo true
+}
+
+if [[ -n $number ]]; then
+  json 'return JSON.stringify(value[0])' <"$work/pulls.json" >"$work/pull.json" ||
+    die "pull request #$number could not be read"
+  draft_if_ready "$work/pull.json" >/dev/null
 fi
 
 server_git push --quiet --force "$remote" "$head:refs/heads/$branch" || die "the release could not be pushed as $branch"
@@ -161,6 +193,14 @@ node -e '
 if [[ -n $number ]]; then
   github --fail-with-body --output /dev/null -X PATCH --data-binary @"$work/text.json" \
     "$api/repos/$repository/pulls/$number" || die "pull request #$number could not be updated"
+  # Read again: a person may have marked it ready since the first read, whose
+  # checks then read the branch as it was before the push.
+  github --fail-with-body --output "$work/pull.json" "$api/repos/$repository/pulls/$number" ||
+    die "pull request #$number could not be read again"
+  was_ready=$(draft_if_ready "$work/pull.json")
+  if [[ $was_ready == true ]]; then
+    echo "open-release-pr.sh: pull request #$number was marked ready while it was updated, and is a draft again"
+  fi
   echo "open-release-pr.sh: pull request #$number is the release's, a draft"
   exit 0
 fi

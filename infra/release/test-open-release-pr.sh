@@ -65,8 +65,9 @@ tip() { # <branch>
 # release written in a clone with the workspace's install, and handed on as
 # a bundle; then taken, in a clone with no install of the branch as it is
 # when that job starts, <commit> or PUSH_AT where the branch moved between
-# the jobs, and kept; nothing is pushed when none is taken, as the workflow
-# has it. Every run's output is kept in all-output.
+# the jobs, and kept; nothing is pushed when none is taken, and with no
+# release planned the commit the release was written from is given, as the
+# workflow has it. Every run's output is kept in all-output.
 job() { # <base> <commit> [--open]
   local base=$1 commit=$2 version=none release push_at=${PUSH_AT:-$2}
   shift 2
@@ -82,7 +83,7 @@ job() { # <base> <commit> [--open]
   }
   git clone -q "$server" "$work/push"
   git -C "$work/push" checkout -q --detach "$push_at"
-  release=$push_at
+  release=$commit
   if [[ -e $work/release.version ]]; then
     version=$(<"$work/release.version")
     sha256=$(cd "$work/write" && bash "$here/release-bundle.sh" write "$work/release.bundle") ||
@@ -202,6 +203,16 @@ passes "the release written again, the pull request a draft" main "$second" --op
 passes "a rehearsal with the pull request open" main "$second"
 [[ -e $work/log/patched-3.json ]] || fail "without --open, the open pull request is not updated"
 
+# Marked ready by a person after it was read as a draft and before the push,
+# whose checks then read the branch before it moved: read again after the
+# update, and made a draft again.
+FAKE_MARK_READY=1 passes "marked ready while it is updated" main "$second" --open
+[[ $(field "$work/log/graphql-2.json" 'value.variables.id') == PR_twelve ]] ||
+  fail "a pull request marked ready while it is updated is not made a draft again"
+[[ $(field "$work/log/pull.json" 'value.draft') == true ]] || fail "the pull request marked ready is not a draft again"
+grep -qF "was marked ready while it was updated, and is a draft again" "$work/stdout" ||
+  fail "it does not say the pull request marked ready is a draft again"
+
 # GitHub cannot make it a draft: stopped, the branch left as it was.
 mark_ready
 note fix '"xrio-dev": patch'
@@ -209,13 +220,32 @@ before=$(tip "$branch")
 FAKE_GRAPHQL_ERROR=1 stopped "did not make pull request #12 a draft" "GraphQL's error" main "$(tip main)" --open
 [[ $(tip "$branch") == "$before" ]] || fail "the branch moved though the pull request could not be made a draft"
 
+# The notes <name>... removed from main on the server, as a revert leaves it.
+unnote() { # <name>...
+  git -C "$repo" fetch -q "$server" "+refs/heads/main:refs/remotes/server/main"
+  git -C "$repo" checkout -q --detach server/main
+  local name
+  for name in "$@"; do git -C "$repo" rm -q ".changeset/$name.md"; done
+  git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "revert"
+  git -C "$repo" push -q "$server" HEAD:refs/heads/main
+}
+
+# Every note reverted, and a note merged before the run's second job: the
+# release that the newer commit plans is not closed, nothing changed.
+unnote settings launch fix
+reverted=$(tip main)
+note late '"xrio-dev": patch'
+late=$(tip main)
+before=$(tip "$branch")
+PUSH_AT=$late passes "no release planned, a note merged between the jobs" main "$reverted" --open
+grep -qF "no release is planned at $reverted, and main has moved to $late since" "$work/stdout" ||
+  fail "a branch that moved after a run found no release is not said"
+[[ -e $work/log/pull.json && ! -e $work/log/closed-1.json && $(tip "$branch") == "$before" ]] ||
+  fail "a run that found no release closed the release that a newer commit plans"
+
 # Every note reverted: no release planned, so the pull request is closed and
 # the branch removed; run again, nothing is left to do.
-git -C "$repo" fetch -q "$server" "+refs/heads/main:refs/remotes/server/main"
-git -C "$repo" checkout -q --detach server/main
-git -C "$repo" rm -q .changeset/settings.md .changeset/launch.md .changeset/fix.md
-git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m "revert"
-git -C "$repo" push -q "$server" HEAD:refs/heads/main
+unnote late
 passes "every note reverted" main "$(tip main)" --open
 [[ -e $work/log/closed-1.json && ! -e $work/log/pull.json ]] || fail "the pull request of no release is not closed"
 [[ -z $(tip "$branch") ]] || fail "the branch of no release is not removed"
@@ -277,6 +307,7 @@ args "is not a release's version" "a pre-release" o/r main 0.0.3-next.1 HEAD
 args "is not a branch's name" "a base that is no branch name" o/r 'main..x' 0.0.3 HEAD
 args "usage" "no commit" o/r main 0.0.3
 args "is not a commit here" "a commit that is not here" o/r main 0.0.3 "$(printf 'f%.0s' {1..40})"
+args "is not a commit's full id, which none takes" "none with a commit's name" o/r main none HEAD
 GITHUB_TOKEN='' args "GITHUB_TOKEN is not set" "no token" o/r main 0.0.3 HEAD
 cd "$work"
 ! grep -qF "$token" "$work/log/calls" "$work/all-output" "$work/summary" || fail "the token is in an argument or an output"
