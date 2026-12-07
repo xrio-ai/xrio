@@ -91,6 +91,20 @@ const doorWords = [
 ]
 
 /**
+ * Whether `resolved`, a path as Node resolves it, is a file, as `lstat` of its
+ * extended form reads it; not where `lstat` cannot read it, as `C:`, which a
+ * hosted runner's `realpath` gave for one of the table's spellings and its
+ * `lstat` refused with `EISDIR`, so that such a path is held as a folder is.
+ */
+const isFile = (resolved: string) => {
+  try {
+    return lstatSync(win32.toNamespacedPath(resolved)).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
  * The refusal the look gives a file at `resolved`, a path as the system
  * resolves it, once it has resolved it: by the first part of the path that
  * ends in a period or a space, which comes first, or as no folder.
@@ -383,7 +397,7 @@ describe.runIf(onWindows)(
             if ("resolved" in reached) {
               // A file is refused by its resolved path, once resolved, as no folder, or first by a part of that path that
               // ends in a period or a space: either way nothing before the resolve refused it.
-              if (lstatSync(win32.toNamespacedPath(reached.resolved)).isFile()) {
+              if (isFile(reached.resolved)) {
                 assert.deepStrictEqual(
                   [refusal?.path, refusal?.reason],
                   [reached.resolved, afterResolve(reached.resolved)],
