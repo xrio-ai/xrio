@@ -98,3 +98,54 @@ export const commandLines = (text, path = "") => {
 
 /** Join logical commands for checks that search the script text. */
 export const commandText = (text, path) => commandLines(text, path).join("\n")
+
+const shellBoundary = (character) => character === undefined || /[\s;&|()<>]/u.test(character)
+
+/** Yield commands at shell boundaries, including commands inside substitutions. */
+export function* shellCommands(text) {
+  let start = 0
+  let index = 0
+  let command = ""
+  let doubleQuoted = false
+  while (index < text.length) {
+    const character = text[index]
+    if (character === "\\") {
+      index += 2
+      continue
+    }
+    if (character === "'" && !doubleQuoted) {
+      index = shellEnd(text, index + 1, "'")
+      continue
+    }
+    if (character === "\"") {
+      doubleQuoted = !doubleQuoted
+      index += 1
+      continue
+    }
+    if (text.startsWith("$(", index) || character === "`") {
+      const body = index + (character === "`" ? 1 : 2)
+      const end = shellEnd(text, body, character === "`" ? "`" : ")")
+      yield* shellCommands(text.slice(body, end - 1))
+      // Keep a word in the outer command to mark the computed argument.
+      command += `${text.slice(start, index)}$substitution`
+      start = end
+      index = end
+      continue
+    }
+    const before = shellBoundary(text[index - 1])
+    const group = (character === "{" || character === "}") && before && shellBoundary(text[index + 1])
+    const comment = character === "#" && before
+    if (!doubleQuoted && ("();&|\n".includes(character) || group || comment)) {
+      command += text.slice(start, index)
+      if (command.trim()) yield command
+      command = ""
+      const next = comment ? text.indexOf("\n", index) : index
+      start = next < 0 ? text.length : next + 1
+      index = start
+      continue
+    }
+    index += 1
+  }
+  command += text.slice(start)
+  if (command.trim()) yield command
+}

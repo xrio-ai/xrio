@@ -10,9 +10,11 @@
 // release commands and release API writes without an explicit draft flag.
 // The scan uses patterns. It skips comments, quoted message text and
 // JavaScript and Python test bodies, and follows literal script names in
-// literal working directories. It does not resolve computed paths or
-// subprocess commands in those tests. The package publishing workflow's
-// test checks that they cannot receive either registry secret.
+// literal working directories. It does not resolve computed paths, commands
+// built through eval or variables, or non-literal strings passed to sh -c
+// or bash -c. It does not follow subprocess commands in JavaScript or Python
+// test bodies. npm Trusted Publishing grants staging and npm's interactive
+// approval controls publication.
 //
 // A publishing job may run in a workflow triggered only by release
 // publication, when its own condition begins with the release event and
@@ -22,15 +24,32 @@
 // Each edit below adds a publishing step to a job that starts on its own,
 // or loosens what keeps one to a person's action, and must fail it.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { createRequire } from "node:module"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
-import { commandLines } from "../ci-runner/shell-commands.mjs"
+import { commandLines, shellCommands } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const guard = relative(root, fileURLToPath(import.meta.url))
 const workflows = ".github/workflows"
 const manualPackages = "publish-packages.yml"
+
+// Parse the argument words using the npm bundled with the pinned Node runtime.
+// Loading its definitions and parser does not load npm configuration.
+const npmManifest = process.platform === "win32"
+  ? "node_modules/npm/package.json"
+  : "../lib/node_modules/npm/package.json"
+const requireNpm = createRequire(resolve(dirname(process.execPath), npmManifest))
+const { definitions, shorthands } = requireNpm("@npmcli/config/lib/definitions")
+const { typeDefs } = requireNpm("@npmcli/config")
+const { lib: npmOptions } = requireNpm("nopt")
+const { deref: npmCommandName } = requireNpm("./lib/utils/cmd-list.js")
+const npmOptionDefinitions = {
+  types: Object.fromEntries(Object.entries(definitions).map(([name, definition]) => [name, definition.type])),
+  shorthands,
+  typeDefs
+}
 
 // These actions do not publish a release, package or image. Attestation
 // writes a transparency record when the repository is public.
@@ -58,23 +77,7 @@ const writeRequest =
 const releaseCommand = /\bgh\s+release\s+(?:create|edit|upload)\b/u
 const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
-const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
-const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
-const npmPublishCommands = new Set(["pu", "pub", "publ", "publi", "publis", "publish"])
-const npmStageCommands = new Set(["stag", "stage"])
-const npmOptionsWithValues = new Set([
-  "--access",
-  "--cache",
-  "--globalconfig",
-  "--loglevel",
-  "--otp",
-  "--prefix",
-  "--registry",
-  "--tag",
-  "--userconfig",
-  "--workspace",
-  "-w"
-])
+const shellArgument = /(?:\\.|[^\s"';&|\\]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const npmFixtureCall = [
   "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
@@ -122,10 +125,50 @@ const optionValues = (words, names) =>
     return [word === option ? words[index + 1] ?? "" : word.slice(option.length + 1)]
   })
 
-const shellWords = (line) =>
-  [...line.matchAll(shellArgument)].map(([word]) =>
-    word.replace(/"(?:\\.|[^"\\])*"|'[^']*'/gu, (quoted) => quoted.slice(1, -1))
-  )
+const shellWord = (word) =>
+  word.replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\./gu, (part) => {
+    if (part.startsWith("\"")) return part.slice(1, -1).replace(/\\([$`"\\])/gu, "$1")
+    return part.startsWith("'") ? part.slice(1, -1) : part.slice(1)
+  })
+const shellWords = (line) => [...line.matchAll(shellArgument)].map(([word]) => shellWord(word))
+const shellPrefixes = new Set([
+  "!",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "while",
+  "until",
+  "do",
+  "command",
+  "exec",
+  "env",
+  "time"
+])
+const commandWord = (words) =>
+  words.findIndex((word) => !shellPrefixes.has(word) && !/^(?:-|[A-Za-z_]\w*=)/u.test(word))
+
+// Re-read shell source passed as a literal argument to -c. The quoting
+// marks data for the outer shell, which the inner shell executes as code.
+const literalShellSource = (command) => {
+  const argumentsAsWritten = [...command.matchAll(shellArgument)].map(([word]) => word)
+  const words = argumentsAsWritten.map(shellWord)
+  const shell = commandWord(words)
+  if (!/(?:^|\/)(?:bash|sh)$/u.test(words[shell] ?? "")) return undefined
+  const option = words.findIndex((word, index) => index > shell && /^-[a-z]*c[a-z]*$/u.test(word))
+  const source = argumentsAsWritten[option + 1]
+  return option >= 0 && /^(?:'[^']*'|"(?:\\.|[^"$`\\])*"|\\.|[^\s"'`$\\])+$/u.test(source ?? "")
+    ? words[option + 1]
+    : undefined
+}
+
+function* commandsIn(line) {
+  for (const command of shellCommands(line)) {
+    yield command
+    const source = literalShellSource(command)
+    if (source !== undefined) yield* commandsIn(source)
+  }
+}
 
 const asksForDraft = (line) => {
   const words = shellWords(line)
@@ -149,17 +192,19 @@ const asksForDraft = (line) => {
 // The registry's interactive approval is the only way a stage goes public.
 const publishesNpm = (command, gated) => {
   const words = shellWords(command)
-  const npm = words.findIndex((word) => /(?:^|\/)npm$/u.test(word))
-  if (npm < 0) return false
-  const [verb, subcommand] = words.slice(npm + 1).filter((word, index, args) =>
-    !word.startsWith("-") && !npmOptionsWithValues.has(args[index - 1])
-  )
-  return npmPublishCommands.has(verb)
-    || (npmStageCommands.has(verb) && (subcommand === "approve" || (!gated && subcommand === "publish")))
+  const executable = commandWord(words)
+  const npm = /(?:^|\/)node$/u.test(words[executable] ?? "") ? executable + 1 : executable
+  if (!/(?:^|\/)(?:npm|npm-cli\.js)$/u.test(words[npm] ?? "")) return false
+  const [verb, subcommand] = npmOptions.nopt(words.slice(npm + 1), npmOptionDefinitions).argv.remain
+  const name = npmCommandName(verb)
+  return name === "publish" || (name === "stage" && (subcommand === "approve" || (!gated && subcommand === "publish")))
 }
 
-const publishesRelease = (line, previous, path) => {
-  for (const [command] of line.matchAll(shellCommands)) {
+const publishesRelease = (line, previous, path, gated = true) => {
+  // A literal executable can be made from adjacent quoted or escaped parts.
+  if (!/\b(?:npm|bash|sh|gh|github|curl)\b/u.test(line.replace(/['"\\]/gu, ""))) return false
+  for (const command of commandsIn(line)) {
+    if (publishesNpm(command, gated)) return true
     if (!releaseRequest.test(command) || !releaseEndpoint.test(command) || !writeRequest.test(command)) {
       if (releaseCommand.test(command)) return true
       continue
@@ -197,8 +242,7 @@ const publishingLine = (run, directory, read, gated) => {
     const script = lines.join("\n")
     if (!isTestData(path)) {
       const match = lines.find((line, index) =>
-        publishesRelease(line, lines[index - 1] ?? "", path)
-        || [...line.matchAll(shellCommands)].some(([command]) => publishesNpm(command, gated))
+        publishesRelease(line, lines[index - 1] ?? "", path, gated)
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
       )
       if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
@@ -345,6 +389,20 @@ const edits = [
     "set -euo pipefail\n",
     "set -euo pipefail\nnpm --registry https://registry.npmjs.org/ stag approve staged-id\n"
   ],
+  ...[
+    ["direct npm publication after a separate option value", "npm --fetch-retries 0 publish release.tgz"],
+    ["npm approval after a separate option value", "npm --fetch-retries 0 stage approve staged-id"],
+    ["npm approval in a subshell", "(npm stage approve staged-id)"],
+    ["npm approval in a brace group", "{ npm stage approve staged-id; }"],
+    ["npm approval in a command substitution", "echo \"$(npm stage approve staged-id)\""],
+    ["npm approval in a backtick substitution", "echo \"`npm stage approve staged-id`\""],
+    ["npm approval in a literal shell command", "bash -c 'npm stage approve staged-id'"]
+  ].map(([name, command]) => [
+    name,
+    "infra/release/publish-npm.sh",
+    "set -euo pipefail\n",
+    `set -euo pipefail\n${command}\n`
+  ]),
   [
     "the workflow test executes the publisher it usually reads",
     packageWorkflowTest,
@@ -594,6 +652,9 @@ const localRegistry = {
     "on: workflow_call\njobs:\n  registry:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npm stage publish release.tgz\n"
 }
 if (problems(localRegistry).length !== 0) failures.push("a local reusable workflow loses its caller's publication gate")
+if (publishesRelease("(printf '%s ' 'npm' 'stage' 'approve')", "", "")) {
+  failures.push("a message in a shell group was read as an npm command")
+}
 
 // Generate release notes from punctuation, quoting and words that look
 // like an explicit draft. All combinations must be treated as notes alone.
