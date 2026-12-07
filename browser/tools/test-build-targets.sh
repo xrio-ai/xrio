@@ -425,6 +425,34 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
   die "a ninja file the build no longer reads refused it"
 }
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+# Widevine support is Linux's alone. Its settings fixture turns it on in
+# common.gn, which every build reads, in place of any line there that sets it.
+widevine_on() {
+  cp "$work/browser/args/common.gn" "$work/common.gn.saved"
+  grep -v '^enable_widevine = ' "$work/common.gn.saved" >"$work/browser/args/common.gn" || true
+  echo 'enable_widevine = true' >>"$work/browser/args/common.gn"
+}
+widevine_restore() {
+  mv "$work/common.gn.saved" "$work/browser/args/common.gn"
+}
+# A Linux build may have it on; a macOS build is refused, as GN resolves its
+# settings.
+widevine_on
+if [[ $(host_system) == linux ]]; then
+  "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
+    cat "$work/build.log" >&2
+    die "a Linux build with Widevine support on was refused"
+  }
+else
+  if "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
+    die "a macOS build with Widevine support on was not refused"
+  fi
+  grep -qF "the mac build has Widevine support on (enable_widevine = true)" "$work/build.log" || {
+    cat "$work/build.log" >&2
+    die "a macOS build with Widevine support on failed for another reason"
+  }
+fi
+widevine_restore
 # GN escapes each byte of a character outside ASCII apart, so a ninja file can
 # hold bytes that are not UTF-8, as a crate's author's name does in Chromium's
 # own: in a UTF-8 locale, macOS's awk and sed stop at them, sed where the path
@@ -812,6 +840,11 @@ refused() {
   [[ ! -s $mounts ]] || die "a refused Windows build left the toolchain mounted"
   [[ ! -e $src/build/win_toolchain.json ]] || die "a refused Windows build left its toolchain record"
 }
+
+# A Windows build with Widevine support on is refused, before it compiles.
+widevine_on
+refused "the win build has Widevine support on (enable_widevine = true)"
+widevine_restore
 
 win_build || { cat "$work/build.log" >&2; die "the Windows build failed"; }
 printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"

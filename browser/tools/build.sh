@@ -214,6 +214,15 @@ fi
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
+# Widevine support is Linux's alone. A build for another system reads the
+# setting as GN resolved it, so that neither browser/args nor a default of
+# Chromium's or of a patch can turn it on there unseen.
+if [[ $target_os != linux ]]; then
+  widevine=$(cd "$src" && gn args "$out" --list=enable_widevine --short) ||
+    die "gn cannot give the build's enable_widevine"
+  [[ $widevine == "enable_widevine = false" ]] ||
+    die "the $target_os build has Widevine support on ($widevine): only Linux builds may have it"
+fi
 # The profiles of Chromium's and V8's the generated build reads, by the
 # compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be
 # exactly those checked above. So a profile taken by a default the reader above

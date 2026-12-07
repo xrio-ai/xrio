@@ -15,7 +15,9 @@ has OUT/build.ninja reach that file by subninja:
     python3 profiles.py ninja SRC OUT
 
 or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
-is given last, and whose args reports the license fixture's one notice folder:
+is given last, and whose args reports the license fixture's one notice folder,
+and enable_widevine as the output folder's args.gn last sets it, false where
+it does not:
 
     python3 profiles.py gn BIN
 
@@ -93,6 +95,11 @@ GN = """\
 # SPDX-License-Identifier: AGPL-3.0-only
 if [[ $1 == args && ${{3:-}} == --list=extra_third_party_notice_dirs ]]; then
   echo 'extra_third_party_notice_dirs = ["xrio/notices/xrio-browser"]'
+  exit 0
+fi
+if [[ $1 == args && ${{3:-}} == --list=enable_widevine ]]; then
+  setting=$(grep '^enable_widevine = ' "$2/args.gn" | tail -n 1)
+  echo "${{setting:-enable_widevine = false}}"
   exit 0
 fi
 [[ $1 == gen ]] || exit 0
