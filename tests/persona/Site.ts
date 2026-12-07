@@ -63,7 +63,6 @@ const WebGpuReport = Schema.Struct({
   })
 })
 
-/** What one scope reads about its browser. */
 /**
  * The keyboard layout map, as key code and character pairs in code order;
  * null where its permissions policy refuses the window, as in a cross-site
@@ -71,6 +70,7 @@ const WebGpuReport = Schema.Struct({
  */
 const KeyboardLayout = Schema.NullOr(Schema.Array(Schema.Tuple([Schema.String, Schema.String])))
 
+/** What one scope reads about its browser. */
 const ScopeReport = Schema.Struct({
   hardwareConcurrency: Schema.Number,
   deviceMemory: Schema.NullOr(Schema.Number),

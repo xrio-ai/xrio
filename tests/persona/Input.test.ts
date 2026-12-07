@@ -62,7 +62,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
           // them, so that neither system's map reaches the other's Sessions.
           // They read the keyboard page, whose page and cross-site frame read
           // only the map: sixteen Sessions reading the full probe page at once
-          // came within a few hundred MiB of an ASan run's memory limit.
+          // held about 12 GiB less page cache under ASan, in a container
+          // limited to 16 GiB.
           const { results } = yield* readEachSession(
             (version) => [...operatingSystemSessionsFor(version), ...linuxSessionsFor(version)],
             readKeyboard,
