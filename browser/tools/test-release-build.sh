@@ -179,9 +179,9 @@ XRIO_TEST_NO_NETWORK=1 release_build --location-database "$src" "releases/browse
   die "a run whose download failed passed"
 [[ ! -e $XRIO_TEST_BUILDS && ! -e $folder ]] || die "a run whose download failed built, or made the release's folder"
 [[ $(outputs) != "$before" ]] || die "a run whose download failed made no output directory of its own"
-# The same command again, the folder written relative to the working
-# directory, as the download's script refuses for its own paths when they
-# hold a . folder: it builds chrome alone, of the release variant, in a
+# The command again, with the folder written as ./releases/browser-<version>,
+# a path the download's script would refuse for its own, since it holds a .
+# folder: it builds chrome alone, of the release variant, in a
 # folder it makes and names after the run, packs it into the release's
 # folder, which it makes, and records it there; and keeps DB-IP's file in
 # that folder and the database beside it.
@@ -233,6 +233,10 @@ printf 'run unmade\nfolder %s\nmade 2026-12-07T06:00:00Z\n' "$work/elsewhere" >"
 XRIO_BUILD_UNIT=unmade refused "this run did not make it for $work/other" \
   "an output directory the run made for another folder" "$src" "$work/other"
 XRIO_BUILD_UNIT=../escape refused "is not a folder's name" "a run that names no folder" "$src" "$work/other"
+refused "FOLDER is empty" "an empty folder" "$src" ""
+for named in . "$work/other/.." "$work/other/./"; do
+  refused "$named does not end in a folder's own name" "a folder named $named" "$src" "$named"
+done
 refused "usage: release-build.sh" "no folder" "$src"
 mkdir -p "$work/uname"
 # shellcheck disable=SC2016 # The stand-in's own text.
@@ -242,16 +246,23 @@ PATH="$work/uname:$PATH" refused "no release is built on FreeBSD amd64" "another
 [[ ! -e $work/other ]] || die "a refused run made its folder"
 
 # A run the build wrapper starts again in the same scope, as when the memory
-# limit ended its build: the build fails and leaves its folder; the run goes
-# on there, made at the time it gave, and its record says so.
+# limit ended its build or its pack: the build fails and leaves its folder,
+# to which the test adds what an ended pack leaves there, pack.py's scratch
+# folder and a whole archive of another build; the run goes on there, made
+# at the time it gave, packs again, and leaves nothing but the archive and
+# its record in the release's folder; and its record says so.
 unit=xrio-build-20261207T060000Z-1.scope
 XRIO_BUILD_UNIT=$unit XRIO_TEST_FAIL_BUILD=1 release_build "$src" "$work/retried" && die "a failed build was not a failed run"
 made=$(sed -n 's/^made //p' "$src/out/release-$unit/XRIO_RELEASE_BUILD.txt")
 [[ -n $made && ! -e $work/retried/$name.tar.xz ]] || die "a failed build left no folder of its run, or an archive"
+mkdir "$src/out/release-$unit/.packing-ended"
+printf 'an archive of another build\n' >"$src/out/release-$unit/$name.tar.xz"
 rm "$XRIO_TEST_DESCRIBED"
 XRIO_BUILD_UNIT=$unit built "a run started again" "$src" "$work/retried"
 grep -qF "the run $unit goes on in $src/out/release-$unit, which it made at $made" "$work/log" ||
   die "it did not say it goes on in the folder it made"
+[[ $(ls -A "$work/retried") == "$name.record.json"$'\n'"$name.tar.xz" ]] ||
+  die "the release's folder holds more than the archive and its record: $(ls -A "$work/retried")"
 check_record "$work/retried" "$unit"
 [[ $(field "$work/retried/$name.record.json" outputMade) == "$made" ]] ||
   die "the record does not give the time the run made its folder"

@@ -37,7 +37,8 @@
 #   not give the archive's name and SHA-256, a run its output directory can
 #   be named after, the times it made that directory, built and packed, each
 #   a time that exists, in that order, and build.sh's whole record of a
-#   release build of the archive's inputs for its platform; and a record
+#   release build of the archive's inputs for its platform, with a revision
+#   of each dependency <repository>'s browser/patches patches; and a record
 #   without its archive;
 # - no location database, or more than one, or one that no record names as
 #   the one release-build.sh downloaded with that build, or that a record
@@ -81,6 +82,11 @@ notice=$repository/apps/xrio/$notice_name
 # The line DB-IP's terms ask a user of the database to show, as the notice gives it.
 credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "$notice gives no line of DB-IP's credit"
 inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository") || die "the browser inputs of $repository cannot be hashed"
+# The dependencies the release's patches change, each of whose revisions
+# build.sh records, as browser/tools/common.sh lists them.
+# shellcheck disable=SC2016 # Expanded by the inner shell.
+dependencies=$(bash -c 'source "$1" && patched_dependencies' bash "$repository/browser/tools/common.sh") ||
+  die "the dependencies $repository's browser/patches patches cannot be listed"
 
 mkdir "$out"
 shopt -s nullglob dotglob
@@ -140,7 +146,7 @@ for archive in "${archives[@]}"; do
   # location database, yes or no.
   # shellcheck disable=SC2016 # JavaScript's own template strings.
   read_record=$(node -e '
-    const [text, name, platform, sha256, inputs, database] = process.argv.slice(1)
+    const [text, name, platform, sha256, inputs, database, dependencies] = process.argv.slice(1)
     const times = ["outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"]
     const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
     const hex = (length) => `[0-9a-f]{${length}}`
@@ -150,8 +156,11 @@ for archive in "${archives[@]}"; do
     const identity = platform.startsWith("darwin-")
       ? `chrome_app ${hex(64)}\nchrome_packaging ${hex(64)}`
       : `chrome ${hex(64)}`
+    const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const revisions = dependencies.split("\n").filter((path) => path !== "")
+      .map((path) => `dependency ${literal(path)} ${hex(40)}\n`).join("")
     const chromeBuild = new RegExp(
-      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n(dependency [^\\s]+ ${hex(40)}\n)*${identity}\n?$`,
+      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n${revisions}${identity}\n?$`,
     )
     let record
     try { record = JSON.parse(text) } catch { record = undefined }
@@ -174,7 +183,8 @@ for archive in "${archives[@]}"; do
     })()
     console.log(why)
     console.log(why === "" && record.locationDatabase !== "" ? "yes" : "no")
-  ' "${records[$platform]}" "$name" "$platform" "${sha256%% *}" "$built_inputs" "${database_sha256%% *}") ||
+  ' "${records[$platform]}" "$name" "$platform" "${sha256%% *}" "$built_inputs" "${database_sha256%% *}" \
+    "$dependencies") ||
     die "the record of $name cannot be read"
   { read -r why && read -r names_database; } <<<"$read_record"
   [[ -z $why ]] || die "the record of $name $why: build and pack it with browser/tools/release-build.sh"

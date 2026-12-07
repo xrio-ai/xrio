@@ -14,6 +14,11 @@ mkdir -p "$work/repo/apps/xrio"
 cp -R "$repo/browser" "$work/repo/browser"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
 inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
+# The dependencies the copy's patches change, whose revisions a release
+# build's record gives, as build.sh lists them.
+# shellcheck disable=SC2016 # Expanded by the inner shell.
+dependencies=$(bash -c 'source "$1" && patched_dependencies' bash "$work/repo/browser/tools/common.sh")
+[[ -n $dependencies ]] || { echo "the copy's patches change no dependency, so no case below holds their revisions" >&2; exit 1; }
 version=150.0.7800.12
 credit='IP Geolocation by DB-IP (https://db-ip.com)'
 
@@ -33,9 +38,10 @@ archive() { # <file> <version> <inputs> [<build file text>]
   rm -r "$tree"
 }
 # The record release-build.sh writes beside an archive it packed, as
-# fixtures/release-record.py writes it.
+# fixtures/release-record.py writes it, with a revision of each of
+# $dependencies.
 record() { # <archive> <inputs> <database or ""> [<field> <JSON value>]...
-  python3 "$here/fixtures/release-record.py" "$@"
+  python3 "$here/fixtures/release-record.py" "$1" "$2" "$dependencies" "${@:3}"
 }
 linux=$work/packed/xrio-browser-$version-linux-x64.tar.xz
 mac=$work/packed/xrio-browser-$version-darwin-arm64.tar.xz
@@ -211,15 +217,14 @@ chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaa
 chromeBuild|"inputs INPUTS\nvariant release\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nchrome 0\n"|gives no whole record of a release build
 locationDatabase|"0000000000000000000000000000000000000000000000000000000000000000"|names another location database than the one in the folder
 CASES
-# A build record with a patched dependency's revision, as build.sh writes
-# one, is a whole record.
+# A build record without the revision of a dependency the patches change,
+# or with one of a dependency they do not change.
 packed
-record "$linux" "$inputs" "$database" chromeBuild \
-  "\"inputs $inputs\\nvariant release\\nsource aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ndependency third_party/fixture aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n\""
-run || {
-  cat "$work/stderr" >&2
-  fail "A build record with a dependency's revision was refused"
-}
+dependencies=$(sed 1d <<<"$dependencies") record "$linux" "$inputs" "$database"
+refused "gives no whole record of a release build" "a build record without a patched dependency's revision"
+packed
+dependencies=$dependencies$'\nthird_party/unpatched' record "$linux" "$inputs" "$database"
+refused "gives no whole record of a release build" "a build record with an unpatched dependency's revision"
 # The macOS record holds the app's and the packaging folder's checksums,
 # and refuses Linux's.
 packed

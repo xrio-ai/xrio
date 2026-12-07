@@ -13,7 +13,8 @@
 # release yet: the release list's writer refuses its archive. It builds
 # chrome of the release variant with build.sh --out into
 # CHROMIUM_SRC/out/release-<run>, a folder it makes, packs it with pack.py
-# into FOLDER, which it makes if it does not exist, as
+# in that folder, so that a pack ended halfway leaves nothing in FOLDER,
+# moves the archive into FOLDER, which it makes if it does not exist, as
 # xrio-browser-<version>-<platform>.tar.xz, and writes beside the archive its
 # record, xrio-browser-<version>-<platform>.record.json, by which
 # infra/release/release-files.sh takes the archive into a release:
@@ -67,11 +68,15 @@ fi
 (($# == 2)) || die "$usage"
 src=$(chromium_src "$1")
 # Absolute, so that no command reads it as an option, and without its
-# trailing slashes, so that FOLDER.mmdb lies beside it.
+# trailing slashes, ending in a folder's own name, so that FOLDER.mmdb lies
+# beside it.
+[[ -n $2 ]] || die "FOLDER is empty: name the folder the release's files go in"
 folder=$2
 [[ $folder == /* ]] || folder=$PWD/$folder
 folder=${folder%"${folder##*[!/]}"}
-[[ -n $folder ]] || die "$2 is no folder a release's files can go in"
+case ${folder##*/} in
+  "" | . | ..) die "$2 does not end in a folder's own name: name the folder the release's files go in so" ;;
+esac
 
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) platform=linux-x64 ;;
@@ -126,8 +131,12 @@ build_started=$(now)
 build_ended=$(now)
 
 pack_started=$(now)
-python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$archive"
+# pack.py never writes over an archive, so one a pack this run ended left
+# whole goes first.
+rm -f "$output/$name.tar.xz"
+python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$output/$name.tar.xz"
 pack_ended=$(now)
+mv "$output/$name.tar.xz" "$archive"
 
 database=
 if $fetch_database; then
