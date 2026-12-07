@@ -82,10 +82,12 @@ native_files=()
 while IFS= read -r binary; do
   if [[ -n $binary ]]; then native_files+=("$out/$binary"); fi
 done <<<"$binaries"
-# What chrome's record names: on macOS the app bundle as a whole and the
-# packaging folder beside it, which a release signs it with.
+# What chrome's record names: on macOS the app bundle as a whole and, for a
+# release build, the packaging folder beside it, which a release signs it
+# with.
 if building_for_mac; then
-  chrome_files=("$out/Chromium.app" "$(mac_packaging_folder "$out")")
+  chrome_files=("$out/Chromium.app")
+  if [[ $variant == release ]]; then chrome_files+=("$(mac_packaging_folder "$out")"); fi
 else
   chrome_files=("$(chrome_executable "$out")")
 fi

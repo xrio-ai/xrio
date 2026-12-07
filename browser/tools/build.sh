@@ -12,9 +12,11 @@
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT, or with
 # --out to CHROMIUM_SRC/out/NAME, a folder's name alone, as release-build.sh
 # builds a release into a folder of its own.
-# On macOS, a build of chrome also builds Chromium's packaging folder, whose
-# scripts and entitlements files a release signs the app with
-# (chrome/installer/mac:copies), and records it with the app.
+# On macOS, a release build of chrome also builds Chromium's packaging folder,
+# whose scripts and entitlements files a release signs the app with
+# (chrome/installer/mac:copies), and records it with the app. A build of
+# another variant leaves it out, since only a release build is packed and
+# signed.
 # A build is for the system it runs on, Linux or macOS. On Linux,
 # --target-os win cross-compiles for Windows x64 instead, with args/win.gn
 # added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT unless --out
@@ -152,9 +154,12 @@ done
 if $source_manifest && { $gen_only || ! $chrome_requested || [[ $variant != release ]]; }; then
   die "--source-manifest requires a release build of chrome"
 fi
-# On macOS, a build of chrome also makes the folder the app is signed from.
+# On macOS, a release build of chrome also makes the folder the app is signed
+# from. No other variant is signed, and its tools need not compile under
+# another variant's settings: ASan's, with the SDK release builds take, fails
+# on its disk image library.
 packaging_requested=false
-if $chrome_requested && [[ $target_os == mac ]]; then
+if $chrome_requested && [[ $target_os == mac && $variant == release ]]; then
   packaging_requested=true
   targets+=(chrome/installer/mac:copies)
 fi

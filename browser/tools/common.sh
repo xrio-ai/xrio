@@ -632,9 +632,10 @@ mac_packaging_folder() {
 # this record; a partial target build removes an earlier record instead of
 # leaving a browser from different inputs. On macOS the app bundle's
 # executable only loads the framework inside the bundle, where the browser's
-# code is, so the whole bundle identifies the browser; the packaging folder
-# beside it is named too, since a release signs that bundle with the folder's
-# scripts and entitlements. On Windows chrome.exe loads chrome.dll, where the
+# code is, so the whole bundle identifies the browser; a release build's
+# packaging folder beside it is named too, since a release signs that bundle
+# with the folder's scripts and entitlements, and build.sh makes it for a
+# release build alone. On Windows chrome.exe loads chrome.dll, where the
 # browser's code is, so both identify it.
 chrome_build_record() {
   local src=$1 out=$2 variant=$3 target_os=${4:-} identity exe dll notices spdx file
@@ -644,7 +645,9 @@ chrome_build_record() {
     identity="chrome ${exe%% *}"$'\n'"chrome_dll ${dll%% *}"
   elif building_for_mac; then
     identity="chrome_app $(directory_sha256 "$out/Chromium.app")" || return
-    identity+=$'\n'"chrome_packaging $(directory_sha256 "$(mac_packaging_folder "$out")")" || return
+    if [[ $variant == release ]]; then
+      identity+=$'\n'"chrome_packaging $(directory_sha256 "$(mac_packaging_folder "$out")")" || return
+    fi
   else
     identity="chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)" || return
   fi
