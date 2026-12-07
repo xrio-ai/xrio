@@ -164,7 +164,8 @@ class SourceArchiveTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(src)], check=True)
         if checkout_crlf:
-            (src / ".gitattributes").write_bytes(b"*.h text eol=crlf\n")
+            subprocess.run(["git", "-C", str(src), "config", "core.autocrlf", "false"], check=True)
+            (src / ".gitattributes").write_bytes(b"*.h text=auto eol=crlf\n")
             (src / "uncompiled.h").write_bytes(b"// unused\n")
         subprocess.run(["git", "-C", str(src), "add", "."], check=True)
         subprocess.run(
