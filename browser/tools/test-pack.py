@@ -2799,6 +2799,7 @@ class MacSignedTest(SignedApp, unittest.TestCase):
         self.assertEqual(archive.read_bytes(), b"there")
 
     def test_says_what_it_wrote_and_why_it_refused(self):
+        archive = self.root / "signed.tar.xz"
         command = [sys.executable, "-I", str(self.fixture.repo / "browser/tools/pack.py"),
                    "--signed", str(self.unsigned), str(self.signed_tar()), str(archive)]
         packed = subprocess.run(command, capture_output=True, text=True)
