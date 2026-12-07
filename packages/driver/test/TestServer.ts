@@ -59,7 +59,9 @@ setInterval(() => {
  */
 const reportTimezone = (from: string) => `
 const report = (when) =>
-  navigator.sendBeacon("/report?" + new URLSearchParams({ from: ${JSON.stringify(from)}, zone: readTimezone(), when }))
+  navigator.sendBeacon(
+    "/report?" + new URLSearchParams({ from: ${JSON.stringify(from)}, host: location.host, zone: readTimezone(), when })
+  )
 let reported = ""
 setInterval(() => {
   if (readTimezone() !== reported) { reported = readTimezone(); report("change") }
@@ -1292,22 +1294,21 @@ addEventListener("message", answer)
       return sendWorker(response, "postMessage(readTimezone())")
     case "/scopes-shared.js":
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
-    case "/beating-shared.js":
-      // A shared worker that reports its timezone every 10 ms while it lives.
+    case "/shared-reader.js":
+      // A shared worker that answers each message on a port with its timezone as it reads it then.
       return sendWorker(
         response,
-        `setInterval(() => fetch("/report?" + new URLSearchParams({ from: "shared", zone: readTimezone(), when: "beat" })), 10)
-onconnect = (event) => event.ports[0].postMessage("connected")`
+        "onconnect = (event) => { const port = event.ports[0]; port.onmessage = () => port.postMessage(readTimezone()) }"
       )
-    case "/beating-shared-page":
-      // Connects to the beating shared worker; `connected` settles once the worker answers.
+    case "/shared-reader-page":
+      // `readShared()` asks the shared worker for its timezone, over this page's port to it.
       return send(
         response,
         200,
-        `<script>window.connected = new Promise((resolve) => {
-  const worker = new SharedWorker("/beating-shared.js")
-  worker.port.onmessage = () => resolve(true)
-  worker.port.start()
+        `<script>const worker = new SharedWorker("/shared-reader.js")
+window.readShared = () => new Promise((resolve) => {
+  worker.port.onmessage = (event) => resolve(event.data)
+  worker.port.postMessage("read")
 })</script>`
       )
     case "/scopes-service.js":

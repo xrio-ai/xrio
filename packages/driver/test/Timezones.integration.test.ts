@@ -6,6 +6,7 @@ import { assert, layer } from "@effect/vitest"
 import { Duration, Effect, Schema } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
+import type { Connection } from "../src/Connection.ts"
 import * as Page from "../src/Page.ts"
 import * as Targets from "../src/Targets.ts"
 import * as Timezones from "../src/Timezones.ts"
@@ -60,7 +61,33 @@ const read = <S extends Schema.Top>(page: Page.Page, expression: string, schema:
     return yield* Schema.decodeUnknownEffect(schema)(evaluation.result.value)
   })
 
-/** The `/report` requests `server` received, as their parameters. */
+/**
+ * Makes a Session given the timezone by Xrio Browser's Session command,
+ * once a BrowserContext without settings has shown that the browser's own
+ * timezone is another, so that a case cannot pass on the machine's.
+ */
+const makeSession = (connection: Connection, origin: string) =>
+  Effect.gen(function*() {
+    const plain = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* Page.navigate(plain, `${origin}/first-script`, { until: "load", maxWait })
+    assert.notStrictEqual(yield* read(plain, "firstSeen", Schema.String), shown)
+    return yield* BrowserContext.make(connection, { session: { timezone } })
+  })
+
+/** The other site of `origin`, which runs in a renderer of its own. */
+const otherSiteOf = (origin: string) => origin.replace("127.0.0.1", "localhost")
+
+/** Fails unless the document `page` shows now is of `origin`'s site and at `pathname`. */
+const assertAt = (page: Page.Page, origin: string, pathname: string) =>
+  Effect.gen(function*() {
+    const { host } = new URL(origin)
+    assert.deepStrictEqual(yield* read(page, "[location.host, location.pathname]", Schema.Array(Schema.String)), [
+      host,
+      pathname
+    ])
+  })
+
+/** The `/report` requests `received` holds, as their parameters. */
 const reportsOf = (received: ReadonlyArray<string>) =>
   received
     .filter((request) => request.startsWith("/report?"))
@@ -191,21 +218,31 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
         Effect.gen(function*() {
           const server = yield* makeTestServer
           const { connection } = yield* launch
-          const session = yield* BrowserContext.make(connection, { session: { timezone } })
-          const page = yield* Page.open(session)
+          const page = yield* Page.open(yield* makeSession(connection, server.origin))
           yield* Page.navigate(page, `${server.origin}/reporting`, { until: "load", maxWait })
           yield* Effect.sleep("300 millis")
           // To a renderer of its own: the document left reports its timezone
           // until it has unloaded, every millisecond while it changes. Through
           // DevTools, its process lost the timezone with its target first.
-          const otherSite = `${server.origin.replace("127.0.0.1", "localhost")}/reporting`
+          const otherSite = otherSiteOf(server.origin)
           yield* by === "the driver"
-            ? Page.navigate(page, otherSite, { until: "load", maxWait })
-            : page.send("Runtime.evaluate", { expression: `location.href = ${JSON.stringify(otherSite)}` })
-          yield* Effect.sleep("500 millis")
-          const reports = reportsOf(server.received)
-          assert.deepStrictEqual(zonesOf(reports), [shown])
-          assert.include(reports.map((report) => report.get("when")), "pagehide")
+            ? Page.navigate(page, `${otherSite}/reporting`, { until: "load", maxWait })
+            : page.send("Runtime.evaluate", {
+              expression: `location.href = ${JSON.stringify(`${otherSite}/reporting`)}`
+            })
+          // The document left has unloaded once its own `pagehide` reached the server.
+          const left = new URL(server.origin).host
+          const unloaded = () =>
+            reportsOf(server.received).some((report) =>
+              report.get("from") === "page" && report.get("host") === left && report.get("when") === "pagehide"
+            )
+          yield* Effect.sleep("50 millis").pipe(
+            Effect.repeat({ until: unloaded }),
+            Effect.timeout("5 seconds")
+          )
+          yield* assertAt(page, otherSite, "/reporting")
+          yield* Effect.sleep("300 millis")
+          assert.deepStrictEqual(zonesOf(reportsOf(server.received)), [shown])
         })
     )
   }
@@ -216,25 +253,20 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection } = yield* launch
-        const session = yield* BrowserContext.make(connection, { session: { timezone } })
+        const session = yield* makeSession(connection, server.origin)
         const creator = yield* Page.open(session)
-        yield* Page.navigate(creator, `${server.origin}/beating-shared-page`, { until: "load", maxWait })
-        assert.isTrue(yield* read(creator, "connected", Schema.Boolean))
+        yield* Page.navigate(creator, `${server.origin}/shared-reader-page`, { until: "load", maxWait })
+        assert.strictEqual(yield* read(creator, "readShared()", Schema.String), shown)
         const holder = yield* Page.open(session)
-        yield* Page.navigate(holder, `${server.origin}/beating-shared-page`, { until: "load", maxWait })
-        assert.isTrue(yield* read(holder, "connected", Schema.Boolean))
-        // The worker stays in its creator's process for the holder, which
-        // runs in a process of its own; through DevTools, that process lost
-        // the timezone with the creator.
-        yield* Page.navigate(creator, `${server.origin.replace("127.0.0.1", "localhost")}/first-script`, {
-          until: "load",
-          maxWait
-        })
-        const before = server.received.length
-        yield* Effect.sleep("1 second")
-        const beats = reportsOf(server.received.slice(before)).filter((report) => report.get("from") === "shared")
-        assert.isNotEmpty(beats)
-        assert.deepStrictEqual(zonesOf(beats), [shown])
+        yield* Page.navigate(holder, `${server.origin}/shared-reader-page`, { until: "load", maxWait })
+        // The worker stays in its creator's process for the holder, a page in
+        // a process of its own; through DevTools, that process lost the
+        // timezone with the creator.
+        const otherSite = otherSiteOf(server.origin)
+        yield* Page.navigate(creator, `${otherSite}/first-script`, { until: "load", maxWait })
+        yield* assertAt(creator, otherSite, "/first-script")
+        yield* Effect.sleep("500 millis")
+        assert.strictEqual(yield* read(holder, "readShared()", Schema.String), shown)
       })
   )
 
@@ -244,12 +276,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { connection } = yield* launch
-        const session = yield* BrowserContext.make(connection, { session: { timezone } })
-        const page = yield* openScopes(session, server.origin)
+        const page = yield* openScopes(yield* makeSession(connection, server.origin), server.origin)
         yield* read(page, "readScopes()", Scopes)
         // The service worker may start in a process the page's frame left;
         // through DevTools, without the timezone.
-        yield* Page.navigate(page, `${server.origin.replace("127.0.0.1", "localhost")}/scopes`, { maxWait })
+        const otherSite = otherSiteOf(server.origin)
+        yield* Page.navigate(page, `${otherSite}/scopes`, { maxWait })
+        yield* assertAt(page, otherSite, "/scopes")
         const scopes = yield* read(page, "readScopes()", Scopes)
         assert.deepStrictEqual([...new Set(Object.values(scopes))], [shown], JSON.stringify(scopes))
       })
