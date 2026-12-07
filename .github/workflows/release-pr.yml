@@ -11,7 +11,7 @@ name: Release pull request
 # the public text check's, which run on ready_for_review. With no note that
 # moves a package, there is no release, and an open release pull request is
 # closed and its branch removed. A run whose branch moved while it ran
-# changes nothing.
+# changes nothing, and the run of the newer commit writes the release.
 #
 # Off until the first release, before which pull requests add no note: until
 # then it runs only when a person starts it, on a branch, main among them, as
@@ -30,14 +30,19 @@ name: Release pull request
 # commit as a Git bundle, with its SHA-256 as the job's output. push alone
 # can write the repository's contents and pull requests, which pushing the
 # branch and keeping its pull request need. It installs nothing, its scripts
-# reading and writing JSON with the Node the runner's image carries, and runs
-# nothing the bundle holds: from its own checkout of the
-# commit the release was written from, it holds the bundle to that SHA-256
-# and to one commit whose only parent is that commit, and runs that
-# checkout's scripts; its token is named in its last step alone. So no
-# dependency's code runs where a token can write. The release commit itself
-# is still written where dependencies run, so the release pull request is
-# read by a person and by CI like any other before it merges.
+# reading and writing JSON with the Node the runner's image carries, which is
+# not pinned, and runs nothing the bundle holds. It takes no commit's name
+# from write, whose dependencies could name any commit GitHub serves: it
+# checks out the branch itself, as write does, holds the bundle to that
+# SHA-256 and to one commit whose only parent is the commit it checked out,
+# and runs that checkout's scripts; its token is named in its last step
+# alone. What it takes from write, the version, the SHA-256 and the bundle,
+# is read as data, each held to its form by the script that reads it. So no
+# dependency's code runs where a token can write. When the branch moved
+# between the two checkouts, the bundle's parent is a commit before the one
+# push checked out: nothing is pushed, as release-bundle.sh says. The release
+# commit itself is still written where dependencies run, so the release pull
+# request is read by a person and by CI like any other before it merges.
 # test-release-pr-workflow.mjs holds the workflow to these rules.
 on:
   # push:
@@ -71,7 +76,6 @@ jobs:
     permissions:
       contents: read
     outputs:
-      from: ${{ steps.write.outputs.from }}
       version: ${{ steps.write.outputs.version }}
       sha256: ${{ steps.write.outputs.sha256 }}
     steps:
@@ -96,7 +100,6 @@ jobs:
           [[ $GITHUB_REF == refs/heads/* ]] || { echo "a release is written from a branch, not $GITHUB_REF" >&2; exit 1; }
           git checkout -q --detach
           git branch -f main HEAD
-          echo "from=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
           bash infra/release/version-release.sh "$RUNNER_TEMP/version"
           version=none sha256=
           if [[ -e $RUNNER_TEMP/version ]]; then
@@ -123,10 +126,12 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      # The commit the release was written from, whose scripts this job runs.
+      # The branch as it is now, whose scripts this job runs, with the whole
+      # history, by which take tells a branch that moved since write.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.write.outputs.from }}
+          ref: ${{ github.ref }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Download the release's bundle
         if: needs.write.outputs.version != 'none'
@@ -139,7 +144,8 @@ jobs:
         env:
           SHA256: ${{ needs.write.outputs.sha256 }}
         run: bash infra/release/release-bundle.sh take "$RUNNER_TEMP/release/release.bundle" "$SHA256"
-      # With no release planned, an open release is closed.
+      # With no release planned, an open release is closed; with a release
+      # not taken, as when the branch moved, nothing is pushed.
       - name: Push the release and keep its pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -147,7 +153,10 @@ jobs:
           VERSION: ${{ needs.write.outputs.version }}
         run: |
           release=HEAD
-          [[ $VERSION == none ]] || release=refs/xrio/release
+          if [[ $VERSION != none ]]; then
+            release=refs/xrio/release
+            git rev-parse --verify --quiet "$release" >/dev/null || exit 0
+          fi
           open=()
           [[ $OPEN != true ]] || open=(--open)
           bash infra/release/open-release-pr.sh "${open[@]}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$release"

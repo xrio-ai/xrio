@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Checks release-bundle.sh on bundles made here: one it writes, taken in a
-# checkout of the release's parent alone, as the pushing job's is; and each
-# bundle take must refuse, or a SHA-256 that is not the bundle's.
+# checkout of the release's parent; one taken where the branch moved since,
+# which keeps nothing and passes; and each bundle take must refuse, or a
+# SHA-256 that is not the bundle's.
 set -euo pipefail
 unset CDPATH
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -21,11 +22,14 @@ commit() { # <message> [<git commit option>...]
   git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
     commit -q --allow-empty -m "$message" "$@"
 }
-# A checkout of <commit> alone, as the pushing job's of depth 1.
-pushing() { # <commit>
+# A checkout of <commit>, with its history, as the pushing job's, or of it
+# alone with shallow, where nothing before it can be read.
+pushing() { # <commit> [shallow]
+  local depth=()
+  [[ ${2:-} != shallow ]] || depth=(--depth 1)
   rm -rf "$work/push"
   git init -q -b checkout "$work/push"
-  git -C "$work/push" fetch -q --depth 1 "file://$repo" "$1"
+  git -C "$work/push" fetch -q "${depth[@]}" "file://$repo" "$1"
   git -C "$work/push" checkout -q --detach FETCH_HEAD
 }
 # A bundle of <range> at <bundle>, with its SHA-256 in sum.
@@ -77,10 +81,27 @@ refused "is not a SHA-256" "no SHA-256" "$work/release.bundle" "${sha256^^}"
 printf 'not a bundle\n' >"$work/garbage.bundle"
 refused "is not one Git reads" "a file Git cannot read" "$work/garbage.bundle" "$(sha256sum "$work/garbage.bundle" | cut -d' ' -f1)"
 
-# Refused: a bundle that needs a commit other than the one checked out, as a
-# release written on another commit.
+# The branch moved since the release was written: the commit it was written
+# from is one before the one checked out, so nothing is kept, and it passes.
 pushing "$release"
-refused "is not one Git reads, or needs a commit other than" "a release of another commit" "$work/release.bundle" "$sha256"
+take "$work/release.bundle" "$sha256"
+{ ((status == 0)) && grep -qF "the branch has moved to $release since" "$work/stdout"; } || {
+  cat "$work/stdout" "$work/stderr" >&2
+  fail "a branch that moved is not said and passed (status $status)"
+}
+git -C "$work/push" rev-parse --verify --quiet refs/xrio/release >/dev/null && fail "a release is kept though the branch moved"
+# Refused, naming both causes: the commit it was written from is not before
+# the one checked out, as when the branch was rewritten; or nothing before
+# it can be read, as in a checkout of it alone.
+git -C "$repo" checkout -q --orphan rewritten
+commit "a rewritten branch"
+pushing "$(git -C "$repo" rev-parse HEAD)"
+refused "the branch was rewritten since the release was written, or the bundle is not this run's release" \
+  "a branch rewritten" "$work/release.bundle" "$sha256"
+git -C "$repo" checkout -q main
+pushing "$release" shallow
+refused "the branch was rewritten since the release was written, or the bundle is not this run's release" \
+  "a checkout with nothing before it" "$work/release.bundle" "$sha256"
 
 # Refused: two commits; a commit of two parents; another ref beside HEAD.
 commit "a second commit"

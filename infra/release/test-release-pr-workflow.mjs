@@ -15,21 +15,21 @@
 //    a step goes on past its own failure: no key beyond those they hold
 //    today, and no step condition but the three that skip the bundle with
 //    no release;
-// 4. every action is pinned by its commit; write checks out the branch as
-//    it is when the job starts, not the commit its event names, with the
-//    whole history, and hands on the bundle for a day; push checks out the
-//    commit write wrote from, and downloads the bundle; neither keeps the
-//    token in Git's settings, and they use no other action;
+// 4. every action is pinned by its commit; each job checks out the branch
+//    as it is when the job starts, not the commit its event names, with the
+//    whole history, and push names nothing of write's there; write hands on
+//    the bundle for a day and push downloads it; neither keeps the token in
+//    Git's settings, and they use no other action;
 // 5. nothing names a secret, and the job's token is named once, as push's
 //    last step's GITHUB_TOKEN;
 // 6. write runs install-node.sh, the workspace's install, and then, from a
 //    branch, after making main at the commit checked out, detached,
-//    version-release.sh and release-bundle.sh write, handing on the commit
-//    it wrote from, the version or none, and the bundle's SHA-256; push runs
-//    no install and nothing but release-bundle.sh take, held to that SHA-256,
-//    and open-release-pr.sh with the version, or none so that an open
-//    release no longer planned is closed, and the release's commit, with
-//    --open on a push or when the person asks;
+//    version-release.sh and release-bundle.sh write, handing on the version
+//    or none and the bundle's SHA-256 alone; push runs no install and
+//    nothing but release-bundle.sh take, held to that SHA-256, and, when it
+//    took a release or none is planned, open-release-pr.sh with the version,
+//    or none so that an open release no longer planned is closed, and the
+//    release's commit, with --open on a push or when the person asks;
 // 7. runs of a branch go one at a time, each to its end.
 // Each rule fails here when an edit below breaks it.
 import { readFileSync } from "node:fs"
@@ -58,7 +58,6 @@ const writeRun = [
   "[[ $GITHUB_REF == refs/heads/* ]] || { echo \"a release is written from a branch, not $GITHUB_REF\" >&2; exit 1; }",
   "git checkout -q --detach",
   "git branch -f main HEAD",
-  "echo \"from=$(git rev-parse HEAD)\" >>\"$GITHUB_OUTPUT\"",
   "bash infra/release/version-release.sh \"$RUNNER_TEMP/version\"",
   "version=none sha256=",
   "if [[ -e $RUNNER_TEMP/version ]]; then",
@@ -71,7 +70,10 @@ const writeRun = [
 const takeRun = "bash infra/release/release-bundle.sh take \"$RUNNER_TEMP/release/release.bundle\" \"$SHA256\""
 const pushRun = [
   "release=HEAD",
-  "[[ $VERSION == none ]] || release=refs/xrio/release",
+  "if [[ $VERSION != none ]]; then",
+  "  release=refs/xrio/release",
+  "  git rev-parse --verify --quiet \"$release\" >/dev/null || exit 0",
+  "fi",
   "open=()",
   "[[ $OPEN != true ]] || open=(--open)",
   "bash infra/release/open-release-pr.sh \"${open[@]}\" \"$GITHUB_REPOSITORY\" \"$GITHUB_REF_NAME\" \"$VERSION\" \"$release\""
@@ -95,7 +97,7 @@ const expectedSteps = {
     }
   ],
   push: [
-    { uses: checkout, with: { "ref": "${{ needs.write.outputs.from }}", "persist-credentials": false } },
+    { uses: checkout, with: { "ref": "${{ github.ref }}", "fetch-depth": 0, "persist-credentials": false } },
     {
       if: noRelease("needs.write"),
       uses: download,
@@ -113,7 +115,6 @@ const expectedSteps = {
   ]
 }
 const writeOutputs = {
-  from: "${{ steps.write.outputs.from }}",
   version: "${{ steps.write.outputs.version }}",
   sha256: "${{ steps.write.outputs.sha256 }}"
 }
@@ -240,6 +241,9 @@ const problems = (text, on = false) => {
   if (!same(jobs.write?.outputs, writeOutputs)) {
     found.push("6: write hands on other than the commit, version and SHA-256")
   }
+  if (stringsOf(stepsOf("push")[0]).some((string) => /\bneeds\b/u.test(string))) {
+    found.push("4: push's checkout names something of write's")
+  }
   if (stringsOf(jobs.push).some((string) => /\bpnpm\b|install-node/u.test(string))) {
     found.push("6: push installs something")
   }
@@ -286,7 +290,18 @@ const edits = [
   ["4", "          fetch-depth: 0\n", ""],
   ["4", "          persist-credentials: false\n", "          persist-credentials: true\n"],
   ["4", "          ref: ${{ github.ref }}\n", "          ref: ${{ github.sha }}\n"],
-  ["4", "          ref: ${{ needs.write.outputs.from }}\n", "          ref: ${{ github.sha }}\n"],
+  [
+    "4",
+    "          ref: ${{ github.ref }}\n          fetch-depth: 0\n          persist-credentials: false\n      - name: Download",
+    "          ref: ${{ needs.write.outputs.version }}\n          fetch-depth: 0\n          persist-credentials: false\n      - name: Download"
+  ],
+  [
+    "4",
+    "          fetch-depth: 0\n          persist-credentials: false\n      - name: Download",
+    "          persist-credentials: false\n      - name: Download"
+  ],
+  ["6", "    outputs:\n", "    outputs:\n      from: ${{ steps.write.outputs.from }}\n"],
+  ["6", "            git rev-parse --verify --quiet \"$release\" >/dev/null || exit 0\n", ""],
   ["4", "          retention-days: 1\n", "          retention-days: 90\n"],
   [
     "4",
@@ -306,9 +321,8 @@ const edits = [
   ],
   ["6", "          git branch -f main HEAD\n", ""],
   ["6", "          git checkout -q --detach\n", ""],
-  ["6", "          echo \"from=$(git rev-parse HEAD)\" >>\"$GITHUB_OUTPUT\"\n", ""],
   ["6", "${{ github.event_name == 'push' || inputs.open }}", "true"],
-  ["6", "          [[ $VERSION == none ]] || release=refs/xrio/release\n", ""],
+  ["6", "            release=refs/xrio/release\n", ""],
   [
     "6",
     "        run: bash infra/release/release-bundle.sh take",

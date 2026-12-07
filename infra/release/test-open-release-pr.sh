@@ -63,10 +63,12 @@ tip() { # <branch>
 }
 # One run of the workflow for <base> at <commit>, as its two jobs: the
 # release written in a clone with the workspace's install, and handed on as
-# a bundle; then taken, in a clone of <commit> with no install, and kept.
-# Every run's output is kept in all-output.
+# a bundle; then taken, in a clone with no install of the branch as it is
+# when that job starts, <commit> or PUSH_AT where the branch moved between
+# the jobs, and kept; nothing is pushed when none is taken, as the workflow
+# has it. Every run's output is kept in all-output.
 job() { # <base> <commit> [--open]
-  local base=$1 commit=$2 version=none release
+  local base=$1 commit=$2 version=none release push_at=${PUSH_AT:-$2}
   shift 2
   rm -rf "$work/write" "$work/push" "$work/release.version" "$work/release.bundle"
   git clone -q "$server" "$work/write"
@@ -79,14 +81,21 @@ job() { # <base> <commit> [--open]
     fail "the release was not written"
   }
   git clone -q "$server" "$work/push"
-  git -C "$work/push" checkout -q --detach "$commit"
-  release=$commit
+  git -C "$work/push" checkout -q --detach "$push_at"
+  release=$push_at
   if [[ -e $work/release.version ]]; then
     version=$(<"$work/release.version")
     sha256=$(cd "$work/write" && bash "$here/release-bundle.sh" write "$work/release.bundle") ||
       fail "the release's bundle was not written"
-    release=$(cd "$work/push" && bash "$here/release-bundle.sh" take "$work/release.bundle" "$sha256") ||
+    (cd "$work/push" && bash "$here/release-bundle.sh" take "$work/release.bundle" "$sha256") >"$work/taken" ||
       fail "the release's bundle was not taken"
+    if ! release=$(git -C "$work/push" rev-parse --verify --quiet refs/xrio/release); then
+      status=0
+      cp "$work/taken" "$work/stdout"
+      : >"$work/stderr"
+      cat "$work/written" "$work/taken" >>"$work/all-output"
+      return
+    fi
   fi
   status=0
   (cd "$work/push" && bash "$here/open-release-pr.sh" "$@" o/r "$base" "$version" "$release") >"$work/stdout" \
@@ -173,11 +182,17 @@ git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md" | grep -qF 
 [[ $(field "$work/log/pull.json" 'value.draft') == true ]] || fail "the pull request is not a draft again"
 grep -qF "pull request #12 is the release's, a draft" "$work/stdout" || fail "it does not say it updated #12"
 
-# A job of the first commit, main having moved while it ran: nothing changed.
+# A run of the first commit, main having moved after both its jobs checked
+# it out: nothing changed.
 before=$(tip "$branch")
-passes "a job whose main moved while it ran" main "$first" --open
+passes "a run whose main moved after its checkouts" main "$first" --open
 grep -qF "it changes nothing" "$work/stdout" || fail "a job of an older commit does not say it changes nothing"
 [[ $(tip "$branch") == "$before" && ! -e $work/log/patched-2.json ]] || fail "a job of an older commit changed the release"
+# main having moved between the two jobs' checkouts: push takes nothing and
+# pushes nothing.
+PUSH_AT=$second passes "a run whose main moved between its jobs" main "$first" --open
+grep -qF "the branch has moved to $second since" "$work/stdout" || fail "a branch that moved between the jobs is not said"
+[[ $(tip "$branch") == "$before" && ! -e $work/log/patched-2.json ]] || fail "a branch that moved between the jobs changed the release"
 
 # Written again while still a draft: updated, and not asked to be a draft;
 # without --open, an open pull request is still kept.
