@@ -1096,8 +1096,9 @@ const flaggedSettings = {
     metavar: "integer",
     schema: Schema.toType(BrowserHealth.BrowserLimits.fields.maxMemoryMiB),
     description: "The memory, in MiB, that a browser's processes but its renderers may take together: past it, new "
-      + "Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1, read on "
-      + "Linux only"
+      + "Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1; each "
+      + "process's memory is its proportional set size on Linux, its physical footprint on macOS and its private bytes "
+      + "on Windows"
   }, browserLimit("maxMemoryMiB")),
   siteMaxInFlight: withDefault({
     key: ["siteLimits", "maxInFlight"],

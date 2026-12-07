@@ -161,7 +161,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991,
-          "description": "The memory, in MiB, that a browser's processes but its renderers may take together: past it, new Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1, read on Linux only"
+          "description": "The memory, in MiB, that a browser's processes but its renderers may take together: past it, new Sessions go to a replacement, and it closes once its open Sessions end; 2048 by default, at least 1; each process's memory is its proportional set size on Linux, its physical footprint on macOS and its private bytes on Windows"
         }
       },
       "additionalProperties": false
