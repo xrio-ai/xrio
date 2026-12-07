@@ -325,13 +325,6 @@ fi
 rm -f "$copied_header"
 cp -p "$work/browser/xrio/common/persona.h" "$copied_header"
 records_say 0
-# A file that is there and readable whose checksum cannot be read, as a
-# directory in the Persona fixture's place: a failure, not a difference.
-mv "$release_out/xrio_persona_validator_fixture" "$work/validator-before"
-mkdir "$release_out/xrio_persona_validator_fixture"
-records_fail "XRIO_PERSONA_VALIDATOR_BUILD.txt cannot be written again"
-rmdir "$release_out/xrio_persona_validator_fixture"
-mv "$work/validator-before" "$release_out/xrio_persona_validator_fixture"
 # The same checkout through a path with a space in it, each of whose files
 # is read whole.
 ln -s "$work" "$work/a checkout"
@@ -347,6 +340,13 @@ if building_for_mac; then
   mv "$work/packaging-before" "$packaging"
   records_say 0
 fi
+# A file that is there and readable whose checksum cannot be read, as a
+# directory in the Persona fixture's place: a failure, not a difference.
+mv "$release_out/xrio_persona_validator_fixture" "$work/validator-before"
+mkdir "$release_out/xrio_persona_validator_fixture"
+records_fail "XRIO_PERSONA_VALIDATOR_BUILD.txt cannot be written again"
+rmdir "$release_out/xrio_persona_validator_fixture"
+mv "$work/validator-before" "$release_out/xrio_persona_validator_fixture"
 
 # --out names the output folder in out/, by its name alone: a path, a name
 # that starts with a dot or a dash, or none, is refused before anything is

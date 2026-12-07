@@ -495,27 +495,31 @@ git -C "$dependency" branch -q -f xrio "$dependency_xrio"
 git -C "$dependency" switch -q xrio
 git -C "$dependency" branch -q -D xrio-earlier
 check "the branches hold the series again" series_says 0 same
-# The same change at another of two places that read alike: a patch's place
-# is part of what it changes.
-printf 'An entry.\nA repeated line.\nAnother entry.\nA repeated line.\n' >"$src/twice.txt"
+# The same change at another of two places that read alike, each with the
+# same three lines around it, so that the two patches differ only in where
+# their hunk is: a patch's place is part of what it changes.
+block='One line around.\nTwo lines around.\nThree lines around.\nThe line to change.\nFour lines around.\nFive lines around.\nSix lines around.\n'
+printf "The first block.\n$block%s\n%s\n%s\n%s\n$block" "Between one." "Between two." "Between three." "Between four." \
+  >"$src/twice.txt"
 git -C "$src" add twice.txt
-git -C "$src" commit -q -m "A file with a repeated line" -m "$trailers"
-sed -i.bak '4s/A repeated line/The second of two/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+git -C "$src" commit -q -m "A file with a repeated block" -m "$trailers"
+sed -i.bak '16s/The line to change/The line changed/' "$src/twice.txt" && rm "$src/twice.txt.bak"
 git -C "$src" add twice.txt
-git -C "$src" commit -q -m "The second of the repeated lines" -m "$trailers"
-check "export.sh writes the change to the second line" "$tools/export.sh" "$src"
+git -C "$src" commit -q -m "A change to the second block" -m "$trailers"
+check "export.sh writes the change to the second block" "$tools/export.sh" "$src"
 check "the series holds it" series_says 0 same
 second_xrio=$(git -C "$src" rev-parse xrio)
 git -C "$src" reset -q --hard HEAD~1
-sed -i.bak '2s/A repeated line/The second of two/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+sed -i.bak '5s/The line to change/The line changed/' "$src/twice.txt" && rm "$src/twice.txt.bak"
 git -C "$src" add twice.txt
-git -C "$src" commit -q -m "The second of the repeated lines" -m "$trailers"
-check "it names src for the same change at the first of the two lines" series_says 3 "patches src"
+git -C "$src" commit -q -m "A change to the second block" -m "$trailers"
+check "it names src for the same change in the first block" series_says 3 "patches src"
 # A series entry whose hunk counts no longer fit its lines is damaged, and
 # gives no tree: git apply refuses it.
 git -C "$src" reset -q --hard "$second_xrio"
-second=$(grep -l 'The second of two' "$copy"/patches/*.patch)
-sed -i.bak 's/^@@ -1,4 +1,4 @@/@@ -1,4 +1,5 @@/' "$second" && rm "$second.bak"
+second=$(grep -l 'The line changed' "$copy"/patches/*.patch)
+sed -i.bak 's/^@@ -13,7 +13,7 @@/@@ -13,7 +13,8 @@/' "$second" && rm "$second.bak"
+check "the damaged count is in the entry" grep -q '^@@ -13,7 +13,8 @@' "$second"
 check "it names src where a series entry's hunk counts are damaged" series_says 3 "patches src"
 check "and says it does not apply" grep -qF "does not apply" "$work/series.err"
 git -C "$src" reset -q --hard "$src_xrio"
@@ -525,7 +529,7 @@ check "the branches hold the series again" series_says 0 same
 # Without the release tag, the base cannot be read: that is no difference.
 release=$(git -C "$src" rev-parse "refs/tags/$version")
 git -C "$src" tag -d "$version" >/dev/null
-check "it fails, neither 0 nor 3, without the release tag" series_fails "$version"
+check "it fails, neither 0 nor 3, without the release tag" series_fails "the xrio branch of src cannot be compared"
 git -C "$src" tag "$version" "$release"
 # A binary file, which export.sh writes with its whole blob ids and import.sh
 # applies: the series still holds the branch it was exported from.
