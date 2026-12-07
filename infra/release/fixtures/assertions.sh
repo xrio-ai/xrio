@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=bash
-# Sourced by tests that put the GitHub stand-ins on PATH. Each test supplies
-# its own run and fail functions and keeps the command's output in work.
+# Release tests supply their own run and fail functions and keep command
+# output in work. The GitHub fixtures also record their requests there.
 # shellcheck disable=SC2154 # work and token are supplied by the test
 
 passes() { # <case> [<run arguments>...]

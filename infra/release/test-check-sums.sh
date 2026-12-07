@@ -8,6 +8,8 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -23,18 +25,8 @@ made() {
   printf 'package' >"$work/folder/files/xrio-dev-0.1.0.tgz"
   (cd "$work/folder" && sha256sum -- notes.md files/*) >"$work/sums"
 }
-passes() { # <the case>
-  bash "$here/check-sums.sh" "$work/folder" "$work/sums" 2>"$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case>
-  if bash "$here/check-sums.sh" "$work/folder" "$work/sums" 2>"$work/stderr"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+run() {
+  bash "$here/check-sums.sh" "$work/folder" "$work/sums" 2>"$work/stderr"
 }
 
 made

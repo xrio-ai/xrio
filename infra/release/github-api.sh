@@ -137,7 +137,8 @@ create_draft() { # <owner/name> <tag> <notes>
 # The two browser tag forms that can write a release list. This pattern
 # is used by both Bash and JavaScript. A malformed draft on a browser tag
 # still holds a new browser draft back until a maintainer resolves it.
-browser_draft_pattern='^browser-[0-9]'
+# A published release may also have been retagged after it served a list.
+browser_tag_prefix='^browser-[0-9]'
 browser_release_pattern='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$'
 
 # The version of four numbers a browser release's tag names.
@@ -152,19 +153,20 @@ browser_release_version() { # <tag>
 # a list replaced under the same tag. With tags given, consider only those.
 browser_lines() { # <releases> [<tag>...]
   json '
-    const [releasePattern, draftPattern, ...tags] = args
+    const [releasePattern, prefix, ...tags] = args
     const releaseTag = new RegExp(releasePattern, "u")
-    const draftTag = new RegExp(draftPattern, "u")
+    const browserPrefix = new RegExp(prefix, "u")
     const lines = []
     for (const release of value) {
+      if (!browserPrefix.test(release.tag_name ?? "")) continue
       const draft = release.draft === true
-      if (!(draft ? draftTag : releaseTag).test(release.tag_name ?? "")) continue
       if (tags.length > 0 && !tags.includes(release.tag_name)) continue
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
-      if (published && !Number.isSafeInteger(release.id)) return undefined
       const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
+      if (published && !releaseTag.test(release.tag_name) && (release.prerelease === true || lists.length === 0)) continue
+      if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([
         draft ? "draft" : release.published_at,
         release.tag_name,
@@ -173,7 +175,7 @@ browser_lines() { # <releases> [<tag>...]
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$browser_release_pattern" "$browser_draft_pattern" "${@:2}" <"$1"
+  ' "$browser_release_pattern" "$browser_tag_prefix" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or
@@ -185,9 +187,25 @@ pending_draft() { # <lines>
 # The newest published browser row, or nothing with none. GitHub's UTC
 # timestamps sort in publication order. The greater release id wins ties,
 # regardless of the tag's version or whether GitHub calls it "latest".
-newest_published() { # <lines>
-  awk -F '\t' '$1 != "draft" && NF { print }' "$1" |
+newest_published() { # <lines> [<tag pattern>]
+  RELEASE_TAG_PATTERN=${2:-$browser_release_pattern} awk -F '\t' \
+    '$1 != "draft" && $2 ~ ENVIRON["RELEASE_TAG_PATTERN"] { print }' "$1" |
     LC_ALL=C sort -t $'\t' -k1,1 -k3,3n | tail -n 1
+}
+
+# A retagged published release with a list still counts when checking what
+# a new list would build on. Refuse to fall back to an older list if the
+# newest one has such a tag.
+release_predecessor() { # <lines>
+  local newest tag
+  newest=$(newest_published "$1" "$browser_tag_prefix") || return 1
+  [[ -n $newest ]] || return 0
+  read -r _ tag _ <<<"$newest"
+  if [[ ! $tag =~ $browser_release_pattern ]]; then
+    echo "$tag has a published release list but is not a valid browser release tag" >&2
+    return 1
+  fi
+  echo "$newest"
 }
 
 # The list asset id of a browser row, or "none" unless there is exactly one.
@@ -217,7 +235,7 @@ browser_releases() { # <owner/name> [<tag>] [<newest>]
   folder=$(mktemp -d) || return 1
   if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/lines" ||
     ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
-    ! pending=$(pending_draft "$folder/lines") || ! newest=$(newest_published "$folder/lines"); then
+    ! pending=$(pending_draft "$folder/lines") || ! newest=$(release_predecessor "$folder/lines"); then
     rm -rf "$folder"
     return 1
   fi

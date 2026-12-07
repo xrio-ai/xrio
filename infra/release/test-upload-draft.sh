@@ -118,10 +118,10 @@ FAKE_RELEASES="[{\"tag_name\": \"$tag\", \"draft\": false}]" refused "has a rele
 # that each list holds the builds before it.
 FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1", "draft": true}]' refused \
   "browser-149.0.7700.1 has a draft release not yet published" "another tag's draft"
+no_draft "another tag's draft"
 FAKE_RELEASES='[{"tag_name": "browser-149.0.7700.1-2a", "draft": true}]' refused \
   "browser-149.0.7700.1-2a has a draft release not yet published" "a mistyped browser draft"
 no_draft "a mistyped browser draft"
-no_draft "another tag's draft"
 FAKE_RELEASES='[{"tag_name": "browser-notes", "draft": true}]' passes "a draft of a tag that is no browser build's"
 
 # The list is written on the newest published browser release, by when it

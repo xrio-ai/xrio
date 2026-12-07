@@ -13,6 +13,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -56,12 +58,8 @@ run() {
   MARKS=$work/marks python3 -I "$work/script/sign-mac-app.py" sign - "$work/input" "$work/out" \
     >"$work/stdout" 2>"$work/stderr"
 }
-refused() { # <what the refusal says> <the case>
-  if run; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+scripts_refused() { # <what the refusal says> <the case>
+  refused "$@"
   [[ -z $(ls "$work/marks") ]] || fail "$2: a script was imported before the refusal: $(ls "$work/marks")"
 }
 
@@ -80,20 +78,20 @@ done
 
 fresh
 echo "# changed" >>"$work/input/Chromium Packaging/signing/parts.py"
-refused "parts.py is not the script mac-signing-scripts.txt records: its SHA-256 differs" "a changed script"
+scripts_refused "parts.py is not the script mac-signing-scripts.txt records: its SHA-256 differs" "a changed script"
 fresh
 printf 'import os\nopen(os.path.join(os.environ["MARKS"], "os"), "w").write(__file__)\n' \
   >"$work/input/Chromium Packaging/signing/os.py"
-refused "holds ['os.py'] beyond the scripts mac-signing-scripts.txt records" "a script the record does not name"
+scripts_refused "holds ['os.py'] beyond the scripts mac-signing-scripts.txt records" "a script the record does not name"
 fresh
 rm "$work/input/Chromium Packaging/signing/notarize.py"
-refused "and lacks ['notarize.py']" "a recorded script missing"
+scripts_refused "and lacks ['notarize.py']" "a recorded script missing"
 fresh
 mv "$work/input/Chromium Packaging/signing/model.py" "$work/model.py"
 ln -s "$work/model.py" "$work/input/Chromium Packaging/signing/model.py"
-refused "model.py is not a file" "a script that is a link"
+scripts_refused "model.py is not a file" "a script that is a link"
 fresh
 mkdir "$work/input/Other Packaging"
-refused "holds 2 entries named '<product> Packaging', not one folder" "two packaging folders"
+scripts_refused "holds 2 entries named '<product> Packaging', not one folder" "two packaging folders"
 
 echo "sign-mac-app.py: imports only its own copy of the recorded scripts, never the build's config, and refuses a changed, extra, missing or linked script before importing any"

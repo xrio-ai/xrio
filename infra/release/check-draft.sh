@@ -168,6 +168,7 @@ if [[ ${1-} == save ]]; then
   fi
   pending=$(pending_draft "$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
+  release_predecessor "$work/lines" >/dev/null || die "the previous browser release cannot be used"
   cp -- "$work/lines" "$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
   exit 0
@@ -181,7 +182,7 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ $browser_draft_pattern && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
+[[ $tag =~ $browser_tag_prefix && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
@@ -298,7 +299,7 @@ for archive in "${archives[@]}"; do
 done
 
 # 6: the signed list, read as an Engine reads it, on the newest published release's list.
-newest=$(newest_published "$saved") || die "the newest published release in $saved cannot be read"
+newest=$(release_predecessor "$saved") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
   read -r _ earlier earlier_id lists <<<"$newest"

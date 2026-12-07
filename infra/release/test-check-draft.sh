@@ -234,7 +234,7 @@ releases() {
     }
     if (env.R_PUBLISHED !== "none") {
       releases.push({
-        id: 6, tag_name: earlier, draft: false, published_at: "2026-11-30T00:00:00Z",
+        id: 6, tag_name: env.R_EARLIER_TAG ?? earlier, draft: false, published_at: "2026-11-30T00:00:00Z",
         assets: [{
           id: 500, name: "release-list.json", updated_at: env.R_EARLIER_CHANGED ?? "2026-11-30T00:00:00Z",
           digest: "sha256:" + (fs.existsSync(folder + "/../earlier-list.json")
@@ -333,6 +333,12 @@ if FAKE_RELEASES=$(R_DRAFT_TAG="$tag-2a" releases) save; then
 fi
 grep -qF "$tag-2a has a draft release not yet published or removed" "$work/stderr" ||
   fail "The mistyped draft was not named"
+if R_EARLIER_TAG="$earlier-2a" save; then
+  fail "The save went on after the published predecessor was retagged"
+fi
+grep -qF "$earlier-2a has a published release list but is not a valid browser release tag" "$work/stderr" ||
+  fail "The retagged predecessor was not named"
+[[ ! -e $work/saved ]] || fail "The save wrote a listing after refusing the retagged predecessor"
 # A page that cannot be read, after a full first page, leaves no file.
 hundred=$(node -e 'console.log(JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ tag_name: "notes-" + i, draft: false }))))')
 if FAKE_RELEASES=$hundred FAKE_PAGE_FAILS=2 save; then fail "The save went on without its second page"; fi

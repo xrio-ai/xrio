@@ -74,9 +74,15 @@ token_kept "a list fetched"
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
 tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.json)
-non_browser=$(release browser-149.0.7700.3-other false 2026-12-01T10:00:00Z 200 release-list.json)
+non_browser=$(release browser-149.0.7700.3-other false 2026-12-01T10:00:00Z 200 SHA256SUMS)
 FAKE_RELEASES="[$newer, $non_browser, $tied]" run || fail "The earlier list in a tie was refused"
 [[ $(<"$work/stdout") == "browser-149.0.7700.1 100" ]] || fail "The newest browser release was not chosen by id"
+
+retagged=${newer/browser-149.0.7700.2/browser-149.0.7700.2-2a}
+FAKE_RELEASES="[$older, $retagged]" list_refused \
+  "browser-149.0.7700.2-2a has a published release list but is not a valid browser release tag" \
+  "a newer published browser release retagged after serving a list"
+[[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was retagged"
 
 # Vary the ids, the order of tied releases and the number of list assets on
 # the winning release. A newer date always outranks a greater id.
@@ -98,7 +104,7 @@ node -e '
         make(id - 1, "browser-149.0.7700.20", date),
         make(id - 2, "browser-149.0.7700.21-5", date),
         make(id + 7, "browser-149.0.7700.30", "2026-11-01T10:00:00Z"),
-        make(id + 9, "browser-149.0.7700.31-typo", "2026-11-12T10:00:00Z")
+        make(id + 9, "browser-149.0.7700.31-typo", "2026-11-12T10:00:00Z", 0)
       ]
       const permuted = releases.map((_, index) => releases[(index * (assetCount + 1) + rotation) % releases.length])
       console.log([winnerTag, assetCount === 1 ? 1000 + id : "none", JSON.stringify(permuted)].join("\t"))
