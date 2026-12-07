@@ -1295,13 +1295,17 @@ addEventListener("message", answer)
     case "/scopes-shared.js":
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
     case "/shared-reader.js":
-      // A shared worker that answers each message on a port with its timezone as it reads it then.
+      // A shared worker that answers each message on a port with its own id and its timezone as it reads it then.
       return sendWorker(
         response,
-        "onconnect = (event) => { const port = event.ports[0]; port.onmessage = () => port.postMessage(readTimezone()) }"
+        `const id = crypto.randomUUID()
+onconnect = (event) => {
+  const port = event.ports[0]
+  port.onmessage = () => port.postMessage({ id, zone: readTimezone() })
+}`
       )
     case "/shared-reader-page":
-      // `readShared()` asks the shared worker for its timezone, over this page's port to it.
+      // `readShared()` asks the shared worker for its id and timezone, over this page's port to it.
       return send(
         response,
         200,
