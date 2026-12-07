@@ -20,6 +20,8 @@ import { listen } from "./Server.ts"
 const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 /** The ScreenAI library's component, which Chrome's PDF viewer asks for to read text in images. */
 const screenAiIdentifier = "mfhmdacoffpmifoibamicehhklffanao"
+/** Widevine's component, whose module only a user supplies. */
+const widevineIdentifier = "oimompecagnajdejgnnjijobebaeigek"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({
   request: Schema.Struct({ apps: Schema.Array(Schema.Struct({ appid: Schema.String, version: Schema.String })) })
 }))
@@ -232,7 +234,20 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     return received
   })
   const readManifestRequests = () => readRequestsFor(manifestIdentifier)
+  const readAskedComponents = Effect.fn("ComponentUpdate.askedComponents")(function*() {
+    const asked = new Set<string>()
+    for (const request of requests) {
+      const payload = yield* Schema.decodeEffect(UpdateRequest)(request.body)
+      for (const app of payload.request.apps) asked.add(app.appid)
+    }
+    return asked
+  })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
+  const googleAsOwnServer = (...options: ReadonlyArray<string>) => [
+    `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
+    trust,
+    `--component-updater=${[`url-source=https://${googleUpdateHost}${googleUpdatePath}`, ...options].join(",")}`
+  ]
   const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   const ownServer = (...options: ReadonlyArray<string>) => [
     `--component-updater=${[`url-source=https://127.0.0.1:${port}/update`, ...options].join(",")}`,
@@ -250,11 +265,12 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
      */
     fastSwitches: ownServer("fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
-    googleAsOwnServer: [
-      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
-      trust,
-      `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
-    ],
+    googleAsOwnServer: googleAsOwnServer(),
+    /**
+     * As `googleAsOwnServer`, with the first scheduled check 10 seconds after
+     * the first component registers instead of a minute.
+     */
+    fastGoogleAsOwnServer: googleAsOwnServer("fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name. */
     googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
     /**
@@ -272,6 +288,8 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     manifestRequests: readManifestRequests,
     /** Each request that asked for the component `identifier`, with when it came and the version it named. */
     requestsFor: readRequestsFor,
+    /** Every component any request asked for. */
+    askedComponents: readAskedComponents,
     firstManifestRequest: () => until(readManifestRequests().pipe(Effect.map((received) => received[0]))),
     pageRequests: () => pageRequests,
     /** The handshakes with the pages' server that failed, none of them the updater's. */
@@ -551,6 +569,27 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       }),
     { timeout: 240_000 }
   )
+  it.effect("a server the user named is never asked for Widevine", () =>
+    Effect.gen(function*() {
+      // As a user starts it, with Google's update server named as the user's
+      // own: the scheduled check asks for every component registered at
+      // startup, which Widevine's was, from which its answer could have the
+      // module downloaded. Its module comes only from the user.
+      const fixture = yield* serve()
+      const browser = yield* launch(
+        fixture.fastGoogleAsOwnServer,
+        undefined,
+        {},
+        Browser.requestSettings,
+        undefined,
+        true,
+        undefined,
+        ["--disable-component-update"]
+      )
+      const asked = yield* until(fixture.askedComponents().pipe(Effect.map((ids) => ids.size > 0 ? ids : undefined)))
+      assert.notInclude([...asked], widevineIdentifier, `the components the check asked for: ${[...asked].join(", ")}`)
+      yield* closeBrowser(browser)
+    }), { timeout: 120_000 })
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

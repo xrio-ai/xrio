@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:53:00 +0000
+Subject: Register no Widevine component
+
+Widevine support turns on its component, which registers the module with
+the component updater, so that an update server it asks could have it
+downloaded and installed with no request of the user. On Linux, the
+module is now loaded only from a folder the user supplied, which the
+component hint file in the user data directory names, read before the
+zygote starts as before; on macOS and Windows, where only the component
+registered one, none is. With no hint file, nothing registers Widevine
+and pages see it as unavailable.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ComponentUpdate.test.ts, "a server the user named is never asked for Widevine"
+---
+ chrome/browser/component_updater/registration.cc | 9 ++-------
+ 1 file changed, 2 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
+index 9cf5a226c7f7482430f92df85b149c551f18a690..d5d2fb5e3b7848f1e4d9741cf70568c32a4748de 100644
+--- a/chrome/browser/component_updater/registration.cc
++++ b/chrome/browser/component_updater/registration.cc
+@@ -87,10 +87,6 @@
+ #include "chrome/browser/component_updater/translate_kit_language_pack_component_installer.h"
+ #endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+ 
+-#if BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+-#include "chrome/browser/component_updater/widevine_cdm_component_installer.h"
+-#endif  // BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+-
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+ #include "components/component_updater/installer_policies/amount_extraction_heuristic_regexes_component_installer.h"
+@@ -148,9 +144,8 @@ void RegisterComponentsForUpdate() {
+   RegisterRecoveryImprovedComponent(cus, g_browser_process->local_state());
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ 
+-#if BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
+-  RegisterWidevineCdmComponent(cus);
+-#endif  // BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT)
++  // Widevine's module is never fetched: it is loaded only from the folder a
++  // user supplied, which the hint file in the user data directory names.
+ 
+   RegisterSubresourceFilterComponent(cus);
+   RegisterOnDeviceHeadSuggestComponent(
