@@ -18,7 +18,8 @@
 # when it finds none. It reads .github/actionlint.yaml, which declares our own
 # runners' label and passes over one message in one file, as it says why, and
 # exits with actionlint's status: 0 when nothing is found, 1 when something is,
-# printed one finding a line, and 2 when it cannot check.
+# printed one finding a line, and 2, or actionlint's own 3, as for settings it
+# cannot read, when it cannot check.
 set -euo pipefail
 
 # When the version moves, read whether its release knows concurrency's key
@@ -48,7 +49,7 @@ shopt -s nullglob
 workflows=(.github/workflows/*.yml .github/workflows/*.yaml)
 ((${#workflows[@]} > 0)) || die "$PWD/.github/workflows holds no workflow"
 
-folder=$(mktemp -d)
+folder=$(mktemp -d) || die "could not make a folder for actionlint"
 trap 'rm -rf "$folder"' EXIT
 archive=actionlint_${version}_linux_amd64.tar.gz
 url=https://github.com/rhysd/actionlint/releases/download/v$version/$archive
@@ -58,6 +59,6 @@ curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 
   die "the download from $url does not have the SHA-256 pinned here"
 tar -xzf "$folder/$archive" -C "$folder" actionlint || die "the download from $url holds no actionlint"
 
-status=0
-"$folder/actionlint" -no-color -oneline -config-file "$config" -shellcheck "$shellcheck" "${workflows[@]}" || status=$?
-exit "$status"
+# The last command, so that its status is the script's, the trap still
+# removing the folder.
+"$folder/actionlint" -no-color -oneline -config-file "$config" -shellcheck "$shellcheck" "${workflows[@]}"

@@ -6,9 +6,9 @@ self-hosted-runner:
     - xrio-bench
 paths:
   # GitHub's workflow syntax gives concurrency a key queue, which
-  # release-pr.yml sets, and the pinned actionlint, its newest release, does
-  # not know it yet. So that one message is passed over in that one file, and
-  # every other key there is still checked. It goes when a release of
+  # release-pr.yml sets, and the pinned actionlint, 1.7.12, does not know it.
+  # So that one message is passed over in that one file, and every other key
+  # there is still checked. It goes when a release of
   # actionlint knows the key, which check-workflows.sh's version, when it
   # moves, is read again for.
   .github/workflows/release-pr.yml:
