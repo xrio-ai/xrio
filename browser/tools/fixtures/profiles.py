@@ -16,8 +16,9 @@ has OUT/build.ninja reach that file by subninja:
 
 or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
 is given last, and whose args reports the license fixture's one notice folder,
-and enable_widevine as the output folder's args.gn last sets it, false where
-it does not:
+and, for --list --short, enable_widevine and target_cpu as the output folder's
+args.gn last sets them, false and "" where it does not, with host_cpu, which
+XRIO_TEST_HOST_CPU gives or else the machine's:
 
     python3 profiles.py gn BIN
 
@@ -97,9 +98,16 @@ if [[ $1 == args && ${{3:-}} == --list=extra_third_party_notice_dirs ]]; then
   echo 'extra_third_party_notice_dirs = ["xrio/notices/xrio-browser"]'
   exit 0
 fi
-if [[ $1 == args && ${{3:-}} == --list=enable_widevine ]]; then
-  setting=$(grep '^enable_widevine = ' "$2/args.gn" | tail -n 1)
-  echo "${{setting:-enable_widevine = false}}"
+if [[ $1 == args && ${{3:-}} == --list && ${{4:-}} == --short && -z ${{5:-}} ]]; then
+  for name in enable_widevine target_cpu; do
+    setting=$(grep "^$name = " "$2/args.gn" | tail -n 1) || true
+    if [[ -n $setting ]]; then echo "$setting"
+    elif [[ $name == enable_widevine ]]; then echo 'enable_widevine = false'
+    else echo 'target_cpu = ""'; fi
+  done
+  host_cpu=${{XRIO_TEST_HOST_CPU:-$(uname -m)}}
+  case $host_cpu in x86_64) host_cpu=x64 ;; aarch64) host_cpu=arm64 ;; esac
+  echo 'host_cpu = "'"$host_cpu"'"'
   exit 0
 fi
 [[ $1 == gen ]] || exit 0

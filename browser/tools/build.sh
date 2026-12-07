@@ -214,14 +214,18 @@ fi
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
-# Widevine support is Linux's alone. A build for another system reads the
-# setting as GN resolved it, so that neither browser/args nor a default of
-# Chromium's or of a patch can turn it on there unseen.
-if [[ $target_os != linux ]]; then
-  widevine=$(cd "$src" && gn args "$out" --list=enable_widevine --short) ||
-    die "gn cannot give the build's enable_widevine"
-  [[ $widevine == "enable_widevine = false" ]] ||
-    die "the $target_os build has Widevine support on ($widevine): only Linux builds may have it"
+# Widevine support is Linux x64's alone. The build reads the settings as GN
+# resolved them, so that neither browser/args nor a default of Chromium's or of
+# a patch can turn it on for another system or processor unseen. A build that
+# names no target processor is for the host's, as Chromium's BUILDCONFIG.gn
+# has it.
+settings=$(cd "$src" && gn args "$out" --list --short) || die "gn cannot list the build's settings"
+widevine=$(sed -n 's/^enable_widevine = //p' <<<"$settings")
+[[ -n $widevine ]] || die "gn gives no enable_widevine for the build"
+cpu=$(sed -n 's/^target_cpu = "\(.*\)"$/\1/p' <<<"$settings")
+[[ -n $cpu ]] || cpu=$(sed -n 's/^host_cpu = "\(.*\)"$/\1/p' <<<"$settings")
+if [[ $widevine != false && ! ($target_os == linux && $cpu == x64) ]]; then
+  die "the $target_os ${cpu:-unknown processor} build has Widevine support on ($widevine): only Linux x64 builds may have it"
 fi
 # The profiles of Chromium's and V8's the generated build reads, by the
 # compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be

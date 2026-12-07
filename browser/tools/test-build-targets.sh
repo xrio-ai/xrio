@@ -425,7 +425,7 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
   die "a ninja file the build no longer reads refused it"
 }
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
-# Widevine support is Linux's alone. Its settings fixture turns it on in
+# Widevine support is Linux x64's alone. Its settings fixture turns it on in
 # common.gn, which every build reads, in place of any line there that sets it.
 widevine_on() {
   cp "$work/browser/args/common.gn" "$work/common.gn.saved"
@@ -435,22 +435,30 @@ widevine_on() {
 widevine_restore() {
   mv "$work/common.gn.saved" "$work/browser/args/common.gn"
 }
-# A Linux build may have it on; a macOS build is refused, as GN resolves its
-# settings.
+# Fails unless a build with Widevine support on is refused for the system and
+# processor given, which the build names no other way than the host's.
+widevine_refused() {
+  local system=$1 cpu=$2
+  if XRIO_TEST_HOST_CPU=$cpu "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
+    die "a $system $cpu build with Widevine support on was not refused"
+  fi
+  grep -qF "the $system $cpu build has Widevine support on (true): only Linux x64 builds may have it" "$work/build.log" || {
+    cat "$work/build.log" >&2
+    die "a $system $cpu build with Widevine support on failed for another reason"
+  }
+}
+# A Linux x64 build may have it on, and a Linux arm64 build may not, each built
+# for the host's processor as a Linux build is. A macOS build may not, where
+# the test runs on macOS.
 widevine_on
 if [[ $(host_system) == linux ]]; then
-  "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
+  XRIO_TEST_HOST_CPU=x64 "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
     cat "$work/build.log" >&2
-    die "a Linux build with Widevine support on was refused"
+    die "a Linux x64 build with Widevine support on was refused"
   }
+  widevine_refused linux arm64
 else
-  if "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
-    die "a macOS build with Widevine support on was not refused"
-  fi
-  grep -qF "the mac build has Widevine support on (enable_widevine = true)" "$work/build.log" || {
-    cat "$work/build.log" >&2
-    die "a macOS build with Widevine support on failed for another reason"
-  }
+  widevine_refused mac arm64
 fi
 widevine_restore
 # GN escapes each byte of a character outside ASCII apart, so a ninja file can
@@ -843,7 +851,7 @@ refused() {
 
 # A Windows build with Widevine support on is refused, before it compiles.
 widevine_on
-refused "the win build has Widevine support on (enable_widevine = true)"
+refused "the win x64 build has Widevine support on (true): only Linux x64 builds may have it"
 widevine_restore
 
 win_build || { cat "$work/build.log" >&2; die "the Windows build failed"; }
