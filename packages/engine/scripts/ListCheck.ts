@@ -11,6 +11,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Console, Effect, FileSystem, Layer, Result, Schema } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 
@@ -37,6 +38,24 @@ export const openedOf = (what: string, served: Uint8Array, keys: ReadonlyArray<R
     ReleaseList.opened(served, keys),
     (problem) => `${what} is refused, as an Engine refuses it: ${problem}`
   )
+}
+
+/** The build records in a verified list, including fields this Engine leaves out. */
+const buildsOf = (list: ReleaseList.Verified): ReadonlyArray<unknown> => JSON.parse(list.text).builds
+
+/**
+ * Why `read` cannot replace the branch's list. Release metadata can change,
+ * so keep every build the branch serves, with its fields and order intact.
+ */
+export const keptBuildsProblem = (read: ReleaseList.Verified, branch: ReleaseList.Verified): string | undefined => {
+  const kept = buildsOf(branch)
+  let next = 0
+  for (const build of buildsOf(read)) {
+    if (isDeepStrictEqual(build, kept[next])) next += 1
+  }
+  return next === kept.length
+    ? undefined
+    : "The list leaves out or changes a build already served by the release-list branch, or changes the builds' order"
 }
 
 /** The bytes of the file at `path`, or a refusal that names it. */

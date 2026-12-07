@@ -23,8 +23,9 @@
 #   then.
 # A run writes its own release's list, and only while its release is the
 # newest published browser release, as check-published-list.sh has it: where
-# another release is the newest, it says that the newer release's own run
-# writes the branch, writes nothing, and exits 0. Right before each move of
+# another release with a valid browser tag is the newest, it says that the
+# newer release's own run writes the branch, writes nothing, and exits 0.
+# An invalid tag on the newest browser release fails the run. Right before each move of
 # the branch it reads the tag, then one listing of the releases, then the
 # release by its id, last, so that a release withdrawn or superseded, or
 # whose files changed, before that read is not written. Two limits are left:

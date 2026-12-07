@@ -27,7 +27,7 @@ import { isDeepStrictEqual } from "node:util"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { openedOf, passedLine, readFile, refused, runCheck } from "./ListCheck.ts"
+import { keptBuildsProblem, openedOf, passedLine, readFile, refused, runCheck } from "./ListCheck.ts"
 import {
   type Archive,
   archiveOf,
@@ -134,6 +134,8 @@ export interface CheckOptions {
   readonly served: Uint8Array
   /** The list of the release published before this one, as it is served, or none before the first release. */
   readonly earlier: Uint8Array | undefined
+  /** The list the release-list branch serves, if it exists. */
+  readonly branch?: Uint8Array | undefined
   /**
    * The list's text as the list's writer wrote it in the release's run: the
    * bytes of the draft's `release-list.unsigned.json`, which the signed list
@@ -172,6 +174,16 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
     ? Result.succeed(undefined)
     : openedOf("The earlier list", options.earlier, keys)
   if (Result.isFailure(earlier)) return yield* refused(earlier.failure)
+  if (options.branch !== undefined) {
+    const branch = openedOf("The list the branch serves now", options.branch, keys)
+    if (Result.isFailure(branch)) return yield* refused(branch.failure)
+    const omitted = keptBuildsProblem(read.success, branch.success)
+    if (omitted !== undefined) return yield* refused(omitted)
+    const outdated = VerifiedLists.refusalOf(read.success, Option.some(branch.success))
+    if (outdated !== undefined) {
+      return yield* refused(`An Engine that kept the list the branch serves now refuses it: ${outdated}`)
+    }
+  }
   // As the list's writer reads them, each from a copy of its own, so that what is compared is what it would write.
   const fileSystem = yield* FileSystem.FileSystem
   const copiesIn = yield* fileSystem.makeTempDirectoryScoped().pipe(
@@ -201,6 +213,7 @@ export const checkedList = Effect.fn("DraftListCheck.checkedList")(function*(opt
 const run = Effect.fn("checkDraftList")(function*(input: {
   readonly downloadsAt: string
   readonly earlier: Option.Option<string>
+  readonly branch: Option.Option<string>
   readonly unsigned: string
   readonly locationDatabase: string
   readonly list: string
@@ -215,6 +228,7 @@ const run = Effect.fn("checkDraftList")(function*(input: {
   const read = yield* checkedList({
     served: yield* readFile(input.list),
     earlier: Option.isSome(input.earlier) ? yield* readFile(input.earlier.value) : undefined,
+    branch: Option.isSome(input.branch) ? yield* readFile(input.branch.value) : undefined,
     unsigned: yield* readFile(input.unsigned),
     downloadsAt: input.downloadsAt,
     archives,
@@ -238,6 +252,10 @@ const command = Command.make("check-draft-list", {
   earlier: Flag.String("earlier").pipe(
     Flag.optional,
     Flag.withDescription("The list of the release published before this one, as it is served, signed, if any")
+  ),
+  branch: Flag.String("branch").pipe(
+    Flag.optional,
+    Flag.withDescription("The signed list the release-list branch serves, if the branch exists")
   ),
   locationDatabase: Flag.String("location-database").pipe(
     Flag.withDescription("The release's location database, which the newest build must give as its own")

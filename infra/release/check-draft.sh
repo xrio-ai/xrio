@@ -52,7 +52,8 @@
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit.
+#    <tag> still names the run's commit, and the release-list branch still
+#    serves the list checked in step 6.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -298,7 +299,7 @@ for archive in "${archives[@]}"; do
     die "${archive##*/} has no attestation of $workflow for $tag at $commit"
 done
 
-# 6: the signed list, read as an Engine reads it, on the newest published release's list.
+# 6: the signed list, based on the predecessor and keeping what the branch serves.
 newest=$(release_predecessor "$saved") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
@@ -310,6 +311,12 @@ if [[ -n $newest ]]; then
   release_asset "$repository" "$work/earlier.json" release-list.json "$work/earlier-list.json" >/dev/null ||
     die "the release-list.json of $earlier could not be verified and downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
+fi
+branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+if [[ $branch != none ]]; then
+  branch_list_at "$repository" "$branch" "$work/branch-list.json" ||
+    die "the list the release-list branch serves at $branch cannot be read"
+  earlier_list+=(--branch "$work/branch-list.json")
 fi
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
@@ -350,6 +357,8 @@ cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
 tag_on_run "at the end"
+branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
+[[ $branch_now == "$branch" ]] || die "the release-list branch changed during the check: run the check again"
 
 # gh takes GH_TOKEN, then GITHUB_TOKEN, before its stored login, so a
 # read-only token left in the shell would publish nothing: the command clears

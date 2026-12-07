@@ -14,7 +14,9 @@
 # again after the upload; with no release published, as before the first,
 # it writes and prints nothing. A newest release without release-list.json
 # fails, so that no list is written without the builds of the lists before
-# it. A failed download or SHA-256 check leaves nothing at <out>.
+# it. Where the release-list branch exists, the predecessor also has to
+# keep every build that branch serves. A failed check or download leaves
+# nothing at <out>.
 set -euo pipefail
 
 die() {
@@ -25,8 +27,10 @@ die() {
 (($# == 2)) || die "usage: GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>"
 repository=$1
 out=$2
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=github-api.sh
-source "$(dirname "$0")/github-api.sh"
+source "$here/github-api.sh"
 github_needs "$repository"
 [[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new file"
 
@@ -34,11 +38,21 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 releases=$(browser_releases "$repository" "" "$work/release.json") || die "the releases of $repository cannot be read"
 newest=$(sed -n 2p <<<"$releases")
-[[ -n $newest ]] || exit 0
+branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+if [[ -z $newest ]]; then
+  [[ $branch == none ]] || die "the release-list branch already serves a list: restore its published browser release"
+  exit 0
+fi
 read -r tag list <<<"$newest"
 [[ $list != none ]] || die "the newest release of $repository, $tag, has no release-list.json: write no list without its builds"
-if ! release_asset "$repository" "$work/release.json" release-list.json "$out" >/dev/null; then
-  rm -f -- "$out"
+release_asset "$repository" "$work/release.json" release-list.json "$work/earlier.json" >/dev/null ||
   die "could not verify and download the release-list.json of $tag"
+if [[ $branch != none ]]; then
+  branch_list_at "$repository" "$branch" "$work/branch.json" ||
+    die "the list the release-list branch serves at $branch cannot be read"
+  root=$(cd "$here/../.." && pwd)
+  env -u GITHUB_TOKEN node "$root/packages/engine/scripts/check-predecessor-list.ts" "$work/earlier.json" "$work/branch.json" ||
+    die "the release-list.json of $tag cannot be used as the predecessor"
 fi
+mv -- "$work/earlier.json" "$out"
 echo "$tag $list"

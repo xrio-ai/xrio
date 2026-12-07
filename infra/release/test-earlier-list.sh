@@ -60,7 +60,7 @@ older=$(release browser-149.0.7700.1 false 2026-11-01T10:00:00Z 10 SHA256SUMS re
 newer=$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 SHA256SUMS release-list.json)
 # A release made a draft again may keep the time it was published.
 draft=$(release browser-149.0.7700.3 true 2026-11-20T10:00:00Z 30 release-list.json)
-other=$(release notes-1 false 2026-12-01T10:00:00Z 40 release-list.json)
+other=$(release notes-1 false 2026-12-01T10:00:00Z 40 notes.txt)
 FAKE_RELEASES="[$draft, $other, $older, $newer]" run || {
   cat "$work/stderr" >&2
   fail "The earlier list was not fetched"
@@ -74,15 +74,28 @@ token_kept "a list fetched"
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
 tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.json)
-non_browser=$(release browser-149.0.7700.3-other false 2026-12-01T10:00:00Z 200 SHA256SUMS)
+non_browser=$(release notes-2 false 2026-12-01T10:00:00Z 200 SHA256SUMS)
 FAKE_RELEASES="[$newer, $non_browser, $tied]" run || fail "The earlier list in a tie was refused"
 [[ $(<"$work/stdout") == "browser-149.0.7700.1 100" ]] || fail "The newest browser release was not chosen by id"
 
 retagged=${newer/browser-149.0.7700.2/browser-149.0.7700.2-2a}
+invalid_tag="is not a valid browser release tag"
 FAKE_RELEASES="[$older, $retagged]" list_refused \
-  "browser-149.0.7700.2-2a has a published release list but is not a valid browser release tag" \
+  "browser-149.0.7700.2-2a $invalid_tag" \
   "a newer published browser release retagged after serving a list"
 [[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was retagged"
+
+retagged_prerelease=${retagged/\"draft\":false/\"draft\":false,\"prerelease\":true}
+retagged_without_list=$(release browser-149.0.7700.2-2a false 2026-11-08T10:00:00Z 20 SHA256SUMS)
+mistyped_prefix=$(release brower-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.json)
+unsigned_only=$(release brower-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.unsigned.json)
+for changed in "$retagged_prerelease" "$retagged_without_list" "$mistyped_prefix" "$unsigned_only"; do
+  FAKE_RELEASES="[$older, $changed]" list_refused "$invalid_tag" "an edited newer release: $changed"
+  [[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was edited"
+done
+
+FAKE_REFS='[{"ref":"refs/heads/release-list","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]' \
+  list_refused "the release-list branch already serves a list" "no published browser release remains in the listing"
 
 # Vary the ids, the order of tied releases and the number of list assets on
 # the winning release. A newer date always outranks a greater id.
@@ -104,7 +117,7 @@ node -e '
         make(id - 1, "browser-149.0.7700.20", date),
         make(id - 2, "browser-149.0.7700.21-5", date),
         make(id + 7, "browser-149.0.7700.30", "2026-11-01T10:00:00Z"),
-        make(id + 9, "browser-149.0.7700.31-typo", "2026-11-12T10:00:00Z", 0)
+        make(id + 9, "notes-31", "2026-11-12T10:00:00Z", 0)
       ]
       const permuted = releases.map((_, index) => releases[(index * (assetCount + 1) + rotation) % releases.length])
       console.log([winnerTag, assetCount === 1 ? 1000 + id : "none", JSON.stringify(permuted)].join("\t"))

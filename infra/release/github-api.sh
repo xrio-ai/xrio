@@ -135,7 +135,7 @@ create_draft() { # <owner/name> <tag> <notes>
 }
 
 # The two browser tag forms that can write a release list. This pattern
-# is used by both Bash and JavaScript. A malformed draft on a browser tag
+# is used by the release tools. A malformed draft on a browser tag
 # still holds a new browser draft back until a maintainer resolves it.
 # A published release may also have been retagged after it served a list.
 browser_tag_prefix='^browser-[0-9]'
@@ -153,29 +153,32 @@ browser_release_version() { # <tag>
 # a list replaced under the same tag. With tags given, consider only those.
 browser_lines() { # <releases> [<tag>...]
   json '
-    const [releasePattern, prefix, ...tags] = args
-    const releaseTag = new RegExp(releasePattern, "u")
+    const [prefix, ...tags] = args
     const browserPrefix = new RegExp(prefix, "u")
     const lines = []
     for (const release of value) {
-      if (!browserPrefix.test(release.tag_name ?? "")) continue
+      const tag = release.tag_name ?? ""
       const draft = release.draft === true
-      if (tags.length > 0 && !tags.includes(release.tag_name)) continue
+      if (tags.length > 0 && !tags.includes(tag)) continue
+      if (draft && !browserPrefix.test(tag)) continue
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
-      const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-      if (published && !releaseTag.test(release.tag_name) && (release.prerelease === true || lists.length === 0)) continue
+      const assets = release.assets ?? []
+      const lists = assets.filter((asset) => asset.name === "release-list.json")
+      // Tags and prerelease status can change after a list was served.
+      if (published && !tag.startsWith("browser-") && lists.length === 0
+        && !assets.some((asset) => asset.name === "release-list.unsigned.json")) continue
       if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([
         draft ? "draft" : release.published_at,
-        release.tag_name,
+        tag,
         release.id,
         lists.map((asset) => asset.id + " " + asset.updated_at).join(",")
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$browser_release_pattern" "$browser_tag_prefix" "${@:2}" <"$1"
+  ' "$browser_tag_prefix" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or
@@ -187,22 +190,19 @@ pending_draft() { # <lines>
 # The newest published browser row, or nothing with none. GitHub's UTC
 # timestamps sort in publication order. The greater release id wins ties,
 # regardless of the tag's version or whether GitHub calls it "latest".
-newest_published() { # <lines> [<tag pattern>]
-  RELEASE_TAG_PATTERN=${2:-$browser_release_pattern} awk -F '\t' \
-    '$1 != "draft" && $2 ~ ENVIRON["RELEASE_TAG_PATTERN"] { print }' "$1" |
+newest_published() { # <lines>
+  awk -F '\t' '$1 != "draft"' "$1" |
     LC_ALL=C sort -t $'\t' -k1,1 -k3,3n | tail -n 1
 }
 
-# A retagged published release with a list still counts when checking what
-# a new list would build on. Refuse to fall back to an older list if the
-# newest one has such a tag.
+# Refuse to step back to an older release when the newest one was retagged.
 release_predecessor() { # <lines>
   local newest tag
-  newest=$(newest_published "$1" "$browser_tag_prefix") || return 1
+  newest=$(newest_published "$1") || return 1
   [[ -n $newest ]] || return 0
-  read -r _ tag _ <<<"$newest"
+  IFS=$'\t' read -r _ tag _ <<<"$newest"
   if [[ ! $tag =~ $browser_release_pattern ]]; then
-    echo "$tag has a published release list but is not a valid browser release tag" >&2
+    echo "$tag is not a valid browser release tag: restore the tag of the newest published browser release" >&2
     return 1
   fi
   echo "$newest"
@@ -303,10 +303,13 @@ tag_names() { # <owner/name> <tag> <commit>
 release_standing() { # <owner/name> <id> <tag>
   local folder newest tag id
   folder=$(mktemp -d) || return 1
-  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/browser" ||
-    ! newest=$(newest_published "$folder/browser"); then
+  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/browser"; then
     rm -rf "$folder"
     echo "the releases of $1 cannot be read" >&2
+    return 1
+  fi
+  if ! newest=$(release_predecessor "$folder/browser"); then
+    rm -rf "$folder"
     return 1
   fi
   if ! awk -F '\t' -v id="$2" -v tag="$3" '$1 != "draft" && $2 == tag && $3 == id { found = 1 } END { exit !found }' "$folder/browser"; then
@@ -394,4 +397,10 @@ list_branch() { # <owner/name>
     const object = found[0].object
     return found.length === 1 && object?.type === "commit" && /^[0-9a-f]{40}$/u.test(object.sha ?? "") ? object.sha : undefined
   ' <<<"$answer"
+}
+
+# Read the served list at the commit returned by list_branch.
+branch_list_at() { # <owner/name> <commit> <out>
+  github --fail --header "Accept: application/vnd.github.raw+json" --output "$3" \
+    "$api/repos/$1/contents/release-list.json?ref=$2"
 }

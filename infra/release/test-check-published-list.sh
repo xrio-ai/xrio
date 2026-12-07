@@ -56,21 +56,22 @@ key=$(node -e '
 
 # A list of one build, <version>, issued at <issued>, its download in the
 # folder of the release of <tag>, browser-<version> by default, signed as it
-# is served into <out>, by the test's key or, with <signing> "other", by a
+# is served into <out>, optionally keeping the builds of <earlier>, by the test's key or, with <signing> "other", by a
 # key the check does not trust; its text, as the writer wrote it, into
 # <out>.text.
-list() { # <out> <version> <issued> [<signing>] [<tag>]
+list() { # <out> <version> <issued> [<signing>] [<tag>] [<earlier>]
   node -e '
     const { createHash, createPrivateKey, generateKeyPairSync, sign } = require("node:crypto")
     const fs = require("node:fs")
-    const [out, version, issued, signing, tag, keyFile] = process.argv.slice(1)
+    const [out, version, issued, signing, tag, keyFile, earlier] = process.argv.slice(1)
     const download = {
       url: "https://github.com/o/r/releases/download/" + (tag || "browser-" + version) + "/xrio-browser-" + version + "-linux-x64.tar.xz",
       sha256: "a".repeat(64), size: 1, executable: "chrome", build: "fedcba9876543210", personaSchema: 1
     }
+    const kept = earlier === "" ? [] : JSON.parse(JSON.parse(fs.readFileSync(earlier, "utf8")).list).builds
     const text = JSON.stringify({
       issuedAt: Number(issued),
-      builds: [{ version, security: false, downloads: { "linux-x64": download } }]
+      builds: [{ version, security: false, downloads: { "linux-x64": download } }, ...kept]
     })
     const privateKey = signing === "other" ? generateKeyPairSync("ed25519").privateKey : createPrivateKey(fs.readFileSync(keyFile))
     const publicKey = require("node:crypto").createPublicKey(privateKey).export({ format: "jwk" }).x
@@ -78,7 +79,7 @@ list() { # <out> <version> <issued> [<signing>] [<tag>]
     const signature = sign(null, Buffer.from(text, "utf8"), privateKey).toString("base64")
     fs.writeFileSync(out, JSON.stringify({ list: text, signatures: [{ key: id, signature }] }) + "\n")
     fs.writeFileSync(out + ".text", text)
-  ' "$1" "$2" "$3" "${4:-}" "${5:-}" "$work/key.pem"
+  ' "$1" "$2" "$3" "${4:-}" "${5:-}" "$work/key.pem" "${6:-}"
 }
 sha256_of() { # <file>
   local sum
@@ -140,8 +141,8 @@ digest_of() { # <release>
   bash -c 'source "$1" && assets_digest' _ "$here/github-api.sh" <<<"$1"
 }
 # The release's files: its list of <version>, issued at <issued>, in the folder of <tag>'s release, and its text.
-release_files() { # [<version>] [<issued>] [<signing>] [<tag>]
-  list "$work/assets/3" "${1:-150.0.7800.12}" "${2:-1764900000000}" "${3:-}" "${4:-}"
+release_files() { # [<version>] [<issued>] [<signing>] [<tag>] [<earlier>]
+  list "$work/assets/3" "${1:-150.0.7800.12}" "${2:-1764900000000}" "${3:-}" "${4:-}" "${5:-}"
   mv "$work/assets/3.text" "$work/assets/2"
 }
 release_files
@@ -187,6 +188,9 @@ grep -qx "https://api.example/repos/o/r/actions/workflows/release.yml/runs?event
 grep -qx 'https://api.example/repos/o/r/releases/7' "$work/log/calls" || fail "The release was not read again by its id"
 
 # A later release, on the list the branch serves.
+FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) refused_with_token \
+  "leaves out or changes a build already served by the release-list branch" "a later release that omits the served build"
+release_files "" "" "" "" "$work/branch.json"
 FAKE_REFS=$(refs_at "$at") FAKE_RELEASE=$(release) passes_with_token "a later release"
 [[ $(sed -n 3p "$work/stdout") == "$at" ]] || fail "It did not print the commit the branch was read at"
 cmp -s "$work/out/branch-list.json" "$work/branch.json" || fail "The branch's list was not downloaded"
@@ -202,7 +206,7 @@ list "$work/branch.json" 150.0.7800.11 1764000000000
 # The release whose publishing started the run, where it is the newest published browser release.
 older=$(TAG=browser-150.0.7800.11 release "" "" id=6 'published_at="2026-12-04T09:00:00Z"')
 draft=$(TAG=browser-150.0.7800.13 release "" "" id=8 draft=true published_at=null)
-other=$(TAG=v0.1.0 release "" "" id=9 'published_at="2026-12-05T10:00:00Z"')
+other=$(TAG=v0.1.0 release "" "" id=9 'published_at="2026-12-05T10:00:00Z"' 'assets=[]')
 FAKE_RELEASES="[$older, $(release), $draft, $other]" FAKE_RELEASE=$(release) passes_with_token \
   "the newest of several published, beside a draft and a release of no browser tag"
 [[ $(sed -n 4,5p "$work/stdout") == "7"$'\n'"$tag" ]] || fail "Another release than the one published was checked"
@@ -224,13 +228,12 @@ same_time=$(TAG=browser-150.0.7800.11 release "" "" id=6)
 RELEASE_ID=6 TAG=browser-150.0.7800.11 FAKE_RELEASES="[$same_time, $newest]" FAKE_RELEASE=$same_time passes_with_token \
   "the run of the lesser id of two published at the same moment"
 [[ $(<"$work/stdout") == newer ]] || fail "Of two published at the same moment, the lesser id's run was checked"
-# A newer release of another tag than the release workflow's two forms, whose
-# own run refuses its tag, is no browser release: the release's run goes on.
+# An invalid tag still counts when it names a browser release.
 for other_tag in browser-150.0.7800.12-x browser-150.0.7800 browser-150.0.7800.12.1; do
   later=$(TAG=$other_tag release "" "" id=8 'published_at="2026-12-05T10:00:00Z"')
-  FAKE_RELEASES="[$(release), $later]" FAKE_RELEASE=$(release) passes_with_token "a newer release of the tag $other_tag"
-  [[ $(sed -n 1p "$work/stdout") == write && $(sed -n 4,5p "$work/stdout") == "7"$'\n'"$tag" ]] ||
-    fail "A newer release of the tag $other_tag stopped the release's own check: $(<"$work/stdout")"
+  FAKE_RELEASES="[$(release), $later]" FAKE_RELEASE=$(release) refused_with_token \
+    "$other_tag is not a valid browser release tag" "a newer release retagged to $other_tag"
+  [[ ! -e $work/out ]] || fail "A folder was made though the check refuses the retagged release"
 done
 # The release not among the published ones.
 for listed in "[$draft]" "[$older]" "[$(release "" "" draft=true)]" "[$(release "" "" id=8)]" \

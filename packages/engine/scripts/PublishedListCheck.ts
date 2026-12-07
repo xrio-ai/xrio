@@ -27,7 +27,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as VerifiedLists from "../src/VerifiedLists.ts"
-import { openedOf, passedLine, readFile, refused, runCheck } from "./ListCheck.ts"
+import { keptBuildsProblem, openedOf, passedLine, readFile, refused, runCheck } from "./ListCheck.ts"
 import { downloadsAtProblem } from "./ReleaseListWriter.ts"
 
 /** A file of a release, as GitHub gives it among the release's assets. */
@@ -159,9 +159,11 @@ export const checkedPublished = Effect.fn("PublishedListCheck.checkedPublished")
     )
   }
   const refusal = VerifiedLists.refusalOf(read.success, Option.some(branch.success))
-  return refusal === undefined
-    ? read.success
-    : yield* refused(`An Engine that kept the list the branch serves now refuses it: ${refusal}`)
+  if (refusal !== undefined) {
+    return yield* refused(`An Engine that kept the list the branch serves now refuses it: ${refusal}`)
+  }
+  const omitted = keptBuildsProblem(read.success, branch.success)
+  return omitted === undefined ? read.success : yield* refused(omitted)
 })
 
 const run = Effect.fn("checkPublishedList")(function*(input: {

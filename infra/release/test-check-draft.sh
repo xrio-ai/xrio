@@ -38,7 +38,7 @@ fail() {
 
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
-ln -s "$here/check-draft.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
+ln -s "$here/check-draft.sh" "$here/earlier-list.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
 # in place of the keys a release trusts.
@@ -52,6 +52,8 @@ const key = trustedKey(process.env.FAKE_RELEASE_KEY ?? "")
 if (key._tag !== "Success") throw new Error(`FAKE_RELEASE_KEY: ${key.failure}`)
 main([key.success])
 EOF
+sed 's|scripts/DraftListCheck.ts|scripts/check-predecessor-list.ts|' \
+  "$work/repo/packages/engine/scripts/check-draft-list.ts" >"$work/repo/packages/engine/scripts/check-predecessor-list.ts"
 ln -s "$repository/packages/engine/scripts/check-build-library.ts" "$work/repo/packages/engine/scripts/"
 cp "$here/fixtures/curl.sh" "$work/bin/curl"
 cp "$here/fixtures/gh.sh" "$work/bin/gh"
@@ -312,6 +314,13 @@ draft_refused() {
   refused "$@"
   if grep -qF "Every check passed" "$work/stdout"; then fail "Said every check passed: $2"; fi
 }
+# Run preparation on the same signed history that the draft check reads.
+fetch_predecessor() {
+  rm -f "$work/fetched.json"
+  PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
+    FAKE_RELEASES=$(R_DRAFT=none releases) FAKE_ASSETS_DIR=$work/assets FAKE_RELEASE_KEY=$key FAKE_REPOSITORY=$repository \
+    bash "$work/repo/infra/release/earlier-list.sh" o/r "$work/fetched.json" >"$work/stdout" 2>"$work/stderr"
+}
 # The releases as releases gives them, with <release>, JSON, added.
 with_release() { # <release>
   node -e 'const releases = JSON.parse(process.argv[1]); releases.push(JSON.parse(process.argv[2])); console.log(JSON.stringify(releases))' \
@@ -336,7 +345,7 @@ grep -qF "$tag-2a has a draft release not yet published or removed" "$work/stder
 if R_EARLIER_TAG="$earlier-2a" save; then
   fail "The save went on after the published predecessor was retagged"
 fi
-grep -qF "$earlier-2a has a published release list but is not a valid browser release tag" "$work/stderr" ||
+grep -qF "$earlier-2a is not a valid browser release tag" "$work/stderr" ||
   fail "The retagged predecessor was not named"
 [[ ! -e $work/saved ]] || fail "The save wrote a listing after refusing the retagged predecessor"
 # A page that cannot be read, after a full first page, leaves no file.
@@ -404,6 +413,27 @@ node -e '
   if (JSON.stringify(request) !== JSON.stringify({ tag_name: "check-draft-push-probe", target_commitish: "main" })) process.exit(1)
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
+# The served list remains evidence when GitHub's release listing no longer is.
+branch_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+branch_refs='[{"ref":"refs/heads/release-list","object":{"type":"commit","sha":"'$branch_commit'"}}]'
+earlier_list 'list.builds[0].version = "150.0.7800.10"'
+cp "$work/earlier-list.json" "$work/branch-list.json"
+earlier_list
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/branch-list.json draft_refused \
+  "leaves out or changes a build already served by the release-list branch" \
+  "a draft written on an older release after the latest release lost its identifying tag and assets"
+if FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/branch-list.json fetch_predecessor; then
+  fail "Preparation fetched an earlier list that leaves out a served build"
+fi
+grep -qF "leaves out or changes a build already served by the release-list branch" "$work/stderr" ||
+  fail "Preparation did not say which list it could not use: $(<"$work/stderr")"
+[[ ! -e $work/fetched.json ]] || fail "Preparation left a predecessor after refusing it"
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/earlier-list.json fetch_predecessor ||
+  fail "Preparation refused a predecessor that preserves the served build: $(<"$work/stderr")"
+cmp -s "$work/earlier-list.json" "$work/fetched.json" || fail "Preparation fetched another list than the predecessor"
+FAKE_REFS=$branch_refs FAKE_BRANCH_LIST=$work/earlier-list.json draft_passes "a draft that preserves the served list"
+grep -qx "https://api.example/repos/o/r/contents/release-list.json?ref=$branch_commit" "$work/log/calls" ||
+  fail "The served list was not read at the branch commit"
 # A GH_TOKEN of the caller's own, which gh takes before GITHUB_TOKEN, is not
 # the one the attestations are verified with.
 GH_TOKEN=ghs_aTokenOfTheCallersShell0123456789 FAKE_GH_ACCEPTS=$token draft_passes "a GH_TOKEN left in the caller's shell"
