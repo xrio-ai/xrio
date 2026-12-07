@@ -686,7 +686,7 @@ def _c_library() -> _CLibrary | None:
     return _CLibrary(realpath, free, ctypes.get_errno, ctypes.string_at)
 
 
-def _real_path(name: str, platform: str) -> str:
+def _real_path(name: str) -> str:
     """``name`` as the system reads it, every symbolic link followed, as the Engine resolves a state directory.
 
     On POSIX by the C library's own ``realpath(3)``, which the Engine's
@@ -720,7 +720,7 @@ def _real_path(name: str, platform: str) -> str:
         OSError: The name is refused, with the system's own error, as
             ``FileNotFoundError`` for one that does not exist.
     """
-    library = None if platform == "win32" else _c_library()
+    library = _c_library()
     if library is None:
         return os.path.realpath(name, strict=True)
     found = library.realpath(os.fsencode(name), None)
@@ -821,7 +821,7 @@ def _resolved(state_directory: str | os.PathLike[str], windows: _Windows | None)
         raise KeyFileError(message)
     try:
         # The name checked, not the path-like object, which could give another when asked again.
-        resolved = _real_path(named, sys.platform)
+        resolved = _real_path(named)
     except FileNotFoundError:
         message = (
             f"No key was given, and the Engine's state directory {written!r} does not exist: start the Engine with "
