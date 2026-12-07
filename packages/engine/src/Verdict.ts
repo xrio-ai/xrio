@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
 import type { Page } from "@xrio-dev/driver"
+import { Option } from "effect"
 import type { Verdict } from "xrio-contract"
 
 /** How one attempt at a page ended, as far as its Verdict depends on it. */
@@ -18,7 +19,8 @@ export type Attempt =
      * The address the Fetch asked for, from which the site led the page to
      * this document: by a redirect, or by a page that replaced itself, as a
      * refused page does once its check has run. Absent once the caller's own
-     * input has begun, as its actions' typing and clicks: a document the
+     * input has begun, as its first action that sends input, a click, typing,
+     * a scroll or a script, begins it, a `wait` sending none: a document the
      * caller led the page to says nothing of why the site sent it there.
      */
     readonly askedFor: string | undefined
@@ -89,15 +91,29 @@ const parametersOf = (address: string): ReadonlyArray<readonly [string, string]>
   ...(URL.parse(address)?.searchParams ?? [])
 ]
 
+/** An address's path, decoded, so that `%62ots` reads as `bots`; as written when it does not decode. */
+const decodedPathOf = (address: URL): string =>
+  Option.getOrElse(decodePercent(address.pathname), () => address.pathname)
+
+const decodePercent = Option.liftThrowable(decodeURIComponent)
+
 /**
  * Whether `value`, a parameter of the page at `address`, names a place: it
  * holds a slash, as `next=/account` and `continue=https://...` do, or, read as
  * an address relative to that page, as a return to a page beside it is, it
- * names the path of the page asked for, as `next=bots` from `/forums/bots` to
- * `/forums/login` does.
+ * names the path of the page asked for, the two compared decoded, as
+ * `next=bots` from `/forums/bots`, or `/forums/%62ots`, to `/forums/login`
+ * does. A value that so names the page asked for is read as a return even when
+ * it is also the site's reason, as `from=bot-detection` from
+ * `/articles/bot-detection` to `/articles/sign-in` may be: no reading of the
+ * value tells the two apart, and reading it as a return keeps every ordinary
+ * sign-in redirect the site's own page.
  */
-const namesAPlace = (value: string, address: string, askedFor: string): boolean =>
-  value.includes("/") || (value !== "" && URL.parse(value, address)?.pathname === URL.parse(askedFor)?.pathname)
+const namesAPlace = (value: string, address: string, askedFor: string): boolean => {
+  if (value.includes("/")) return true
+  const [place, asked] = [URL.parse(value, address), URL.parse(askedFor)]
+  return value !== "" && place !== null && asked !== null && decodedPathOf(place) === decodedPathOf(asked)
+}
 
 /**
  * The words of `address`'s query, in lower case, with which a site says why it
@@ -244,16 +260,21 @@ const blockOf = (attempt: Loaded): Verdict => {
  * parameter the address asked for had, as a search's terms, is carried over
  * and not read; a value that names a place, the page to return to after
  * signing in, by holding a slash or by naming the page asked for as an
- * address relative to the sign-in page, may hold such a word of the page
- * asked for, and is not read; nor are the address's host and path, where a
- * page's own title lives, so an article whose slug names robots, with a
- * sign-in form in its sidebar, stays the site's own page. A document the
- * caller's own input led the page to, as a search its actions typed, is
- * never read so, since its query holds the caller's words. Its limits: a
- * parameter a site adds that names such a word for another reason, on a page
- * with a sign-in form reached by a redirect, is read as a block too; and a
- * sign-in page that asks for its password on a later step, with no password
- * field in the document read, is not.
+ * address relative to the sign-in page, the two paths compared decoded, may
+ * hold such a word of the page asked for, and is not read; nor are the
+ * address's host and path, where a page's own title lives, so an article
+ * whose slug names robots, with a sign-in form in its sidebar, stays the
+ * site's own page. A document the caller's own input led the page to, as a
+ * search its actions typed, is never read so, since its query holds the
+ * caller's words: once the first action that sends input begins, a `wait`
+ * before it sending none. Its limits: a parameter a site adds that names
+ * such a word for another reason, on a page with a sign-in form reached by a
+ * redirect, is read as a block too; a reason whose value also names the page
+ * asked for relative to the sign-in page, as `from=bot-detection` from
+ * `/articles/bot-detection` does, is read as a return, and the page as the
+ * site's own; a site that names its check in the sign-in page's path alone
+ * is not read so; and a sign-in page that asks for its password on a later
+ * step, with no password field in the document read, is not either.
  *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for

@@ -100,6 +100,9 @@ const AnySignals = Schema.Struct({
   namesAnError: Schema.Boolean
 })
 
+// An address's fragment, if it has one.
+const AnyFragment = Schema.UndefinedOr(Schema.Literals(["password", "top", "bot"]))
+
 // The parts of an address, among them the words for a check for bots, a page to return to and an encoded word.
 const AnyAddress = Schema.Struct({
   host: Schema.Literals(["site.test", "bots.site.test", "accounts.site.test"]),
@@ -123,7 +126,7 @@ const AnyAddress = Schema.Struct({
       ])
     ])
   ).check(Schema.isMaxLength(5)),
-  fragment: Schema.UndefinedOr(Schema.Literals(["password", "top", "bot"]))
+  fragment: AnyFragment
 })
 
 const addressOf = ({ host, path, query }: typeof AnyAddress.Type, fragment: string | undefined) => {
@@ -280,8 +283,24 @@ describe("judge", () => {
     }
     // A search for bots that the site sends on with its terms, to a page with a sign-in form in its header.
     assert.strictEqual(signInAt("https://site.test/search?q=bot&page=1", "https://site.test/search?q=bot"), "ok")
-    // A page to return to named relative to the sign-in page, as a page about bots beside it.
-    assert.strictEqual(signInAt("https://forum.test/forums/login?next=bots", "https://forum.test/forums/bots"), "ok")
+    // A page to return to named relative to the sign-in page, as a page about bots beside it, however the address
+    // asked for spells it, and when its path does not decode, as written.
+    for (
+      const [address, askedAt] of [
+        ["https://forum.test/forums/login?next=bots", "https://forum.test/forums/bots"],
+        ["https://forum.test/forums/login?next=bots", "https://forum.test/forums/%62ots"],
+        ["https://forum.test/forums/login?next=bots%25E0", "https://forum.test/forums/bots%E0"]
+      ] as const
+    ) {
+      assert.strictEqual(signInAt(address, askedAt), "ok", askedAt)
+    }
+    // The reading chosen where a value both names the page asked for relative to the sign-in page and holds a word
+    // for a check for bots: a return, as above, though a site might mean it as its reason. No reading of the value
+    // tells the two apart, and this one keeps every ordinary sign-in redirect the site's own page.
+    assert.strictEqual(
+      signInAt("https://site.test/articles/sign-in?from=bot-detection", "https://site.test/articles/bot-detection"),
+      "ok"
+    )
     // A document the caller's own input led the page to, as its own search for robots, whose query holds the
     // caller's words, however a sign-in page it might be.
     for (
@@ -315,7 +334,7 @@ describe("judge", () => {
 
   it.prop(
     "never makes a page judged at the address asked for, or at it with another fragment, blocked as a sign-in page sent a bot",
-    [AnyAddress, Schema.UndefinedOr(Schema.Literals(["password", "top", "bot"])), AnySignals, Count, Schema.Boolean],
+    [AnyAddress, AnyFragment, AnySignals, Count, Schema.Boolean],
     ([address, otherFragment, signals, status, asksForAuthentication]) => {
       // The same page judged at an address with no query, where the sign-in rule cannot apply, as every other rule
       // reads no address.
