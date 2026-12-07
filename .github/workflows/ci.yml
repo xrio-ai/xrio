@@ -105,6 +105,13 @@ jobs:
       - run: bash infra/release/test-open-release-pr.sh
       - run: bash infra/release/test-release-bundle.sh
       - run: node infra/release/test-release-pr-workflow.mjs
+      - run: node infra/release/test-package-release-workflow.mjs
+      - run: node infra/release/test-no-publish.mjs
+      - run: bash infra/release/test-same-inputs.sh
+      - run: bash infra/release/test-pin-release.sh
+      - run: bash infra/release/test-package-files.sh
+      - run: bash infra/release/test-check-sums.sh
+      - run: bash infra/release/test-upload-package-draft.sh
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh

@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Package release
+
+# A release of xrio, made when its tag v<version> is pushed on the commit
+# the release pull request merged: its packages built at that version, each
+# as its registry would take it, xrio-dev pinning the build of Xrio Browser
+# of the commit's own browser inputs, and uploaded with SHA256SUMS to a
+# draft release of the tag, whose text is the version's changelog. Anyone
+# with write access to the repository can push such a tag; a fork cannot,
+# and no pull request starts this workflow. image.yml takes the image's
+# archive on the same tag.
+#
+# The workflow makes a draft release and publishes nothing, to GitHub, npm
+# or PyPI: a person publishes the draft once they have read it and the run
+# has passed whole, and how the packages then reach their registries is not
+# yet written. The browser release pinned is the newest of those whose tags
+# name a commit of the same browser inputs: published, while the repository
+# is public; before then every run is a rehearsal, which pins the newest
+# draft. A week whose release changes nothing of the browser pins the last
+# browser release. With none, the run fails, and the browser is released
+# first.
+#
+# Four jobs. Two read the repository and write nothing: browser-inputs,
+# which hashes the browser inputs of each browser release's tagged commit,
+# and packages, which installs the workspace and builds and checks the
+# packages. Two can write the repository's contents, since GitHub lists a
+# draft release, and serves its files, only to a token that can push: pin,
+# which finds the browser release and downloads its list, and draft, which
+# makes the draft. Neither installs anything, each running the tagged
+# commit's scripts under infra/release with the Node the runner's image
+# carries, which is not pinned, and each runs on a runner GitHub hosts and
+# discards after the job. What passes from a job that reads to one that can
+# write is data, each held to its form by the script that reads it: the
+# tags and commits browser-inputs finds, and the packages, each of the
+# SHA-256 the job that built them gave.
+# packages runs on our own runner, whose image holds the Node, pnpm, uv and
+# Pythons CI checks the packages with; it holds no secret and no token that
+# can write. Nothing names a secret. The packages pass to draft as the
+# run's artifact for a day, which, while the repository is public, any
+# signed-in GitHub user can download before the release is published, so
+# pushing the tag is already part of releasing.
+# test-package-release-workflow.mjs holds the workflow to these rules, and
+# test-no-publish.mjs holds every workflow to publishing only on a person's
+# action.
+on:
+  push:
+    # Matched against the whole tag, + as one or more of what goes before it.
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+# Each job names the permissions it needs; the workflow gives none.
+permissions: {}
+
+# Every step under bash with -e and pipefail, so that a command that fails
+# inside a pipeline fails its step.
+defaults:
+  run:
+    shell: bash
+
+# One run at a time for each tag, and none in progress cancelled. A second
+# run of a tag makes no second draft: the upload refuses a tag that has a
+# release already.
+concurrency:
+  group: package-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # The browser releases' tags whose commits have the tagged commit's
+  # browser inputs, from the whole history, each hashed by its own commit's
+  # script. The token reads the repository, to check it out while it is
+  # private.
+  browser-inputs:
+    name: the browser releases of the same browser inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tags: ${{ steps.same.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the browser releases of the same browser inputs
+        id: same
+        run: |
+          tags=$(bash infra/release/same-inputs.sh "$GITHUB_SHA")
+          { echo "tags<<TAGS"; echo "$tags"; echo TAGS; } >>"$GITHUB_OUTPUT"
+
+  # The browser release pinned, and its list, handed on as the run's
+  # artifact with each file's SHA-256 as the job's output. The token goes to
+  # pin-release.sh alone, in its env, and to actions/checkout through its
+  # input.
+  pin:
+    name: the browser release pinned, and its list
+    needs: browser-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To list draft releases and download a draft's files; it writes nothing.
+      contents: write
+    outputs:
+      sums: ${{ steps.pin.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release
+      - name: Find the browser release and download its list
+        id: pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAGS: ${{ needs.browser-inputs.outputs.tags }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          tag=$(bash infra/release/pin-release.sh "$GITHUB_REPOSITORY" "$VISIBILITY" "$RUNNER_TEMP/pin" <<<"$TAGS")
+          echo "::notice::The release pins the build of $tag."
+          { echo "sums<<SHA256SUMS"; (cd "$RUNNER_TEMP/pin" && sha256sum -- *); echo SHA256SUMS; } >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-release-list
+          path: ${{ runner.temp }}/pin
+          if-no-files-found: error
+          retention-days: 1
+          # A run made again keeps its earlier attempt's artifact of the
+          # same name, which the action otherwise refuses.
+          overwrite: true
+
+  # The packages built, pinned and checked, handed on as the run's artifact
+  # with the SHA-256 of each file and of the draft's text as the job's
+  # output. The token goes to actions/checkout alone, through its input.
+  packages:
+    name: the packages, built and checked
+    needs: pin
+    runs-on: [self-hosted, linux, x64, xrio-bench]
+    timeout-minutes: 30
+    permissions:
+      # To check out the tagged commit while the repository is private.
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Remove what earlier jobs left in /tmp
+        run: bash infra/ci-runner/cleanup-tmp.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-release-list
+          path: ${{ runner.temp }}/pin
+      - name: Check the list against the SHA-256s pin gave
+        env:
+          SUMS: ${{ needs.pin.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" >"$RUNNER_TEMP/pin.sums"
+          bash infra/release/check-sums.sh "$RUNNER_TEMP/pin" "$RUNNER_TEMP/pin.sums"
+      - run: pnpm install --frozen-lockfile
+      - name: Build and check the packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash infra/release/package-files.sh "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/pin" "$RUNNER_TEMP/release"
+      - name: Give the SHA-256s of the packages and the text
+        id: sums
+        run: |
+          { echo "sums<<SHA256SUMS"; (cd "$RUNNER_TEMP/release" && sha256sum -- notes.md files/*); echo SHA256SUMS; } >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # The packages and SHA256SUMS uploaded to a draft release of the tag. The
+  # token goes to upload-package-draft.sh alone, in its env, and to
+  # actions/checkout through its input.
+  draft:
+    name: the packages, uploaded to a draft release
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To make the draft release and upload its files.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-release
+          path: ${{ runner.temp }}/release
+      - name: Check the packages against the SHA-256s packages gave
+        env:
+          SUMS: ${{ needs.packages.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" >"$RUNNER_TEMP/release.sums"
+          bash infra/release/check-sums.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/release.sums"
+      - name: Upload the packages to a draft release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/*
