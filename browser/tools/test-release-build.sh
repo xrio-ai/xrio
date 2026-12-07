@@ -112,7 +112,15 @@ printf 'database' | gzip >"$output"
 cp "$output" "$XRIO_TEST_SERVED"
 printf 200
 EOF
-chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl"
+# strip: the system's, which pack.py runs; with XRIO_TEST_KILL_PACK, it ends
+# pack.py with SIGKILL first, as the memory limit would, so that pack.py
+# leaves its scratch folder where it packed.
+cat >"$work/bin/strip" <<EOF
+#!/usr/bin/env bash
+if [[ -n \${XRIO_TEST_KILL_PACK:-} ]]; then kill -KILL "\$PPID"; exit 1; fi
+exec $(printf %q "$(command -v strip)") "\$@"
+EOF
+chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl" "$work/bin/strip"
 export PATH="$work/bin:$PATH" XRIO_TEST_PROFILES_GN=$work/profiles-gn/gn
 export XRIO_TEST_DESCRIBED=$work/described.txt XRIO_TEST_BUILDS=$work/builds.txt XRIO_TEST_SERVED=$work/served
 # One font, already in the font cache, in place of the real list, which
@@ -246,16 +254,20 @@ PATH="$work/uname:$PATH" refused "no release is built on FreeBSD amd64" "another
 [[ ! -e $work/other ]] || die "a refused run made its folder"
 
 # A run the build wrapper starts again in the same scope, as when the memory
-# limit ended its build or its pack: the build fails and leaves its folder,
-# to which the test adds what an ended pack leaves there, pack.py's scratch
-# folder and a whole archive of another build; the run goes on there, made
-# at the time it gave, packs again, and leaves nothing but the archive and
-# its record in the release's folder; and its record says so.
+# limit ended its build or its pack: the build fails and leaves its folder;
+# the run goes on there and its pack is ended, which leaves pack.py's scratch
+# folder in the run's folder and nothing in the release's; to that the test
+# adds the whole archive of another build, which an ended run can leave
+# there too; the run goes on again, made at the time it gave, packs anew,
+# and leaves nothing but the archive and its record in the release's folder;
+# and its record says so.
 unit=xrio-build-20261207T060000Z-1.scope
 XRIO_BUILD_UNIT=$unit XRIO_TEST_FAIL_BUILD=1 release_build "$src" "$work/retried" && die "a failed build was not a failed run"
 made=$(sed -n 's/^made //p' "$src/out/release-$unit/XRIO_RELEASE_BUILD.txt")
 [[ -n $made && ! -e $work/retried/$name.tar.xz ]] || die "a failed build left no folder of its run, or an archive"
-mkdir "$src/out/release-$unit/.packing-ended"
+XRIO_BUILD_UNIT=$unit XRIO_TEST_KILL_PACK=1 release_build "$src" "$work/retried" && die "an ended pack was not a failed run"
+[[ -n $(compgen -G "$src/out/release-$unit/.packing-*") ]] || die "the ended pack left no scratch folder in the run's folder"
+[[ -z $(ls -A "$work/retried") ]] || die "an ended pack left something in the release's folder: $(ls -A "$work/retried")"
 printf 'an archive of another build\n' >"$src/out/release-$unit/$name.tar.xz"
 rm "$XRIO_TEST_DESCRIBED"
 XRIO_BUILD_UNIT=$unit built "a run started again" "$src" "$work/retried"
