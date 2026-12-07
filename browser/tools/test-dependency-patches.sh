@@ -329,6 +329,113 @@ check "export.sh refuses it, naming no import to continue" bash -c "
   [[ \$output == *'git am --continue there,'* && \$output != *'import.sh --continue'* ]]"
 git -C "$src" am --abort
 
+echo "== The series check"
+# series_says STATUS LINE: check-series.sh exits with STATUS, printing LINE
+# alone; what it says of the difference is left in series.err.
+series_says() {
+  local status=0 output
+  output=$("$tools/check-series.sh" "$src" 2>"$work/series.err") || status=$?
+  [[ $status == "$1" && $output == "$2" ]] || { echo "status $status, output '$output'"; cat "$work/series.err"; return 1; }
+}
+cp -R "$copy/patches" "$work/series-patches"
+src_xrio=$(git -C "$src" rev-parse xrio)
+dependency_xrio=$(git -C "$dependency" rev-parse xrio)
+check "check-series.sh reads the imported checkout as its series" series_says 0 same
+commit_change "$src" "An unexported change" "A line no patch holds."
+check "it names src for a commit its series does not hold" series_says 3 "patches src"
+check "and says which branch and series differ" grep -qF \
+  "the xrio branch of $src does not hold exactly the patches of $copy/patches" "$work/series.err"
+
+# run-asan.sh holds the checkout to the series before it reads the build's
+# records. Everything else it checks is in place, records of an ASan build of
+# the checkout's commits among them, so that without that check it would
+# start its container: a stand-in docker writes down that it was called.
+asan_built() {
+  local out=$src/out/xrio-asan binary
+  rm -rf "$out"
+  mkdir -p "$out"
+  echo "An ASan browser." >"$out/chrome"
+  echo "An ASan Persona fixture." >"$out/xrio_persona_validator_fixture"
+  while read -r binary _ || [[ -n ${binary:-} ]]; do
+    [[ -z $binary || $binary == \#* ]] || echo "A native test binary." >"$out/$binary"
+  done <"$copy/unit_tests.txt"
+  chmod +x "$out"/*
+  bash -c 'set -e; source "$1/tools/common.sh"
+    chrome_build_record "$2" "$3" asan >"$3/XRIO_CHROME_BUILD.txt"
+    persona_validator_build_record "$2" "$3" asan >"$3/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+    browser_native_tests_record "$2" "$3" asan >"$3/XRIO_NATIVE_TESTS_BUILD.txt"' bash "$copy" "$src" "$out"
+}
+run_asan() {
+  rm -f "$work/docker-calls"
+  XRIO_LOCATION_DATABASE=$work/location.mmdb "$tools/run-asan.sh" "$src" "$work/asan-results"
+}
+docker_not_called() { [[ ! -s $work/docker-calls ]]; }
+# The control: run-asan.sh reaches the stand-in, which fails it.
+asan_reaches_docker() {
+  if run_asan >"$work/asan.log" 2>&1; then return 1; fi
+  [[ -s $work/docker-calls ]] || { cat "$work/asan.log"; return 1; }
+}
+if [[ $(uname -s) == Linux ]]; then
+  # run-asan.sh takes the runners' limits from the repository's infra/.
+  mkdir -p "$work/infra/ci-runner"
+  cp "$browser_dir/../infra/ci-runner/limits.sh" "$work/infra/ci-runner/"
+  echo "A location database." >"$work/location.mmdb"
+  printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\necho "$*" >>%q\nexit 1\n' \
+    "$work/docker-calls" >"$work/bin/docker"
+  chmod +x "$work/bin/docker"
+  asan_built
+  check "run-asan.sh refuses a build of commits the series does not hold" \
+    refuses "the checkout does not hold exactly the patches of $copy/patches" run_asan
+  check "before it starts anything" docker_not_called
+fi
+
+git -C "$src" reset -q --hard "$src_xrio"
+check "check-series.sh reads it as its series again" series_says 0 same
+if [[ $(uname -s) == Linux ]]; then
+  asan_built
+  check "run-asan.sh goes on to its container for a build of the series" asan_reaches_docker
+fi
+
+git -C "$dependency" reset -q --hard xrio~1
+check "it names a dependency whose branch lacks one of its series' patches" series_says 3 "patches third_party/dep"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+commit_change "$src" "An unexported change" "A line no patch holds."
+git -C "$dependency" commit -q --allow-empty -m "A commit that changes no file" -m "$trailers"
+commit_change "$dependency" "Another unexported change" "A line no patch of the dependency holds."
+check "it names each repository that differs, src first" series_says 3 "patches src third_party/dep"
+git -C "$src" reset -q --hard "$src_xrio"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+dependency_series=$copy/patches/third_party/dep/series
+{ grep '^#' "$dependency_series"; grep -v '^#' "$dependency_series" | tail -n 1; grep -v '^#' "$dependency_series" | head -n 1; } \
+  >"$work/reordered-series"
+cp "$work/reordered-series" "$dependency_series"
+check "it names a dependency whose series holds the patches in another order" series_says 3 "patches third_party/dep"
+cp "$work/series-patches/third_party/dep/series" "$dependency_series"
+git -C "$dependency" commit -q --allow-empty -m "A commit that changes no file" -m "$trailers"
+check "a commit that changes no file has no patch to hold" series_says 0 same
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+
+git -C "$other" commit -q --allow-empty -m "A commit on no branch" -m "$trailers"
+check "it names a dependency off its pinned revision that no series patches" series_says 3 "patches third_party/other"
+check "and says so" grep -qF "the dependency third_party/other is not at the revision $version pins" "$work/series.err"
+git -C "$other" switch -q --detach "$other_pinned"
+mkdir -p "$copy/patches/third_party/other"
+cp "$copy/patches/third_party/dep/A-change-to-the-dependency.patch" "$copy/patches/third_party/other/"
+printf 'A-change-to-the-dependency.patch\n' >"$copy/patches/third_party/other/series"
+check "it names a dependency the series patches that has no xrio branch" series_says 3 "patches third_party/other"
+check "and says so" grep -qF "$other has no xrio branch" "$work/series.err"
+rm -r "$copy/patches/third_party/other"
+
+sed -i.bak 's/^MAJOR=.*/MAJOR=1/' "$src/chrome/VERSION" && rm "$src/chrome/VERSION.bak"
+check "it names another Chromium version than the pinned one" series_says 3 "version 1.$minor.$build.$patch $version"
+git -C "$src" checkout -q chrome/VERSION
+echo "Missing.patch" >>"$dependency_series"
+check "it fails, neither 0 nor 3, where a series names a patch that is not there" bash -c "
+  '$tools/check-series.sh' '$src' >/dev/null 2>&1; status=\$?; (( status != 0 && status != 3 ))"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the checkout and the series are as they were" series_says 0 same
+
 echo "== sync.sh"
 dependency_xrio=$(git -C "$dependency" rev-parse xrio)
 check "sync.sh detaches src and the patched dependency, and turns off the Windows toolchain hook, before gclient" "$tools/sync.sh" "$src"

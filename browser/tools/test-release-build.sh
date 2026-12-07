@@ -42,9 +42,13 @@ work=$(mktemp -d)
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 # A copy of the repository with what a build and its packing read, its
 # browser/ without patches to dependencies, which the fixture checkout does
-# not pin, as test-build-targets.sh has it.
+# not pin, and with a series of no patch, since the checkout's branch is the
+# release alone and a build records only a branch that is its series, as
+# test-build-targets.sh has it.
 cp -R "$repo/browser" "$work/browser"
 find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
+rm -f "$work/browser/patches"/*.patch
+grep '^#' "$repo/browser/patches/series" >"$work/browser/patches/series"
 mkdir -p "$work/infra/ci-runner" "$work/packages/engine/tools" "$work/apps/xrio" "$work/bin"
 cp "$repo/infra/ci-runner/browser-inputs.sh" "$work/infra/ci-runner/"
 cp -R "$repo/packages/engine/personas" "$work/packages/engine/personas"

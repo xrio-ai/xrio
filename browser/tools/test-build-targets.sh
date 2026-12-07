@@ -19,8 +19,12 @@ toolchain_work=$(mktemp -d)
 trap '[[ ! -d $toolchain_work/home/xrio ]] || chmod u+rwx "$toolchain_work/home/xrio" || true; rm -rf "$work" "$toolchain_work"' EXIT
 cp -R "$browser_dir" "$work/browser"
 # The fixture checkout pins no dependency, so none of the repository's
-# patches to dependencies can apply to it.
+# patches to dependencies can apply to it. Its xrio branch is the release
+# alone, so its series holds no patch: a build records only a branch that is
+# its series.
 find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
+rm -f "$work/browser/patches"/*.patch
+grep '^#' "$browser_dir/patches/series" >"$work/browser/patches/series"
 src=$work/src
 mkdir -p "$src/chrome" "$work/bin"
 : >"$work/.gclient"
@@ -215,6 +219,83 @@ for variant in release dcheck; do
     die "the build wrote over another run's file or left its own"
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
+
+# A build of a commit the series does not hold, as a trial of changes not yet
+# exported has, still compiles, but writes no record and removes the ones before
+# it, since staging, an ASan run and packing take a build by its record. It
+# says so before it compiles and again at its end.
+echo "A change no patch holds." >"$src/unexported.txt"
+git -C "$src" add unexported.txt
+git -C "$src" commit -q -m "An unexported change"
+"$work/browser/tools/build.sh" "$src" release >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
+if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
+diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS" || die "a build of an unexported commit did not compile"
+for record in XRIO_CHROME_BUILD.txt XRIO_PERSONA_VALIDATOR_BUILD.txt XRIO_NATIVE_TESTS_BUILD.txt; do
+  [[ ! -e $src/out/xrio-release/$record ]] || die "a build of an unexported commit left $record"
+done
+unrecorded="not recorded: the xrio branches are not the series of browser/patches (patches src)"
+said=$(grep -nF "$unrecorded" "$work/build.log" | cut -d: -f1 | tr '\n' ' ')
+compiled=$(grep -n '^== .* building ' "$work/build.log" | cut -d: -f1)
+read -r before_compiling at_end extra <<<"$said"
+[[ -n ${at_end:-} && -z ${extra:-} && $before_compiling -lt $compiled && $at_end -gt $compiled ]] ||
+  { cat "$work/build.log" >&2; die "a build of an unexported commit did not say so once before compiling and once at its end"; }
+git -C "$src" reset -q --hard HEAD~1
+"$work/browser/tools/build.sh" "$src" release >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+! grep -qF "not recorded" "$work/build.log" || die "a build of the series said it was not recorded"
+test -f "$src/out/xrio-release/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+check_chrome_record release
+check_native_record release content_unittests
+
+# check-build-records.sh names each record of a build that differs from what
+# the directory and the checkout would record now, and exits 3 for any.
+# records_say STATUS LINE...: it exits with STATUS, printing the inputs' line
+# and then exactly the LINEs.
+records_say() {
+  local expected_status=$1 status=0 output inputs
+  shift
+  output=$("$work/browser/tools/check-build-records.sh" "$src" release 2>&1) || status=$?
+  inputs=$(hash_variant release)
+  printf 'inputs %s %s\n' "$inputs" "${records_built:-$inputs}" >"$work/records-expected.txt"
+  if (( $# )); then printf '%s\n' "$@" >>"$work/records-expected.txt"; fi
+  if [[ $status != "$expected_status" ]] || ! diff -u "$work/records-expected.txt" - <<<"$output"; then
+    die "check-build-records.sh exited $status, printing: $output"
+  fi
+}
+release_out=$src/out/xrio-release
+records_say 0
+chrome_file=$(chrome_executable "$release_out")
+cp -p "$chrome_file" "$work/chrome-before"
+echo "Another browser." >>"$chrome_file"
+records_say 3 chrome
+cp -p "$work/chrome-before" "$chrome_file"
+mv "$release_out/content_unittests" "$work/content_unittests-before"
+records_say 3 'native tests'
+mv "$work/content_unittests-before" "$release_out/content_unittests"
+mv "$release_out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$work/persona-record-before"
+records_say 3 'Persona validator'
+mv "$work/persona-record-before" "$release_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+echo "// A change not yet built." >>"$src/xrio/common/persona.h"
+records_say 3 src/xrio
+cp "$work/browser/xrio/common/persona.h" "$src/xrio/common/persona.h"
+# An input changed in the directory, as a new patch would: every record names
+# the inputs before it, and the copy of browser/xrio still matches.
+records_built=$(hash_variant release)
+cp "$work/browser/unit_tests.txt" "$work/unit_tests-before.txt"
+echo "# A line that changes the inputs." >>"$work/browser/unit_tests.txt"
+records_say 3 chrome 'native tests' 'Persona validator'
+cp "$work/unit_tests-before.txt" "$work/browser/unit_tests.txt"
+records_built=''
+records_say 0
+mv "$release_out/XRIO_CHROME_BUILD.txt" "$work/chrome-record-before"
+records_built=unrecorded
+records_say 3 chrome
+records_built=''
+mv "$work/chrome-record-before" "$release_out/XRIO_CHROME_BUILD.txt"
+if "$work/browser/tools/check-build-records.sh" "$src" common >"$work/records.log" 2>&1; then
+  die "check-build-records.sh took a variant that is none"
+fi
+grep -qF "no build variant 'common'" "$work/records.log" || { cat "$work/records.log" >&2; die "the variant that is none was refused for another reason"; }
 
 # --out names the output folder in out/, by its name alone: a path, a name
 # that starts with a dot or a dash, or none, is refused before anything is
