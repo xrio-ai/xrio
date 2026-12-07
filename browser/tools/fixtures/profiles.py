@@ -15,7 +15,13 @@ has OUT/build.ninja reach that file by subninja:
     python3 profiles.py ninja SRC OUT
 
 or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
-is given last, and whose args reports the license fixture's one notice folder:
+is given last, and whose args reports the license fixture's one notice folder.
+For --list --short, its args lists enable_widevine, target_os and target_cpu
+as the output folder's args.gn last sets them. Where args.gn sets none,
+enable_widevine is the default XRIO_TEST_WIDEVINE_DEFAULT gives, or false, and
+target_os and target_cpu are "", as for a build on the host. host_os is the
+system uname names, and host_cpu is XRIO_TEST_HOST_CPU, or the processor
+uname names:
 
     python3 profiles.py gn BIN
 
@@ -93,6 +99,21 @@ GN = """\
 # SPDX-License-Identifier: AGPL-3.0-only
 if [[ $1 == args && ${{3:-}} == --list=extra_third_party_notice_dirs ]]; then
   echo 'extra_third_party_notice_dirs = ["xrio/notices/xrio-browser"]'
+  exit 0
+fi
+if [[ $1 == args && ${{3:-}} == --list && ${{4:-}} == --short && -z ${{5:-}} ]]; then
+  for name in enable_widevine target_os target_cpu; do
+    setting=$(grep "^$name = " "$2/args.gn" | tail -n 1) || true
+    if [[ -n $setting ]]; then echo "$setting"
+    elif [[ $name == enable_widevine ]]; then echo "enable_widevine = ${{XRIO_TEST_WIDEVINE_DEFAULT:-false}}"
+    else echo "$name = \\"\\""; fi
+  done
+  host_os=$(uname -s)
+  case $host_os in Darwin) host_os=mac ;; *) host_os=linux ;; esac
+  host_cpu=${{XRIO_TEST_HOST_CPU:-$(uname -m)}}
+  case $host_cpu in x86_64) host_cpu=x64 ;; aarch64) host_cpu=arm64 ;; esac
+  echo 'host_os = "'"$host_os"'"'
+  echo 'host_cpu = "'"$host_cpu"'"'
   exit 0
 fi
 [[ $1 == gen ]] || exit 0
