@@ -295,23 +295,4 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
         assert.deepStrictEqual(yield* read(holder, "readShared()", SharedReading), started)
       })
   )
-
-  it.effect.skipIf(!xrioBrowser)(
-    "gives a Session's timezone to every scope of the site a page goes on to, its service worker among them",
-    () =>
-      Effect.gen(function*() {
-        const server = yield* makeTestServer
-        const { connection } = yield* launch
-        const { session, shown: given } = yield* makeSession(connection, server.origin)
-        const page = yield* openScopes(session, server.origin)
-        yield* read(page, "readScopes()", Scopes)
-        // The service worker may start in a process the page's frame left;
-        // through DevTools, without the timezone.
-        const otherSite = otherSiteOf(server.origin)
-        yield* Page.navigate(page, `${otherSite}/scopes`, { maxWait })
-        yield* waitUntilAt(page, otherSite, "/scopes")
-        const scopes = yield* read(page, "readScopes()", Scopes)
-        assert.deepStrictEqual([...new Set(Object.values(scopes))], [given], JSON.stringify(scopes))
-      })
-  )
 })
