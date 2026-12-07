@@ -69,6 +69,24 @@ describe("BrowserContext", () => {
       assert.deepStrictEqual(sent.params, { persona })
     }).pipe(Effect.scoped))
 
+  it.effect("creates a Session's context with no Persona, which presents the machine, by the Session's own command", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(answerContexts)
+      const connection = yield* Connection.make(browser.transport)
+      yield* BrowserContext.make(connection, {
+        proxyServer: "http://127.0.0.1:8080",
+        session: { timezone: "Europe/Berlin", proxyCarriesUdp: true }
+      })
+      const sent = yield* browser.nextSent
+      assert.strictEqual(sent.method, "Xrio.createSessionContext")
+      assert.deepStrictEqual(sent.params, {
+        proxyServer: "http://127.0.0.1:8080",
+        proxyBypassList: "<-loopback>",
+        timezone: "Europe/Berlin",
+        proxyCarriesUdp: true
+      })
+    }).pipe(Effect.scoped))
+
   it.effect("disposes of a Session's context when its scope closes", () =>
     Effect.gen(function*() {
       const browser = yield* makeFakeBrowser(answerContexts)

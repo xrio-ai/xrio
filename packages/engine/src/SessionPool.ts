@@ -304,10 +304,10 @@ export class SessionPool extends Context.Service<SessionPool, {
   /**
    * A Fresh Session: its own BrowserContext, behind its own port
    * on the Relay, with its Exit IP checked and its timezone taken
-   * from where the Exit IP is. A Session with a Persona shows it in every
-   * page, frame and worker; one without, in every page and frame, and in the
-   * workers that run in their processes (see `Timezones`). Closing the scope
-   * discards it.
+   * from where the Exit IP is. In Xrio Browser, which sets it itself, a
+   * Session shows it in every page, frame and worker; in any other browser,
+   * in every page and frame, and in the workers that run in their processes
+   * (see `Timezones`). Closing the scope discards it.
    *
    * A Session with a Persona draws its device before its first check, and
    * each check of its Exit IP presents that device, with no timezone and the
@@ -467,8 +467,8 @@ export const routeFor = Effect.fn("SessionPool.routeFor")(function*(
   return { _tag: "ProxySource", url: url.href } satisfies Route
 })
 
-// What a browser on this machine presents without a Persona.
-const machineOs: PersonaOs = process.platform === "win32"
+/** The operating system of this machine, which a Session without a Persona presents. */
+export const machineOs: PersonaOs = process.platform === "win32"
   ? "windows"
   : process.platform === "darwin"
   ? "macos"
@@ -865,13 +865,13 @@ const warnOf = (session: string) => (message: string, reason: string) =>
 /**
  * The Session's BrowserContext, with its settings. The browser refuses a
  * timezone its ICU does not know, which this machine's may know: the Session
- * then keeps the browser's own timezone, with its Persona and languages, and a
+ * then keeps the browser's own timezone, with its other settings, and a
  * warning.
  */
 export const makeSessionContext = Effect.fn("SessionPool.makeSessionContext")(function*(
   connection: Connection.Connection,
   proxyServer: string | undefined,
-  settings: BrowserContext.SessionSettings,
+  settings: BrowserContext.SessionSettings | BrowserContext.MachineSessionSettings,
   warn: (message: string, reason: string) => Effect.Effect<void>
 ) {
   const proxy = proxyServer === undefined ? {} : { proxyServer }
@@ -902,6 +902,27 @@ const settingsIn = Effect.fn("SessionPool.settingsIn")(
     return settings
   }
 )
+
+/**
+ * What a Session's BrowserContext is made with in a place, by its device if
+ * it drew one (`settingsIn`); in a browser other than Xrio Browser, nothing,
+ * so that it is the one any Chrome makes. In Xrio Browser, a Session that
+ * presents the machine is still made as a Session, so that every patch that
+ * acts on a Session's settings acts on it: with `timezone` alone, its
+ * languages left as the browser's, since such a Session keeps the browser's
+ * own identity.
+ */
+const sessionSettings = Effect.fn("SessionPool.sessionSettings")(function*(
+  xrioBrowser: boolean,
+  drawn: DrawnDevice | undefined,
+  country: CountryCode | undefined,
+  timezone?: string
+) {
+  if (!xrioBrowser) return undefined
+  if (drawn !== undefined) return yield* settingsIn(drawn, country, timezone)
+  const settings: BrowserContext.MachineSessionSettings = timezone === undefined ? {} : { timezone }
+  return settings
+})
 
 /**
  * Builds the Session Pool, which replaces a browser that disconnects or stops
@@ -1207,11 +1228,14 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       yield* refuseHeaded(freshOptions.headed === true)
       // Before a browser is launched for it.
       yield* refuseMacosOnLinux(freshOptions.os)
-      const { connection, library, targets } = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
+      // The browser that hosts the Session, asked at its own launch whether it is Xrio Browser, since a launch
+      // may start another browser than the pool's first.
+      const entered = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
           new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${error.message}` })
         )
       )
+      const { connection, library, targets } = entered
       const personaOses = osesOf(library)
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
@@ -1227,7 +1251,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // IP's place, which the check is there to learn: a page the endpoint
       // answers with keeps the browser's own. A Session that presents the
       // machine has the browser's own identity in its checks as in its pages.
-      const checkSettings = drawn === undefined ? undefined : yield* settingsIn(drawn, requested ?? proxyCountry)
+      const checkSettings = yield* sessionSettings(entered.xrioBrowser, drawn, requested ?? proxyCountry)
       const opened = yield* Stopwatch.start
       // What is left of the time its checks share, read on the stopwatch of
       // its browser time, which starts with it: a step of the wall clock, as
@@ -1391,7 +1415,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       } else if (location.timezone === undefined) {
         yield* warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
       }
-      const settings = drawn === undefined ? undefined : yield* settingsIn(drawn, exitCountry, location.timezone)
+      const settings = yield* sessionSettings(entered.xrioBrowser, drawn, exitCountry, location.timezone)
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(
@@ -1405,8 +1429,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // closes the Session's pages, it still hears its pages and frames go,
       // and gives the timezone again to a process whose holder has gone.
       //
-      // Xrio Browser sets a Persona's timezone itself. The browser may not
-      // know a name that this machine's newer ICU does.
+      // Xrio Browser sets a Session's timezone itself, with a Persona or
+      // without. The browser may not know a name that this machine's newer
+      // ICU does.
       const timezoneGiven = settings === undefined && location.timezone !== undefined
         ? yield* Timezones.give(
           targets,
@@ -1454,7 +1479,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const session: Session = {
         id,
         os: presented.os,
-        personaId: settings?.persona.id,
+        personaId: settings?.persona?.id,
         browserContext,
         exitIp,
         location,

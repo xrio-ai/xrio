@@ -60,8 +60,7 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 const countryCode = Schema.decodeSync(CountryCode)
 
-// The operating system a Session presents as the machine.
-const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+const machine = SessionPool.machineOs
 const maxWait = "10 seconds"
 
 // The timezone a page's scripts see, and its offset on 1 January.
@@ -578,6 +577,39 @@ const timezoneIn = (page: Page.Page, origin: string) =>
 const timezoneShown = (session: SessionPool.Session, origin: string) =>
   Effect.flatMap(session.openPage, (page) => timezoneIn(page, origin))
 
+/**
+ * Makes a Session's context with `settings`, whose timezone Xrio Browser
+ * refuses, through `connection` recording each Session command it sends:
+ * the warnings given, the commands sent, and the timezone the Session's page
+ * shows beside the one a plain BrowserContext's page shows.
+ */
+const withRefusedTimezone = (
+  connection: Connection.Connection,
+  origin: string,
+  settings: BrowserContext.SessionSettings | BrowserContext.MachineSessionSettings
+) =>
+  Effect.gen(function*() {
+    const sent: Array<unknown> = []
+    const recording: Connection.Connection = {
+      ...connection,
+      send: (method, ...args) => {
+        if (method === "Xrio.createSessionContext") sent.push(args[0])
+        return connection.send(method, ...args)
+      }
+    }
+    const warnings: Array<string> = []
+    const browserContext = yield* SessionPool.makeSessionContext(
+      recording,
+      undefined,
+      settings,
+      (message, reason) => Effect.sync(() => warnings.push(`${message}: ${reason}`))
+    )
+    const shown = yield* Effect.flatMap(Page.open(browserContext), (page) => timezoneIn(page, origin))
+    const plain = yield* BrowserContext.make(connection)
+    const own = yield* Effect.flatMap(Page.open(plain), (page) => timezoneIn(page, origin))
+    return { warnings, sent, shown, own }
+  })
+
 /** The command line of the browser on `connection`, an argument each, read from Linux's `/proc`. */
 const commandLineOf = (connection: Connection.Connection) =>
   Effect.gen(function*() {
@@ -852,8 +884,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       Effect.gen(function*() {
         const { origin, received } = yield* site
         const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
-        // In Xrio Browser on Linux, a Persona, whose timezone the browser
-        // sets itself; elsewhere, the machine, whose timezone DevTools gives.
+        // In Xrio Browser, a Session whose timezone the browser sets itself,
+        // with a Persona on Linux and without one elsewhere; in any other
+        // browser, the machine, whose timezone DevTools gives.
         const session = yield* pool.fresh()
         received.length = 0
         yield* Effect.scoped(Effect.gen(function*() {
@@ -879,7 +912,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
           })
         )
         assert.isTrue(report !== undefined && at <= deadline, `${session.os}: no pagehide report within ${maxWait}`)
-        assert.strictEqual(report?.froze, session.personaId === undefined, session.os)
+        assert.strictEqual(report?.froze, !pool.xrioBrowser, session.os)
       })
   )
 
@@ -951,30 +984,30 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const device = yield* PersonaLibrary.anyDevice(personaLibraryFolder)
         const persona = PersonaLibrary.complete(device, "en-US", "light", { unloadBucket: 0, unloadRolloutPercent: 80 })
         assert.isDefined(persona)
-        // The connection, recording each Session command it sends.
-        const sent: Array<unknown> = []
-        const recording: Connection.Connection = {
-          ...connection,
-          send: (method, ...args) => {
-            if (method === "Xrio.createSessionContext") sent.push(args[0])
-            return connection.send(method, ...args)
-          }
-        }
-        const warnings: Array<string> = []
         const settings = { persona, timezone: "Mars/Olympus", languages: ["en-US", "en"] }
-        const browserContext = yield* SessionPool.makeSessionContext(
-          recording,
-          undefined,
-          settings,
-          (message, reason) => Effect.sync(() => warnings.push(`${message}: ${reason}`))
-        )
+        const { own, sent, shown, warnings } = yield* withRefusedTimezone(connection, origin, settings)
         assert.lengthOf(warnings, 1)
         assert.include(warnings[0], "timezone")
         // Retried with the same Persona and languages, without the refused timezone.
         assert.deepStrictEqual(sent, [settings, { persona, languages: ["en-US", "en"] }])
-        const shown = yield* Effect.flatMap(Page.open(browserContext), (page) => timezoneIn(page, origin))
-        const plain = yield* BrowserContext.make(connection)
-        const own = yield* Effect.flatMap(Page.open(plain), (page) => timezoneIn(page, origin))
+        assert.strictEqual(shown, own)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "keeps a Session that presents the machine as Xrio Browser makes one when it refuses its timezone, on the browser's own timezone",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const { connection } = (yield* pool.fresh()).browserContext
+        if (!(yield* isXrioBrowser(connection))) return
+        const settings = { timezone: "Mars/Olympus" }
+        const { own, sent, shown, warnings } = yield* withRefusedTimezone(connection, origin, settings)
+        assert.lengthOf(warnings, 1)
+        assert.include(warnings[0], "timezone")
+        // Retried by the Session's own command, still with no Persona, without the refused timezone.
+        assert.deepStrictEqual(sent, [settings, {}])
         assert.strictEqual(shown, own)
       })
   )

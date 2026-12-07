@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { makeBlockSite, page } from "./BlockSite.ts"
 import { killsBrowserAtFrameTree } from "./BrowserFilters.ts"
@@ -39,7 +40,7 @@ import { afterMs, hour, steppingBack, steppingBy } from "./WallClock.ts"
 // its browser exits, in a diagnosis, and in the Retry Rules' waits. What they
 // share with the other Fetcher files is in Fetchers.ts.
 
-const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+const machine = SessionPool.machineOs
 
 class DiagnosticFixtureError extends Schema.TaggedError<DiagnosticFixtureError>()("DiagnosticFixtureError", {
   message: Schema.String

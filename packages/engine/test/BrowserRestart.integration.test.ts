@@ -25,8 +25,7 @@ import { signalDescendant } from "./Signals.ts"
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
-// The operating system a Session presents as the machine.
-const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+const machine = SessionPool.machineOs
 const maxWait = "10 seconds"
 
 // A local IP echo endpoint, and a page to load.

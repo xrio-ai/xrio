@@ -10,23 +10,21 @@
  *
  * On Linux in a network namespace from `network.sh`; on macOS on the Mac's
  * own network, alone on it, with `Machine.ts`'s witnesses and their limits.
- * The source that carries UDP is read where the browser presents Personas
- * alone: the Engine tells the browser a Session's proxy carries UDP in the
- * command that makes a Session's context, which the browser takes only with
- * a Persona for now; where it presents the machine instead, as on macOS, the
- * Engine makes a Session as a plain BrowserContext, which carries no such
- * setting, so that Session's WebRTC sends no UDP whatever its Route carries.
- * The case runs there once such a Session is made as a Session.
+ * Each Session is made as the Engine makes it, by the command that makes a
+ * Session's context and tells the browser whether its proxy carries UDP: with
+ * a Persona where the browser presents Personas, and with none where it
+ * presents the machine, as on macOS.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, Page } from "@xrio-dev/driver"
 import { Guard, Relay } from "@xrio-dev/engine"
-import { personasHere, withoutPersonas } from "@xrio-dev/engine/test/Presenting"
+import { personasHere } from "@xrio-dev/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
-import { addressesIn, canonicalAddress, withAddressesShown } from "./Addresses.ts"
+import { canonicalAddress, withAddressesShown } from "./Addresses.ts"
+import { fieldsOf, machineAddressesShown } from "./Candidates.ts"
 import {
   addresses,
   addressLines,
@@ -41,7 +39,7 @@ import {
 import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
 import { asFindings, scopedPolling } from "./Poll.ts"
 import { described } from "./Sockets.ts"
-import { serveSocks5Exit } from "./Socks5Exit.ts"
+import { notForwarded, type Sender, serveSocks5Exit } from "./Socks5Exit.ts"
 import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } from "./Stun.ts"
 
 /** A port of the leak tests' STUN addresses that the other tests leave free. */
@@ -49,16 +47,17 @@ const stunPort = 3479
 
 /**
  * A STUN server on both STUN addresses that answers each binding request
- * with the address it came from, as a public one does, and records it.
+ * with the address it came from, as a public one does, and records where
+ * each datagram came from.
  */
 const serveAnsweringStun = Effect.fn("WebRtcUdp.serveAnsweringStun")(function*() {
-  const from: Array<string> = []
+  const from: Array<Sender> = []
   for (const family of ["v4", "v6"] as const) {
     yield* Effect.acquireRelease(
       Effect.callback<ReturnType<typeof createSocket>, LeakSetupError>((resume) => {
         const socket = createSocket(family === "v4" ? "udp4" : "udp6")
         socket.on("message", (bytes, sender) => {
-          from.push(sender.address)
+          from.push({ address: sender.address, port: sender.port })
           const request = readMessage(bytes)
           if (request?.type !== messageTypes.bindingRequest) return
           socket.send(
@@ -115,19 +114,6 @@ const gather = `(async () => {
 /** A host candidate's name as Chrome writes it, a version 4 UUID under `.local`. */
 const localName = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local$/
 
-/** The fields of an ICE candidate line: its address, port and type, and its related address and port, if any. */
-const fieldsOf = (candidate: string) => {
-  const parts = candidate.split(" ")
-  const type = parts[parts.indexOf("typ") + 1]
-  const related = parts.indexOf("raddr")
-  return {
-    protocol: parts[2],
-    address: parts[4],
-    type,
-    related: related === -1 ? undefined : `${parts[related + 1]} ${parts[related + 3]}`
-  }
-}
-
 /** What both cases stand up: the machine's witnesses, after their controls, the STUN server, both exits and a Relay. */
 const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
   const machine = yield* machineHere()
@@ -135,7 +121,9 @@ const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
   const stun = yield* serveAnsweringStun()
   const exit = yield* serveSocks5Exit()
   const withoutUdp = yield* serveSocks5Exit(false)
-  const relay = yield* Relay.make().pipe(
+  // Its own UDP sockets on the loopback, so that nothing of the test's
+  // listens on the machine's network, which on macOS is the Mac's own.
+  const relay = yield* Relay.make({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
     Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
   )
   const { pin } = yield* makeCertificate()
@@ -196,7 +184,7 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
   const page = yield* Page.open(
     yield* BrowserContext.make(connection, {
       proxyServer: plain.proxyServer,
-      ...(personasHere ? { session: windowsSession(version) } : {})
+      session: personasHere ? windowsSession(version) : {}
     })
   )
   const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
@@ -211,9 +199,8 @@ const readsNoUdp = Effect.fn("WebRtcUdp.readsNoUdp")(function*(
 layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
   it.effect.skipIf(!machineRunsHere)(
     "a Session's WebRTC UDP goes through a Proxy Source that carries it, its .local host candidate reveals no address of the machine, and a Session after it whose source carries none sends no UDP",
-    (test) =>
+    () =>
       Effect.gen(function*() {
-        test.skip(!personasHere, withoutPersonas)
         const stood = yield* setUp()
         const { exit, machine, pin, relay, stun } = stood
         yield* runWatched(machine, pin, (started) =>
@@ -231,7 +218,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             const page = yield* Page.open(
               yield* BrowserContext.make(connection, {
                 proxyServer: carrying.proxyServer,
-                session: { ...windowsSession(version), proxyCarriesUdp: true }
+                session: personasHere
+                  ? { ...windowsSession(version), proxyCarriesUdp: true }
+                  : { proxyCarriesUdp: true }
               })
             )
             const read = yield* Schema.decodeUnknownEffect(Gathered)(yield* evaluate(page, gather))
@@ -251,22 +240,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
               [addresses.exit.v4, "0.0.0.0 0"]
             ])
-            // No address of the machine's anywhere a page reads one.
+            // No address of the machine's anywhere a page reads one. On macOS
+            // the exit's IPv4 address is the loopback's (`Fixtures.addresses`),
+            // so it names the exit, and not the machine, where the
+            // server-reflexive candidate gives it: that candidate's own
+            // address, the SDP's connection line, which carries the default
+            // candidate's address, and that candidate's statistic. Anywhere
+            // else, its related address among them, and any other of the
+            // machine's addresses anywhere, fails.
             const machineOwn = machineAddresses()
-            const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
-            assert.deepStrictEqual(
-              shown.filter((address) => machineOwn.has(address)).map((text) => withAddressesShown(text)),
-              []
-            )
+            const exitV4 = canonicalAddress(addresses.exit.v4)
+            const shown = machineAddressesShown([...read.candidates, ...addressLines(read.sdp)], machineOwn, exitV4)
+            assert.deepStrictEqual(shown.map((text) => withAddressesShown(text)), [])
             for (const statistic of read.statistics) {
+              const address = canonicalAddress(statistic.address ?? "")
               assert.isFalse(
-                machineOwn.has(canonicalAddress(statistic.address ?? "")),
+                machineOwn.has(address) && !(address === exitV4 && statistic.type === "srflx"),
                 withAddressesShown(JSON.stringify(statistic))
               )
             }
-            // STUN saw the exit alone, and the exit relayed IPv4 alone.
+            // STUN saw the exit alone: each datagram it heard, one the exit
+            // forwarded to it, from the relay that forwarded it. And the
+            // exit relayed IPv4 alone.
             assert.isNotEmpty(stun)
-            assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
+            assert.deepStrictEqual(
+              notForwarded(stun, exit.relayed, `${addresses.stun.v4}:${stunPort}`),
+              [],
+              "STUN heard a datagram the exit did not forward"
+            )
+            assert.isNotEmpty(exit.relayed, "The exit relayed no datagram")
             assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
             assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])
             // The browser listens on nothing off the loopback.
