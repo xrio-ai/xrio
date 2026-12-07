@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 def add_fonts(document, out):
     """Records the fonts and their notice files installed beside Linux chrome."""
     root = out / "xrio_fonts"
-    package_id = "SPDXRef-Xrio-Archive-Fonts"
+    package_id = "SPDXRef-Bundled-Fonts"
     files = []
     for path in sorted(root.rglob("*")):
         if not path.is_file():
