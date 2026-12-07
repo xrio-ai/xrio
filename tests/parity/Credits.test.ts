@@ -32,7 +32,9 @@ const readCredits = Effect.fn("Credits.readCredits")(
         })) : null`,
         returnByValue: true
       })
-      if (Array.isArray(result.value) && result.value.length > 0) return yield* Schema.decodeUnknownEffect(Products)(result.value)
+      if (Array.isArray(result.value) && result.value.length > 0) {
+        return yield* Schema.decodeUnknownEffect(Products)(result.value)
+      }
       yield* Effect.sleep("50 millis")
     }
   },

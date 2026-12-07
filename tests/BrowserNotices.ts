@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 export const root = fileURLToPath(new URL("../", import.meta.url))
 
 /** The folder of the entries, from the root. */
-export const noticesFolder = "browser/xrio/notices"
+const noticesFolder = "browser/xrio/notices"
 
 /** One entry of Xrio Browser's credits. */
 export interface NoticeEntry {
@@ -45,17 +45,19 @@ export interface NoticeEntry {
  */
 const fieldsOf = (text: string): ReadonlyMap<string, string> => {
   const known = new Map(["Name", "URL", "License File"].map((field) => [field.toLowerCase(), field]))
-  return new Map(text.split("\n").flatMap((line) => {
-    const trimmed = line.trim()
-    const at = trimmed.indexOf(": ")
-    const field = at === -1 ? undefined : known.get(trimmed.slice(0, at).toLowerCase())
-    return field === undefined ? [] : [[field, trimmed.slice(at + 2)] as const]
-  }))
+  return new Map(
+    text.split("\n").flatMap((line) => {
+      const trimmed = line.trim()
+      const at = trimmed.indexOf(": ")
+      const field = at === -1 ? undefined : known.get(trimmed.slice(0, at).toLowerCase())
+      return field === undefined ? [] : [[field, trimmed.slice(at + 2)] as const]
+    })
+  )
 }
 
 /** Each entry of `noticesFolder`, in its folders' order by name. */
 export const noticeEntries = (): ReadonlyArray<NoticeEntry> =>
-  readdirSync(join(root, noticesFolder)).sort().map((folder) => {
+  readdirSync(join(root, noticesFolder)).toSorted().map((folder) => {
     const fields = fieldsOf(readFileSync(join(root, noticesFolder, folder, "README.chromium"), "utf8"))
     const licenseFiles = (fields.get("License File") ?? "").split(",").map((file) => file.trim())
       .filter((file) => file !== "")
