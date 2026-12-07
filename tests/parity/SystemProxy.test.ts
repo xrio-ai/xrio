@@ -1,43 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio-dev/driver"
+import { BrowserContext } from "@xrio-dev/driver"
 import { Effect, FileSystem, Path } from "effect"
 import { createServer } from "node:http"
 import { browserExitBound, launch } from "./Launch.ts"
+import { readPage, routes } from "./Routes.ts"
 import { listen } from "./Server.ts"
 import { sessionForms } from "./SessionForms.ts"
+import { onLinux, skipAllUnless, withoutDesktopProxySetting } from "./Skips.ts"
 
 /**
- * A site, a proxy, and a proxy file that names the proxy, each on a server of
- * its own that records what it was asked.
+ * The site's name, which `--host-resolver-rules` maps to loopback: a request
+ * that goes directly reaches the site, and one sent to the proxy the file
+ * names reaches the proxy. A name, rather than loopback's address, keeps the
+ * route a request takes from resting on how Chromium treats loopback beside
+ * a proxy.
  */
-const fixture = Effect.fn("SystemProxy.fixture")(function*() {
-  const directRequests: Array<string> = []
-  const proxyRequests: Array<string> = []
-  const proxyFileRequests: Array<string> = []
-  const origin = createServer((request, response) => {
-    directRequests.push(request.url ?? "")
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>Direct fixture</body>")
-  })
-  const proxy = createServer((request, response) => {
-    proxyRequests.push(request.url ?? "")
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>Proxy fixture</body>")
-  })
-  const proxyPort = yield* listen(proxy)
-  const proxyFile = createServer((request, response) => {
-    proxyFileRequests.push(request.url ?? "")
+const siteName = "system-proxy.test"
+
+/** A proxy file, on a server of its own that records what it was asked, that names `proxy` for every request. */
+const proxyFile = Effect.fn("SystemProxy.proxyFile")(function*(proxy: string) {
+  const requests: Array<string> = []
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "")
     response.writeHead(200, { "content-type": "application/x-ns-proxy-autoconfig" })
-      .end(`function FindProxyForURL(url, host) { return "PROXY 127.0.0.1:${proxyPort}"; }`)
+      .end(`function FindProxyForURL(url, host) { return "PROXY ${new URL(proxy).host}"; }`)
   })
-  return {
-    origin: `http://127.0.0.1:${yield* listen(origin)}`,
-    proxy: `http://127.0.0.1:${proxyPort}`,
-    proxyFile: `http://127.0.0.1:${yield* listen(proxyFile)}/proxy.pac`,
-    directRequests,
-    proxyRequests,
-    proxyFileRequests
-  }
+  return { url: `http://127.0.0.1:${yield* listen(server)}/proxy.pac`, requests }
 })
 
 /**
@@ -47,7 +37,7 @@ const fixture = Effect.fn("SystemProxy.fixture")(function*() {
  * the browser fetch the file itself, as Windows's default setting to detect a
  * proxy has it ask DHCP and look up `wpad`, which a test cannot answer.
  */
-const systemProxySettings = Effect.fn("SystemProxy.systemProxySettings")(function*(proxyFile: string) {
+const systemProxySettings = Effect.fn("SystemProxy.systemProxySettings")(function*(file: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-home-" })
@@ -57,63 +47,71 @@ const systemProxySettings = Effect.fn("SystemProxy.systemProxySettings")(functio
   yield* fileSystem.makeDirectory(settings, { recursive: true })
   yield* fileSystem.writeFileString(
     path.join(settings, "kioslaverc"),
-    `[Proxy Settings]\nProxyType=2\nProxy Config Script=${proxyFile}\n`
+    `[Proxy Settings]\nProxyType=2\nProxy Config Script=${file}\n`
   )
   return { HOME: home, XDG_CURRENT_DESKTOP: "KDE" }
 })
 
-const readPage = Effect.fn("SystemProxy.readPage")(function*(
-  context: BrowserContext.BrowserContext,
-  url: string,
-  expected: string
+/**
+ * Starts the browser with the system proxy setting, the driver's switches
+ * but `droppedDriverSwitches`, and the site's name mapped to loopback.
+ */
+const launchWithSystemProxy = Effect.fn("SystemProxy.launchWithSystemProxy")(function*(
+  file: string,
+  droppedDriverSwitches: ReadonlyArray<string> = []
 ) {
-  const page = yield* Page.open(context)
-  yield* Page.navigate(page, url, { maxWait: "30 seconds" })
-  const { root } = yield* page.send("DOM.getDocument", {})
-  const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })
-  assert.include(outerHTML, expected)
-}, Effect.scoped)
+  return yield* launch(
+    [`--host-resolver-rules=MAP ${siteName} 127.0.0.1`],
+    undefined,
+    yield* systemProxySettings(file),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    droppedDriverSwitches
+  )
+})
 
 layer(NodeServices.layer, { excludeTestServices: true })("A system proxy setting", (it) => {
+  skipAllUnless(onLinux, withoutDesktopProxySetting)
+
   for (const form of sessionForms) {
     it.effect(`is neither fetched nor used, and a Session keeps its own proxy, ${form.name}`, (test) =>
       Effect.gen(function*() {
         test.skip(form.skip !== undefined, form.skip)
-        const site = yield* fixture()
-        const connection = yield* launch([], undefined, yield* systemProxySettings(site.proxyFile))
+        const site = yield* routes(siteName)
+        const file = yield* proxyFile(site.proxy)
+        const connection = yield* launchWithSystemProxy(file.url)
         const native = yield* BrowserContext.make(connection)
         const proxied = yield* form.make(connection, { proxyServer: site.proxy })
 
         yield* readPage(native, `${site.origin}/native`, "Direct fixture")
         yield* readPage(proxied, `${site.origin}/proxied`, "Proxy fixture")
         assert.include(site.directRequests, "/native")
+        assert.notInclude(site.proxyRequests, `${site.origin}/native`)
         assert.include(site.proxyRequests, `${site.origin}/proxied`)
         assert.notInclude(site.directRequests, "/proxied")
         // A context's request waits for the proxy file the browser decides
         // with, so by now the browser would have asked for it.
-        assert.deepStrictEqual(site.proxyFileRequests, [])
+        assert.deepStrictEqual(file.requests, [])
         yield* connection.send("Browser.close", {})
         assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
       }).pipe(Effect.scoped))
   }
 
-  // Shows that the case above would see the browser fetch the file.
-  it.effect("is fetched by a browser started without --no-proxy-server", () =>
+  // Shows that the cases above would see the browser fetch the file and send
+  // its own context's request through the proxy the file names.
+  it.effect("is fetched and used by a browser started without --no-proxy-server", () =>
     Effect.gen(function*() {
-      const site = yield* fixture()
-      const connection = yield* launch(
-        [],
-        undefined,
-        yield* systemProxySettings(site.proxyFile),
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        ["--no-proxy-server"]
-      )
+      const site = yield* routes(siteName)
+      const file = yield* proxyFile(site.proxy)
+      const connection = yield* launchWithSystemProxy(file.url, ["--no-proxy-server"])
       const native = yield* BrowserContext.make(connection)
-      yield* readPage(native, `${site.origin}/native`, "Direct fixture")
-      assert.include(site.proxyFileRequests, "/proxy.pac")
+
+      yield* readPage(native, `${site.origin}/native`, "Proxy fixture")
+      assert.include(file.requests, "/proxy.pac")
+      assert.include(site.proxyRequests, `${site.origin}/native`)
+      assert.notInclude(site.directRequests, "/native")
       yield* connection.send("Browser.close", {})
       assert.strictEqual(yield* connection.exitCode.pipe(Effect.timeout(browserExitBound)), 0)
     }).pipe(Effect.scoped))

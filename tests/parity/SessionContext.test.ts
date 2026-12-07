@@ -1,43 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { BrowserContext, Page } from "@xrio-dev/driver"
+import { BrowserContext } from "@xrio-dev/driver"
 import { Effect } from "effect"
-import { createServer } from "node:http"
 import { browserExitBound, launch } from "./Launch.ts"
-import { listen } from "./Server.ts"
+import { readPage, routes } from "./Routes.ts"
 import { sessionForms } from "./SessionForms.ts"
-
-const fixture = Effect.fn("SessionContext.fixture")(function*() {
-  const directRequests: Array<string> = []
-  const proxyRequests: Array<string> = []
-  const origin = createServer((request, response) => {
-    directRequests.push(request.url ?? "")
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>Direct fixture</body>")
-  })
-  const proxy = createServer((request, response) => {
-    proxyRequests.push(request.url ?? "")
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>Proxy fixture</body>")
-  })
-  return {
-    origin: `http://127.0.0.1:${yield* listen(origin)}`,
-    proxy: `http://127.0.0.1:${yield* listen(proxy)}`,
-    directRequests,
-    proxyRequests
-  }
-})
-
-const readPage = Effect.fn("SessionContext.readPage")(function*(
-  context: BrowserContext.BrowserContext,
-  url: string,
-  expected: string
-) {
-  const page = yield* Page.open(context)
-  yield* Page.navigate(page, url, { maxWait: "30 seconds" })
-  const { root } = yield* page.send("DOM.getDocument", {})
-  const { outerHTML } = yield* page.send("DOM.getOuterHTML", { nodeId: root.nodeId })
-  assert.include(outerHTML, expected)
-}, Effect.scoped)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Session context creation", (it) => {
   for (const form of sessionForms) {
@@ -45,7 +13,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session context creati
       Effect.gen(function*() {
         test.skip(form.skip !== undefined, form.skip)
         const connection = yield* launch()
-        const site = yield* fixture()
+        const site = yield* routes()
         const proxied = yield* form.make(connection, { proxyServer: site.proxy })
         const direct = yield* form.make(connection, { personaId: "context-direct" })
         const native = yield* BrowserContext.make(connection)
@@ -77,7 +45,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session context creati
     it.effect(`a Session without a proxy does not inherit the browser's proxy, ${form.name}`, (test) =>
       Effect.gen(function*() {
         test.skip(form.skip !== undefined, form.skip)
-        const site = yield* fixture()
+        const site = yield* routes()
         // Chromium takes `--no-proxy-server` over `--proxy-server`, so the
         // browser's own proxy needs the driver's switch left out.
         const connection = yield* launch(

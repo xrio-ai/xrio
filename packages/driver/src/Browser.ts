@@ -317,15 +317,17 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   Chromium's switches against background requests to Google. They do not
  *   stop all of them: `requestSettings` below turns off more, and Xrio
  *   Browser removes the rest. Pages cannot observe either switch.
- * - `--no-proxy-server`: the browser's own contexts connect directly, whatever
+ * - `--no-proxy-server`: the browser's default context, and a context that
+ *   DevTools' own command makes without a proxy, connect directly, whatever
  *   proxy the operating system names. Otherwise, at Windows's default setting
  *   to detect a proxy automatically, Chromium asks the local network for a
  *   proxy file as it starts and again later, by DHCP and by a lookup of
  *   `wpad`: a request of the browser's own, and a host that answers it could
  *   name a proxy for the browser's own requests. A context given its own proxy
- *   over DevTools keeps it, as a Session's does; one given none connects
- *   directly instead of through the system's proxy. Pages cannot observe the
- *   switch.
+ *   over DevTools keeps it, and a Session given none connects directly with
+ *   or without the switch, so no Session's page sees a change. A page in a
+ *   context the switch takes off the system's proxy can tell, where the two
+ *   routes answer differently.
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
