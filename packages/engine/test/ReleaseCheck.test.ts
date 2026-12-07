@@ -1636,11 +1636,10 @@ describe("ReleaseCheck", () => {
       const [major, minor, build, patch = 0] = libraryVersion.split(".").map(Number)
       const next = `${major}.${minor}.${build}.${patch + 1}`
       const server = yield* serveReleases(() => [200, json, listOf([next], ReleaseList.thisPlatform())])
-      const browser = yield* makeStandInBrowser(
-        (command) =>
-          Effect.succeed(command.method === "Xrio.createSessionContext" ? { browserContextId: "persona" } : undefined),
-        { product: `HeadlessChrome/${libraryVersion}` }
-      )
+      const browser = yield* makeStandInBrowser(undefined, {
+        product: `HeadlessChrome/${libraryVersion}`,
+        xrioBrowser: true
+      })
       const built = yield* Layer.build(Engine.layer({
         // A build that carries its library, which Xrio Browser starts with where Sessions present Personas.
         browser: {
@@ -1685,15 +1684,10 @@ describe("ReleaseCheck", () => {
         for (
           const [xrioBrowser, state] of [[true, "notRead"], [false, "off"]] as const
         ) {
-          const browser = yield* makeStandInBrowser(
-            (command) =>
-              Effect.succeed(
-                xrioBrowser && command.method === "Xrio.createSessionContext"
-                  ? { browserContextId: "persona" }
-                  : undefined
-              ),
-            { product: `HeadlessChrome/${libraryVersion}` }
-          )
+          const browser = yield* makeStandInBrowser(undefined, {
+            product: `HeadlessChrome/${libraryVersion}`,
+            xrioBrowser
+          })
           const before = server.received.length
           yield* Effect.gen(function*() {
             const built = yield* Layer.build(Engine.layer({

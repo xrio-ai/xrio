@@ -40,7 +40,7 @@ export interface SessionSettings extends Omit<MachineSessionSettings, "persona">
 /**
  * The settings of a Session that presents the machine itself, with no
  * Persona: the timezone and languages of its Exit IP, and whether its proxy
- * carries UDP. Xrio Browser applies them as it does a Persona's Session's.
+ * carries UDP. Xrio Browser applies them as it does a Session's with a Persona.
  */
 export interface MachineSessionSettings {
   readonly persona?: never

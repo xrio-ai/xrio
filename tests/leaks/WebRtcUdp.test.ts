@@ -249,8 +249,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             assert.deepStrictEqual(reflexive.map((candidate) => [candidate.address, candidate.related]), [
               [addresses.exit.v4, "0.0.0.0 0"]
             ])
-            // No address of the machine's anywhere a page reads one.
-            const machineOwn = machineAddresses()
+            // No address of the machine's anywhere a page reads one. On macOS
+            // the exit's address is the loopback's (`Fixtures.addresses`), so
+            // the candidate above holds it, which names the exit and not the
+            // machine; any other of the machine's still fails.
+            const exitOwn = new Set([addresses.exit.v4, addresses.exit.v6].map(canonicalAddress))
+            const machineOwn = new Set([...machineAddresses()].filter((address) => !exitOwn.has(address)))
             const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
             assert.deepStrictEqual(
               shown.filter((address) => machineOwn.has(address)).map((text) => withAddressesShown(text)),
@@ -265,6 +269,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             // STUN saw the exit alone, and the exit relayed IPv4 alone.
             assert.isNotEmpty(stun)
             assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
+            assert.isNotEmpty(exit.relayed, "The exit relayed no datagram")
             assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
             assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])
             // The browser listens on nothing off the loopback.

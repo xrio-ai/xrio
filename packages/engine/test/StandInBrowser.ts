@@ -69,8 +69,8 @@ export interface StandInOptions {
  * and pages as any Chrome does, refuses Xrio Browser's own commands unless
  * `options` says it is Xrio Browser, and gives every other command an empty
  * result, unless `answer` answers it. It says it is Chrome, or the product
- * `options` gives. It answers until the
- * calling scope has closed what was made in it after the stand-in.
+ * `options` gives. It answers until the calling scope has closed what was
+ * made in it after the stand-in.
  */
 export const makeStandInBrowser = (answer: Answer = () => Effect.succeed(undefined), options: StandInOptions = {}) =>
   Effect.gen(function*() {

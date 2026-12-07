@@ -27,6 +27,7 @@ import { CountryCode, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "../src/BrowserHealth.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
+import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
@@ -379,7 +380,7 @@ describe("presentation", () => {
 
   it.effect("refuses before the browser starts only what no browser on this machine can present", () =>
     Effect.gen(function*() {
-      const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+      const machine = SessionPool.machineOs
       yield* SessionPool.checkOs(undefined)
       yield* SessionPool.checkOs(machine)
       const other = yield* Effect.exit(SessionPool.checkOs(machine === "windows" ? "macos" : "windows"))
@@ -1062,22 +1063,6 @@ const recording = (closedIn: Array<RunsWith>, connections: Array<Connection.Conn
     return launched
   })
 
-/** A log line's message, the request id and the reason it was annotated with, and its cause, rendered. */
-interface Line {
-  readonly message: string
-  readonly requestId: unknown
-  readonly reason: unknown
-  readonly cause: string
-}
-
-/** The operating system of the machine the tests run on, as a Session presents it. */
-const machine: PersonaOs = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
-
-/** What a Persona library entry's file says of its device: its operating system. */
-const EntryOs = Schema.fromJsonString(Schema.Struct({
-  device: Schema.Struct({ operatingSystem: Schema.Struct({ name: Schema.String }) })
-}))
-
 /**
  * The executable path of a build of Xrio Browser, as `executableOfBuildCarrying`
  * makes it, whose library holds no device of this machine's operating system:
@@ -1089,12 +1074,18 @@ const executableOfBuildWithoutMachineDevices = Effect.gen(function*() {
   const path = yield* Path.Path
   const executablePath = yield* executableOfBuildCarrying()
   const library = path.join(path.dirname(executablePath), "personas")
-  for (const name of yield* fileSystem.readDirectory(library)) {
-    const entry = Schema.decodeUnknownSync(EntryOs)(yield* fileSystem.readFileString(path.join(library, name)))
-    if (entry.device.operatingSystem.name === machine) yield* fileSystem.remove(path.join(library, name))
+  for (const [name, entry] of yield* PersonaLibrary.read(library)) {
+    if (entry.device.operatingSystem.name === SessionPool.machineOs) yield* fileSystem.remove(path.join(library, name))
   }
   return executablePath
 })
+
+/** A location database's record of Berlin, where it places an Exit IP's timezone. */
+const berlin = {
+  city: { names: { en: "Berlin" } },
+  country: { iso_code: "DE" },
+  location: { latitude: 52.5244, longitude: 13.4105 }
+}
 
 layer(NodeServices.layer, { excludeTestServices: true })(
   "SessionPool.fresh, in Xrio Browser, of a Session that presents the machine",
@@ -1104,18 +1095,13 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       () =>
         Effect.gen(function*() {
           const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
-          const berlin = {
-            city: { names: { en: "Berlin" } },
-            country: { iso_code: "DE" },
-            location: { latitude: 52.5244, longitude: 13.4105 }
-          }
           const { browser, pool } = yield* poolOn(firstOf(closesPages, echoing("ip=1.1.1.1")), undefined, {
             xrioBrowser: { executablePath: yield* executableOfBuildWithoutMachineDevices, version },
             places: [["1.1.1.0/24", berlin]]
           })
-          const session = yield* pool.fresh({ checkMaxWait, os: machine })
+          const session = yield* pool.fresh({ checkMaxWait, os: SessionPool.machineOs })
           assert.isTrue(pool.xrioBrowser)
-          assert.strictEqual(session.os, machine)
+          assert.strictEqual(session.os, SessionPool.machineOs)
           assert.isUndefined(session.personaId)
           // Direct, whose route carries UDP, on the Relay's port.
           const made = browser.madeWith(session.browserContext.id)
@@ -1137,8 +1123,43 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           assert.deepStrictEqual(receivedOf(browser, "Emulation.setTimezoneOverride"), [])
         }).pipe(Effect.scoped)
     )
+
+    it.effect(
+      "makes each Session as the browser that hosts it can, when a later launch starts another browser than the first",
+      () =>
+        Effect.gen(function*() {
+          const version = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+          const answer = firstOf(closesPages, echoing("ip=1.1.1.1"))
+          const chrome = yield* makeStandInBrowser(answer)
+          // Xrio Browser first, then Chrome, then Xrio Browser again: each
+          // browser serves one Session, and is then replaced by the next.
+          let launches = 0
+          const { browser: xrio, pool } = yield* poolOn(answer, undefined, {
+            xrioBrowser: { executablePath: yield* executableOfBuildWithoutMachineDevices, version },
+            browserLimits: { sessionsPerBrowser: 1 },
+            launchOf: (first) => (options) => (++launches % 2 === 1 ? first : chrome).launch(options)
+          })
+          const sessions = []
+          for (let made = 0; made < 3; made += 1) {
+            sessions.push(yield* freshClosed(pool, { os: SessionPool.machineOs }))
+          }
+          const [first, second, third] = sessions
+          assert.strictEqual(launches, 3)
+          assert.strictEqual(xrio.madeBy(first?.browserContext.id ?? ""), "Xrio.createSessionContext")
+          assert.strictEqual(chrome.madeBy(second?.browserContext.id ?? ""), "Target.createBrowserContext")
+          assert.strictEqual(xrio.madeBy(third?.browserContext.id ?? ""), "Xrio.createSessionContext")
+        }).pipe(Effect.scoped)
+    )
   }
 )
+
+/** A log line's message, the request id and the reason it was annotated with, and its cause, rendered. */
+interface Line {
+  readonly message: string
+  readonly requestId: unknown
+  readonly reason: unknown
+  readonly cause: string
+}
 
 /** `effect` with every line logged, its own fibers' and those they fork, kept in `lines`. */
 const keepingLines = (lines: Array<Line>) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>

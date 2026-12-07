@@ -60,8 +60,7 @@ const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 const countryCode = Schema.decodeSync(CountryCode)
 
-// The operating system a Session presents as the machine.
-const machine = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+const machine = SessionPool.machineOs
 const maxWait = "10 seconds"
 
 // The timezone a page's scripts see, and its offset on 1 January.

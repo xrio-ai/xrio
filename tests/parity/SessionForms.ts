@@ -19,29 +19,19 @@ interface SessionOptions {
 }
 
 /**
- * Makes a Session without a Persona, which presents the machine itself: Xrio
- * Browser's `Xrio.createSessionContext` given no Persona, with `options`
- * applied, but for those only the form with a Persona takes, and Chrome's own
- * values for everything a Persona sets. Closing the scope disposes of it, as
- * `BrowserContext.make` disposes of a Session, and its proxy takes loopback
- * too, as `BrowserContext.make`'s does.
+ * Makes a Session without a Persona, which presents the machine itself, as
+ * the Engine makes one where no Persona applies: with `options`' proxy and
+ * timezone, but for those only the form with a Persona takes, and Chrome's
+ * own values for everything a Persona sets. Closing the scope disposes of it.
  */
 const withoutPersona = Effect.fn("SessionForms.withoutPersona")(function*(
   connection: Connection.Connection,
   options: SessionOptions = {}
 ) {
-  const proxy = options.proxyServer === undefined
-    ? {}
-    : { proxyServer: options.proxyServer, proxyBypassList: "<-loopback>" }
-  const timezone = options.timezone === undefined ? {} : { timezone: options.timezone }
-  const { browserContextId } = yield* Connection.acquireMade(
-    "Xrio.createSessionContext",
-    (method, sendOptions) => connection.send(method, { ...proxy, ...timezone }, sendOptions),
-    (made) =>
-      Effect.ignore(connection.send("Target.disposeBrowserContext", { browserContextId: made.browserContextId }))
-  )
-  const context: BrowserContext.BrowserContext = { id: browserContextId, connection }
-  return context
+  return yield* BrowserContext.make(connection, {
+    ...(options.proxyServer === undefined ? {} : { proxyServer: options.proxyServer }),
+    session: options.timezone === undefined ? {} : { timezone: options.timezone }
+  })
 })
 
 /** The acceptance tests' Windows Session, its Persona and its own settings, for the browser at `connection`. */
