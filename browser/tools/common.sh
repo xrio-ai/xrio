@@ -457,13 +457,15 @@ profiles_taken() (
 # settings, but the release identity remains byte-for-byte compatible with CI.
 # A Windows build's identity also covers args/win.gn; a Linux build's is as it
 # was before builds had a target system. A build that takes a profile also
-# covers the list of the profiles it takes, which build.sh holds it to.
+# covers the list of the profiles it takes, which build.sh holds it to. CI
+# stages the packed browser, so the archive's notice and SPDX generator
+# also belong to the identity.
 browser_input_hash() (
   set -o pipefail
   local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency taken
   local args=()
   cd "$browser_dir" || exit
-  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt)
+  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt NOTICE required-credits.json tools/write-browser-spdx.py)
   while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
   taken=$(profiles_taken "${args[@]}") || exit
   if [[ -n $taken ]]; then files+=(optimization_profiles.txt); fi
@@ -635,7 +637,7 @@ mac_packaging_folder() {
 # scripts and entitlements. On Windows chrome.exe loads chrome.dll, where the
 # browser's code is, so both identify it.
 chrome_build_record() {
-  local src=$1 out=$2 variant=$3 target_os=${4:-} identity exe dll
+  local src=$1 out=$2 variant=$3 target_os=${4:-} identity exe dll notices spdx file
   if [[ $target_os == win ]]; then
     exe=$(sha256sum <"$out/chrome.exe") || return
     dll=$(sha256sum <"$out/chrome.dll") || return
@@ -646,7 +648,16 @@ chrome_build_record() {
   else
     identity="chrome $(sha256sum <"$out/chrome" | cut -d' ' -f1)" || return
   fi
+  for file in "$out/gen/components/resources/about_credits.html" "$out/xrio-browser.spdx.json"; do
+    if [[ ! -f $file || -L $file || ! -s $file ]]; then
+      echo "$file is missing or empty: build chrome with build.sh" >&2
+      return 1
+    fi
+  done
+  notices=$(sha256sum <"$out/gen/components/resources/about_credits.html") || return
+  spdx=$(sha256sum <"$out/xrio-browser.spdx.json") || return
   build_record_head "$src" "$variant" "$target_os" || return
+  printf 'notices %s\nspdx %s\n' "${notices%% *}" "${spdx%% *}"
   echo "$identity"
 }
 

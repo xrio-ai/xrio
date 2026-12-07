@@ -360,6 +360,7 @@ asan_built() {
   local out=$src/out/xrio-asan binary
   rm -rf "$out"
   mkdir -p "$out"
+  python3 "$tools/fixtures/licenses.py" "$out" both || return
   echo "An ASan browser." >"$out/chrome"
   echo "An ASan Persona fixture." >"$out/xrio_persona_validator_fixture"
   while read -r binary _ || [[ -n ${binary:-} ]]; do
@@ -389,7 +390,7 @@ if [[ $(uname -s) == Linux ]]; then
   printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\necho "$*" >>%q\nexit 1\n' \
     "$work/docker-calls" >"$work/bin/docker"
   chmod +x "$work/bin/docker"
-  asan_built
+  asan_built || exit 1
   check "run-asan.sh refuses a build of commits the series does not hold" \
     refuses "the checkout does not hold exactly the patches of $copy/patches" run_asan
   check "before it starts anything" docker_not_called
@@ -398,7 +399,7 @@ fi
 git -C "$src" reset -q --hard "$src_xrio"
 check "check-series.sh reads it as its series again" series_says 0 same
 if [[ $(uname -s) == Linux ]]; then
-  asan_built
+  asan_built || exit 1
   check "run-asan.sh goes on to its container for a build of the series" asan_reaches_docker
 fi
 

@@ -153,6 +153,8 @@ fixture_built() {
   touch -d 2026-01-01T00:00:00Z "$fixture_out/args.gn" "$fixture_out/build.ninja"
   chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
 }
+python3 "$repo/browser/tools/fixtures/licenses.py" "$fixture_out" both
+python3 "$repo/browser/tools/fixtures/licenses.py" "$work/repo/browser/required-credits.json" checksums
 fixture_built
 # An uncommitted change to the checkout's installer module, which listing
 # runs: the checkout is refused before anything of it runs.

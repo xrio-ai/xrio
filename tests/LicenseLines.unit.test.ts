@@ -72,7 +72,8 @@ const unmarkedFromOtherProjects: ReadonlyMap<string, string> = new Map([
   ["infra/image/seccomp.json", "the same profile, as the image's users run it"],
   ["packages/driver/protocol/browser_protocol.json", "converted from Chromium's protocol definition"],
   ["packages/driver/protocol/js_protocol.json", "converted from V8's protocol definition"],
-  ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"]
+  ["packages/engine/dawn/gpu_info.json", "Dawn's GPU table, its license in a field of its own"],
+  ["tests/fixtures/spdx-2.2.schema.json", "the SPDX Workgroup's SPDX 2.2 JSON schema"]
 ])
 
 /**
