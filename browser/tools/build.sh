@@ -195,6 +195,12 @@ mkdir -p "$src/$out"
   done
 } >"$src/$out/args.gn"
 
+if $source_manifest; then
+  source_started=$(date +%s)
+  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
+  source_seconds=$(( $(date +%s) - source_started ))
+fi
+
 # The profiles the settings take, each fetched and checked against the list
 # before gn reads it (fetch-profiles.sh), which prints the paths it checked.
 taken=$(profiles_taken "${args[@]}") || die "the settings in browser/args cannot be read for the profiles they take"
@@ -204,11 +210,6 @@ if [[ -n $taken ]]; then
   checked=$("$(dirname "$0")/fetch-profiles.sh" "$src" "$target_os" $taken)
 fi
 
-if $source_manifest; then
-  source_started=$(date +%s)
-  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
-  source_seconds=$(( $(date +%s) - source_started ))
-fi
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.

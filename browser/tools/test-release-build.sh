@@ -141,6 +141,9 @@ if [[ -f build/config/gclient_args.gni ]]; then
   printf 'build.ninja.stamp: ../../chrome/VERSION ../../build/config/gclient_args.gni\n' >"$out/build.ninja.d"
 fi
 printf '{"filegroups":{}}\n' >"$out/.siso_filegroups"
+if [[ -n ${XRIO_TEST_CHANGE_BUILD_TOOL_MODE:-} ]]; then
+  chmod a-x "$XRIO_TEST_CHANGE_BUILD_TOOL_MODE"
+fi
 [[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
 EOF
 # curl: serves a small database, as DB-IP does, a copy of which it leaves in
@@ -302,6 +305,13 @@ XRIO_TEST_REFRESH_GN_INPUT=1 release_build "$src" "$work/wrong-gn-source" &&
 grep -qF 'source input changed since the build started: build/config/gclient_args.gni' "$work/log" ||
   { cat "$work/log" >&2; die "the release refused the changed GN input for the wrong reason"; }
 rm "$src/build/config/gclient_args.gni"
+font_tool=$tools/fetch-fonts.sh
+if XRIO_TEST_CHANGE_BUILD_TOOL_MODE=$font_tool release_build "$src" "$work/wrong-tool-mode"; then
+  die "the release accepted a build tool that lost its executable mode"
+fi
+grep -qF 'build tool mode changed since before generation: browser/tools/fetch-fonts.sh' "$work/log" ||
+  { cat "$work/log" >&2; die "the release refused the changed tool mode for the wrong reason"; }
+chmod +x "$font_tool"
 tar -xJOf "$folder/$name.tar.xz" xrio-browser.spdx.json | (
   cd "$repo/apps/xrio"
   # Use the CLI package's pinned Ajv and the SPDX project's draft 7 schema.

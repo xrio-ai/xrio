@@ -51,6 +51,11 @@ def digest_file(path):
     return digest.hexdigest()
 
 
+def executable_mode(path):
+    """Return the portable archive mode while preserving executability."""
+    return 0o755 if path.stat().st_mode & 0o111 else 0o644
+
+
 def pinned_profiles():
     """Read Chromium and V8's profile names and size-indexed SHA-256 pins."""
     names = set()
@@ -252,7 +257,7 @@ def build_tool_files(copied):
         if name.startswith("browser/xrio/") and (compiled := copied.get(name.removeprefix("browser/"))):
             if compiled != digest:
                 raise SourceArchiveError(f"Xrio source differs from the repository copy: {name}")
-        result[name] = {"sha256": digest, "mode": 0o755 if path.stat().st_mode & 0o111 else 0o644}
+        result[name] = {"sha256": digest, "mode": executable_mode(path)}
     return result
 
 
@@ -262,7 +267,11 @@ def prepare_source_manifest(src, out):
     for directory in COPIED_DIRECTORIES:
         files.update(path for path in (src / directory).rglob("*") if path.is_file())
     digests = {path.relative_to(src).as_posix(): digest_file(path) for path in sorted(files)}
-    before = {"args": digest_file(out / "args.gn"), "files": digests}
+    tool_modes = {name: metadata["mode"] for name, metadata in build_tool_files({}).items()}
+    for name in digests:
+        if name.startswith("xrio/"):
+            tool_modes[f"browser/{name}"] = executable_mode(REPOSITORY / "browser" / name)
+    before = {"args": digest_file(out / "args.gn"), "files": digests, "toolModes": tool_modes}
     (out / SOURCE_BEFORE).write_text(json.dumps(before, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -379,6 +388,10 @@ def source_manifest(src, out, record, system, targets):
             unknown.append(name)
     if unknown:
         raise SourceArchiveError("unclassified build inputs:\n" + "\n".join(unknown))
+    build_tools = build_tool_files(copied)
+    for name, metadata in build_tools.items():
+        if before["toolModes"].get(name) != metadata["mode"]:
+            raise SourceArchiveError(f"build tool mode changed since before generation: {name}")
     tool_records = {
         tool: {"from": origins[tool], "version": tool_version(tool, src, siso, paths), "files": paths}
         for tool, paths in sorted(tools.items())
@@ -391,7 +404,7 @@ def source_manifest(src, out, record, system, targets):
         "chromeBuild": digest_file(record),
         "args": args.decode("utf-8"),
         "matchedSisoDigests": matched_siso,
-        "buildTools": build_tool_files(copied),
+        "buildTools": build_tools,
         "repositories": revisions,
         "trees": {
             name: git(src / name, "rev-parse", f"{revision}^{{tree}}").strip()
