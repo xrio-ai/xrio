@@ -13,7 +13,10 @@ version_number='[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
 # match leaves the version in BASH_REMATCH[1] and the platform in
 # BASH_REMATCH[2].
 archive_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.tar\\.xz\$"
+# The notices and SPDX document from each binary archive, and the numbered
+# parts of the release's combined source archive.
 license_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.(notices\\.html|spdx\\.json)\$"
+source_part_name="^xrio-browser-($version_number)\\.source\\.tar\\.xz\\.part([1-9][0-9]*)\$"
 # The record browser/tools/release-build.sh writes beside the archive it
 # packed, of the same version and platform, in BASH_REMATCH[1] and [2]. It
 # stays out of a release's files: it names the machine's folders.
@@ -29,9 +32,24 @@ notice_name=LOCATION_DATABASE_NOTICE.txt
 
 # Whether <name> is one of the files a release run uploads, or the signed
 # list: each platform's archive, SHA256SUMS, the list's text and its signed
-# form, the location database and its credit.
+# form, the location database and its credit, and the compliance files.
 allowed_name() { # <name>
-  [[ $1 =~ $archive_name || $1 =~ $license_name || $1 =~ $database_name ||
+  [[ $1 =~ $archive_name || $1 =~ $license_name || $1 =~ $source_part_name || $1 =~ $database_name ||
     $1 == SHA256SUMS || $1 == release-list.json || $1 == release-list.unsigned.json ||
     $1 == "$notice_name" ]]
 }
+
+# Print the names in assembly order. A lexical sort would put part10 before part2.
+release_source_parts() ( # <folder> <version>
+  local prefix="xrio-browser-$2.source.tar.xz.part" part size number
+  shopt -s nullglob
+  local parts=("$1/$prefix"*)
+  ((${#parts[@]} > 0)) || { echo "no Corresponding Source parts for $2" >&2; return 1; }
+  for ((number = 1; number <= ${#parts[@]}; number++)); do
+    part=$1/$prefix$number
+    [[ -f $part && ! -L $part && -s $part ]] || { echo "${part##*/} is missing or empty" >&2; return 1; }
+    size=$(wc -c <"$part") || return 1
+    ((size < 2147483648)) || { echo "${part##*/} exceeds the release file size limit" >&2; return 1; }
+    printf '%s\n' "${part##*/}"
+  done
+)

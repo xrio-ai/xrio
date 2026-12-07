@@ -398,6 +398,8 @@ def main():
     check.add_argument("archive", type=Path)
     check.add_argument("--src", type=Path)
     check.add_argument("--build", type=Path, action="append")
+    check.add_argument("--record", nargs=2, action="append", default=[], metavar=("SYSTEM", "SHA256"),
+                       help="require the given build record in the archive")
     pack = commands.add_parser("pack", help="pack the source of recorded builds")
     pack.add_argument("archive", type=Path)
     pack.add_argument("src", type=Path)
@@ -416,13 +418,16 @@ def main():
         if args.command == "check":
             if bool(args.build) != bool(args.src):
                 raise SourceArchiveError("--src and --build are required together")
+            expected, tracked, modes = {}, None, {}
             if args.build:
                 trees, _, expected, modes = archive_plan(args.build)
                 repositories = git_entries(args.src, trees)
                 tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
-                check_archive(args.archive, expected, tracked, modes)
-            else:
-                check_archive(args.archive)
+            for system, digest in args.record:
+                if system not in ("linux", "mac", "win") or not re.fullmatch("[0-9a-f]{64}", digest):
+                    raise SourceArchiveError("--record requires linux, mac or win and a SHA-256 digest")
+                require_digest(expected, f"platforms/{system}/{BUILD_RECORD}", digest)
+            check_archive(args.archive, expected, tracked, modes)
         elif args.command == "pack":
             pack_archive(args.archive, args.src, args.build)
         elif args.command == "prepare":

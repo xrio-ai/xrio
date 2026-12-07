@@ -13,10 +13,12 @@
 # - the location database the build's release is tested with, one .mmdb.gz,
 #   as DB-IP publishes it, named with letters, digits, dots, dashes and
 #   underscores, and not starting with a dot;
+# - the numbered parts of the Corresponding Source archive made from the
+#   build outputs, xrio-browser-<version>.source.tar.xz.part<n>, starting at 1;
 # - a file named security that says `yes` or `no`: whether the build fixes a
 #   security issue, as each weekly Chromium update does, which the release
 #   list tells each Engine.
-# Each archive and the database is copied once into <out>, a folder that
+# Each archive, source part and the database is copied once into <out>, a folder that
 # must not exist, and each record read once, and every check reads the copy,
 # so that a file replaced in <folder> meanwhile cannot pair one file's
 # checks with another's bytes. The records are not among the release's
@@ -43,10 +45,13 @@
 # - no location database, or more than one, or one that no record names as
 #   the one release-build.sh downloaded with that build, or that a record
 #   names another than;
+# - a gap in the source parts or an archive they form that fails the source
+#   archive check, including a build record different from the packed build's;
 # - no security file, or one that says anything but yes or no.
 #
-# Then it writes <out>/SHA256SUMS, each archive's SHA-256 and name, in the
-# form `sha256sum --check` reads; copies the location database's credit,
+# It extracts each archive's notices and SPDX document beside the archive
+# and writes <out>/SHA256SUMS for the browser archives, notices, SPDX
+# documents and source parts. It copies the location database's credit,
 # <repository>'s apps/xrio/LOCATION_DATABASE_NOTICE.txt, beside the
 # database, whose license, CC BY 4.0, asks for it wherever the database
 # ships; writes the release's text to <notes>, a file that must not exist,
@@ -110,10 +115,12 @@ for entry in "${entries[@]}"; do
   elif [[ $name =~ $record_name && ${BASH_REMATCH[1]} == "$version" ]]; then
     records[${BASH_REMATCH[2]}]=$(<"$entry")
     continue
+  elif [[ $name =~ $source_part_name && ${BASH_REMATCH[1]} == "$version" ]]; then
+    [[ -s $entry ]] || die "$name is empty"
   elif [[ $name =~ $database_name ]]; then
     databases+=("$name")
   else
-    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, its record named xrio-browser-$version-<platform>.record.json, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores and not starting with a dot, nor the file security"
+    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, its build record, a Corresponding Source part of $version, a location database nor the file security"
   fi
   cp -- "$entry" "$out/$name"
 done
@@ -123,6 +130,7 @@ done
 database_sha256=$(sha256sum <"$out/${databases[0]}") || die "${databases[0]} cannot be read"
 database_named=0
 summed=()
+source_records=()
 
 for archive in "${archives[@]}"; do
   name=${archive%=*}
@@ -142,6 +150,7 @@ for archive in "${archives[@]}"; do
   # location database, yes or no.
   # shellcheck disable=SC2016 # JavaScript's own template strings.
   read_record=$(node -e '
+    const { createHash } = require("node:crypto")
     const [text, name, platform, sha256, inputs, database, dependencies, noticesHash, spdxHash] = process.argv.slice(1)
     const times = ["outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"]
     const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
@@ -183,11 +192,20 @@ for archive in "${archives[@]}"; do
     })()
     console.log(why)
     console.log(why === "" && record.locationDatabase !== "" ? "yes" : "no")
+    if (why === "") console.log(createHash("sha256").update(record.chromeBuild).digest("hex"))
   ' "${records[$platform]}" "$name" "$platform" "${sha256%% *}" "$built_inputs" "${database_sha256%% *}" \
     "$dependencies" "$notices_hash" "$spdx_hash") ||
     die "the record of $name cannot be read"
-  { read -r why && read -r names_database; } <<<"$read_record"
+  read -r why <<<"$read_record"
   [[ -z $why ]] || die "the record of $name $why: build and pack it with browser/tools/release-build.sh"
+  { read -r _ && read -r names_database && read -r source_record; } <<<"$read_record" ||
+    die "the record of $name lacks its Corresponding Source identity"
+  case ${platform%%-*} in
+    linux) system=linux ;;
+    darwin) system=mac ;;
+    *) die "no Corresponding Source platform for $platform" ;;
+  esac
+  source_records+=(--record "$system" "$source_record")
   [[ $names_database == no ]] || database_named=$((database_named + 1))
   unset "records[$platform]"
 done
@@ -200,6 +218,13 @@ done
 ((database_named == 1)) ||
   die "${databases[0]} is named by $database_named records, not one: download it with release-build.sh --location-database"
 
+source_part_lines=$(release_source_parts "$out" "$version") || exit 1
+mapfile -t source_parts <<<"$source_part_lines"
+(cd "$out" && cat -- "${source_parts[@]}") |
+  python3 -B "$here/../../browser/tools/source-archive.py" check /dev/stdin "${source_records[@]}" ||
+  die "the Corresponding Source parts do not make a verified archive of the release builds"
+summed+=("${source_parts[@]}")
+
 (
   cd "$out"
   sha256sum --binary -- "${summed[@]}" >SHA256SUMS
@@ -209,6 +234,8 @@ cp -- "$notice" "$out/$notice_name"
   echo "Xrio Browser $version, one archive per platform."
   echo
   echo "Each archive's SHA-256 is in SHA256SUMS. In the folder they were downloaded to, \`sha256sum --check --ignore-missing SHA256SUMS\` checks them."
+  echo
+  printf "After verifying the Corresponding Source parts against SHA256SUMS, join them with \`cat %s > xrio-browser-%s.source.tar.xz\`.\n" "${source_parts[*]}" "$version"
   echo
   echo "The location database the release is tested with, ${databases[0]}, is DB-IP Lite City, unchanged from the file DB-IP publishes. $credit. It is licensed under CC BY 4.0, as $notice_name says."
 } >"$notes"

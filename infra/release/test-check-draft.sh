@@ -15,6 +15,8 @@ unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=fixtures/assertions.sh
 source "$here/fixtures/assertions.sh"
+# shellcheck source=fixtures/release-source.sh
+source "$here/fixtures/release-source.sh"
 repository=$(cd "$here/../.." && pwd)
 # The names of a release's files, as check-draft.sh allows them.
 # shellcheck source=release-names.sh
@@ -23,6 +25,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
 tag=browser-150.0.7800.12
+version=${tag#browser-}
 earlier=browser-150.0.7800.11
 commit=cccccccccccccccccccccccccccccccccccccccc
 moved=dddddddddddddddddddddddddddddddddddddddd
@@ -38,7 +41,9 @@ fail() {
 
 # The repository's layout, as check-draft.sh finds the list's check from its own folder.
 mkdir -p "$work/repo/infra/release" "$work/repo/packages/engine/scripts" "$work/bin"
-ln -s "$here/check-draft.sh" "$here/earlier-list.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
+ln -s "$here/check-draft.sh" "$here/check-release-compliance.sh" "$here/read-browser-archive.py" \
+  "$here/earlier-list.sh" "$here/github-api.sh" "$here/release-names.sh" "$work/repo/infra/release/"
+ln -s "$repository/browser" "$work/repo/"
 # The draft list's check, as the script runs it from there: the same check,
 # by this repository's code, trusting the test's key alone, FAKE_RELEASE_KEY,
 # in place of the keys a release trusts.
@@ -116,12 +121,12 @@ draft_files() { # [<library>] [<schema>]
     }
     const version = "150.0.7800.12"
     const carried = change === "none" ? undefined : changed(change)
-    files.archiveIn(folder, archive, { version, carried, personaSchema: Number(personaSchema) })
+    files.archiveIn(folder, archive, { version, carried, personaSchema: Number(personaSchema), licenses: true })
     if (process.env.ALSO_ARM64 !== undefined) {
       files.archiveIn(folder, arm64, {
         version,
         carried: changed(process.env.ALSO_ARM64),
-        machine: files.arm64,
+        machine: files.arm64, licenses: true,
         personaSchema: Number(personaSchema)
       })
     }
@@ -129,7 +134,15 @@ draft_files() { # [<library>] [<schema>]
   ' "$work/draft" "$archive" "$arm64" "$database" "$repository" "${1:-}" "${2:-$schema}"
   rm -rf "$work/draft"/*.tree
   printf 'The credit.\n%s.\n' "$credit" >"$work/draft/LOCATION_DATABASE_NOTICE.txt"
-  (cd "$work/draft" && sha256sum --binary -- xrio-browser-*.tar.xz >SHA256SUMS)
+  (
+    cd "$work/draft"
+    for packed in xrio-browser-*.tar.xz; do
+      tar -xOf "$packed" THIRD_PARTY_NOTICES.html >"${packed%.tar.xz}.notices.html"
+      tar -xOf "$packed" xrio-browser.spdx.json >"${packed%.tar.xz}.spdx.json"
+    done
+    fixture_source_parts . "$version"
+    sha256sum --binary -- xrio-browser-* >SHA256SUMS
+  )
 }
 
 # Signs the list whose JSON is on standard input, and writes it as it is
@@ -518,11 +531,11 @@ FAKE_RELEASES=$(releases | sed 's/"draft":true/"draft":false/') draft_refused "$
 
 # 4: SHA256SUMS.
 printf 'another archive' >"$work/draft/$archive"
-draft_refused "an archive does not match SHA256SUMS" "an archive SHA256SUMS does not match"
+draft_refused "a browser or compliance file does not match SHA256SUMS" "an archive SHA256SUMS does not match"
 draft_files
 printf 'x' >"$work/draft/xrio-browser-150.0.7800.12-linux-arm64.tar.xz"
 signed_list "$tag"
-draft_refused "SHA256SUMS does not name each archive of the draft and no other file" "an archive SHA256SUMS does not name"
+draft_refused "missing or unexpected browser or compliance files" "an archive outside the expected file set"
 draft_files
 rm "$work/draft/SHA256SUMS"
 signed_list "$tag"
@@ -537,6 +550,23 @@ rm "$work/draft/$archive"
 draft_refused "the draft holds no archive" "no archive"
 draft_files
 signed_list "$tag"
+part=xrio-browser-$version.source.tar.xz.part
+mv "$work/draft/${part}2" "$work/draft/${part}3"
+draft_refused "${part}2 is missing or empty" "a gap in the source parts"
+draft_files
+signed_list "$tag"
+rm "$work/draft/${part}2"
+(cd "$work/draft" && sha256sum --binary -- xrio-browser-* >SHA256SUMS)
+draft_refused "the Corresponding Source parts do not make a verified archive" "the final source part missing from the draft and sums"
+draft_files
+signed_list "$tag"
+for license in notices.html spdx.json; do
+  printf 'The wrong license file\n' >"$work/draft/${archive%.tar.xz}.$license"
+  (cd "$work/draft" && sha256sum --binary -- xrio-browser-* >SHA256SUMS)
+  draft_refused "the notices or SPDX document beside $archive differs from the archive" "a modified $license with a matching checksum"
+  draft_files
+  signed_list "$tag"
+done
 
 # 5: each archive's attestation.
 FAKE_ATTEST_FAILS=$archive draft_refused "$archive has no attestation of .github/workflows/release.yml for $tag at $commit" \

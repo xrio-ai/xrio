@@ -28,7 +28,9 @@
 #    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
 #    only if the job that signs the macOS app passed. SHA256SUMS names each
-#    archive and no other file, and each archive matches it.
+#    browser archive, its notices and SPDX document, and the source parts.
+#    The files match their checksums, the notices and SPDX match their
+#    archives, and the parts assemble into a verified source archive.
 # 5. GitHub's attestation of each archive verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
@@ -58,7 +60,7 @@
 #
 # It runs from a checkout of the repository with its packages installed
 # (pnpm install), for the list's and the libraries' checks; it needs curl,
-# node, sha256sum, tar and gh, which verifies the attestations with the
+# node, python3, sha256sum, tar, xz and gh, which verifies the attestations with the
 # token from GITHUB_TOKEN, given to it as GH_TOKEN, which gh takes first.
 #
 # The token must be able to push to the repository: GitHub lists draft
@@ -183,7 +185,8 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ $browser_tag_prefix && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
+[[ $tag =~ ^browser-($version_number)(-[0-9]+)?$ ]] || die "$tag is not a browser release's tag"
+version=${BASH_REMATCH[1]}
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
@@ -285,10 +288,7 @@ for entry in "${platformed[@]}"; do
 done
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
-sed -E 's/^[0-9a-f]{64} [ *]//' "$folder/SHA256SUMS" | LC_ALL=C sort >"$work/summed"
-printf '%s\n' "${archives[@]##*/}" | LC_ALL=C sort >"$work/archives"
-cmp -s "$work/summed" "$work/archives" || die "SHA256SUMS does not name each archive of the draft and no other file"
-(cd "$folder" && sha256sum --check --strict --quiet SHA256SUMS) || die "an archive does not match SHA256SUMS"
+bash "$here/check-release-compliance.sh" "$folder" "$version" || die "the draft's browser and compliance files fail their check"
 
 # 5: each archive's attestation.
 for archive in "${archives[@]}"; do
