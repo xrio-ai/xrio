@@ -2,8 +2,11 @@
 // Holds release-note.yml to the rules its header gives:
 // 1. it is off: it starts only when a person starts it, with the base as its
 //    one input, and on no other event, a pull request's or a push's among
-//    them; and turning it on is the one line `  # pull_request:` under `on:`
-//    made `  pull_request:`, after which it starts on a pull request, with no
+//    them; and turning it on is the two lines `  # pull_request:` and
+//    `  #   types: [opened, synchronize, reopened, ready_for_review]` under
+//    `on:` made `  pull_request:` and its types, ready_for_review among them,
+//    so that it runs on the release pull request when a person marks it
+//    ready; after which it starts on a pull request of those types, with no
 //    filter, or by a person, and every other rule still holds;
 // 2. the workflow can read the repository's contents and nothing else, and
 //    it has one job, release-note, which names no permission of its own;
@@ -30,8 +33,11 @@ import { parse } from "yaml"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release-note.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
-const off = "on:\n  # pull_request:\n  workflow_dispatch:\n"
-const turnedOn = "on:\n  pull_request:\n  workflow_dispatch:\n"
+const off =
+  "on:\n  # pull_request:\n  #   types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:\n"
+const turnedOn =
+  "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:\n"
+const pullRequestTypes = ["opened", "synchronize", "reopened", "ready_for_review"]
 const dispatch = {
   inputs: {
     base: {
@@ -78,14 +84,16 @@ const problems = (text, on = false) => {
 
   // 1. Off, and on by one line.
   if (on) {
-    if (!same(workflow.on, { pull_request: null, workflow_dispatch: dispatch })) {
-      found.push("1: turned on, it starts on another event than a pull request or a person, or with a filter")
+    if (!same(workflow.on, { pull_request: { types: pullRequestTypes }, workflow_dispatch: dispatch })) {
+      found.push("1: turned on, it starts on another event than a pull request of its types or a person")
     }
   } else {
     if (!same(workflow.on, { workflow_dispatch: dispatch })) {
       found.push("1: it starts on another event than a person starting it, or with other inputs")
     }
-    if (!text.includes(off)) found.push("1: turning it on is not the one line `  # pull_request:` under `on:`")
+    if (!text.includes(off)) {
+      found.push("1: turning it on is not the two lines `  # pull_request:` and its types under `on:`")
+    }
   }
 
   // 2. Read the contents alone, in one job.
@@ -146,7 +154,13 @@ const edits = [
   ["1", "  # pull_request:\n", "  push:\n"],
   ["1", "  # pull_request:\n", "  pull_request_target:\n"],
   ["1", "  # pull_request:\n", ""],
-  ["1", "  # pull_request:\n  workflow_dispatch:", "  workflow_dispatch:\n  # pull_request:"],
+  [
+    "1",
+    "  # pull_request:\n  #   types: [opened, synchronize, reopened, ready_for_review]\n  workflow_dispatch:",
+    "  workflow_dispatch:\n  # pull_request:"
+  ],
+  ["1", "ready_for_review]", "edited]"],
+  ["1", "  #   types: [opened, synchronize, reopened, ready_for_review]\n", ""],
   ["1", "        required: true\n", "        required: false\n"],
   ["1", "        type: string\n", "        type: string\n      head:\n        type: string\n"],
   ["2", "permissions:\n  contents: read", "permissions:\n  contents: write"],
@@ -223,7 +237,7 @@ const edits = [
 
 const failures = problems(source).map((problem) => `release-note.yml: ${problem}`)
 if (!source.includes(off)) {
-  failures.push("release-note.yml: its `on:` is not followed by the line `  # pull_request:`")
+  failures.push("release-note.yml: its `on:` is not followed by the two lines `  # pull_request:` and its types")
 } else {
   const on = source.replace(off, turnedOn)
   failures.push(...problems(on, true).map((problem) => `release-note.yml, turned on: ${problem}`))

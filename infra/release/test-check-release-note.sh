@@ -332,21 +332,34 @@ passes "a major note at 1.2.3"
 # The release pull request that `changeset version` writes: the notes it
 # used removed, the versions moved and the changelogs written, and nothing
 # else. A head that does more, or removes no note, is not one.
-release_head() { # <name> [<version>]
+release_head() { # <name> [<version> [<start> [<what ends the Python SDK's version line>]]]
   local version=${2:-0.0.1}
-  branch "$1" with-note
+  branch "$1" "${3:-with-note}"
   git -C "$repo" rm -q .changeset/earlier.md
   for package in "${packages[@]}"; do
     manifest "${package%%:*}" "${package#*:}" "$version"
     printf '# Changelog\n\n## %s\n\n- The command reads its settings again.\n' "$version" \
       >"$repo/${package%%:*}/CHANGELOG.md"
   done
-  printf '[project]\nname = "xrio"\nversion = "%s"\n' "$version" >"$repo/sdks/python/pyproject.toml"
+  printf '[project]\nname = "xrio"\nversion = "%s"%s\n' "$version" "${4:-}" >"$repo/sdks/python/pyproject.toml"
 }
 release_head release
 commit "release v0.0.1"
 passes "the release pull request" with-note
 grep -qF "the head is a release" "$work/stdout" || fail "the release pull request's pass does not say why"
+# A Python version line that ends in a comment, kept as it was, as
+# set-python-version.py keeps it; and one whose comment changes.
+branch commented with-note
+put sdks/python/pyproject.toml $'[project]\nname = "xrio"\nversion = "0.0.0" # one version for every package\n'
+commit "a commented version line"
+git -C "$repo" branch -f with-comment
+release_head release-commented 0.0.1 with-comment " # one version for every package"
+commit "release v0.0.1, the Python version line's comment kept"
+passes "a release pull request whose Python version line keeps its comment" with-comment
+grep -qF "the head is a release" "$work/stdout" || fail "the release with a comment kept is not read as a release"
+release_head release-comment-changed 0.0.1 with-comment " # another comment"
+commit "release v0.0.1, the Python version line's comment changed"
+refused "$no_note" "a release pull request whose Python version line changes its comment" with-comment
 release_head release-and-code
 put packages/engine/src/Engine.ts "second"
 commit "release v0.0.1 and a change"

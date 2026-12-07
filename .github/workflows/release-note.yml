@@ -7,12 +7,14 @@ name: Release note
 #
 # Off until the first release, before which pull requests add no note: until
 # then it runs only when a person starts it, on a branch, against the base
-# they name, as a rehearsal does. It is turned on by the pull_request line
-# below, in the change that asks every pull request for a note; the job then
-# checks the pull request's merge with its base against that base, and runs
-# as it does now. The same change updates the two tests that hold this file
-# as it is:
-# test-release-note-workflow.mjs, which holds the line commented, and
+# they name, as a rehearsal does. It is turned on by the two pull_request
+# lines below, in the change that asks every pull request for a note; the
+# job then checks the pull request's merge with its base against that base,
+# and runs as it does now. Their types are ci.yml's, ready_for_review among
+# them, since the release pull request, which only a workflow's token moves,
+# starts its checks only when a person marks it ready. The same change
+# updates the two tests that hold this file as it is:
+# test-release-note-workflow.mjs, which holds the lines commented, and
 # test-public-text-workflow.mjs, which holds every workflow file's blob.
 #
 # The job can read the repository and nothing else, names no secret, and runs
@@ -24,6 +26,7 @@ name: Release note
 # test-release-note-workflow.mjs holds the workflow to these rules.
 on:
   # pull_request:
+  #   types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       base:

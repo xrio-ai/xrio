@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Release pull request
+
+# Keeps the release pull request: from the notes pending on the branch, the
+# release that `changeset version` writes, each package at the one version
+# the notes plan, the Python SDK's among them, as version-release.sh says;
+# pushed as the branch changeset-release/<branch>, and its one open pull
+# request updated in place and made a draft, or opened as one, as
+# open-release-pr.sh says. A pull request that this workflow's token moves
+# starts no check, so its checks run when a person marks it ready: CI's and
+# the public text check's, which run on ready_for_review. With no note that
+# moves a package, there is no release, and an open release pull request is
+# closed and its branch removed. A run whose branch moved while it ran
+# changes nothing, and a later run, of a push or started by a person, writes
+# the release.
+#
+# Off until the first release, before which pull requests add no note: until
+# then it runs only when a person starts it, on a branch, main among them, as
+# a rehearsal on a scratch branch does, and opens a pull request only when
+# they ask. It is turned on by the two push lines below, in the change that
+# turns release-note.yml on; it then runs on each push to main, and opens the
+# pull request when none is open. The same change updates the two tests that
+# hold this file as it is: test-release-pr-workflow.mjs, which holds the
+# lines commented, and test-public-text-workflow.mjs, which holds every
+# workflow file's blob.
+#
+# Two jobs, on runners GitHub hosts and discards after each job; a push, or a
+# person who can start it, starts them, never a pull request, and neither
+# names a secret. write installs the workspace and runs Changesets, with a
+# token that can only read the repository, and hands on the release's one
+# commit as a Git bundle, with its SHA-256 as the job's output. push alone
+# can write the repository's contents and pull requests, which pushing the
+# branch and keeping its pull request need. It installs nothing, its scripts
+# reading and writing JSON with the Node the runner's image carries, which is
+# not pinned, and runs nothing the bundle holds. It takes no commit's name
+# from write, whose dependencies could name any commit GitHub serves: it
+# checks out the branch itself, as write does, holds the bundle to that
+# SHA-256 and to one commit whose only parent is the commit it checked out,
+# and runs that checkout's scripts; its token is named in its last step
+# alone. What it takes from write, the version, the commit write examined,
+# the SHA-256 and the bundle, is read as data, each held to its form by the
+# script that reads it, and no commit write names is checked out. So no
+# dependency's code runs where a token can write. When the branch moved
+# between the two checkouts, the bundle's parent is a commit before the one
+# push checked out: nothing is pushed, as release-bundle.sh says; with no
+# release planned, the commit write examined is not the one push checked
+# out, and nothing is closed, as open-release-pr.sh says. The release
+# commit itself is still written where dependencies run, so the release pull
+# request is read by a person and by CI like any other before it merges.
+# test-release-pr-workflow.mjs holds the workflow to these rules.
+on:
+  # push:
+  #   branches: [main]
+  workflow_dispatch:
+    inputs:
+      open:
+        description: "Open the release pull request when none is open; a rehearsal leaves it off"
+        required: false
+        type: boolean
+        default: false
+
+# Each job names the permissions it needs; the workflow gives none.
+permissions: {}
+
+# Runs of a branch go one at a time, each to its end, every newer one
+# waiting while one runs, and none replacing another, as GitHub's default
+# queue of one waiting run would: a run made again, or one of a branch
+# whose name differs only by case, which GitHub reads as the same group,
+# would otherwise cancel the run waiting for the newest commit. Past 100
+# waiting runs, GitHub cancels each further one, and the next run that
+# starts writes what it would have. They run in an order GitHub does not
+# promise, and each writes from the branch as it is when its first job
+# starts, not from the commit its event names, so the last to run writes
+# the newest commit.
+concurrency:
+  group: release-pr-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  write:
+    name: the release, written
+    runs-on: ubuntu-24.04
+    # The install takes most of a run; the limit bounds a stuck one.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      from: ${{ steps.write.outputs.from }}
+      version: ${{ steps.write.outputs.version }}
+      sha256: ${{ steps.write.outputs.sha256 }}
+    steps:
+      # The branch as it is now, with the whole history, from which the
+      # changelogs name the commit that added each note.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Node and pnpm
+        run: bash infra/release/install-node.sh
+      - run: pnpm install --frozen-lockfile
+      # Changesets compares with main, its configuration's base branch, which
+      # a checkout of another branch does not make: made here, at the commit,
+      # with the checkout detached, since the branch checked out may be main.
+      # With no release planned, version-release.sh says so and writes no
+      # version, and the version handed on is none. The commit examined is
+      # handed on too, by which push tells a branch that moved since.
+      - name: Write the release
+        id: write
+        run: |
+          [[ $GITHUB_REF == refs/heads/* ]] || { echo "a release is written from a branch, not $GITHUB_REF" >&2; exit 1; }
+          git checkout -q --detach
+          git branch -f main HEAD
+          echo "from=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+          bash infra/release/version-release.sh "$RUNNER_TEMP/version"
+          version=none sha256=
+          if [[ -e $RUNNER_TEMP/version ]]; then
+            version=$(<"$RUNNER_TEMP/version")
+            sha256=$(bash infra/release/release-bundle.sh write "$RUNNER_TEMP/release.bundle")
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >>"$GITHUB_OUTPUT"
+      # A run made again keeps its earlier attempt's artifact of the same
+      # name, which the action otherwise refuses.
+      - name: Hand on the release
+        if: steps.write.outputs.version != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release.bundle
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  push:
+    name: the release, pushed and its pull request kept
+    needs: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The branch as it is now, whose scripts this job runs, with the whole
+      # history, by which take tells a branch that moved since write.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the release's bundle
+        if: needs.write.outputs.version != 'none'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release
+      - name: Take the release
+        if: needs.write.outputs.version != 'none'
+        env:
+          SHA256: ${{ needs.write.outputs.sha256 }}
+        run: bash infra/release/release-bundle.sh take "$RUNNER_TEMP/release/release.bundle" "$SHA256"
+      # With no release planned at the commit write examined, an open release
+      # is closed, when that commit is the one checked out here; with a
+      # release not taken, as when the branch moved, nothing is pushed.
+      - name: Push the release and keep its pull request
+        env:
+          FROM: ${{ needs.write.outputs.from }}
+          GITHUB_TOKEN: ${{ github.token }}
+          OPEN: ${{ github.event_name == 'push' || inputs.open }}
+          VERSION: ${{ needs.write.outputs.version }}
+        run: |
+          release=$FROM
+          if [[ $VERSION != none ]]; then
+            release=refs/xrio/release
+            git rev-parse --verify --quiet "$release" >/dev/null || exit 0
+          fi
+          open=()
+          [[ $OPEN != true ]] || open=(--open)
+          bash infra/release/open-release-pr.sh "${open[@]}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$release"

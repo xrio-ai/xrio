@@ -48,11 +48,11 @@
 # removes the notes it used and moves the packages' versions and their
 # changelogs. A head that removes a note, as Changesets reads one, adds
 # none, and changes no shipped file but a CHANGELOG.md, or a package.json or
-# pyproject.toml in its version line alone, passes as such a release when
-# every version it moves goes to one version, and none from below 1.0.0 to
-# 1.0.0 or above. Whether that version is the one the removed notes plan is
-# not checked here: that is for the workflow that writes the release pull
-# request.
+# pyproject.toml in its version line alone, a comment that ends the line
+# kept as it was, passes as such a release when every version it moves goes
+# to one version, and none from below 1.0.0 to 1.0.0 or above. Whether that
+# version is the one the removed notes plan is not checked here: that is for
+# the workflow that writes the release pull request.
 #
 # Exits 0 when the head passes, 1 when it is refused, saying why, and 2 when
 # it cannot check.
@@ -185,23 +185,27 @@ fi
 
 # Whether the head changes <file> as `changeset version` does and no more:
 # a changelog, or the version line alone of a package's manifest, whose
-# versions before and after it adds to moved_from and moved_to.
+# versions before and after it adds to moved_from and moved_to. A
+# pyproject.toml's version line may end in a comment, which
+# set-python-version.py keeps, and which must then be the same before and
+# after.
 moved=() moved_from=() moved_to=()
 version_write() { # <file>
-  local pattern lines old new
+  local pattern lines old new rest
   case ${1##*/} in
     CHANGELOG.md) return 0 ;;
     package.json) pattern='^[-+]  "version": "([0-9]+\.[0-9]+\.[0-9]+[^"]*)",$' ;;
-    pyproject.toml) pattern='^[-+]version = "([0-9]+\.[0-9]+\.[0-9]+[^"]*)"$' ;;
+    pyproject.toml) pattern='^[-+]version = "([0-9]+\.[0-9]+\.[0-9]+[^"]*)"([[:blank:]]*#.*)?$' ;;
     *) return 1 ;;
   esac
   lines=$(git diff -U0 --no-color --no-ext-diff "$from" "$head" -- "$1") || die "the change of $1 could not be read"
   lines=$(grep -v -e '^+++ ' -e '^--- ' <<<"$lines" | grep '^[-+]') || return 1
   [[ $(grep -c '^-' <<<"$lines") == 1 && $(grep -c '^+' <<<"$lines") == 1 ]] || return 1
   [[ $(grep '^-' <<<"$lines") =~ $pattern ]] || return 1
-  old=${BASH_REMATCH[1]}
+  old=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]:-}
   [[ $(grep '^+' <<<"$lines") =~ $pattern ]] || return 1
   new=${BASH_REMATCH[1]}
+  [[ ${BASH_REMATCH[2]:-} == "$rest" ]] || return 1
   moved+=("$1") moved_from+=("$old") moved_to+=("$new")
 }
 release=false
