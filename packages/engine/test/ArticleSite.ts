@@ -148,8 +148,7 @@ export const unlimited: SiteLimitsSettings = {
   maxInFlight: 1_000,
   intervalMs: 0,
   backoffMs: 0,
-  maxBackoffMs: 0,
-  maxRetryAfterMs: 0
+  maxBackoffMs: 0
 }
 
 /**

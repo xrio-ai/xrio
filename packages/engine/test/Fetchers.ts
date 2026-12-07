@@ -601,8 +601,7 @@ export const unlimited: SiteLimitsSettings = {
   maxInFlight: 1_000,
   intervalMs: 0,
   backoffMs: 0,
-  maxBackoffMs: 0,
-  maxRetryAfterMs: 0
+  maxBackoffMs: 0
 }
 
 /** A location database, removed with the scope, that places 93.184.216.0/24 in Berlin. */
