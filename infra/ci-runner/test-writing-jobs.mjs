@@ -7,11 +7,18 @@
 // likewise what another run wrote, and a runner that lives on between jobs
 // holds what an install in an earlier job wrote. So, in such a job:
 // 1. no step installs dependencies: a run, or a script of the repository it
-//    names, read from the step's working directory, or one a shell script
-//    names in turn, holds no command below that installs packages (pnpm,
-//    npm or yarn install, i, add or ci; npx, pnpx and pnpm dlx; pip install
-//    and python -m pip install; uv sync, add, pip install and tool install;
-//    pipx and uvx; poetry install);
+//    names, or one a shell script names in turn, holds no command below that
+//    installs packages or runs one it may fetch (pnpm, npm or yarn install,
+//    i, add or ci; npx, pnpx, npm exec or x, pnpm dlx and yarn dlx; bun
+//    install, i, add or x, and bunx; pip install and python -m pip install;
+//    uv sync, add, run, pip install, tool install and tool run, which sync
+//    or fetch an environment; pipx and uvx; poetry install). A script is
+//    looked for by the name a line gives it from each folder it may run in:
+//    the step's working directory, a folder a literal cd in the run or the
+//    script names, the folder of the script that names it, and the
+//    repository's root; a working directory given by anything but a path
+//    in the repository, which may start with ${{ github.workspace }}, fails
+//    the step, since its scripts cannot be found;
 // 2. no action is given an input that installs dependencies or restores a
 //    cache, one whose name holds "install" or "cache", as pnpm/action-setup's
 //    run_install or actions/setup-node's cache, but set to false or empty,
@@ -31,8 +38,10 @@
 // step's run, a shell or a Python script, and //, /* or * in a Node or
 // TypeScript one; nor the quoted text of a line that starts with echo or
 // printf, a message, though the rest of the line is read, as a pipe after
-// it; nor the text of a test, a file whose name starts with test- or test_
-// or one under a fixtures/ folder, which holds such commands as data. A
+// it, and so is a command substitution inside its double quotes, which the
+// shell runs; a script that a message names is not followed. Nor is the
+// text of a test read, a file whose name starts with test- or test_ or one
+// under a fixtures/ folder, which holds such commands as data. A
 // stated limit: a file a Node or Python script names is not followed,
 // since such a script names others in its prose far more often than it
 // runs them, so a Node or Python script that starts an install through
@@ -53,58 +62,78 @@ const workflows = ".github/workflows"
 
 const installers = [
   /\b(?:pnpm|npm|yarn)\s+(?:[^\s|;&]+\s+)*?(?:install|i|add|ci)\b/u,
-  /\b(?:npx|pnpx|uvx|pipx)\b/u,
-  /\bpnpm\s+dlx\b/u,
+  /\b(?:npx|pnpx|uvx|pipx|bunx)\b/u,
+  /\b(?:pnpm|yarn)\s+dlx\b/u,
+  /\bnpm\s+(?:exec|x)\b/u,
+  /\bbun\s+(?:install|i|add|x)\b/u,
   /\bpip3?\s+install\b/u,
   /\bpython3?\s+(?:-\S+\s+)*-m\s+pip\s+install\b/u,
-  /\buv\s+(?:sync|add|pip\s+install|tool\s+install)\b/u,
+  /\buv\s+(?:[^\s|;&]+\s+)*?(?:sync|add|run|pip\s+install|tool\s+(?:install|run))\b/u,
   /\bpoetry\s+install\b/u
 ]
 const secretNamed = /\bsecrets\s*[.[]|\bsecrets\s*:\s*inherit\b|\btoJSON\s*\(\s*secrets\s*\)/iu
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
+// The command substitutions in <quoted>, a double-quoted word, which the
+// shell runs, joined.
+const substitutions = (quoted) => (quoted.match(/\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`/gu) ?? []).join(" ")
 // The text of <path>'s lines, or a step's run with no path, but its comments,
-// by the file's language, and the quoted text of a message.
+// by the file's language, and the quoted text of a message, all but the
+// command substitutions in its double quotes.
 const commands = (text, path = "") => {
   const comment = /\.(?:mjs|ts)$/u.test(path) ? /^\s*(?:\/\/|\/\*|\*)/u : /^\s*#/u
   return text.split("\n").filter((line) => !comment.test(line)).map((line) =>
-    /^\s*(?:echo|printf)\b/u.test(line) ? line.replaceAll(/'[^']*'|"(?:\\.|[^"\\])*"/gu, "''") : line
+    /^\s*(?:echo|printf)\b/u.test(line)
+      ? line.replaceAll(
+        /'[^']*'|"(?:\\.|[^"\\])*"/gu,
+        (quoted) => quoted.startsWith("\"") ? substitutions(quoted) : "''"
+      )
+      : line
   ).join("\n")
 }
+// The folders a literal cd in <text> names, read from <directory>.
+const cdFolders = (text, directory) =>
+  [...text.matchAll(/(?:^|[\s;&|(])cd\s+(["']?)([\w./-]+)\1(?=$|[\s;&|)])/gmu)].map(([, , folder]) =>
+    join(directory, folder)
+  )
 // Whether <path> is a test's, whose text holds what it checks as data.
 const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
 
 // The repository's files <text> names by a path ending in a script's
-// extension, read against the root and against <from>'s folder, with any
-// of its first folders left out, as `$here/github-api.sh` names a file.
-const namedFiles = (text, from) =>
+// extension, each read from every folder of <folders>, with any of its
+// first folders left out, as `$here/github-api.sh` names a file: every one
+// that exists, since a name may be run from any of them.
+const namedFiles = (text, folders) =>
   [...text.matchAll(/(?:[\w.-]+\/)*[\w.-]+\.(?:sh|mjs|py|ts)\b/gu)].flatMap(([written]) => {
     const parts = written.split("/")
-    const candidates = parts.flatMap((_, index) => {
-      const tail = parts.slice(index).join("/")
-      return [join(dirname(from), tail), tail]
-    })
-    const found = candidates.map((path) => relative(root, resolve(root, path))).find((path) =>
+    const candidates = parts.flatMap((_, index) => folders.map((folder) => join(folder, parts.slice(index).join("/"))))
+    return [...new Set(candidates.map((path) => relative(root, resolve(root, path))))].filter((path) =>
       !path.startsWith("..") && existsSync(join(root, path)) && statSync(join(root, path)).isFile()
     )
-    return found === undefined ? [] : [found]
   })
 
 // Where <run>, run in the folder <directory> of the repository, or a script
 // it names, or one a shell script names in turn, installs, as
-// "<file>: <line>", or undefined where none does.
+// "<file>: <line>", or undefined where none does. A script is looked for
+// from the step's working directory and the folders a literal cd names,
+// which a script it runs inherits, from the folder of the script that
+// names it, and from the root.
 const installingLine = (run, directory, read) => {
   const seen = new Set()
-  const pending = namedFiles(run, join(directory, "the run"))
-  const texts = [["the run", commands(run)]]
+  const ran = commands(run)
+  const inherited = [directory, ...cdFolders(ran, directory)]
+  const pending = namedFiles(ran, [...inherited, ""])
+  const texts = [["the run", ran]]
   while (pending.length > 0) {
     const path = pending.shift()
     if (seen.has(path)) continue
     seen.add(path)
     const text = commands(read(path), path)
     if (!isTest(path)) texts.push([path, text])
-    if (path.endsWith(".sh")) pending.push(...namedFiles(text, path))
+    if (path.endsWith(".sh")) {
+      pending.push(...namedFiles(text, [...inherited, ...cdFolders(text, directory), dirname(path), ""]))
+    }
   }
   for (const [where, text] of texts) {
     const line = text.split("\n").find((each) => installers.some((installer) => installer.test(each)))
@@ -141,7 +170,13 @@ const problems = (edited = {}) => {
       for (const [index, step] of (job.steps ?? []).entries()) {
         const where = `${file}: ${name}, step ${index + 1}`
         if (typeof step.run === "string") {
-          const line = installingLine(step.run, String(step["working-directory"] ?? directory), read)
+          const given = String(step["working-directory"] ?? directory)
+          const folder = given.replace(/^\$\{\{\s*github\.workspace\s*\}\}(?:\/|$)/u, "")
+          if (/[$`]|^\//u.test(folder) || relative(root, resolve(root, folder)).startsWith("..")) {
+            found.push(`1: ${where}: it runs in ${given}, a working directory whose scripts cannot be found`)
+            continue
+          }
+          const line = installingLine(step.run, folder, read)
           if (line !== undefined) found.push(`1: ${where}: it installs, ${line}`)
         }
         if (typeof step.uses !== "string") continue
@@ -166,8 +201,8 @@ const release = `${workflows}/release.yml`
 const macosPython = "      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0\n" +
   "        with:\n          python-version: \"3.13\"\n"
 const draftCheck = "      - name: Check the release's files against the manifest list gave\n"
-// Each edit: the rule it breaks, what it does, the file, the text it
-// replaces and its replacement.
+// Each edit: the rule it breaks, what it does, and its changes, each a file,
+// the text it replaces and its replacement.
 const edits = [
   [
     "1",
@@ -274,6 +309,50 @@ const edits = [
     "      - run: bash build.sh\n        working-directory: infra/image\n      - name: Write the list to the release-list branch\n"
   ],
   [
+    "1",
+    "a script run after a literal cd into infra/image installs",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: cd infra/image && bash build.sh\n      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "1",
+    "a working directory given from the workspace runs build.sh, which installs",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: bash build.sh\n        working-directory: ${{ github.workspace }}/infra/image\n" +
+    "      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "1",
+    "a working directory given by another expression",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: bash build.sh\n        working-directory: ${{ inputs.folder }}\n" +
+    "      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "1",
+    "draft runs the Python SDK's check through uv run, which syncs its environment",
+    release,
+    draftCheck,
+    "      - run: uv run --locked --project sdks/python ruff check\n" + draftCheck
+  ],
+  [
+    "1",
+    "draft prints what an install printed",
+    release,
+    draftCheck,
+    "      - run: |\n          echo \"installed: $(npm ci)\"\n" + draftCheck
+  ],
+  [
+    "1",
+    "draft runs a package through npm exec",
+    release,
+    draftCheck,
+    "      - run: npm exec --yes prettier -- --version\n" + draftCheck
+  ],
+  [
     "2",
     "draft sets pnpm up and has it install the workspace",
     release,
@@ -321,6 +400,12 @@ const fine = [
     draftCheck
   ],
   [
+    "draft prints a message that names a script which installs",
+    release,
+    draftCheck,
+    "      - run: echo \"Read infra/image/build.sh for the build.\"\n" + draftCheck
+  ],
+  [
     "a shell script upload-list runs holds a comment that names an install",
     "infra/release/upload-signed-list.sh",
     "set -euo pipefail\n",
@@ -334,13 +419,35 @@ failures.push(...found.map((problem) => `rule ${problem}`))
 for (const job of ["release.yml: macos", "release.yml: draft", "release.yml: upload-list"]) {
   if (!held.includes(job)) failures.push(`${job} is not among the jobs read, though it can write or names a secret`)
 }
-for (const [rule, what, path, from, to] of edits) {
-  const original = text(path)
-  if (!original.includes(from)) {
-    failures.push(`the edit "${what}": its text is no longer in ${path}`)
-  } else if (
-    !problems({ [path]: original.replace(from, to) }).found.some((problem) => problem.startsWith(`${rule}:`))
-  ) {
+// A wrapper that a write job runs from infra/image, as its working
+// directory, and that runs build.sh from there, which installs.
+const wrapper = {
+  rule: "1",
+  what: "a wrapper run from infra/image runs that folder's build.sh, which installs",
+  changes: [
+    [
+      `${workflows}/release-list.yml`,
+      "      - name: Write the list to the release-list branch\n",
+      "      - run: bash ../release/upload-signed-list.sh\n        working-directory: infra/image\n" +
+      "      - name: Write the list to the release-list branch\n"
+    ],
+    ["infra/release/upload-signed-list.sh", "set -euo pipefail\n", "set -euo pipefail\nbash build.sh\n"]
+  ]
+}
+const breaking = [
+  ...edits.map(([rule, what, path, from, to]) => ({ rule, what, changes: [[path, from, to]] })),
+  wrapper
+]
+for (const { rule, what, changes } of breaking) {
+  const missing = changes.find(([file, old]) => !text(file).includes(old))
+  if (missing !== undefined) {
+    failures.push(`the edit "${what}": its text is no longer in ${missing[0]}`)
+    continue
+  }
+  const edited = Object.fromEntries(
+    changes.map(([file, old, replacement]) => [file, text(file).replace(old, replacement)])
+  )
+  if (!problems(edited).found.some((problem) => problem.startsWith(`${rule}:`))) {
     failures.push(`the edit "${what}" passes, though it breaks rule ${rule}`)
   }
 }
@@ -359,6 +466,6 @@ if (failures.length > 0) {
 }
 process.stdout.write(
   `${held.length} jobs can write or name a secret, each runs on a runner GitHub hosts, none installs or ` +
-    `restores a cache, each checks out without keeping the token, and each of ${edits.length} edits that ` +
+    `restores a cache, each checks out without keeping the token, and each of ${breaking.length} edits that ` +
     `breaks a rule is refused, and each of ${fine.length} that keeps to them passes\n`
 )

@@ -62,7 +62,9 @@ name: Release
 # Since remove-artifacts deletes release-files however draft ended, a
 # failed run is run again whole, with "Re-run all jobs", which makes the
 # files again: "Re-run failed jobs" runs draft without the artifact, and
-# draft then fails, saying so.
+# draft then fails, saying so. Every artifact is uploaded with overwrite,
+# so that one an earlier attempt of the run left, as the list's text when
+# draft refused to make a draft, is replaced rather than refused.
 # test-release-workflow.mjs holds the workflow to these rules, and
 # infra/ci-runner/test-writing-jobs.mjs every workflow to the first.
 on:
@@ -141,6 +143,7 @@ jobs:
           path: ${{ runner.temp }}/release/${{ steps.macos.outputs.name }}
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # The macOS archive's app signed, on a runner GitHub hosts and discards
   # after the job, never on our own runners, which keep what a job leaves
@@ -219,6 +222,7 @@ jobs:
           path: ${{ runner.temp }}/signed/notary-*.json
           if-no-files-found: warn
           retention-days: 90
+          overwrite: true
       # As a tar file, which keeps the bundle's links and modes, as the
       # artifact's zip file would not, and none of macOS's own metadata.
       - name: Give the signed app to the job list
@@ -234,6 +238,7 @@ jobs:
           path: ${{ runner.temp }}/macos-signed.tar
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # The release's files, with SHA256SUMS and the release list, made ready
   # for the draft, once the macOS app is signed, or at once when the release
@@ -341,6 +346,7 @@ jobs:
           path: ${{ runner.temp }}/handed
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # The release's files uploaded to a draft release, from the artifact list
   # gave, on a runner GitHub hosts and discards after the job, never on our
@@ -422,6 +428,7 @@ jobs:
           path: ${{ runner.temp }}/handed/release/release-list.unsigned.json
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
       # The draft's id goes to upload-list, so that the signed list goes to
       # this draft alone, never to one made again under the same tag.
       - name: Upload the files to a draft release
@@ -531,6 +538,7 @@ jobs:
           path: ${{ runner.temp }}/release-list.json
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # The signed list, uploaded to the draft beside the text it signs, by a
   # job of its own on a runner GitHub hosts, which can write the repository

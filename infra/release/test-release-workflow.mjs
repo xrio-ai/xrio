@@ -111,7 +111,9 @@
 //    that move artifacts, and checks what it took before anything else
 //    reads it; and, when the artifact cannot be taken, as when only the
 //    failed jobs are run again after remove-artifacts deleted it, says to
-//    run the release again whole. Run here, list's step writes a manifest
+//    run the release again whole, and every job uploads each artifact with
+//    overwrite, so that running it again whole replaces one an earlier
+//    attempt left. Run here, list's step writes a manifest
 //    that names each file it hands on, and draft's step passes what list
 //    made and refuses a changed file, a file the manifest does not name, a
 //    file it names that is missing, and a SHA-256 of another manifest, or
@@ -911,6 +913,13 @@ const problems = (text) => {
   if (handedTaken[0]?.id !== "take" || retried.length !== 1) {
     found.push("14: draft does not say, when release-files cannot be taken, to run the release again whole")
   }
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith("actions/upload-artifact@") && step.with?.overwrite !== true) {
+        found.push(`14: ${name} uploads ${step.with?.name} without overwrite, which a run again whole would refuse`)
+      }
+    }
+  }
   found.push(...handOffProblems(manifestStep.run ?? "", handOffCheck.run ?? ""))
   return found
 }
@@ -1274,6 +1283,16 @@ const edits = [
     "        if: failure()\n"
   ],
   ["14", "      - id: take\n        uses: actions/download-artifact", "      - uses: actions/download-artifact"],
+  [
+    "14",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: true\n",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json\n          if-no-files-found: error\n          retention-days: 1\n"
+  ],
+  [
+    "14",
+    "          name: release-list-signed\n          path: ${{ runner.temp }}/release-list.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: true\n",
+    "          name: release-list-signed\n          path: ${{ runner.temp }}/release-list.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: false\n"
+  ],
   [
     "14",
     "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n",
