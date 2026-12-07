@@ -6,7 +6,10 @@
 # so tools/check-followed-upstream.sh compares these blobs with the release's:
 # staging refuses a build until every line matches, which a new Chromium
 # version's changes make someone check. A line asks for the follower to be
-# read against its file again when the file changes, not to match it.
+# read against its file again when the file changes, not to match it. The
+# list also names the files Xrio Browser's own credit entries rest on, which
+# args/common.gn and xrio/notices follow: the license tool, what it reads
+# and what it leaves out.
 #
 # One line for each file a follower follows:
 #
@@ -161,3 +164,6 @@ third_party/icu source/data/misc/supplementalData.txt 643973bed642298debf9bcbdcb
 . build/config/compiler/pgo/BUILD.gn d874f9b960a89fb431293048da0a5957c13e12c8 browser/tools/fetch-profiles.sh
 v8 tools/builtins-pgo/download_profiles.py 6b860e552099ef931a5e1435e8b5f5ce40f09e8f browser/tools/fetch-profiles.sh
 v8 gni/v8.gni 3fb7d2964ab15085f60978b283f898c1f7f97d4c browser/tools/common.sh
+. tools/licenses/licenses.py 07ad95387a8fe01f8a7b9a747f4de2911b506527 browser/args/common.gn
+v8 third_party 2eda8b26ce12e407c4398174724f61ad6ce6a448 browser/args/common.gn
+. third_party/fft2d/LICENSE 2bd85506a8cef226c5260c3bcddc5d8b6148ece9 browser/xrio/notices/fft2d/README.chromium

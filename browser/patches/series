@@ -83,3 +83,4 @@ Load-the-separate-media-library-on-macOS.patch
 Write-no-core-files-on-macOS.patch
 Write-no-dump-of-Crashpad-s-handler-on-macOS.patch
 Forward-no-crash-to-macOS-s-crash-reporter.patch
+Declare-the-credits-extra-notice-folders.patch

@@ -1,0 +1,15 @@
+Name: valgrind
+URL: https://valgrind.org/
+Version: 3.6
+License: BSD
+License File: /v8/third_party/valgrind/LICENSE
+Security Critical: no
+Shipped: yes
+
+Description:
+V8 compiles v8/third_party/valgrind/valgrind.h into its x64 code for Linux,
+where the instruction cache flush tells Valgrind about new code. V8's
+README.v8 marks the header as not shipped; this entry lists it all the
+same, since its client requests are in the binary. Chromium's license tool
+does not look inside V8's third_party folder, so this entry adds it with
+V8's copy of its license, and the name and URL that README gives it.
