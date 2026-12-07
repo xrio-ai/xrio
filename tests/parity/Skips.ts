@@ -42,6 +42,15 @@ export const withoutTrustStore =
 export const withoutLangLocale =
   "the browser takes its interface language from LANG and LC_ALL on Linux alone; on macOS it takes the user's language settings, which no test changes"
 
+/**
+ * Why a case that gives the browser a system proxy setting skips off Linux:
+ * it gives it through a KDE desktop's settings in its own home directory,
+ * which Chromium reads on Linux alone; elsewhere the setting is the
+ * machine's, which no test changes.
+ */
+export const withoutDesktopProxySetting =
+  "the system proxy setting this case gives the browser, a KDE desktop's kioslaverc, is read on Linux alone; elsewhere the setting is the machine's, which no test changes"
+
 /** Why a case that times the GPU process's SwiftShader routines skips where it runs another GL. */
 export const withoutSwiftShader = "the GPU process here does not run SwiftShader, whose routines this case times"
 

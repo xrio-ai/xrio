@@ -84,6 +84,17 @@ describe("switches", () => {
     assert.include(Browser.switches({ ...options, headless: false }, "/tmp/p"), "--gpu-sandbox-failures-fatal")
   })
 
+  it("leaves the system's proxy out of the browser's own contexts, on every system", () => {
+    for (const platform of ["linux", "darwin", "win32"] as const) {
+      assert.include(Browser.switches(options, "/tmp/p", platform), "--no-proxy-server", platform)
+      assert.include(
+        Browser.switches({ ...options, headless: false }, "/tmp/p", platform),
+        "--no-proxy-server",
+        platform
+      )
+    }
+  })
+
   it("keeps Crashpad's database in the user data directory", () => {
     assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
   })
