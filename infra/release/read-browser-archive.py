@@ -4,13 +4,15 @@
 from hashlib import file_digest
 import json
 from pathlib import Path
+from shutil import copyfileobj
 import sys
 import tarfile
 
 
-def read(path):
+def read(path, notices=None, spdx=None):
     """Writes the build version, input hash and generated license digests."""
     required = {"xrio-build.json", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"}
+    destinations = {"THIRD_PARTY_NOTICES.html": notices, "xrio-browser.spdx.json": spdx}
     files = {}
     with tarfile.open(path, "r|xz") as tar:
         for member in tar:
@@ -25,6 +27,11 @@ def read(path):
                     if member.size > 65536:
                         sys.exit(f"{path.name} has a build file larger than 64 KiB")
                     files[member.name] = file.read()
+                elif destination := destinations.get(member.name):
+                    with destination.open("x+b") as copy:
+                        copyfileobj(file, copy)
+                        copy.seek(0)
+                        files[member.name] = file_digest(copy, "sha256").hexdigest()
                 else:
                     files[member.name] = file_digest(file, "sha256").hexdigest()
     missing = required - files.keys()
@@ -47,7 +54,9 @@ def read(path):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) not in (2, 4):
+        sys.exit("usage: read-browser-archive.py <archive> [<notices> <spdx>]")
     try:
-        read(Path(sys.argv[1]))
+        read(*map(Path, sys.argv[1:]))
     except (OSError, tarfile.TarError) as error:
         sys.exit(f"{Path(sys.argv[1]).name} cannot be read: {error}")

@@ -13,9 +13,8 @@
 # release's folder, and the same command then passes; and what it refuses
 # before it builds. A macOS build's packing is test-pack.py's.
 #
-# Its stand-in for strip ends pack.py with SIGKILL, as the memory limit
-# would, and only once it has read its parent's command line and found it
-# to be this test's own pack.py; with any other parent, it signals nothing.
+# Its stand-ins for strip and ln interrupt packing and source staging with
+# SIGKILL after checking that the parent is this test's own tool.
 # Since it sends a signal, the test runs only in a container of its own, as
 # CI's static part runs it, and never on a machine shared with other work,
 # a single case or a probe of it included. A case makes a folder read-only,
@@ -278,11 +277,59 @@ grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
 
+# Interrupt the stage after it splits the source and publishes a part, while
+# the archive and the split copy still occupy scratch and the checksum is absent.
+stage_source=$repo/infra/release/stage-source.sh
+source_prefix=$folder/xrio-browser-$version.source
+mkdir "$work/interrupt-stage"
+cat >"$work/interrupt-stage/ln" <<EOF
+#!/usr/bin/env bash
+if [[ \${4:-} == $(printf %q "$source_prefix.sha256") ]]; then
+  parent=()
+  mapfile -d '' -t parent 2>/dev/null </proc/\$PPID/cmdline
+  if [[ \${parent[0]:-} == bash && \${parent[1]:-} == $(printf %q "$stage_source") ]]; then
+    printf '%s\n' "\${3%/*}" >$(printf %q "$work/interrupted-scratch")
+    kill -KILL "\$PPID"
+  fi
+  exit 1
+fi
+exec $(printf %q "$(command -v ln)") "\$@"
+EOF
+chmod +x "$work/interrupt-stage/ln"
+if PATH="$work/interrupt-stage:$PATH" bash "$stage_source" "$folder" "$work" "$src" "$src/$output"; then
+  die "the interrupted source stage succeeded"
+else
+  [[ $? == 137 ]] || die "the source stage did not reach the checksum publication"
+fi
+scratch=$(<"$work/interrupted-scratch")
+[[ ${scratch%/*} == "${folder%/*}" ]] || die "source staging scratch is not beside the release folder"
+[[ -s $scratch/source.tar.xz && -s $scratch/partaaaaaa && $scratch/partaaaaaa -ef $source_prefix.tar.xz.part1 &&
+   ! -e $source_prefix.sha256 ]] || die "the interruption did not leave a split archive and a published part"
+cp "$scratch/sha256" "$work/original-source.sha256"
+# Model the first attempt's disk budget with the archive and its split copy.
+# At split time, any surviving release parts still count toward that budget.
+budget=$(du --bytes --total -- "$scratch/source.tar.xz" "$scratch"/part* | tail -n 1 | cut -f1)
+mkdir "$work/retry-stage"
+cat >"$work/retry-stage/split" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+archive=\${@: -2:1}
+used=\$(du --bytes --total -- "\$archive" $(printf %q "$source_prefix.tar.xz.part")* | tail -n 1 | cut -f1)
+split_size=\$(wc -c <"\$archive")
+((used + split_size <= $budget)) || { echo "split: source staging exceeds the first attempt's disk budget" >&2; exit 1; }
+exec $(printf %q "$(command -v split)") "\$@"
+EOF
+chmod +x "$work/retry-stage/split"
+PATH="$work/retry-stage:$PATH" bash "$stage_source" "$folder" "$work" "$src" "$src/$output"
+[[ ! -e $scratch ]] || die "staging did not reclaim populated scratch after interruption"
+cmp "$work/original-source.sha256" "$source_prefix.sha256"
+
 # Use the extracted build wrapper and packer as the rebuilding guide does.
 # The fixture checkout supplies the Git history, and the same external tool
 # stand-ins do the compilation. Its no-profile rebuild still writes both
 # the SPDX document and the build record that the packer requires.
-python3 -B "$tools/source-archive.py" pack "$work/source.tar.xz" "$src" --build "$src/$output"
+cp "$source_prefix.tar.xz.part1" "$work/source.tar.xz"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"
 cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
@@ -371,6 +418,8 @@ bash "$repo/infra/release/release-files.sh" "$work" "$version" "$folder" "$work/
 }
 cmp -s "$folder/$name.tar.xz" "$work/gathered/$name.tar.xz" || die "release-files.sh did not take the archive"
 [[ ! -e $work/gathered/$name.record.json ]] || die "the record is among the release's files"
+cmp "$folder/xrio-browser-$version.source.tar.xz.part1" "$work/gathered/xrio-browser-$version.source.tar.xz.part1"
+[[ ! -e $work/gathered/xrio-browser-$version.source.sha256 ]] || die "the source build's checksum record is among the release's files"
 
 # What it refuses before building: an archive or a record of this build in
 # the folder already; with --location-database, a database there already;

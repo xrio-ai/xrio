@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 
 from pack import PROFILE_HEADS
-from source_inputs import BUILD_RECORD, MANIFEST, REPOSITORY, SOURCE_FILES
+from source_inputs import ANGLE_METAL_CACHE, BUILD_RECORD, MANIFEST, REPOSITORY, SOURCE_FILES
 from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles, prepare_source_manifest, record_source_manifest
 
 
@@ -35,7 +35,8 @@ Each platform's manifest under `platforms/` identifies the source trees,
 toolchain versions and download recipes used by its binary. Set up the
 toolchains for your platform using those versions and Chromium's build
 guide for Linux, macOS or cross-compiling for Windows. Use the recipes in
-`DEPS` for Chromium's downloaded build tools. Keep this archive's source
+`DEPS` for Chromium's downloaded build tools and the macOS ANGLE shader
+cache identified in the macOS manifest. Keep this archive's source
 files when setting up the tools. From the archive root, run
 `gclient config --name src https://chromium.googlesource.com/chromium/src.git`
 so depot_tools finds the source tree.
@@ -113,6 +114,8 @@ def refuse_excluded(name, profile_names):
     directory = f"/{path}/"
     if "/third_party/unrar/" in directory:
         raise SourceArchiveError(f"archive holds UnRAR: {name}")
+    if f"/{path}".endswith(f"/{ANGLE_METAL_CACHE}"):
+        raise SourceArchiveError(f"archive holds the downloaded macOS ANGLE shader cache: {name}")
     in_profile_directory = any(part in directory for part in PROFILE_DIRECTORIES) and path.name.endswith((".profile", ".profdata"))
     if path.name in profile_names or in_profile_directory:
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
@@ -398,6 +401,8 @@ def main():
     check.add_argument("archive", type=Path)
     check.add_argument("--src", type=Path)
     check.add_argument("--build", type=Path, action="append")
+    check.add_argument("--record", nargs=2, action="append", default=[], metavar=("SYSTEM", "SHA256"),
+                       help="require the given build record in the archive")
     pack = commands.add_parser("pack", help="pack the source of recorded builds")
     pack.add_argument("archive", type=Path)
     pack.add_argument("src", type=Path)
@@ -416,13 +421,16 @@ def main():
         if args.command == "check":
             if bool(args.build) != bool(args.src):
                 raise SourceArchiveError("--src and --build are required together")
+            expected, tracked, modes = {}, None, {}
             if args.build:
                 trees, _, expected, modes = archive_plan(args.build)
                 repositories = git_entries(args.src, trees)
                 tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
-                check_archive(args.archive, expected, tracked, modes)
-            else:
-                check_archive(args.archive)
+            for system, digest in args.record:
+                if system not in ("linux", "mac", "win") or not re.fullmatch("[0-9a-f]{64}", digest):
+                    raise SourceArchiveError("--record requires linux, mac or win and a SHA-256 digest")
+                require_digest(expected, f"platforms/{system}/{BUILD_RECORD}", digest)
+            check_archive(args.archive, expected, tracked, modes)
         elif args.command == "pack":
             pack_archive(args.archive, args.src, args.build)
         elif args.command == "prepare":

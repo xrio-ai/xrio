@@ -2848,6 +2848,14 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
         return held, sorted(path.name for path in self.root.iterdir())
 
     def test_puts_the_signed_archive_in_place_and_writes_its_sums_again_in_their_order(self):
+        compliance = {
+            f"{MAC_ARCHIVE.removesuffix('.tar.xz')}.notices.html": b"notices",
+            f"{MAC_ARCHIVE.removesuffix('.tar.xz')}.spdx.json": b"SPDX document",
+            f"xrio-browser-{VERSION}.source.tar.xz.part1": b"source part",
+        }
+        for name, contents in compliance.items():
+            (self.release / name).write_bytes(contents)
+        self.write_sums(LINUX_ARCHIVE, MAC_ARCHIVE, *compliance)
         tar = self.signed_tar()
         expected = self.root / "expected.tar.xz"
         pack.pack_signed(self.unsigned, tar, expected, self.fixture.repo)
@@ -2857,7 +2865,13 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
         self.assertEqual((self.release / MAC_ARCHIVE).read_bytes(), expected.read_bytes())
         self.assertEqual((self.release / LINUX_ARCHIVE).read_bytes(), b"linux")
         sums = [line.split(" *") for line in (self.release / "SHA256SUMS").read_text().splitlines()]
-        self.assertEqual(sums, [[sha256(b"linux"), LINUX_ARCHIVE], [sha256(expected.read_bytes()), MAC_ARCHIVE]])
+        self.assertEqual(sums, [
+            [sha256(b"linux"), LINUX_ARCHIVE],
+            [sha256(expected.read_bytes()), MAC_ARCHIVE],
+            *([sha256(contents), name] for name, contents in compliance.items()),
+        ])
+        for name, contents in compliance.items():
+            self.assertEqual((self.release / name).read_bytes(), contents)
         self.assertEqual(self.files()[1], beside)
 
     def test_changes_nothing_when_pack_py_refuses_the_signed_app(self):
