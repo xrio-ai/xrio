@@ -151,8 +151,9 @@ for archive in "${archives[@]}"; do
     const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
     const hex = (length) => `[0-9a-f]{${length}}`
     // build.sh writes these lines, as browser/tools/common.sh has it: the
-    // inputs, the variant, the revisions compiled, and what identifies the
-    // browser, the whole app and its packaging folder on macOS.
+    // inputs, the variant, the revisions compiled, the two license outputs,
+    // and what identifies the browser: the app and its packaging folder on macOS.
+    const licenses = `notices ${hex(64)}\nspdx ${hex(64)}\n`
     const identity = platform.startsWith("darwin-")
       ? `chrome_app ${hex(64)}\nchrome_packaging ${hex(64)}`
       : `chrome ${hex(64)}`
@@ -160,7 +161,7 @@ for archive in "${archives[@]}"; do
     const revisions = dependencies.split("\n").filter((path) => path !== "")
       .map((path) => `dependency ${literal(path)} ${hex(40)}\n`).join("")
     const chromeBuild = new RegExp(
-      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n${revisions}${identity}\n?$`,
+      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n${revisions}${licenses}${identity}\n?$`,
     )
     let record
     try { record = JSON.parse(text) } catch { record = undefined }

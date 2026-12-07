@@ -182,7 +182,13 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
   it.effect("installs a newer security build this release runs, whose archive matches the list, beside the one it ran", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const archive = yield* archiveOf(library)
+      const licenses = {
+        LICENSE: "Fixture license\n",
+        NOTICE: "Fixture notice\n",
+        "THIRD_PARTY_NOTICES.html": "<p>Fixture credits</p>\n",
+        "xrio-browser.spdx.json": "{\"spdxVersion\":\"SPDX-2.2\"}\n"
+      }
+      const archive = yield* archiveOf(library, { licenses })
       const { list } = yield* releases([{ version: library, archive }])
       const { browser, contents, currentFile, directory, update } = yield* setUp
       const ran = yield* update(list, "--browser", browser)
@@ -202,6 +208,9 @@ describe.skipIf(process.platform === "win32")("xrio browser update", () => {
         executable: "chrome"
       })
       assert.strictEqual(yield* fileSystem.readFileString(installed), browserScript(library))
+      for (const [name, text] of Object.entries(licenses)) {
+        assert.strictEqual(yield* fileSystem.readFileString(`${dirname(installed)}/${name}`), text)
+      }
       // Private to this user, as the state directory is.
       assert.strictEqual((yield* fileSystem.stat(directory)).mode & 0o777, 0o700)
       // With no setting naming a browser, xrio runs the one installed, and a second update finds it current.

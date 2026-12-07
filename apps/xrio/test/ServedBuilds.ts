@@ -80,6 +80,8 @@ interface ArchiveOptions {
   readonly link?: string
   /** Adds `locales`, a folder of mode 0555 holding a file, whose entries its user may not remove. */
   readonly readOnlyFolder?: boolean
+  /** The license files carried at the archive's top, by name and contents. */
+  readonly licenses?: Readonly<Record<string, string>>
   /**
    * The Persona library it carries: the Engine's own, made for `version`, by
    * default; that one with each entry passed through this; a folder with no
@@ -115,6 +117,10 @@ export const archiveOf = (version: string, options: ArchiveOptions = {}) =>
       yield* fileSystem.symlink(options.link, executable)
     }
     yield* fileSystem.writeFileString(`${folder}/resources.pak`, "x".repeat(4_096))
+    for (const [name, text] of Object.entries(options.licenses ?? {})) {
+      yield* fileSystem.writeFileString(`${folder}/${name}`, text)
+      top.push(name)
+    }
     if (options.readOnlyFolder !== true) {
       return execFileSync("tar", ["-czf", "-", "-C", folder, ...top])
     }

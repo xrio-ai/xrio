@@ -209,6 +209,8 @@ chromeBuild:inputs|"inputs 0000"|gives no whole record of a release build of the
 chromeBuild:variant|"variant dcheck"|gives no whole record of a release build
 chromeBuild:source|-|gives no whole record of a release build
 chromeBuild:dependency|-|gives no whole record of a release build
+chromeBuild:notices|-|gives no whole record of a release build
+chromeBuild:spdx|-|gives no whole record of a release build
 chromeBuild:chrome|"dependency third_party/unpatched eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
 chromeBuild:chrome|-|gives no whole record of a release build
 chromeBuild:chrome|"chrome_app cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\nchrome_packaging dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"|gives no whole record of a release build
