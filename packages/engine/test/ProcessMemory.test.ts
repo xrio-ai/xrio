@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import * as ProcessMemory from "../src/ProcessMemory.ts"
 import * as FfiProcess from "./FfiProcess.ts"
+import { holding } from "./HeldMemory.ts"
 
 // Sizes up to the largest a number holds exactly, which a process's memory
 // never nears.
@@ -49,13 +50,16 @@ describe("libprocReader", () => {
 
   it.effect("takes a process the system does not answer for to have ended once it is gone or exited", () =>
     Effect.gen(function*() {
-      // Gone: the system lists no such process.
-      assert.isUndefined(yield* ProcessMemory.libprocReader(libproc(undefined)).bytesOf(7))
+      // Gone: the system lists no such process, and no such process is left to signal.
+      assert.isUndefined(yield* ProcessMemory.libprocReader(libproc(undefined), () => true).bytesOf(7))
       // Exited and not yet reaped (SZOMB).
-      assert.isUndefined(yield* ProcessMemory.libprocReader(libproc(undefined, 5)).bytesOf(7))
+      assert.isUndefined(yield* ProcessMemory.libprocReader(libproc(undefined, 5), () => false).bytesOf(7))
       // Running (SRUN), as another user's process is: its memory is unread, not none.
-      const unread = yield* Effect.flip(ProcessMemory.libprocReader(libproc(undefined, 2)).bytesOf(7))
-      assert.deepStrictEqual([unread._tag, unread.id], ["MemoryUnread", 7])
+      const running = yield* Effect.flip(ProcessMemory.libprocReader(libproc(undefined, 2), () => true).bytesOf(7))
+      assert.deepStrictEqual([running._tag, running.id], ["MemoryUnread", 7])
+      // Listed by neither call, yet still there to signal: unread, not none.
+      const unlisted = yield* Effect.flip(ProcessMemory.libprocReader(libproc(undefined), () => false).bytesOf(7))
+      assert.deepStrictEqual([unlisted._tag, unlisted.id], ["MemoryUnread", 7])
     }))
 })
 
@@ -70,10 +74,13 @@ const kernel = (
   options: {
     readonly opens: boolean
     readonly exitCode?: number
+    /** The exit code once its memory has been asked for, as of a process that ended in between: `exitCode` if not given. */
+    readonly exitCodeAfter?: number
     readonly counters?: { readonly privateBytes: number; readonly fill: number }
   }
 ) => {
   const open = new Set<bigint>()
+  let asked = false
   return {
     open,
     functions: {
@@ -86,11 +93,12 @@ const kernel = (
       },
       CloseHandle: (handle: bigint) => Number(open.delete(handle)),
       GetExitCodeProcess: (_process: bigint, code: Buffer) => {
-        code.writeUInt32LE(options.exitCode ?? 259, 0)
+        code.writeUInt32LE((asked ? options.exitCodeAfter : undefined) ?? options.exitCode ?? 259, 0)
         return 1
       },
       K32GetProcessMemoryInfo: (_process: bigint, buffer: Buffer, size: number) => {
         assert.deepStrictEqual([buffer.readUInt32LE(0), size], [80, 80])
+        asked = true
         if (options.counters === undefined) return 0
         buffer.fill(options.counters.fill, 4)
         buffer.writeBigUInt64LE(BigInt(options.counters.privateBytes), 72)
@@ -121,35 +129,17 @@ describe("windowsReader", () => {
       // One that will not open and has not ended is unread, not none.
       const refused = yield* Effect.flip(ProcessMemory.windowsReader(unopened.functions, () => false).bytesOf(7))
       assert.deepStrictEqual([refused._tag, refused.id], ["MemoryUnread", 7])
-      // So is one whose memory the system does not give.
+      // One that ended between the check that it runs and the read of its memory has ended.
+      const endedBetween = kernel({ opens: true, exitCodeAfter: 0 })
+      assert.isUndefined(yield* ProcessMemory.windowsReader(endedBetween.functions).bytesOf(7))
+      assert.strictEqual(endedBetween.open.size, 0)
+      // One still running whose memory the system does not give is unread.
       const unanswered = kernel({ opens: true })
       const unread = yield* Effect.flip(ProcessMemory.windowsReader(unanswered.functions).bytesOf(7))
       assert.deepStrictEqual([unread._tag, unread.id], ["MemoryUnread", 7])
       assert.strictEqual(unanswered.open.size, 0)
     }))
 })
-
-/**
- * A Node process that holds `mebibytes` of memory it has written, so that
- * every system counts it as the process's own, until the scope closes.
- */
-const holding = (mebibytes: number) =>
-  Effect.gen(function*() {
-    const child = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        spawn(process.execPath, [
-          "-e",
-          `globalThis.held = Buffer.alloc(${mebibytes} * 1024 * 1024, 1); process.stdout.write("ready");`
-          + " setInterval(() => {}, 60000)"
-        ], { stdio: ["ignore", "pipe", "ignore"] })
-      ),
-      (started) => Effect.sync(() => started.kill())
-    )
-    yield* Effect.callback<void>((resume) => {
-      child.stdout.once("data", () => resume(Effect.void))
-    })
-    return child.pid ?? -1
-  })
 
 /** A process that has ended: started, then waited for, so that Node has reaped it. */
 const endedProcess = Effect.callback<number>((resume) => {

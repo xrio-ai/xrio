@@ -91,8 +91,8 @@ const ended = (error: PlatformError.PlatformError) =>
 export const procReader = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const reader: Reader = {
-    bytesOf: (id) =>
-      fileSystem.readFileString(`/proc/${id}/smaps_rollup`).pipe(
+    bytesOf: Effect.fn("BrowserMemory.proportionalSetSizeOf")(function*(id: number) {
+      return yield* fileSystem.readFileString(`/proc/${id}/smaps_rollup`).pipe(
         Effect.flatMap(parseSmapsRollup),
         Effect.catchIf(
           (error) => error._tag === "PlatformError" && ended(error),
@@ -100,6 +100,7 @@ export const procReader = Effect.gen(function*() {
         ),
         Effect.mapError((error) => new MemoryUnread({ id, reason: error.message }))
       )
+    })
   }
   return reader
 })

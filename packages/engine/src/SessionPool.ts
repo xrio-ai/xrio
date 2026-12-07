@@ -84,7 +84,8 @@ export interface SessionPoolOptions {
   /**
    * How the memory of a browser's processes is read for `maxMemoryMiB`: the
    * system's own way if not given (`ProcessMemory.reader`). Another is for
-   * tests of a system the pool does not run on.
+   * tests of a reader that cannot be made, which no system the tests run on
+   * gives.
    */
   readonly memory?: Effect.Effect<BrowserMemory.Reader, ProcessMemory.MemoryUnreadable, FileSystem.FileSystem>
   /**
@@ -947,16 +948,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const limits = yield* BrowserHealth.decodeLimits(options.browserLimits)
   // How its browsers' memory is read for `maxMemoryMiB`. Where it cannot be,
   // which no system the Engine runs on gives once the Relay has started, the
-  // limit does not apply, and the log says so once, as the pool starts.
-  const memory = yield* (options.memory ?? ProcessMemory.reader()).pipe(
-    Effect.catchTag("MemoryUnreadable", ({ reason }) =>
-      Effect.as(
-        Effect.logWarning("The browsers' memory cannot be read here, so their memory limit does not apply").pipe(
-          Effect.annotateLogs({ reason })
-        ),
-        undefined
-      ))
-  )
+  // pool does not start, rather than run with a limit that does nothing.
+  const memory = yield* options.memory ?? ProcessMemory.reader()
   const browserHost = options.host ?? host
   // The route now, so that a mistake shows before the browser starts, not
   // with the first Session. The country its user name asks the proxy for,
