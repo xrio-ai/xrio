@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Checks release-build.sh on Linux, with the real build.sh, pack.py and
+# fetch-location-database.sh, and stand-ins for Chromium's gn and autoninja,
+# for the scripts that fetch the optimization profiles and for DB-IP's
+# server, so that nothing is compiled or downloaded: that a run builds the
+# release into an output directory it makes, packs that build in the same
+# run and writes the record that infra/release/release-files.sh takes the
+# archive by, which it then takes; that a run the build wrapper starts
+# again in the same scope goes on in the folder it made; that a run that
+# fails once it has built, as for space, leaves hidden files alone in the
+# release's folder, and the same command then passes; and what it refuses
+# before it builds. A macOS build's packing is test-pack.py's.
+#
+# Its stand-in for strip ends pack.py with SIGKILL, as the memory limit
+# would, and only once it has read its parent's command line and found it
+# to be this test's own pack.py; with any other parent, it signals nothing.
+# Since it sends a signal, the test runs only in a container of its own, as
+# CI's static part runs it, and never on a machine shared with other work,
+# a single case or a probe of it included. A case makes a folder read-only,
+# so it runs as a user other than root, as the CI runner's image does.
+set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+die() {
+  echo "test-release-build.sh: $*" >&2
+  exit 1
+}
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
+  *) die "runs on Linux alone, on x86_64 or aarch64" ;;
+esac
+(($(id -u) != 0)) || die "runs as a user other than root, who could write into a read-only folder"
+
+work=$(mktemp -d)
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+# A copy of the repository with what a build and its packing read, its
+# browser/ without patches to dependencies, which the fixture checkout does
+# not pin, as test-build-targets.sh has it.
+cp -R "$repo/browser" "$work/browser"
+find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
+mkdir -p "$work/infra/ci-runner" "$work/packages/engine/tools" "$work/apps/xrio" "$work/bin"
+cp "$repo/infra/ci-runner/browser-inputs.sh" "$work/infra/ci-runner/"
+cp -R "$repo/packages/engine/personas" "$work/packages/engine/personas"
+cp "$repo/packages/engine/tools/fetch-location-database.sh" "$work/packages/engine/tools/"
+cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/apps/xrio/"
+tools=$work/browser/tools
+version=$(<"$repo/browser/chromium_version.txt")
+name=xrio-browser-$version-$platform
+
+# A checkout of the pinned version made with gclient, with Chromium's Linux
+# installer module as a stand-in, committed, since pack.py reads it from the
+# revision the build compiled, and the profiles' fetchers.
+src=$work/chromium/src
+mkdir -p "$src/chrome/installer/linux/common"
+: >"$work/chromium/.gclient"
+IFS=. read -r major minor build patch <<<"$version"
+printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
+cp "$here/fixtures/installer.py" "$src/chrome/installer/linux/common/installer.py"
+git -C "$src" init -q
+git -C "$src" config user.name "Release build test"
+git -C "$src" config user.email "test@example.invalid"
+git -C "$src" add chrome
+git -C "$src" commit -q -m "Release fixture"
+git -C "$src" tag "$version"
+git -C "$src" switch -q -c xrio
+python3 "$here/fixtures/profiles.py" "$src" "$work/browser"
+python3 "$here/fixtures/profiles.py" gn "$work/profiles-gn"
+
+# gn: the profiles' stand-in, but for desc, which names chrome's runtime
+# dependencies, as pack.py asks, and records the folder it was asked of.
+cat >"$work/bin/gn" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == desc ]]; then
+  [[ $# == 4 && $3 == //chrome:chrome && $4 == runtime_deps ]] || { echo "unexpected: gn $*" >&2; exit 1; }
+  echo "$2" >>"$XRIO_TEST_DESCRIBED"
+  printf '%s\n' ./chrome ./chrome_crashpad_handler ./libffmpeg.so resources.pak icudtl.dat locales/en-US.pak
+  exit 0
+fi
+exec "$XRIO_TEST_PROFILES_GN" "$@"
+EOF
+# autoninja: writes what Chromium's installer installs, binaries as ELF files
+# with a symbol table, the files of bash, which build.sh runs as chrome; and
+# records the folder and the targets. With XRIO_TEST_FAIL_BUILD, it writes
+# them and fails, as a build the memory limit ended.
+cat >"$work/bin/autoninja" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == -C ]]
+out=$2
+shift 2
+echo "$out $*" >>"$XRIO_TEST_BUILDS"
+mkdir -p "$out/locales"
+for binary in chrome chrome_crashpad_handler chrome_management_service chrome_sandbox libffmpeg.so; do
+  objcopy --add-symbol xrio_test=.text:0 "$(readlink -f "$(command -v bash)")" "$out/$binary"
+  chmod 755 "$out/$binary"
+done
+printf resources >"$out/resources.pak"
+printf icu >"$out/icudtl.dat"
+printf en >"$out/locales/en-US.pak"
+[[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
+EOF
+# curl: serves a small database, as DB-IP does, a copy of which it leaves in
+# XRIO_TEST_SERVED; with XRIO_TEST_NO_NETWORK, fails as with no network.
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n ${XRIO_TEST_NO_NETWORK:-} ]]; then
+  echo "curl: (6) Could not resolve host" >&2
+  exit 6
+fi
+while (($# > 1)); do
+  if [[ $1 == --output ]]; then output=$2; fi
+  shift
+done
+printf 'database' | gzip >"$output"
+cp "$output" "$XRIO_TEST_SERVED"
+printf 200
+EOF
+# strip: the system's, which pack.py runs; with XRIO_TEST_KILL_PACK, it ends
+# pack.py with SIGKILL instead, as the memory limit would, so that pack.py
+# leaves its scratch folder where it packed. It reads its parent's command
+# line right before, and signals it only when it is python3 -B running this
+# test's own pack.py, as release-build.sh starts it; any other parent, one
+# that took pack.py's place once pack.py ended among them, it leaves alone,
+# and fails.
+cat >"$work/bin/strip" <<EOF
+#!/usr/bin/env bash
+if [[ -n \${XRIO_TEST_KILL_PACK:-} ]]; then
+  parent=()
+  mapfile -d '' -t parent 2>/dev/null </proc/\$PPID/cmdline
+  if [[ \${parent[0]:-} == python3 && \${parent[1]:-} == -B && \${parent[2]:-} == $(printf %q "$tools/pack.py") ]]; then
+    kill -KILL "\$PPID"
+  else
+    echo "strip: \$PPID is not this test's pack.py; signalled nothing" >&2
+  fi
+  exit 1
+fi
+exec $(printf %q "$(command -v strip)") "\$@"
+EOF
+chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl" "$work/bin/strip"
+export PATH="$work/bin:$PATH" XRIO_TEST_PROFILES_GN=$work/profiles-gn/gn
+export XRIO_TEST_DESCRIBED=$work/described.txt XRIO_TEST_BUILDS=$work/builds.txt XRIO_TEST_SERVED=$work/served
+# One font, already in the font cache, in place of the real list, which
+# would be downloaded, as test-build-targets.sh has it.
+printf 'Font fixture\n' >"$work/Fixture.ttf"
+font_sha256=$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)
+printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf\n' "$font_sha256" >"$work/browser/fonts/sources.txt"
+mkdir -p "$work/font-cache/downloads"
+cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.invalid/Fixture.ttf | sha256sum | cut -c1-32)"
+export XRIO_FONT_CACHE=$work/font-cache
+unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT
+
+# The stand-in strip, asked to end pack.py, signals no other parent: started
+# from a shell of the test's own, it fails, and that shell lives on.
+alive=$(XRIO_TEST_KILL_PACK=1 bash -c '"$1"; echo "alive $?"' bash "$work/bin/strip" 2>"$work/strip.log") || true
+[[ $alive == "alive 1" ]] || die "the stand-in strip ended a parent other than pack.py, or did not fail: '$alive'"
+grep -qF "is not this test's pack.py; signalled nothing" "$work/strip.log" ||
+  die "the stand-in strip did not say it signalled nothing: $(<"$work/strip.log")"
+
+# Runs release-build.sh from the test's folder, where a relative FOLDER lies.
+release_build() { # [<argument>...]
+  rm -f "$XRIO_TEST_BUILDS"
+  (cd "$work" && "$tools/release-build.sh" "$@") >"$work/log" 2>&1
+}
+outputs() { if [[ -d $src/out ]]; then find "$src/out" -mindepth 1 -maxdepth 1 -name 'release-*' | LC_ALL=C sort; fi; }
+built() { # <why>
+  release_build "${@:2}" || {
+    cat "$work/log" >&2
+    die "$1 was refused"
+  }
+}
+# Checks that a run is refused, with its reason, having built nothing and
+# made no output directory.
+refused() { # <what the refusal says> <the case> [<argument>...]
+  local before
+  before=$(outputs)
+  if release_build "${@:3}"; then die "not refused: $2"; fi
+  grep -qF -- "$1" "$work/log" || {
+    cat "$work/log" >&2
+    die "refused without saying \"$1\": $2"
+  }
+  [[ ! -e $XRIO_TEST_BUILDS ]] || die "built before refusing: $2"
+  [[ $(outputs) == "$before" ]] || die "made an output directory before refusing: $2"
+}
+field() { # <record> <field>
+  node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]])' "$1" "$2"
+}
+# Checks the record of the archive in <folder>: its archive's name and
+# SHA-256, the run, build.sh's record of the build, as the run's output
+# directory holds it, and the database it names, the one in <folder> or
+# none.
+check_record() { # <folder> <run>
+  local record=$1/$name.record.json output=out/release-$2 database=
+  [[ $(field "$record" archive) == "$name.tar.xz" ]] || die "the record names another archive"
+  [[ $(field "$record" sha256) == "$(sha256sum <"$1/$name.tar.xz" | cut -d' ' -f1)" ]] ||
+    die "the record gives another SHA-256 than the archive's"
+  [[ $(field "$record" run) == "$2" ]] || die "the record names another run than $2"
+  if [[ -e $1/dbip-city-lite.mmdb.gz ]]; then database=$(sha256sum <"$1/dbip-city-lite.mmdb.gz" | cut -d' ' -f1); fi
+  [[ $(field "$record" locationDatabase) == "$database" ]] || die "the record names another database than $1's"
+  [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
+    die "the record does not hold build.sh's record of the build"
+  [[ $(<"$XRIO_TEST_DESCRIBED") == "$output" ]] || die "pack.py read another folder than $output: $(<"$XRIO_TEST_DESCRIBED")"
+}
+
+# A run where nothing names it, as on a Mac, with the database, whose
+# download fails: it downloads before it builds, so nothing is built and
+# nothing is put in the release's folder, which it has not made yet.
+folder=$work/releases/browser-$version
+before=$(outputs)
+XRIO_TEST_NO_NETWORK=1 release_build --location-database "$src" "releases/browser-$version/" &&
+  die "a run whose download failed passed"
+[[ ! -e $XRIO_TEST_BUILDS && ! -e $folder ]] || die "a run whose download failed built, or made the release's folder"
+[[ $(outputs) != "$before" ]] || die "a run whose download failed made no output directory of its own"
+# The command again, with the folder written as ./releases/browser-<version>,
+# a path the download's script would refuse for its own, since it holds a .
+# folder: it builds chrome alone, of the release variant, in a
+# folder it makes and names after the run, packs it into the release's
+# folder, which it makes, and records it there; and keeps DB-IP's file in
+# that folder and the database beside it.
+built "a run of its own" --location-database "$src" "./releases/browser-$version/"
+output=$(sed -n 's/^\(out\/release-local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
+[[ -n $output && $(wc -l <"$XRIO_TEST_BUILDS") == 1 ]] ||
+  die "it did not build chrome alone in a folder named after its run: $(<"$XRIO_TEST_BUILDS")"
+grep -qxF "variant release" "$src/$output/XRIO_CHROME_BUILD.txt" || die "it did not build the release variant"
+run=${output#out/release-}
+grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it made does not name its run"
+grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_BUILD.txt" ||
+  die "the folder it made does not name the release's folder"
+check_record "$folder" "$run"
+cmp -s "$work/served" "$folder/dbip-city-lite.mmdb.gz" || die "DB-IP's file was not kept in the release's folder"
+[[ $(<"$folder.mmdb") == database ]] || die "the database was not written beside the release's folder"
+# The record's archive is the one release-files.sh takes into a release, and
+# the record is not among the release's files.
+echo no >"$folder/security"
+bash "$repo/infra/release/release-files.sh" "$work" "$version" "$folder" "$work/gathered" "$work/notes.md" \
+  >"$work/gathered.txt" 2>&1 || {
+  cat "$work/gathered.txt" >&2
+  die "release-files.sh refused what release-build.sh made"
+}
+cmp -s "$folder/$name.tar.xz" "$work/gathered/$name.tar.xz" || die "release-files.sh did not take the archive"
+[[ ! -e $work/gathered/$name.record.json ]] || die "the record is among the release's files"
+
+# What it refuses before building: an archive or a record of this build in
+# the folder already; with --location-database, a database there already;
+# an output directory of the run's name that the run did not make, or that
+# names another run; a run that names no folder; and a system it builds
+# for no release on.
+for file in "$name.tar.xz" "$name.record.json"; do
+  mkdir -p "$work/other"
+  touch "$work/other/$file"
+  refused "$work/other/$file exists already" "a folder that holds $file" "$src" "$work/other"
+  rm -r "$work/other"
+done
+mkdir -p "$work/other"
+touch "$work/other/dbip-city-lite-2026-11.mmdb.gz"
+refused "holds a location database already" "a folder with a database" --location-database "$src" "$work/other"
+rm -r "$work/other"
+# With --location-database, a FOLDER.mmdb that is a folder, or a link,
+# which mv would put the database inside.
+mkdir "$work/other.mmdb"
+refused "$work/other.mmdb exists and is not a regular file" "a folder at FOLDER.mmdb" \
+  --location-database "$src" "$work/other"
+rmdir "$work/other.mmdb"
+ln -s "$work/served" "$work/other.mmdb"
+refused "$work/other.mmdb exists and is not a regular file" "a link at FOLDER.mmdb" \
+  --location-database "$src" "$work/other"
+rm "$work/other.mmdb"
+mkdir -p "$src/out/release-unmade"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory the run did not make" \
+  "$src" "$work/other"
+printf 'run another\nfolder %s\nmade 2026-12-07T06:00:00Z\n' "$work/other" >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory another run made" \
+  "$src" "$work/other"
+printf 'run unmade\nfolder %s\nmade 2026-12-07T06:00:00Z\n' "$work/elsewhere" >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it for $work/other" \
+  "an output directory the run made for another folder" "$src" "$work/other"
+XRIO_BUILD_UNIT=../escape refused "is not a folder's name" "a run that names no folder" "$src" "$work/other"
+refused "FOLDER is empty" "an empty folder" "$src" ""
+for named in . "$work/other/.." "$work/other/./"; do
+  refused "$named does not end in a folder's own name" "a folder named $named" "$src" "$named"
+done
+refused "usage: release-build.sh" "no folder" "$src"
+mkdir -p "$work/uname"
+# shellcheck disable=SC2016 # The stand-in's own text.
+printf '#!/usr/bin/env bash\n[[ $1 == -s ]] && echo FreeBSD || echo amd64\n' >"$work/uname/uname"
+chmod +x "$work/uname/uname"
+PATH="$work/uname:$PATH" refused "no release is built on FreeBSD amd64" "another system" "$src" "$work/other"
+[[ ! -e $work/other ]] || die "a refused run made its folder"
+
+# A run the build wrapper starts again in the same scope, as when the memory
+# limit ended its build or its pack: the build fails and leaves its folder;
+# the run goes on there and its pack is ended, which leaves pack.py's scratch
+# folder in the run's folder and nothing in the release's; to that the test
+# adds the whole archive of another build, which an ended run can leave
+# there too; the run goes on again, made at the time it gave, packs anew,
+# and leaves nothing but the archive and its record in the release's folder;
+# and its record says so.
+unit=xrio-build-20261207T060000Z-1.scope
+XRIO_BUILD_UNIT=$unit XRIO_TEST_FAIL_BUILD=1 release_build "$src" "$work/retried" && die "a failed build was not a failed run"
+made=$(sed -n 's/^made //p' "$src/out/release-$unit/XRIO_RELEASE_BUILD.txt")
+[[ -n $made && ! -e $work/retried/$name.tar.xz ]] || die "a failed build left no folder of its run, or an archive"
+XRIO_BUILD_UNIT=$unit XRIO_TEST_KILL_PACK=1 release_build "$src" "$work/retried" && die "an ended pack was not a failed run"
+[[ -n $(compgen -G "$src/out/release-$unit/.packing-*") ]] || die "the ended pack left no scratch folder in the run's folder"
+[[ -z $(ls -A "$work/retried") ]] || die "an ended pack left something in the release's folder: $(ls -A "$work/retried")"
+printf 'an archive of another build\n' >"$src/out/release-$unit/$name.tar.xz"
+rm "$XRIO_TEST_DESCRIBED"
+XRIO_BUILD_UNIT=$unit built "a run started again" "$src" "$work/retried"
+grep -qF "the run $unit goes on in $src/out/release-$unit, which it made at $made" "$work/log" ||
+  die "it did not say it goes on in the folder it made"
+[[ $(ls -A "$work/retried") == "$name.record.json"$'\n'"$name.tar.xz" ]] ||
+  die "the release's folder holds more than the archive and its record: $(ls -A "$work/retried")"
+check_record "$work/retried" "$unit"
+[[ $(field "$work/retried/$name.record.json" outputMade) == "$made" ]] ||
+  die "the record does not give the time the run made its folder"
+
+# A run with the database that fails once it has built, as for space: it
+# leaves nothing in <folder> but hidden files, and no database beside it.
+failed_after_build() { # <folder> <the case> [<variable>=<value>...]
+  (
+    # Each a name and its value, as env takes them.
+    for setting in "${@:3}"; do export "${setting?}"; done
+    release_build --location-database "$src" "$1"
+  ) && die "$2 passed"
+  [[ -e $XRIO_TEST_BUILDS ]] || die "$2 failed before it built"
+  [[ -z $(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*') && ! -e $1.mmdb ]] ||
+    die "$2 left more than hidden files: $(LC_ALL=C ls -A "$1" "${1%/*}")"
+}
+# The same command once it can succeed: <folder> holds the archive, its
+# record and DB-IP's file alone, the database lies beside it, nothing
+# hidden is left in either place, and the record is the run's.
+passed_again() { # <folder> <the case>
+  local run
+  rm -f "$XRIO_TEST_DESCRIBED"
+  built "$2, run again" --location-database "$src" "$1"
+  [[ $(LC_ALL=C ls -A "$1") == "dbip-city-lite.mmdb.gz"$'\n'"$name.record.json"$'\n'"$name.tar.xz" ]] ||
+    die "$2, run again, left the release's folder holding $(LC_ALL=C ls -A "$1")"
+  [[ -z $(find "${1%/*}" -mindepth 1 -maxdepth 1 -name '.*') ]] ||
+    die "$2, run again, left hidden files beside the release's folder: $(LC_ALL=C ls -A "${1%/*}")"
+  run=$(sed -n 's/^out\/release-\(local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
+  check_record "$1" "$run"
+  [[ $(<"$1.mmdb") == database ]] || die "$2, run again, wrote no database beside the release's folder"
+}
+
+# A run whose database it cannot write beside FOLDER, whose parent the
+# builder cannot write into.
+mkdir -p "$work/locked/release"
+chmod a-w "$work/locked"
+failed_after_build "$work/locked/release" "a run that could not write its database beside the folder"
+chmod u+w "$work/locked"
+passed_again "$work/locked/release" "a run that could not write its database beside the folder"
+
+# A run whose archive cannot be copied into FOLDER, as when the copy to
+# another filesystem runs out of space: a stand-in mv fails the move of the
+# packed archive out of the run's output directory, having written part of
+# it, and passes every other move to the system's.
+mkdir -p "$work/fail-copy" "$work/full-copy/release"
+cat >"$work/fail-copy/mv" <<EOF
+#!/usr/bin/env bash
+if [[ \${@: -2:1} == */out/release-*/$(printf %q "$name.tar.xz") ]]; then
+  head -c 100 "\${@: -2:1}" >"\${@: -1}"
+  echo "mv: error writing '\${@: -1}': No space left on device" >&2
+  exit 1
+fi
+exec $(printf %q "$(command -v mv)") "\$@"
+EOF
+chmod +x "$work/fail-copy/mv"
+failed_after_build "$work/full-copy/release" "a run whose archive could not be copied" PATH="$work/fail-copy:$PATH"
+passed_again "$work/full-copy/release" "a run whose archive could not be copied"
+
+# A run whose record cannot be written, as when FOLDER runs out of space: a
+# stand-in python3 fails the record's writing, having written part of it,
+# and passes every other run to the system's.
+mkdir -p "$work/fail-record" "$work/full-record/release"
+cat >"$work/fail-record/python3" <<EOF
+#!/usr/bin/env bash
+if [[ \${1:-} == -B && \${2:-} == - ]]; then
+  for argument in "\$@"; do
+    if [[ \$argument == *.record.json || \$argument == *.record.json.partial ]]; then
+      printf '{"archive": ' >"\$argument"
+    fi
+  done
+  echo "OSError: [Errno 28] No space left on device" >&2
+  exit 1
+fi
+exec -a python3 $(printf %q "$(command -v python3)") "\$@"
+EOF
+chmod +x "$work/fail-record/python3"
+failed_after_build "$work/full-record/release" "a run whose record could not be written" PATH="$work/fail-record:$PATH"
+passed_again "$work/full-record/release" "a run whose record could not be written"
+
+echo "release-build.sh: every case passed"

@@ -13,6 +13,11 @@ version_number='[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
 # match leaves the version in BASH_REMATCH[1] and the platform in
 # BASH_REMATCH[2].
 archive_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.tar\\.xz\$"
+# The record browser/tools/release-build.sh writes beside the archive it
+# packed, of the same version and platform, in BASH_REMATCH[1] and [2]. It
+# stays out of a release's files: it names the machine's folders.
+# shellcheck disable=SC2034 # Read by release-files.sh, which sources this file.
+record_name="^xrio-browser-($version_number)-([a-z0-9]+-[a-z0-9]+)\\.record\\.json\$"
 # The location database, a .mmdb.gz as DB-IP publishes it, named with the
 # letters, digits, dots, dashes and underscores a release's file may hold,
 # and not starting with a dot.

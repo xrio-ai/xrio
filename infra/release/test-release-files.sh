@@ -32,16 +32,26 @@ archive() { # <file> <version> <inputs> [<build file text>]
   tar -cJf "$1" -C "$tree" xrio-build.json chrome
   rm -r "$tree"
 }
+# The record release-build.sh writes beside an archive it packed, as
+# fixtures/release-record.py writes it, with a revision of each dependency
+# the copy's patches change.
+record() { # <archive> <inputs> <database or ""> [<field> <JSON value>]...
+  python3 "$here/fixtures/release-record.py" "$1" "$work/repo" "$2" "${@:3}"
+}
 linux=$work/packed/xrio-browser-$version-linux-x64.tar.xz
 mac=$work/packed/xrio-browser-$version-darwin-arm64.tar.xz
 database=$work/packed/dbip-city-lite-2026-12.mmdb.gz
-# A folder of a release, as a maintainer packs it: two archives and a database.
+# A folder of a release, as release-build.sh packs it: two archives, each
+# with its record, and the database the Linux run downloaded, which its
+# record names.
 packed() {
   rm -rf "$work/packed" "$work/out" "$work/notes.md"
   mkdir "$work/packed"
   archive "$linux" "$version" "$inputs"
   archive "$mac" "$version" "$inputs"
   printf 'database' | gzip >"$database"
+  record "$linux" "$inputs" "$database"
+  record "$mac" "$inputs" ""
   echo yes >"$work/packed/security"
 }
 run() {
@@ -60,7 +70,8 @@ refused() { # <what the refusal says> <the case>
 # archives alone, the database's credit beside it, the release's text with
 # the credit's line, and the list writer's arguments for the build printed:
 # whether it fixes a security issue, the database, and each archive with
-# its platform. The security file is not among the release's files.
+# its platform. Neither the security file nor a record is among the
+# release's files.
 packed
 run || {
   cat "$work/stderr" >&2
@@ -160,6 +171,73 @@ refused "is not a regular file" "a link"
 packed
 mkdir "$work/packed/xrio-browser-$version-linux-arm64.tar.xz"
 refused "is not a regular file" "a folder"
+
+# An archive without its record, and a record without its archive.
+packed
+rm "${linux%.tar.xz}.record.json"
+refused "xrio-browser-$version-linux-x64.tar.xz has no record beside it" "an archive without its record"
+packed
+rm "$mac"
+refused "holds the record of an archive for darwin-arm64" "a record without its archive"
+# A record of another version than the release's.
+packed
+mv "${mac%.tar.xz}.record.json" "$work/packed/xrio-browser-150.0.7800.13-darwin-arm64.record.json"
+refused "is neither an archive of $version" "a record of another version"
+
+# A record that does not show the archive built from an empty output
+# directory and packed in the same run, a whole record with one field
+# changed, or one line of build.sh's record, chromeBuild: each <field, or
+# chromeBuild:<the line's first word>> <JSON value, or - to drop it> <what
+# the refusal says>.
+while IFS='|' read -r field value says; do
+  packed
+  record "$linux" "$inputs" "$database" "$field" "$value"
+  refused "the record of xrio-browser-$version-linux-x64.tar.xz $says" "a record with $field $value"
+done <<'CASES'
+packEnded|-|has the fields archive, buildEnded, buildStarted, chromeBuild, locationDatabase, outputMade, packStarted, run, sha256, not
+built|"2026-12-07T06:40:00Z"|has the fields archive, buildEnded, buildStarted, built, chromeBuild
+run|1|has a field that is not a string
+archive|"xrio-browser-150.0.7800.12-linux-arm64.tar.xz"|names the archive xrio-browser-150.0.7800.12-linux-arm64.tar.xz
+sha256|"0000000000000000000000000000000000000000000000000000000000000000"|gives the SHA-256 0000
+run|"../xrio-release"|names no run its output directory can be named after
+outputMade|"2026-12-07 06:00:00"|gives a time that is not one, as YYYY-MM-DDThh:mm:ssZ
+outputMade|"2026-13-99T30:75:80Z"|gives a time that is not one
+buildStarted|"2026-02-30T06:00:01Z"|gives a time that is not one
+packStarted|"2026-12-07T06:39:59Z"|gives the times 2026-12-07T06:00:00Z, 2026-12-07T06:00:01Z, 2026-12-07T06:40:00Z, 2026-12-07T06:39:59Z, 2026-12-07T06:48:00Z, not in the order outputMade, buildStarted, buildEnded, packStarted, packEnded
+outputMade|"2026-12-07T06:00:02Z"|gives the times 2026-12-07T06:00:02Z, 2026-12-07T06:00:01Z,
+chromeBuild:inputs|"inputs 0000"|gives no whole record of a release build of the inputs the archive gives for linux-x64
+chromeBuild:variant|"variant dcheck"|gives no whole record of a release build
+chromeBuild:source|-|gives no whole record of a release build
+chromeBuild:dependency|-|gives no whole record of a release build
+chromeBuild:chrome|"dependency third_party/unpatched eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
+chromeBuild:chrome|-|gives no whole record of a release build
+chromeBuild:chrome|"chrome_app cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\nchrome_packaging dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"|gives no whole record of a release build
+chromeBuild:chrome|"chrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
+chromeBuild:chrome|"chrome 0"|gives no whole record of a release build
+locationDatabase|"0000000000000000000000000000000000000000000000000000000000000000"|names another location database than the one in the folder
+CASES
+# The macOS record holds the app's and the packaging folder's checksums,
+# and refuses Linux's.
+packed
+record "$mac" "$inputs" "" chromeBuild:chrome_app '"chrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' chromeBuild:chrome_packaging -
+refused "gives no whole record of a release build of the inputs the archive gives for darwin-arm64" "a macOS record of a Linux build"
+# The database is named by one record alone: none, or two, is refused.
+packed
+record "$linux" "$inputs" ""
+refused "dbip-city-lite-2026-12.mmdb.gz is named by 0 records, not one" "a database no record names"
+packed
+record "$mac" "$inputs" "$database"
+refused "dbip-city-lite-2026-12.mmdb.gz is named by 2 records, not one" "a database two records name"
+# An archive packed again after its record was written.
+packed
+archive "$linux" "$version" "$inputs" '{"version": "150.0.7800.12", "build": "fedcba9876543210", "inputs": "'"$inputs"'"}'
+refused "gives the SHA-256" "an archive other than the one recorded"
+# A record that is no JSON, or JSON of another shape.
+for text in "not JSON" "[]" "null"; do
+  packed
+  printf '%s\n' "$text" >"${linux%.tar.xz}.record.json"
+  refused "is not a JSON object" "a record that says $text"
+done
 
 # No archive; no database; two databases.
 packed
