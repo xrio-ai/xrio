@@ -26,8 +26,17 @@
 #   pack.py packed it;
 # - locationDatabase: the SHA-256 of the location database it put in FOLDER,
 #   or nothing.
-# The record is written last. The output directory stays, for a person to
-# read or remove.
+# The output directory stays, for a person to read or remove.
+#
+# Everything it puts in FOLDER, and beside it, is first copied there under a
+# fixed hidden name, .<name>.partial, the record written last from the
+# copied archive; then each is renamed to its own name, the record last. So
+# a copy or a write that fails, as for space, leaves hidden files alone, no
+# archive, record or database the run refuses, and the same command runs
+# again, removing those hidden files first. A rename within one folder
+# writes none of the file's data: one that fails all the same, as when
+# FOLDER's permissions change during the run or its file system is full to
+# the last block, leaves what was renamed before it.
 #
 # The run is the scope XRIO_BUILD_UNIT names, which the build server's build
 # wrapper sets for each build it runs: there, the wrapper starts this script
@@ -45,14 +54,12 @@
 # FOLDER. Once the archive is packed, it puts DB-IP's file, as DB-IP
 # publishes it, in FOLDER as dbip-city-lite.mmdb.gz, which the release lists
 # beside its build, and the database unpacked beside FOLDER, as FOLDER.mmdb,
-# for the release's checks, which name it in XRIO_LOCATION_DATABASE; both
-# before it moves the archive into FOLDER, so that a database it cannot
-# hand off leaves nothing of the build in FOLDER. FOLDER must hold no
-# database before it, and FOLDER.mmdb, where it exists, must be a regular
-# file, which the database replaces. On the build server, FOLDER is the
-# release's own, ~/xrio/ci/releases/<tag>; a macOS build's run names a
-# folder of the Mac's and takes no database, and its archive and record are
-# copied into the release's folder.
+# for the release's checks, which name it in XRIO_LOCATION_DATABASE. FOLDER
+# must hold no database before it, and FOLDER.mmdb, where it exists, must be
+# a regular file, which the database replaces. On the build server, FOLDER
+# is the release's own, ~/xrio/ci/releases/<tag>; a macOS build's run names
+# a folder of the Mac's and takes no database, and its archive and record
+# are copied into the release's folder.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -97,6 +104,11 @@ output_name=release-$run
 output=$src/out/$output_name
 marker=$output/XRIO_RELEASE_BUILD.txt
 download=$output/location-database
+# The hidden names each file is copied under, beside its own name.
+staged_archive=$folder/.$name.tar.xz.partial
+staged_record=$folder/.$name.record.json.partial
+staged_compressed=$folder/.dbip-city-lite.mmdb.gz.partial
+staged_database=${folder%/*}/.${folder##*/}.mmdb.partial
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -144,24 +156,26 @@ rm -f "$output/$name.tar.xz"
 python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$output/$name.tar.xz"
 pack_ended=$(now)
 
-# The database first, beside FOLDER and then in it, so that a database it
-# cannot hand off leaves the archive in the output directory and no archive
-# or record in FOLDER, and the same command can run again.
-database=
+# What can fail for space, each file copied under its hidden name and the
+# record written, before any rename. What an earlier run left under those
+# names goes first.
+rm -f -- "$staged_archive" "$staged_record" "$staged_compressed" "$staged_database"
+mv "$output/$name.tar.xz" "$staged_archive"
+staged=
 if $fetch_database; then
-  database=$folder/dbip-city-lite.mmdb.gz
-  mv -f "$download/dbip-city-lite.mmdb" "$folder.mmdb"
-  mv "$download/dbip-city-lite.mmdb.gz" "$database"
+  mv "$download/dbip-city-lite.mmdb" "$staged_database"
+  mv "$download/dbip-city-lite.mmdb.gz" "$staged_compressed"
+  staged=$staged_compressed
 fi
-mv "$output/$name.tar.xz" "$archive"
 
 # The record is made new, never written over; its text is JSON that Python
-# writes, whatever the build's record holds.
-python3 -B - "$archive" "$record" "$output/XRIO_CHROME_BUILD.txt" "$database" "$run" \
+# writes, whatever the build's record holds. It gives the archive's own
+# name, and the SHA-256 of the files as copied.
+python3 -B - "$staged_archive" "$name.tar.xz" "$staged_record" "$output/XRIO_CHROME_BUILD.txt" "$staged" "$run" \
   "$made" "$build_started" "$build_ended" "$pack_started" "$pack_ended" <<'EOF'
 import hashlib, json, pathlib, sys
 
-archive, record, chrome_build, database, run, *times = sys.argv[1:]
+archive, name, record, chrome_build, database, run, *times = sys.argv[1:]
 
 
 def sha256(path):
@@ -172,7 +186,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-fields = {"archive": pathlib.Path(archive).name, "sha256": sha256(archive), "run": run}
+fields = {"archive": name, "sha256": sha256(archive), "run": run}
 fields.update(zip(("outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"), times))
 fields["chromeBuild"] = pathlib.Path(chrome_build).read_text()
 fields["locationDatabase"] = sha256(database) if database else ""
@@ -180,4 +194,12 @@ with open(record, "x") as file:
     json.dump(fields, file, indent=2)
     file.write("\n")
 EOF
+
+# Then the renames, the record last.
+if $fetch_database; then
+  mv -f "$staged_database" "$folder.mmdb"
+  mv "$staged_compressed" "$folder/dbip-city-lite.mmdb.gz"
+fi
+mv "$staged_archive" "$archive"
+mv "$staged_record" "$record"
 echo "== $(now) packed $archive, recorded in $record"

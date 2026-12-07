@@ -8,8 +8,10 @@
 # release into an output directory it makes, packs that build in the same
 # run and writes the record that infra/release/release-files.sh takes the
 # archive by, which it then takes; that a run the build wrapper starts
-# again in the same scope goes on in the folder it made; and what it
-# refuses before it builds. A macOS build's packing is test-pack.py's.
+# again in the same scope goes on in the folder it made; that a run that
+# fails once it has built, as for space, leaves hidden files alone in the
+# release's folder, and the same command then passes; and what it refuses
+# before it builds. A macOS build's packing is test-pack.py's.
 #
 # Its stand-in for strip ends pack.py with SIGKILL, as the memory limit
 # would, and only once it has read its parent's command line and found it
@@ -318,19 +320,79 @@ check_record "$work/retried" "$unit"
 [[ $(field "$work/retried/$name.record.json" outputMade) == "$made" ]] ||
   die "the record does not give the time the run made its folder"
 
+# A run with the database that fails once it has built, as for space: it
+# leaves nothing in <folder> but hidden files, and no database beside it.
+failed_after_build() { # <folder> <the case> [<variable>=<value>...]
+  (
+    # Each a name and its value, as env takes them.
+    for setting in "${@:3}"; do export "${setting?}"; done
+    release_build --location-database "$src" "$1"
+  ) && die "$2 passed"
+  [[ -e $XRIO_TEST_BUILDS ]] || die "$2 failed before it built"
+  [[ -z $(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*') && ! -e $1.mmdb ]] ||
+    die "$2 left more than hidden files: $(LC_ALL=C ls -A "$1" "${1%/*}")"
+}
+# The same command once it can succeed: <folder> holds the archive, its
+# record and DB-IP's file alone, the database lies beside it, nothing
+# hidden is left in either place, and the record is the run's.
+passed_again() { # <folder> <the case>
+  local run
+  rm -f "$XRIO_TEST_DESCRIBED"
+  built "$2, run again" --location-database "$src" "$1"
+  [[ $(LC_ALL=C ls -A "$1") == "dbip-city-lite.mmdb.gz"$'\n'"$name.record.json"$'\n'"$name.tar.xz" ]] ||
+    die "$2, run again, left the release's folder holding $(LC_ALL=C ls -A "$1")"
+  [[ -z $(find "${1%/*}" -mindepth 1 -maxdepth 1 -name '.*') ]] ||
+    die "$2, run again, left hidden files beside the release's folder: $(LC_ALL=C ls -A "${1%/*}")"
+  run=$(sed -n 's/^out\/release-\(local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
+  check_record "$1" "$run"
+  [[ $(<"$1.mmdb") == database ]] || die "$2, run again, wrote no database beside the release's folder"
+}
+
 # A run whose database it cannot write beside FOLDER, whose parent the
-# builder cannot write into: it fails with nothing of the build in FOLDER,
-# and the same command, once that parent is writable, passes.
+# builder cannot write into.
 mkdir -p "$work/locked/release"
 chmod a-w "$work/locked"
-release_build --location-database "$src" "$work/locked/release" && die "a run that could not hand off its database passed"
-[[ -z $(ls -A "$work/locked/release") && ! -e $work/locked/release.mmdb ]] ||
-  die "a run that could not hand off its database left something: $(ls -A "$work/locked" "$work/locked/release")"
+failed_after_build "$work/locked/release" "a run that could not write its database beside the folder"
 chmod u+w "$work/locked"
-rm -f "$XRIO_TEST_DESCRIBED"
-built "the same command once the database could be handed off" --location-database "$src" "$work/locked/release"
-run=$(sed -n 's/^out\/release-\(local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
-check_record "$work/locked/release" "$run"
-[[ $(<"$work/locked/release.mmdb") == database ]] || die "the database was not written beside the release's folder"
+passed_again "$work/locked/release" "a run that could not write its database beside the folder"
+
+# A run whose archive cannot be copied into FOLDER, as when the copy to
+# another filesystem runs out of space: a stand-in mv fails the move of the
+# packed archive out of the run's output directory, having written part of
+# it, and passes every other move to the system's.
+mkdir -p "$work/fail-copy" "$work/full-copy/release"
+cat >"$work/fail-copy/mv" <<EOF
+#!/usr/bin/env bash
+if [[ \${@: -2:1} == */out/release-*/$(printf %q "$name.tar.xz") ]]; then
+  head -c 100 "\${@: -2:1}" >"\${@: -1}"
+  echo "mv: error writing '\${@: -1}': No space left on device" >&2
+  exit 1
+fi
+exec $(printf %q "$(command -v mv)") "\$@"
+EOF
+chmod +x "$work/fail-copy/mv"
+failed_after_build "$work/full-copy/release" "a run whose archive could not be copied" PATH="$work/fail-copy:$PATH"
+passed_again "$work/full-copy/release" "a run whose archive could not be copied"
+
+# A run whose record cannot be written, as when FOLDER runs out of space: a
+# stand-in python3 fails the record's writing, having written part of it,
+# and passes every other run to the system's.
+mkdir -p "$work/fail-record" "$work/full-record/release"
+cat >"$work/fail-record/python3" <<EOF
+#!/usr/bin/env bash
+if [[ \${1:-} == -B && \${2:-} == - ]]; then
+  for argument in "\$@"; do
+    if [[ \$argument == *.record.json || \$argument == *.record.json.partial ]]; then
+      printf '{"archive": ' >"\$argument"
+    fi
+  done
+  echo "OSError: [Errno 28] No space left on device" >&2
+  exit 1
+fi
+exec -a python3 $(printf %q "$(command -v python3)") "\$@"
+EOF
+chmod +x "$work/fail-record/python3"
+failed_after_build "$work/full-record/release" "a run whose record could not be written" PATH="$work/fail-record:$PATH"
+passed_again "$work/full-record/release" "a run whose record could not be written"
 
 echo "release-build.sh: every case passed"
