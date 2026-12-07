@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import string
 import subprocess
 import sys
@@ -555,9 +556,17 @@ def test_reads_a_state_directory_that_goes_up_from_a_file_as_the_c_library_does(
 @pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
 def test_resolves_a_name_as_the_engines_realpath_does(tmp_path: Path) -> None:
     # The Engine resolves a state directory with Node's fs.promises.realpath, the C library's realpath by the symbol
-    # Node's libuv imports, which on macOS is realpath$DARWIN_EXTSN where ctypes finds realpath. Each name resolves to
-    # the same bytes in both, the folder's own case and form of a character included where the file system gives
-    # them, or is refused by both with the same error. Names go both ways as bytes, so that any locale can run it.
+    # Node's libuv imports: on macOS realpath$DARWIN_EXTSN in the arm64 builds of Node 26.14.0 read for it, from
+    # nodejs.org and from Homebrew, where ctypes finds realpath. Each name resolves to the same bytes in both, the
+    # folder's own case and form of a character included where the file system gives them, or is refused by both
+    # with the same error. Names go both ways as bytes, so that any locale can run it.
+    node = shutil.which("node")
+    if node is None:
+        # As a test that needs the Engine: skipped where only Python runs the tests, and a failure in CI.
+        reason = "node is not on PATH, and the Engine's realpath is Node's"
+        if os.environ.get("CI"):
+            pytest.fail(reason)
+        pytest.skip(reason)
     base = os.fsencode(tmp_path)
     for folder in (b"sub", b"state", b"caf\xc3\xa9"):
         Path(path_named(tmp_path, folder)).mkdir()
@@ -589,7 +598,7 @@ def test_resolves_a_name_as_the_engines_realpath_does(tmp_path: Path) -> None:
     )
     engines = json.loads(
         subprocess.run(
-            ["node", "-e", script, json.dumps([name.hex() for name in names])],
+            [node, "-e", script, json.dumps([name.hex() for name in names])],
             capture_output=True,
             text=True,
             check=True,
