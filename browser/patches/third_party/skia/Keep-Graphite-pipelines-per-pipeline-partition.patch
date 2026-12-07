@@ -1,0 +1,835 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:53:45 +0000
+Subject: Keep Graphite pipelines per pipeline partition
+
+Graphite kept the pipelines it compiled in one cache for the whole GPU
+process, within one bound, which every client's drawing found its
+pipelines in and evicted from.
+
+A recorder now has a pipeline partition, which each device it makes
+keeps, so that draws stay in the partition they were recorded in also
+when another partition's work snaps the recorder and flushes them;
+work a flush makes, such as a copy of the target, draws there too. A
+pass's pipelines carry the partition into their key, and the global
+cache keeps one cache per partition, as large as the one cache was
+(xrio/gpu/pipeline_partitions.h), made when the partition first keeps
+a pipeline and dropped when the context is told the partition's client
+has ended. A partition dropped keeps nothing again. Dawn's backend
+chains the partition to each module it compiles for one, so that Dawn
+and Metal keep its compiled work apart too. The context's own drawing,
+such as a rescale for a read of pixels, draws in the partition its
+client set. Partition 0, the browser's own work, keeps the shared
+cache. Precompilation fills partition 0 only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "kinds of content another Session's page drew first cost a Session's page what new kinds do"
+---
+ include/gpu/graphite/Context.h                |  15 +++
+ include/gpu/graphite/Recorder.h               |  10 ++
+ src/gpu/graphite/Context.cpp                  |  19 ++-
+ src/gpu/graphite/Device.cpp                   |   3 +-
+ src/gpu/graphite/DrawContext.cpp              |  35 +++++-
+ src/gpu/graphite/DrawContext.h                |  14 ++-
+ src/gpu/graphite/DrawPass.cpp                 |   7 ++
+ src/gpu/graphite/DrawPass.h                   |   4 +
+ src/gpu/graphite/GlobalCache.cpp              | 110 ++++++++++++------
+ src/gpu/graphite/GlobalCache.h                |  35 ++++--
+ src/gpu/graphite/GraphicsPipelineDesc.h       |  17 ++-
+ src/gpu/graphite/PipelineManager.cpp          |   1 +
+ src/gpu/graphite/Recorder.cpp                 |   5 +
+ src/gpu/graphite/SharedContext.cpp            |   7 +-
+ src/gpu/graphite/dawn/DawnCaps.cpp            |  10 +-
+ .../graphite/dawn/DawnGraphicsPipeline.cpp    |   4 +-
+ src/gpu/graphite/dawn/DawnGraphiteUtils.cpp   |  10 +-
+ src/gpu/graphite/dawn/DawnGraphiteUtils.h     |   5 +-
+ 18 files changed, 240 insertions(+), 71 deletions(-)
+
+diff --git a/include/gpu/graphite/Context.h b/include/gpu/graphite/Context.h
+index 044507549da51a5b8499f6f83c0b05533510abc4..6ed2734f2be324a4878bec342064987644438724 100644
+--- a/include/gpu/graphite/Context.h
++++ b/include/gpu/graphite/Context.h
+@@ -237,6 +237,19 @@ public:
+             std::chrono::milliseconds msNotUsed,
+             std::optional<std::chrono::microseconds> microsMaxPurgingDur = std::nullopt);
+ 
++    /**
++     * The pipeline partition (Recorder::setPipelinePartition) in which the Context's own drawing,
++     * such as a rescale for a read of pixels, draws from now on, or 0 for none.
++     */
++    void setPipelinePartition(uint32_t partition);
++    uint32_t pipelinePartition() const;
++
++    /**
++     * Lets go of the pipelines drawing in `partition` compiled, once the client that drew in it has
++     * ended, and keeps none for it from then on.
++     */
++    void dropPipelinePartition(uint32_t partition);
++
+     /**
+      * Returns the number of bytes of the Context's gpu memory cache budget that are currently in
+      * use.
+@@ -415,6 +428,8 @@ private:
+ 
+     PersistentPipelineStorage* fPersistentPipelineStorage;
+ 
++    uint32_t fPipelinePartition = 0;
++
+     // In debug builds we guard against improper thread handling. This guard is passed to the
+     // ResourceCache for the Context.
+     mutable SingleOwner fSingleOwner;
+diff --git a/include/gpu/graphite/Recorder.h b/include/gpu/graphite/Recorder.h
+index 95219fa8b71e3b2afe612c0cf45925f617bca7bb..c866a93197e0a00969e560e7d0a5c88531ed480d 100644
+--- a/include/gpu/graphite/Recorder.h
++++ b/include/gpu/graphite/Recorder.h
+@@ -105,6 +105,15 @@ public:
+ 
+     std::unique_ptr<Recording> snap();
+ 
++    /**
++     * The pipeline partition in which the devices this recorder makes from now on draw, or 0 for
++     * none. A device keeps the partition it was made in. The pipelines its draws need are compiled
++     * and kept for that partition alone, so that drawing in one partition never finds, or evicts,
++     * a pipeline another partition's drawing compiled.
++     */
++    void setPipelinePartition(uint32_t partition);
++    uint32_t pipelinePartition() const { return fPipelinePartition; }
++
+     ImageProvider* clientImageProvider() { return fClientImageProvider.get(); }
+     const ImageProvider* clientImageProvider() const { return fClientImageProvider.get(); }
+ 
+@@ -313,6 +322,7 @@ private:
+     int fFlushingDevicesIndex = -1;
+ 
+     uint32_t fUniqueID;  // Needed for MessageBox handling for text
++    uint32_t fPipelinePartition = 0;
+     uint32_t fNextRecordingID = 1;
+     const bool fRequireOrderedRecordings;
+ 
+diff --git a/src/gpu/graphite/Context.cpp b/src/gpu/graphite/Context.cpp
+index 6246f2405e6c0cd6737d0b4375142cd9c0a7748a..e53f572ff5b828bbef610ad2bc72c14a09800736 100644
+--- a/src/gpu/graphite/Context.cpp
++++ b/src/gpu/graphite/Context.cpp
+@@ -249,7 +249,9 @@ std::unique_ptr<Recorder> Context::makeInternalRecorder() const {
+     // there's no need to require subsequent recordings be ordered.
+     RecorderOptions options = {};
+     options.fRequireOrderedRecordings = false;
+-    return std::unique_ptr<Recorder>(new Recorder(fSharedContext, options, this));
++    std::unique_ptr<Recorder> recorder(new Recorder(fSharedContext, options, this));
++    recorder->setPipelinePartition(fPipelinePartition);
++    return recorder;
+ }
+ 
+ InsertStatus Context::insertRecording(const InsertRecordingInfo& info) {
+@@ -934,6 +936,21 @@ void Context::deleteBackendTexture(const BackendTexture& texture) {
+     fResourceProvider->deleteBackendTexture(texture);
+ }
+ 
++void Context::setPipelinePartition(uint32_t partition) {
++    ASSERT_SINGLE_OWNER
++    fPipelinePartition = partition;
++}
++
++uint32_t Context::pipelinePartition() const {
++    ASSERT_SINGLE_OWNER
++    return fPipelinePartition;
++}
++
++void Context::dropPipelinePartition(uint32_t partition) {
++    ASSERT_SINGLE_OWNER
++    fSharedContext->globalCache()->dropPipelinePartition(partition);
++}
++
+ void Context::freeGpuResources() {
+     ASSERT_SINGLE_OWNER
+ 
+diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
+index 6b7fb069fc59159edbfe8f5e5fc40be27fa9e621..6ff30d5b44b622911b95717cbabc8c6c5650fd33 100644
+--- a/src/gpu/graphite/Device.cpp
++++ b/src/gpu/graphite/Device.cpp
+@@ -489,7 +489,8 @@ sk_sp<Device> Device::Make(Recorder* recorder,
+                                               deviceSize,
+                                               colorInfo,
+                                               props,
+-                                              allowUnpremul);
++                                              allowUnpremul,
++                                              recorder->pipelinePartition());
+     if (!dc) {
+         return nullptr;
+     } else if (initialLoadOp == LoadOp::kClear) {
+diff --git a/src/gpu/graphite/DrawContext.cpp b/src/gpu/graphite/DrawContext.cpp
+index b657a76756ba58c87ab19efb55f8654fd307c2ad..53a8d6be1b55201a563fc1557f857ff001a47ea4 100644
+--- a/src/gpu/graphite/DrawContext.cpp
++++ b/src/gpu/graphite/DrawContext.cpp
+@@ -53,12 +53,33 @@ class PaintParams;
+ class Renderer;
+ enum class DepthStencilFlags : int;
+ 
++namespace {
++
++// Gives `recorder` a pipeline partition while it lives, and its own back after.
++class AutoPipelinePartition {
++public:
++    AutoPipelinePartition(Recorder* recorder, uint32_t partition)
++            : fRecorder(recorder), fRecorderPartition(recorder->pipelinePartition()) {
++        fRecorder->setPipelinePartition(partition);
++    }
++    AutoPipelinePartition(const AutoPipelinePartition&) = delete;
++    AutoPipelinePartition& operator=(const AutoPipelinePartition&) = delete;
++    ~AutoPipelinePartition() { fRecorder->setPipelinePartition(fRecorderPartition); }
++
++private:
++    Recorder* const fRecorder;
++    const uint32_t fRecorderPartition;
++};
++
++}  // anonymous namespace
++
+ sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
+                                      sk_sp<TextureProxy> target,
+                                      SkISize deviceSize,
+                                      const SkColorInfo& colorInfo,
+                                      const SkSurfaceProps& props,
+-                                     bool allowUnpremul) {
++                                     bool allowUnpremul,
++                                     uint32_t pipelinePartition) {
+     if (!target) {
+         return nullptr;
+     }
+@@ -79,18 +100,21 @@ sk_sp<DrawContext> DrawContext::Make(const Caps* caps,
+     SkASSERT(target->isFullyLazy() || (target->dimensions().width() >= deviceSize.width() &&
+                                        target->dimensions().height() >= deviceSize.height()));
+     SkImageInfo imageInfo = SkImageInfo::Make(deviceSize, colorInfo);
+-    return sk_sp<DrawContext>(new DrawContext(caps, std::move(target), imageInfo, props));
++    return sk_sp<DrawContext>(
++            new DrawContext(caps, std::move(target), imageInfo, props, pipelinePartition));
+ }
+ 
+ DrawContext::DrawContext(const Caps* caps,
+                          sk_sp<TextureProxy> target,
+                          const SkImageInfo& ii,
+-                         const SkSurfaceProps& props)
++                         const SkSurfaceProps& props,
++                         uint32_t pipelinePartition)
+         : fTarget{target, ReadSwizzleForColorType(ii.colorType(), target->format())}
+         , fImageInfo(ii)
+         , fSurfaceProps(props)
+         , fIsTexturable(caps->isTexturable(fTarget.proxy()->textureInfo()) &&
+                         !fTarget.proxy()->isFullyLazy())
++        , fPipelinePartition(pipelinePartition)
+         , fDstReadStrategy(caps->getDstReadStrategy())
+         , fSupportsHardwareAdvancedBlend(caps->supportsHardwareAdvancedBlending())
+         , fAdvancedBlendsRequireBarrier(caps->blendEquationSupport() ==
+@@ -214,6 +238,10 @@ PathAtlas* DrawContext::getComputePathAtlas(Recorder* recorder) {
+ }
+ 
+ void DrawContext::flush(Recorder* recorder) {
++    // What the flush makes, such as a copy of the target for draws that read it, draws in this
++    // context's partition too.
++    AutoPipelinePartition partition(recorder, fPipelinePartition);
++
+     if (fPendingUploads->size() > 0) {
+         TRACE_EVENT_INSTANT1("skia.gpu", TRACE_FUNC, TRACE_EVENT_SCOPE_THREAD,
+                              "# uploads", fPendingUploads->size());
+@@ -271,6 +299,7 @@ void DrawContext::flush(Recorder* recorder) {
+ 
+     if (pass) {
+         SkASSERT(fTarget.proxy() == pass->target());
++        pass->setPipelinePartition(fPipelinePartition);
+ 
+         // If any paint used within the DrawPass reads from the dst texture (indicated by nonempty
+         // dstReadPixelBounds) and the dstReadStrategy is kTextureCopy, then add a CopyTask.
+diff --git a/src/gpu/graphite/DrawContext.h b/src/gpu/graphite/DrawContext.h
+index aaf66b31ab30bb48eb48a82743e9b72dc8bf3401..fbcb8b0f4ee97f27e55067a1432705e6bc7dedaa 100644
+--- a/src/gpu/graphite/DrawContext.h
++++ b/src/gpu/graphite/DrawContext.h
+@@ -52,12 +52,15 @@ public:
+     // allowUnpremul=true should only be used if the target is only going to be rendered
+     // into with src-blending with calls to drawPaint or pixel-aligned drawRect calls to
+     // avoid anti-aliasing.
++    // The context draws in `pipelinePartition` (Recorder::setPipelinePartition) whichever
++    // recorder state flushes it.
+     static sk_sp<DrawContext> Make(const Caps* caps,
+                                    sk_sp<TextureProxy> target,
+                                    SkISize deviceSize,
+                                    const SkColorInfo&,
+                                    const SkSurfaceProps&,
+-                                   bool allowUnpremul);
++                                   bool allowUnpremul,
++                                   uint32_t pipelinePartition);
+ 
+     ~DrawContext() override;
+ 
+@@ -120,7 +123,11 @@ public:
+     }
+ 
+ private:
+-    DrawContext(const Caps*, sk_sp<TextureProxy>, const SkImageInfo&, const SkSurfaceProps&);
++    DrawContext(const Caps*,
++                sk_sp<TextureProxy>,
++                const SkImageInfo&,
++                const SkSurfaceProps&,
++                uint32_t pipelinePartition);
+ 
+     void resetForClearOrDiscard();
+ 
+@@ -130,6 +137,9 @@ private:
+     SkImageInfo fImageInfo;
+     const SkSurfaceProps fSurfaceProps;
+     bool fIsTexturable; // Cache at creation so we don't require constant Caps access
++    // Draws recorded here stay in the partition the device was made in, also when another
++    // partition's work snaps the recorder and flushes them.
++    const uint32_t fPipelinePartition;
+ 
+     // Does *not* reflect whether a dst read is needed by the DrawLists - simply specifies the
+     // strategies to use should any encountered paint require it.
+diff --git a/src/gpu/graphite/DrawPass.cpp b/src/gpu/graphite/DrawPass.cpp
+index 2a59ddf753ac6620d9d42cb77a4608baa537eb67..16e2b7fd034f7d802e57c5fded0f942acbfebeb1 100644
+--- a/src/gpu/graphite/DrawPass.cpp
++++ b/src/gpu/graphite/DrawPass.cpp
+@@ -36,6 +36,13 @@ DrawPass::DrawPass(sk_sp<TextureProxy> target,
+ 
+ DrawPass::~DrawPass() = default;
+ 
++void DrawPass::setPipelinePartition(uint32_t partition) {
++    SkASSERT(fPipelineHandles.empty());
++    for (GraphicsPipelineDesc& desc : fPipelineDescs) {
++        desc = GraphicsPipelineDesc(desc.renderStepID(), desc.paintParamsID(), partition);
++    }
++}
++
+ bool DrawPass::prepareResources(ResourceProvider* resourceProvider,
+                                 sk_sp<const RuntimeEffectDictionary> runtimeDict,
+                                 const RenderPassDesc& renderPassDesc) {
+diff --git a/src/gpu/graphite/DrawPass.h b/src/gpu/graphite/DrawPass.h
+index 4ddc51d11f4b9fd1a12fedbc200a6740498a4de1..cb53db9f16aba5375391056d3f22374398c2c1be 100644
+--- a/src/gpu/graphite/DrawPass.h
++++ b/src/gpu/graphite/DrawPass.h
+@@ -95,6 +95,10 @@ public:
+ 
+     [[nodiscard]] bool addResourceRefs(ResourceProvider*, CommandBuffer*);
+ 
++    // Compiles and finds the pass's pipelines in `partition` (Recorder::setPipelinePartition).
++    // Called before prepareResources().
++    void setPipelinePartition(uint32_t partition);
++
+ private:
+     friend class DrawList;      // For the constructor and setStorageResult
+     friend class DrawListLayer; // ''
+diff --git a/src/gpu/graphite/GlobalCache.cpp b/src/gpu/graphite/GlobalCache.cpp
+index d0387762da4d12010b73b577157926018c2dabcd..7f659a4f3ece2eebf8f81e008f9cfbb4c4fdf5de 100644
+--- a/src/gpu/graphite/GlobalCache.cpp
++++ b/src/gpu/graphite/GlobalCache.cpp
+@@ -52,7 +52,10 @@ constexpr int kGlobalComputePipelineCacheSizeLimit = 256;
+ namespace skgpu::graphite {
+ 
+ GlobalCache::GlobalCache()
+-        : fGraphicsPipelineCache(kGlobalGraphicsPipelineCacheSizeLimit, &fStats)
++        : fGraphicsPipelineCaches([this] {
++            return std::make_unique<GraphicsPipelineCache>(kGlobalGraphicsPipelineCacheSizeLimit,
++                                                           &fStats);
++        })
+         , fComputePipelineCache(kGlobalComputePipelineCacheSizeLimit)
+         , fDynamicSamplers({})
+ #if defined(SK_ENABLE_SPARSE_STRIPS)
+@@ -63,7 +66,8 @@ GlobalCache::GlobalCache()
+ GlobalCache::~GlobalCache() {
+     // These should have been cleared out earlier by deleteResources().
+     SkDEBUGCODE(SkAutoSpinlock lock{fSpinLock});
+-    SkASSERT(fGraphicsPipelineCache.count() == 0);
++    SkDEBUGCODE(fGraphicsPipelineCaches.ForEach(
++            [](GraphicsPipelineCache& cache) { SkASSERT(cache.count() == 0); });)
+     SkASSERT(fComputePipelineCache.count() == 0);
+     SkASSERT(fStaticResource.empty());
+     SkASSERT(fDynamicSamplers[0] == nullptr);
+@@ -103,7 +107,7 @@ void GlobalCache::deleteResources() {
+         fDynamicSamplers[i] = nullptr;
+     }
+ 
+-    fGraphicsPipelineCache.reset();
++    fGraphicsPipelineCaches.Clear();
+     fComputePipelineCache.reset();
+     fStaticResource.clear();
+ }
+@@ -178,6 +182,7 @@ void GlobalCache::LogPurge(void* context, const UniqueKey& key, sk_sp<GraphicsPi
+ }
+ 
+ sk_sp<GraphicsPipeline> GlobalCache::findGraphicsPipeline(
++        uint32_t partition,
+         const UniqueKey& key,
+         SkEnumBitMask<PipelineCreationFlags> pipelineCreationFlags,
+         uint32_t *compilationID) {
+@@ -189,13 +194,14 @@ sk_sp<GraphicsPipeline> GlobalCache::findGraphicsPipeline(
+     {
+         SkAutoSpinlock lock{fSpinLock};
+ 
+-        sk_sp<GraphicsPipeline>* entry = fGraphicsPipelineCache.find(key);
++        GraphicsPipelineCache* cache = fGraphicsPipelineCaches.Find(partition);
++        sk_sp<GraphicsPipeline>* entry = cache ? cache->find(key) : nullptr;
+         if (entry) {
+             result = *entry;
+ 
+             if (result->didAsyncCompilationFail()) SK_UNLIKELY {
+                 // If the pipeline failed, remove it from the cache and let it be regenerated.
+-                this->removeGraphicsPipeline(result.get());
++                this->removeGraphicsPipeline(cache, result.get());
+                 return nullptr;
+             }
+ #if defined(GPU_TEST_UTILS)
+@@ -279,16 +285,22 @@ enum class PipelineCreationRace {
+ #endif // SK_HISTOGRAMS_ENABLED
+ 
+ std::pair<sk_sp<GraphicsPipeline>, bool> GlobalCache::addGraphicsPipeline(
++        uint32_t partition,
+         const UniqueKey& key,
+         sk_sp<GraphicsPipeline> pipeline) {
+     SkAutoSpinlock lock{fSpinLock};
+ 
+-    sk_sp<GraphicsPipeline>* entry = fGraphicsPipelineCache.find(key);
++    GraphicsPipelineCache* cache = fGraphicsPipelineCaches.FindOrMake(partition);
++    if (!cache) {
++        // The partition was dropped after this pipeline's draw was recorded.
++        return {std::move(pipeline), false};
++    }
++    sk_sp<GraphicsPipeline>* entry = cache->find(key);
+     if (!entry) {
+         // No equivalent pipeline was stored in the cache between a previous call to
+         // findGraphicsPipeline() that returned null (triggering the pipeline creation) and this
+         // later adding to the cache.
+-        entry = fGraphicsPipelineCache.insert(key, std::move(pipeline));
++        entry = cache->insert(key, std::move(pipeline));
+ 
+ #if defined(GPU_TEST_UTILS)
+         ++fStats.fGraphicsCacheAdditions;
+@@ -351,13 +363,23 @@ std::pair<sk_sp<GraphicsPipeline>, bool> GlobalCache::addGraphicsPipeline(
+     }
+ }
+ 
++void GlobalCache::dropPipelinePartition(uint32_t partition) {
++    std::unique_ptr<GraphicsPipelineCache> dropped;
++    {
++        SkAutoSpinlock lock{fSpinLock};
++        dropped = fGraphicsPipelineCaches.Drop(partition);
++    }
++    // The pipelines go here, outside the lock, unless a recording still holds them.
++}
++
+ // Requires that the caller must have locked 'fSpinLock'
+-void GlobalCache::removeGraphicsPipeline(const GraphicsPipeline* pipeline) {
++void GlobalCache::removeGraphicsPipeline(GraphicsPipelineCache* cache,
++                                         const GraphicsPipeline* pipeline) {
+ 
+     skia_private::STArray<1, skgpu::UniqueKey> toRemove;
+     // This is only called when a pipeline failed to compile, so it is not performance critical.
+-    fGraphicsPipelineCache.foreach([&toRemove, pipeline](const UniqueKey* key,
+-                                                         const sk_sp<GraphicsPipeline>* inCache) {
++    cache->foreach([&toRemove, pipeline](const UniqueKey* key,
++                                         const sk_sp<GraphicsPipeline>* inCache) {
+         // Since inCache is ref'ed by GlobalCache, we can safely compare direct addresses and not
+         // worry about a new GraphicsPipeline being allocated at an address that was still here.
+         if ((*inCache).get() == pipeline) {
+@@ -366,34 +388,37 @@ void GlobalCache::removeGraphicsPipeline(const GraphicsPipeline* pipeline) {
+     });
+ 
+     // The pipeline shouldn't have multiple unique keys, but this is structured to clean up every
+-    // occurrence of pipeline in fGraphicsPipelineCache in release builds.
++    // occurrence of pipeline in the cache in release builds.
+     SkASSERT(toRemove.size() <= 1);
+ 
+     for (const skgpu::UniqueKey& k : toRemove) {
+-        fGraphicsPipelineCache.remove(k);
++        cache->remove(k);
+     }
+ }
+ 
+ void GlobalCache::purgePipelinesNotUsedSince(StdSteadyClock::time_point purgeTime) {
+     SkAutoSpinlock lock{fSpinLock};
+ 
+-    skia_private::TArray<skgpu::UniqueKey> toRemove;
++    fGraphicsPipelineCaches.ForEach([&](GraphicsPipelineCache& cache) {
++        skia_private::TArray<skgpu::UniqueKey> toRemove;
+ 
+-    // This is probably fine for now but is looping from most-recently-used to least-recently-used.
+-    // It seems like a reverse loop with an early out could be more efficient.
+-    fGraphicsPipelineCache.foreach([&toRemove, purgeTime](const UniqueKey* key,
+-                                                          const sk_sp<GraphicsPipeline>* pipeline) {
+-        if ((*pipeline)->lastAccessTime() < purgeTime) {
+-            toRemove.push_back(*key);
+-        }
+-    });
++        // This is probably fine for now but is looping from most-recently-used to
++        // least-recently-used. It seems like a reverse loop with an early out could be more
++        // efficient.
++        cache.foreach([&toRemove, purgeTime](const UniqueKey* key,
++                                             const sk_sp<GraphicsPipeline>* pipeline) {
++            if ((*pipeline)->lastAccessTime() < purgeTime) {
++                toRemove.push_back(*key);
++            }
++        });
+ 
+-    for (const skgpu::UniqueKey& k : toRemove) {
++        for (const skgpu::UniqueKey& k : toRemove) {
+ #if defined(GPU_TEST_UTILS)
+-        ++fStats.fGraphicsPurges;
++            ++fStats.fGraphicsPurges;
+ #endif
+-        fGraphicsPipelineCache.remove(k);
+-    }
++            cache.remove(k);
++        }
++    });
+ 
+     // TODO: add purging of Compute Pipelines (b/389073204)
+ }
+@@ -403,12 +428,14 @@ void GlobalCache::reportPrecompileStats() {
+ 
+     uint32_t numUnusedInCache = 0;
+ 
+-    fGraphicsPipelineCache.foreach([&numUnusedInCache](const UniqueKey* key,
+-                                                       const sk_sp<GraphicsPipeline>* pipeline) {
+-        if (!(*pipeline)->wasUsed()) {
+-            SkASSERT((*pipeline)->fromPrecompile());
+-            ++numUnusedInCache;
+-        }
++    fGraphicsPipelineCaches.ForEach([&numUnusedInCache](GraphicsPipelineCache& cache) {
++        cache.foreach([&numUnusedInCache](const UniqueKey* key,
++                                          const sk_sp<GraphicsPipeline>* pipeline) {
++            if (!(*pipeline)->wasUsed()) {
++                SkASSERT((*pipeline)->fromPrecompile());
++                ++numUnusedInCache;
++            }
++        });
+     });
+ 
+     // From local testing we expect these UMA stats to comfortably fit in the specified ranges.
+@@ -446,9 +473,10 @@ void GlobalCache::reportCacheStats() {
+     ++fEpochCounter;
+     if (!fEpochCounter) {
+         // The epoch counter has wrapped around - this should be *very* rare. Reset the cache.
+-        fGraphicsPipelineCache.foreach([](const UniqueKey* key,
+-                                          const sk_sp<GraphicsPipeline>* pipeline) {
+-            (*pipeline)->markEpoch(0);
++        fGraphicsPipelineCaches.ForEach([](GraphicsPipelineCache& cache) {
++            cache.foreach([](const UniqueKey* key, const sk_sp<GraphicsPipeline>* pipeline) {
++                (*pipeline)->markEpoch(0);
++            });
+         });
+         fEpochCounter = 1;
+     }
+@@ -458,21 +486,27 @@ void GlobalCache::reportCacheStats() {
+ int GlobalCache::numGraphicsPipelines() const {
+     SkAutoSpinlock lock{fSpinLock};
+ 
+-    return fGraphicsPipelineCache.count();
++    int count = 0;
++    fGraphicsPipelineCaches.ForEach([&count](const GraphicsPipelineCache& cache) {
++        count += cache.count();
++    });
++    return count;
+ }
+ 
+ void GlobalCache::resetGraphicsPipelines() {
+     SkAutoSpinlock lock{fSpinLock};
+ 
+-    fGraphicsPipelineCache.reset();
++    fGraphicsPipelineCaches.Clear();
+ }
+ 
+ void GlobalCache::forEachGraphicsPipeline(
+         const std::function<void(const UniqueKey&, const GraphicsPipeline*)>& fn) {
+     SkAutoSpinlock lock{fSpinLock};
+ 
+-    fGraphicsPipelineCache.foreach([&](const UniqueKey* k, const sk_sp<GraphicsPipeline>* v) {
+-        fn(*k, v->get());
++    fGraphicsPipelineCaches.ForEach([&](GraphicsPipelineCache& cache) {
++        cache.foreach([&](const UniqueKey* k, const sk_sp<GraphicsPipeline>* v) {
++            fn(*k, v->get());
++        });
+     });
+ }
+ 
+diff --git a/src/gpu/graphite/GlobalCache.h b/src/gpu/graphite/GlobalCache.h
+index 18cd9746b68e3fa4b6994c4dcc66fad0c67a8f4d..c51b6aa6bacba9edef207a6bfb7174c027b9df93 100644
+--- a/src/gpu/graphite/GlobalCache.h
++++ b/src/gpu/graphite/GlobalCache.h
+@@ -17,6 +17,7 @@
+ #include "src/gpu/ResourceKey.h"
+ #include "src/gpu/graphite/GraphicsPipeline.h"
+ #include "src/gpu/graphite/ResourceTypes.h"
++#include "xrio/gpu/pipeline_partitions.h"
+ 
+ #include <functional>
+ 
+@@ -50,17 +51,23 @@ public:
+ 
+     void deleteResources();
+ 
+-    // Find a cached GraphicsPipeline that matches the associated key.
++    // Find a cached GraphicsPipeline that matches the associated key, among those of the pipeline
++    // partition (GraphicsPipelineDesc::partition()).
+     sk_sp<GraphicsPipeline> findGraphicsPipeline(
++        uint32_t partition,
+         const UniqueKey&,
+         SkEnumBitMask<PipelineCreationFlags> = PipelineCreationFlags::kNone,
+         uint32_t* compilationID = nullptr) SK_EXCLUDES(fSpinLock);
+ 
+-    // Associate the given pipeline with the key. If the key has already had a separate pipeline
+-    // associated with the key, that pipeline is returned and the passed-in pipeline is discarded.
+-    // Otherwise, the passed-in pipeline is held by the GlobalCache and also returned back.
++    // Associate the given pipeline with the key, in the pipeline partition. If the key has already
++    // had a separate pipeline associated with the key, that pipeline is returned and the passed-in
++    // pipeline is discarded. Otherwise, the passed-in pipeline is held by the GlobalCache and also
++    // returned back, unless the partition was dropped, which keeps nothing.
+     std::pair<sk_sp<GraphicsPipeline>, bool> addGraphicsPipeline(
+-            const UniqueKey&, sk_sp<GraphicsPipeline>) SK_EXCLUDES(fSpinLock);
++            uint32_t partition, const UniqueKey&, sk_sp<GraphicsPipeline>) SK_EXCLUDES(fSpinLock);
++
++    // Lets go of the pipelines of a partition whose drawing has ended, and keeps none for it again.
++    void dropPipelinePartition(uint32_t partition) SK_EXCLUDES(fSpinLock);
+ 
+     void purgePipelinesNotUsedSince(
+             StdSteadyClock::time_point purgeTime) SK_EXCLUDES(fSpinLock);
+@@ -165,12 +172,6 @@ public:
+ private:
+     static constexpr int kNumDynamicSamplers = 1 << SamplerDesc::kImmutableSamplerInfoShift;
+ 
+-    // Remove the GraphicsPipeline from the cache, if possible. This does nothing if the pipeline
+-    // is not held in the cache. This removes based on actual pipeline object, not by key. When
+-    // pipeline compilation has transient failures, it is possible for multiple GraphicsPipelines to
+-    // be created that have the same key.
+-    void removeGraphicsPipeline(const GraphicsPipeline*) SK_REQUIRES(fSpinLock);
+-
+     struct KeyHash {
+         uint32_t operator()(const UniqueKey& key) const { return key.hash(); }
+     };
+@@ -185,13 +186,23 @@ private:
+     using GraphicsPipelineCache = SkLRUCache<UniqueKey, sk_sp<GraphicsPipeline>, KeyHash, PurgeCB>;
+     using ComputePipelineCache  = SkLRUCache<UniqueKey, sk_sp<ComputePipeline>,  KeyHash>;
+ 
++    // Remove the GraphicsPipeline from a partition's cache, if possible. This does nothing if the
++    // pipeline is not held in the cache. This removes based on actual pipeline object, not by key.
++    // When pipeline compilation has transient failures, it is possible for multiple
++    // GraphicsPipelines to be created that have the same key.
++    void removeGraphicsPipeline(GraphicsPipelineCache*, const GraphicsPipeline*)
++            SK_REQUIRES(fSpinLock);
++
+     // TODO: can we do something better given this should have write-seldom/read-often behavior?
+     mutable SkSpinlock fSpinLock;
+ 
+     // GraphicsPipelines and ComputePipelines are expensive to create, likely to be used by multiple
+     // Recorders, and are ideally pre-compiled on process startup so thread write-contention is
+     // expected to be low. For these reasons we store pipelines globally instead of per-Recorder.
+-    GraphicsPipelineCache fGraphicsPipelineCache SK_GUARDED_BY(fSpinLock);
++    // One cache for each pipeline partition, each as large as this one cache was, so that no
++    // partition's drawing finds or evicts another's pipelines.
++    xrio::PipelinePartitions<GraphicsPipelineCache> fGraphicsPipelineCaches
++            SK_GUARDED_BY(fSpinLock);
+     ComputePipelineCache  fComputePipelineCache  SK_GUARDED_BY(fSpinLock);
+ 
+     skia_private::TArray<sk_sp<Resource>> fStaticResource SK_GUARDED_BY(fSpinLock);
+diff --git a/src/gpu/graphite/GraphicsPipelineDesc.h b/src/gpu/graphite/GraphicsPipelineDesc.h
+index d59a26afb12558caf69c7563acfb824deeb4c56c..d6f6b5119bfab6b0088e6b73fb30fcfc12e42b4d 100644
+--- a/src/gpu/graphite/GraphicsPipelineDesc.h
++++ b/src/gpu/graphite/GraphicsPipelineDesc.h
+@@ -23,13 +23,18 @@ class ShaderCodeDictionary;
+ class GraphicsPipelineDesc {
+ public:
+     GraphicsPipelineDesc() : fRenderStepID(RenderStep::RenderStepID::kInvalid)
+-                           , fPaintID(UniquePaintParamsID::Invalid()) {}
+-    GraphicsPipelineDesc(RenderStep::RenderStepID renderStepID, UniquePaintParamsID paintID)
++                           , fPaintID(UniquePaintParamsID::Invalid())
++                           , fPartition(0) {}
++    GraphicsPipelineDesc(RenderStep::RenderStepID renderStepID,
++                         UniquePaintParamsID paintID,
++                         uint32_t partition = 0)
+         : fRenderStepID(renderStepID)
+-        , fPaintID(paintID) {}
++        , fPaintID(paintID)
++        , fPartition(partition) {}
+ 
+     bool operator==(const GraphicsPipelineDesc& that) const {
+-        return fRenderStepID == that.fRenderStepID && fPaintID == that.fPaintID;
++        return fRenderStepID == that.fRenderStepID && fPaintID == that.fPaintID &&
++               fPartition == that.fPartition;
+     }
+ 
+     bool operator!=(const GraphicsPipelineDesc& other) const {
+@@ -41,6 +46,9 @@ public:
+     RenderStep::RenderStepID renderStepID() const { return fRenderStepID; }
+     // UniqueID of the required PaintParams
+     UniquePaintParamsID paintParamsID() const { return fPaintID; }
++    // The pipeline partition the pipeline is compiled and kept in (Recorder::setPipelinePartition).
++    // Not serialized: only drawing, never precompilation, names one.
++    uint32_t partition() const { return fPartition; }
+ 
+ #if defined(GPU_TEST_UTILS)
+     SkString toString(const Caps*, ShaderCodeDictionary*) const;
+@@ -54,6 +62,7 @@ private:
+     // the GraphicsPipeline.
+     RenderStep::RenderStepID fRenderStepID;
+     UniquePaintParamsID fPaintID;
++    uint32_t fPartition;
+ };
+ 
+ } // namespace skgpu::graphite
+diff --git a/src/gpu/graphite/PipelineManager.cpp b/src/gpu/graphite/PipelineManager.cpp
+index 71ae3aa7a6846967cf53e42aae9fce97263c8767..6d457c69594eb564e95d336ab342db0c46811b4a 100644
+--- a/src/gpu/graphite/PipelineManager.cpp
++++ b/src/gpu/graphite/PipelineManager.cpp
+@@ -89,6 +89,7 @@ GraphicsPipelineHandle PipelineManager::createHandle(
+     UniqueKey pipelineKey = caps->makeGraphicsPipelineKey(pipelineDesc, renderPassDesc);
+ 
+     sk_sp<GraphicsPipeline> pipeline = globalCache->findGraphicsPipeline(
++            pipelineDesc.partition(),
+             pipelineKey,
+             pipelineCreationFlags);
+     if (pipeline) {
+diff --git a/src/gpu/graphite/Recorder.cpp b/src/gpu/graphite/Recorder.cpp
+index b381f11d4d5c26f87f9d0d1bddb909108743ea5a..114aec67df714cca389240d51d02196be888c678 100644
+--- a/src/gpu/graphite/Recorder.cpp
++++ b/src/gpu/graphite/Recorder.cpp
+@@ -191,6 +191,11 @@ BackendApi Recorder::backend() const { return fSharedContext->backend(); }
+ 
+ skcpu::Recorder* Recorder::cpuRecorder() { return skcpu::Recorder::TODO(); }
+ 
++void Recorder::setPipelinePartition(uint32_t partition) {
++    ASSERT_SINGLE_OWNER
++    fPipelinePartition = partition;
++}
++
+ std::unique_ptr<Recording> Recorder::snap() {
+     TRACE_EVENT0_ALWAYS("skia.gpu", "Snap Recording");
+     ASSERT_SINGLE_OWNER
+diff --git a/src/gpu/graphite/SharedContext.cpp b/src/gpu/graphite/SharedContext.cpp
+index 480cf775a662a6351e40f3fde79c3ca5feb19803..5f1889944286e3907b2d9dc1daf62ab2aa728e79 100644
+--- a/src/gpu/graphite/SharedContext.cpp
++++ b/src/gpu/graphite/SharedContext.cpp
+@@ -79,7 +79,8 @@ sk_sp<GraphicsPipeline> SharedContext::findOrCreateGraphicsPipeline(
+     auto globalCache = this->globalCache();
+ 
+     uint32_t compilationID = 0;
+-    sk_sp<GraphicsPipeline> pipeline = globalCache->findGraphicsPipeline(pipelineKey,
++    sk_sp<GraphicsPipeline> pipeline = globalCache->findGraphicsPipeline(pipelineDesc.partition(),
++                                                                         pipelineKey,
+                                                                          pipelineCreationFlags,
+                                                                          &compilationID);
+     if (!pipeline) {
+@@ -114,8 +115,8 @@ sk_sp<GraphicsPipeline> SharedContext::findOrCreateGraphicsPipeline(
+             // TODO: Should we store a null pipeline if we failed to create one so that subsequent
+             // usage immediately sees that the pipeline cannot be created, vs. retrying every time?
+             bool addedToCache;
+-            std::tie(pipeline, addedToCache) = globalCache->addGraphicsPipeline(pipelineKey,
+-                                                                                pipeline);
++            std::tie(pipeline, addedToCache) = globalCache->addGraphicsPipeline(
++                    pipelineDesc.partition(), pipelineKey, pipeline);
+ 
+             if (addedToCache && globalCache->hasPipelineCallback()) {
+                 sk_sp<SkData> data = PipelineDescToData(this->caps(),
+diff --git a/src/gpu/graphite/dawn/DawnCaps.cpp b/src/gpu/graphite/dawn/DawnCaps.cpp
+index 3a39e05a2654631d93860f971a9ff3003ee5fd8b..f79fd66b0ba183fb3ac01b84ea5e6ab3fc84e5a4 100644
+--- a/src/gpu/graphite/dawn/DawnCaps.cpp
++++ b/src/gpu/graphite/dawn/DawnCaps.cpp
+@@ -542,13 +542,14 @@ uint32_t DawnCaps::getRenderPassDescKeyForPipeline(const RenderPassDesc& renderP
+            loadResolveAttachmentKey;
+ }
+ 
+-static constexpr uint16_t kDawnGraphicsPipelineKeyData32Count = 4;
++static constexpr uint16_t kDawnGraphicsPipelineKeyData32Count = 5;
+ 
+ UniqueKey DawnCaps::makeGraphicsPipelineKey(const GraphicsPipelineDesc& pipelineDesc,
+                                             const RenderPassDesc& renderPassDesc) const {
+     UniqueKey pipelineKey;
+     {
+-        // 4 uint32_t's (render step id, paint id, uint32 RenderPassDesc, uint16 write swizzle key)
++        // 5 uint32_t's (render step id, paint id, uint32 RenderPassDesc, uint16 write swizzle key,
++        // pipeline partition)
+         UniqueKey::Builder builder(&pipelineKey, get_pipeline_domain(),
+                                    kDawnGraphicsPipelineKeyData32Count, "DawnGraphicsPipeline");
+         // Add GraphicsPipelineDesc key.
+@@ -560,6 +561,8 @@ UniqueKey DawnCaps::makeGraphicsPipelineKey(const GraphicsPipelineDesc& pipeline
+         // the underlying GPU render pass config).
+         builder[2] = this->getRenderPassDescKeyForPipeline(renderPassDesc);
+         builder[3] = renderPassDesc.fWriteSwizzle.asKey();
++        // Partitions compile their pipelines apart, also when two compile the same one at once.
++        builder[4] = pipelineDesc.partition();
+         builder.finish();
+     }
+ 
+@@ -578,7 +581,8 @@ bool DawnCaps::extractGraphicsDescs(const UniqueKey& key,
+     SkASSERT(RenderStep::IsValidRenderStepID(rawKeyData[0]));
+     RenderStep::RenderStepID renderStepID = static_cast<RenderStep::RenderStepID>(rawKeyData[0]);
+ 
+-    *pipelineDesc = GraphicsPipelineDesc(renderStepID, UniquePaintParamsID(rawKeyData[1]));
++    *pipelineDesc =
++            GraphicsPipelineDesc(renderStepID, UniquePaintParamsID(rawKeyData[1]), rawKeyData[4]);
+ 
+     const uint32_t rpDescBits = rawKeyData[2];
+     TextureFormat colorFormat =
+diff --git a/src/gpu/graphite/dawn/DawnGraphicsPipeline.cpp b/src/gpu/graphite/dawn/DawnGraphicsPipeline.cpp
+index 5564a70b5d482692490013e33b5e3e747654ffdf..6eb79bb445bc09e8e76e0cc847ceff5ca87fde39 100644
+--- a/src/gpu/graphite/dawn/DawnGraphicsPipeline.cpp
++++ b/src/gpu/graphite/dawn/DawnGraphicsPipeline.cpp
+@@ -386,7 +386,7 @@ sk_sp<DawnGraphicsPipeline> DawnGraphicsPipeline::Make(
+             return {};
+         }
+         if (!DawnCompileWGSLShaderModule(sharedContext, shaderInfo->fsLabel().c_str(), fsCode,
+-                                         &fsModule, errorHandler)) {
++                                         &fsModule, errorHandler, pipelineDesc.partition())) {
+             return {};
+         }
+     }
+@@ -402,7 +402,7 @@ sk_sp<DawnGraphicsPipeline> DawnGraphicsPipeline::Make(
+         return {};
+     }
+     if (!DawnCompileWGSLShaderModule(sharedContext, shaderInfo->vsLabel().c_str(), vsCode,
+-                                     &vsModule, errorHandler)) {
++                                     &vsModule, errorHandler, pipelineDesc.partition())) {
+         return {};
+     }
+ 
+diff --git a/src/gpu/graphite/dawn/DawnGraphiteUtils.cpp b/src/gpu/graphite/dawn/DawnGraphiteUtils.cpp
+index aa180fcd6f4444d89bbc97e34c0a6f73b8ba001d..bb4cfae7c7be69bf9316f28e2570a500151e1df6 100644
+--- a/src/gpu/graphite/dawn/DawnGraphiteUtils.cpp
++++ b/src/gpu/graphite/dawn/DawnGraphiteUtils.cpp
+@@ -498,11 +498,19 @@ bool DawnCompileWGSLShaderModule(const DawnSharedContext* sharedContext,
+                                  const char* label,
+                                  const SkSL::NativeShader& wgsl,
+                                  wgpu::ShaderModule* module,
+-                                 ShaderErrorHandler* errorHandler) {
++                                 ShaderErrorHandler* errorHandler,
++                                 uint32_t partition) {
+ #if defined(__EMSCRIPTEN__)
+     wgpu::ShaderModuleWGSLDescriptor wgslDesc;
+ #else
+     wgpu::ShaderSourceWGSL wgslDesc;
++    // Dawn and its backend keep a partition's modules, and what they compile to, apart from
++    // every other's.
++    wgpu::ShaderModuleCachePartitionXRIO partitionDesc;
++    if (partition != 0) {
++        partitionDesc.partition = partition;
++        wgslDesc.nextInChain = &partitionDesc;
++    }
+ #endif
+     wgslDesc.code = wgsl.fText.c_str();
+ 
+diff --git a/src/gpu/graphite/dawn/DawnGraphiteUtils.h b/src/gpu/graphite/dawn/DawnGraphiteUtils.h
+index 59ed33245ee7ad160311f2765c35b12e3a341b21..d16b9a0de45d15d7a60ad182c71e67e25f7ac11e 100644
+--- a/src/gpu/graphite/dawn/DawnGraphiteUtils.h
++++ b/src/gpu/graphite/dawn/DawnGraphiteUtils.h
+@@ -56,11 +56,14 @@ namespace skgpu::graphite {
+ class DawnSharedContext;
+ enum class TextureFormat : uint8_t;
+ 
++// A module of a pipeline partition other than 0 (Recorder::setPipelinePartition) is compiled for
++// that partition alone.
+ bool DawnCompileWGSLShaderModule(const DawnSharedContext* sharedContext,
+                                  const char* label,
+                                  const SkSL::NativeShader& wgsl,
+                                  wgpu::ShaderModule* module,
+-                                 ShaderErrorHandler*);
++                                 ShaderErrorHandler*,
++                                 uint32_t partition = 0);
+ 
+ #if !defined(__EMSCRIPTEN__)
+ 

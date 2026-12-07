@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:55:36 +0000
+Subject: Keep WebGL's copy programs per BrowserContext
+
+A WebGL context copies shared images, as for a texture of a video or
+of a canvas, on a GL context of its decoder's own, on which Ganesh
+links the programs the copies draw with. That context named no cache
+partition, so ANGLE's Metal backend kept the libraries it compiled for
+it in the display's own partition, and its programs went to the GPU
+process's shared program cache.
+
+The copy context is now made in its BrowserContext's cache partition,
+as its WebGL contexts are, and keeps its programs through the decoder's
+own blob callbacks, among the BrowserContext's entries; it clears them
+as it goes, as the decoder's context does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipelines.test.ts on macOS, "a WebGL copy another Session's page made first costs a Session's page what a new one does"
+---
+ .../service/gles2_cmd_decoder_passthrough.cc  | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 69b9333b2baf406724bee1e7139dac85740d43c3..88a563c6be8305decb3a352cdd9510f565feb170 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -2153,6 +2153,14 @@ GLES2DecoderPassthroughImpl::LazySharedContextState::~LazySharedContextState() {
+     ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(impl_);
+     ui::ScopedMakeCurrent smc(shared_context_state_->context(),
+                               shared_context_state_->surface());
++    // As the decoder's own context does, so that nothing the context does
++    // while it goes reaches the decoder.
++    if (impl_->api() && impl_->feature_info_ &&
++        impl_->feature_info_->feature_flags().angle_blob_cache) {
++      xrio::ClearShaderCacheCallbacks(
++          impl_->feature_info_->IsWebGLContext(),
++          impl_->client()->HasGlShaderDiskCache(), impl_->api());
++    }
+     shared_context_state_.reset();
+   }
+ }
+@@ -2175,6 +2183,10 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+   attribs.robust_buffer_access = true;
+   attribs.allow_client_arrays = false;
+   attribs.allow_es_version_fallback = true;
++  // What ANGLE compiles for a renderer's copies is kept in its
++  // BrowserContext's cache partition, as for its WebGL contexts.
++  attribs.cache_partition =
++      xrio::WebGLCachePartition(impl_->client()->BrowserContextToken());
+   auto gl_context = gl::init::CreateGLContext(impl_->context_->share_group(),
+                                               gl_surface.get(), attribs);
+   if (!gl_context) {
+@@ -2189,6 +2201,15 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+   ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(impl_);
+   ui::ScopedMakeCurrent smc(gl_context.get(), gl_surface.get());
+ 
++  // The programs Ganesh links for the copies are kept with the decoder's own,
++  // among its BrowserContext's entries for a WebGL context, not in the GPU
++  // process's shared program cache.
++  if (impl_->feature_info_->feature_flags().angle_blob_cache) {
++    impl_->api()->glBlobCacheCallbacksANGLEFn(
++        PassthroughGLBlobCacheSetCallback, PassthroughGLBlobCacheGetCallback,
++        impl_.get());
++  }
++
+   ContextGroup* group = impl_->GetContextGroup();
+   const GpuPreferences& gpu_preferences = group->gpu_preferences();
+   const GpuDriverBugWorkarounds& workarounds =

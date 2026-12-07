@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 source_set("shader_cache") {
   sources = [
+    "scoped_pipeline_partition.h",
     "shader_cache.cc",
     "shader_cache.h",
   ]
@@ -26,6 +27,12 @@ source_set("cache_partition") {
     "swiftshader/partition_registry.h",
   ]
   public_configs = [ ":cache_partition_includes" ]
+}
+
+# How Graphite keeps each Session's and each window's pipelines apart, which
+# Skia builds into its pipeline cache.
+source_set("pipeline_partitions") {
+  sources = [ "pipeline_partitions.h" ]
 }
 
 # ANGLE builds without the source root among its include directories.
