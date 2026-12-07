@@ -988,7 +988,10 @@ constexpr char kNoPersonaApplied[] =
 // A build for any other system applies no Persona: a Session there presents
 // the machine itself. It refuses every Persona it is given, a valid Windows
 // one among them, and makes no context for it, rather than accept it and
-// apply nothing, while a Session without a Persona is made.
+// apply nothing, while a Session without a Persona is made. The Persona is
+// refused before any other setting is checked, so that a request with one
+// hears why whatever else it holds, as one whose proxyCarriesUdp no proxy
+// could carry.
 TEST_F(SessionContextTest, RefusesEveryPersonaWhereNoneIsApplied) {
   auto persona =
       base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
@@ -999,15 +1002,23 @@ TEST_F(SessionContextTest, RefusesEveryPersonaWhereNoneIsApplied) {
   base::ScopedClosureRunner detach_client(
       base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
                      base::Unretained(&client)));
-  EXPECT_FALSE(client.SendCommandSync(
-      "Xrio.createSessionContext",
-      base::DictValue().Set("persona", persona->Clone())));
-  const auto* message =
-      client.error() ? client.error()->FindString("message") : nullptr;
-  ASSERT_TRUE(message);
-  EXPECT_EQ(*message, kNoPersonaApplied);
   auto* delegate = DevToolsManager::GetInstance()->delegate();
-  EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+  const base::DictValue requests[] = {
+      base::DictValue().Set("persona", persona->Clone()),
+      base::DictValue()
+          .Set("persona", persona->Clone())
+          .Set("proxyCarriesUdp", true),
+  };
+  for (const auto& request : requests) {
+    SCOPED_TRACE(request.DebugString());
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.createSessionContext", request.Clone()));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, kNoPersonaApplied);
+    EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+  }
 
   const auto* result =
       client.SendCommandSync("Xrio.createSessionContext", base::DictValue());
