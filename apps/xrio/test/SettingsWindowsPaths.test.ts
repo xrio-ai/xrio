@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Storage } from "@xrio-dev/engine"
+import { WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
 import { Effect, Option } from "effect"
@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
+import { folderNameOf } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
 import { browserFileOf, engineOptionsFor, valuesOf } from "../src/Settings.ts"
 import { settingsReadOrProblem } from "./ReadSettings.ts"
@@ -60,11 +61,15 @@ const engineOptionsIn = (root: string, args: ReadonlyArray<string>) =>
     )
   })
 
-/** What the rule on Windows' reading says of `path` (`Storage.windowsProblemOf`), failing the case where it says nothing. */
+/**
+ * What the contract's rule on Windows' reading says of `path`, a pipe's name, as Windows reads it
+ * (`folderNameOf`), failing the case where it takes it.
+ */
 const ruleOf = (path: string) =>
-  Effect.map(Storage.windowsProblemOf(path), (problem) => {
-    assert.isDefined(problem, path)
-    return problem ?? ""
+  Effect.map(WindowsSecurity.reading(path), (reading) => {
+    const named = folderNameOf(path, reading)
+    assert.strictEqual(named._tag, "Refused", path)
+    return named._tag === "Refused" ? named.reason : ""
   })
 
 /** Why a door refuses a path whose end is a link or a junction: a folder's (`ownFolder`) or a file's. */
