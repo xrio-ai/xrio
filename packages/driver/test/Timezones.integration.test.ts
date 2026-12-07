@@ -3,18 +3,24 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Duration, Effect, Schema } from "effect"
+import { Duration, Effect, Schedule, Schema } from "effect"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
+import type { Connection } from "../src/Connection.ts"
 import * as Page from "../src/Page.ts"
 import * as Targets from "../src/Targets.ts"
 import * as Timezones from "../src/Timezones.ts"
 import { makeTestServer } from "./TestServer.ts"
+import { isXrioBrowser } from "./XrioBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 
 const maxWait = "10 seconds"
+
+// Xrio Browser sets a Session's timezone in each of its renderers as the
+// renderer starts, where DevTools leaves gaps that the cases below show.
+const xrioBrowser = await isXrioBrowser()
 
 // A timezone no test machine is expected to be in, and its offset on 1 January.
 const timezone = "Asia/Tokyo"
@@ -28,6 +34,8 @@ const Scopes = Schema.Struct({
   sharedWorker: Schema.String,
   serviceWorker: Schema.String
 })
+
+const SharedReading = Schema.Struct({ id: Schema.String, zone: Schema.String })
 
 const Sibling = Schema.Struct({ before: Schema.String, after: Schema.String, moved: Schema.NullOr(Schema.String) })
 
@@ -54,6 +62,61 @@ const read = <S extends Schema.Top>(page: Page.Page, expression: string, schema:
     assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
     return yield* Schema.decodeUnknownEffect(schema)(evaluation.result.value)
   })
+
+// Two timezones and their offsets on 1 January, for a Session made by Xrio
+// Browser's Session command: the first, unless the browser's own is it.
+const sessionTimezones = [
+  { timezone: "Asia/Tokyo", shown: "Asia/Tokyo -540" },
+  { timezone: "America/Sao_Paulo", shown: "America/Sao_Paulo 180" }
+] as const
+
+/**
+ * Makes a Session given a timezone by Xrio Browser's Session command, one
+ * that a BrowserContext without settings has shown is not the browser's
+ * own, so that a case cannot pass on the machine's. Returns it with the
+ * timezone as its scripts read it.
+ */
+const makeSession = (connection: Connection, origin: string) =>
+  Effect.gen(function*() {
+    const plain = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* Page.navigate(plain, `${origin}/first-script`, { until: "load", maxWait })
+    const own = yield* read(plain, "firstSeen", Schema.String)
+    const chosen = own === sessionTimezones[0].shown ? sessionTimezones[1] : sessionTimezones[0]
+    const session = yield* BrowserContext.make(connection, { session: { timezone: chosen.timezone } })
+    return { session, shown: chosen.shown }
+  })
+
+/** The other site of `origin`, which runs in a renderer of its own. */
+const otherSiteOf = (origin: string) => origin.replace("127.0.0.1", "localhost")
+
+/**
+ * Waits, for up to 5 seconds, until the document `page` shows is of
+ * `origin`'s site and at `pathname`, and fails if it never is.
+ */
+const waitUntilAt = (page: Page.Page, origin: string, pathname: string) => {
+  const expected = `${new URL(origin).host}${pathname}`
+  return page.send("Runtime.evaluate", { expression: "location.host + location.pathname", returnByValue: true }, {
+    timeout: Duration.seconds(1)
+  }).pipe(
+    Effect.map((evaluation) => evaluation.result.value === expected),
+    // Between two documents, the page may answer with an error.
+    Effect.orElseSucceed(() => false),
+    Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (at) => at }),
+    Effect.timeoutOrElse({
+      duration: "5 seconds",
+      orElse: () => Effect.sync(() => assert.fail(`the page never showed ${expected}`))
+    })
+  )
+}
+
+/** The `/report` requests `received` holds, as their parameters. */
+const reportsOf = (received: ReadonlyArray<string>) =>
+  received
+    .filter((request) => request.startsWith("/report?"))
+    .map((request) => new URLSearchParams(request.slice("/report?".length)))
+
+/** Every timezone `reports` read, each once. */
+const zonesOf = (reports: ReadonlyArray<URLSearchParams>) => [...new Set(reports.map((report) => report.get("zone")))]
 
 /** Opens the `/scopes` page in `browserContext`. */
 const openScopes = (browserContext: BrowserContext.BrowserContext, origin: string) =>
@@ -167,6 +230,69 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
         assert.include(refusals[0], "timezone")
         assert.notStrictEqual(scopes.page, shown)
         assert.deepStrictEqual(Object.values(scopes), Object.values(scopes).map(() => scopes.page))
+      })
+  )
+
+  for (const by of ["the driver", "the page itself"] as const) {
+    it.effect.skipIf(!xrioBrowser)(
+      `keeps a Session's timezone in a page's document up to its pagehide, when ${by} sends the page to another site`,
+      () =>
+        Effect.gen(function*() {
+          const server = yield* makeTestServer
+          const { connection } = yield* launch
+          const { session, shown: given } = yield* makeSession(connection, server.origin)
+          const page = yield* Page.open(session)
+          yield* Page.navigate(page, `${server.origin}/reporting`, { until: "load", maxWait })
+          yield* Effect.sleep("300 millis")
+          // To a renderer of its own: the document left reports its timezone
+          // up to its `pagehide`, every millisecond while it changes. Through
+          // DevTools, its process lost the timezone with its target first.
+          const otherSite = otherSiteOf(server.origin)
+          yield* by === "the driver"
+            ? Page.navigate(page, `${otherSite}/reporting`, { until: "load", maxWait })
+            : page.send("Runtime.evaluate", {
+              expression: `location.href = ${JSON.stringify(`${otherSite}/reporting`)}`
+            })
+          // The document left reports until its own `pagehide`, sent from the site it left.
+          const left = new URL(server.origin).host
+          const hidden = () =>
+            reportsOf(server.received).some((report) =>
+              report.get("from") === "page" && report.get("host") === left && report.get("when") === "pagehide"
+            )
+          yield* Effect.sleep("50 millis").pipe(
+            Effect.repeat({ until: hidden }),
+            Effect.timeout("5 seconds")
+          )
+          yield* waitUntilAt(page, otherSite, "/reporting")
+          yield* Effect.sleep("300 millis")
+          assert.deepStrictEqual(zonesOf(reportsOf(server.received)), [given])
+        })
+    )
+  }
+
+  it.effect.skipIf(!xrioBrowser)(
+    "keeps a Session's timezone in a shared worker once the page that started it has gone to another site",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { connection } = yield* launch
+        const { session, shown: given } = yield* makeSession(connection, server.origin)
+        const creator = yield* Page.open(session)
+        yield* Page.navigate(creator, `${server.origin}/shared-reader-page`, { until: "load", maxWait })
+        const started = yield* read(creator, "readShared()", SharedReading)
+        assert.strictEqual(started.zone, given)
+        // The holder's port reaches the same worker before its creator goes.
+        const holder = yield* Page.open(session)
+        yield* Page.navigate(holder, `${server.origin}/shared-reader-page`, { until: "load", maxWait })
+        assert.deepStrictEqual(yield* read(holder, "readShared()", SharedReading), started)
+        // The worker stays in its creator's process for the holder, a page in
+        // a process of its own; through DevTools, that process lost the
+        // timezone with the creator.
+        const otherSite = otherSiteOf(server.origin)
+        yield* Page.navigate(creator, `${otherSite}/first-script`, { until: "load", maxWait })
+        yield* waitUntilAt(creator, otherSite, "/first-script")
+        yield* Effect.sleep("500 millis")
+        assert.deepStrictEqual(yield* read(holder, "readShared()", SharedReading), started)
       })
   )
 })

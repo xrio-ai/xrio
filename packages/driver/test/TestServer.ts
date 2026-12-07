@@ -53,13 +53,16 @@ setInterval(() => {
 `
 
 /**
- * Reports, as `/report?from=<from>&zone=<timezone>&when=<event>`, the timezone
- * of the document it runs in: every millisecond while it changes, every 10
- * milliseconds anyway, and when the document is hidden and unloaded.
+ * Reports, as `/report?from=<from>&host=<the document's host>&zone=<timezone>&when=<event>`,
+ * the timezone of the document it runs in: every millisecond while it
+ * changes, every 10 milliseconds anyway, and on the document's
+ * `visibilitychange` and `pagehide` events.
  */
 const reportTimezone = (from: string) => `
 const report = (when) =>
-  navigator.sendBeacon("/report?" + new URLSearchParams({ from: ${JSON.stringify(from)}, zone: readTimezone(), when }))
+  navigator.sendBeacon(
+    "/report?" + new URLSearchParams({ from: ${JSON.stringify(from)}, host: location.host, zone: readTimezone(), when })
+  )
 let reported = ""
 setInterval(() => {
   if (readTimezone() !== reported) { reported = readTimezone(); report("change") }
@@ -1292,6 +1295,27 @@ addEventListener("message", answer)
       return sendWorker(response, "postMessage(readTimezone())")
     case "/scopes-shared.js":
       return sendWorker(response, "onconnect = (event) => event.ports[0].postMessage(readTimezone())")
+    case "/shared-reader.js":
+      // A shared worker that answers each message on a port with its own id and its timezone as it reads it then.
+      return sendWorker(
+        response,
+        `const id = crypto.randomUUID()
+onconnect = (event) => {
+  const port = event.ports[0]
+  port.onmessage = () => port.postMessage({ id, zone: readTimezone() })
+}`
+      )
+    case "/shared-reader-page":
+      // `readShared()` asks the shared worker for its id and timezone, over this page's port to it.
+      return send(
+        response,
+        200,
+        `<script>const worker = new SharedWorker("/shared-reader.js")
+window.readShared = () => new Promise((resolve) => {
+  worker.port.onmessage = (event) => resolve(event.data)
+  worker.port.postMessage("read")
+})</script>`
+      )
     case "/scopes-service.js":
       return sendWorker(response, "onmessage = (event) => event.ports[0].postMessage(readTimezone())")
     case "/reporting":
