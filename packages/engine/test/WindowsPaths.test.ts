@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Schema } from "effect"
+import { readFileSync } from "node:fs"
 import { win32 } from "node:path"
 import { reasonOf, recorded, type Refusal, type Spelling, spellingsAt } from "xrio-contract/test/Spellings"
 import type { WindowsReading } from "xrio-contract/windows"
@@ -127,6 +128,20 @@ const extendedName = ({ share, parts, ending }: typeof ExtendedName.Type) => {
   return { name: `${root}${rest}`, root }
 }
 
+/**
+ * The table of names and the folder above each, `FolderAbove.cases.json` in the contract's tests, which the Python
+ * client's tests read too, so that both clients split a name alike.
+ */
+const FolderAboveCases = Schema.Struct({
+  description: Schema.String,
+  cases: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    path: Schema.String,
+    root: Schema.String,
+    above: Schema.NullOr(Schema.String)
+  }))
+})
+
 describe("WindowsPaths.folderAbove", () => {
   it.prop(
     "gives the root, or a proper prefix of the name that ends just before a separator and is longer than the root",
@@ -148,18 +163,14 @@ describe("WindowsPaths.folderAbove", () => {
     }
   )
 
-  it("reads the folder above as Windows splits a name in the extended form", () => {
-    for (
-      const [name, root, above] of [
-        ["\\\\?\\C:\\a\\state", "\\\\?\\C:\\", "\\\\?\\C:\\a"],
-        ["\\\\?\\C:\\a\\\\state\\\\", "\\\\?\\C:\\", "\\\\?\\C:\\a"],
-        ["\\\\?\\C:\\a", "\\\\?\\C:\\", "\\\\?\\C:\\"],
-        ["\\\\?\\C:\\", "\\\\?\\C:\\", undefined],
-        ["\\\\?\\UNC\\server\\share\\a", "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
-        ["\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", undefined]
-      ] as const
-    ) {
-      assert.strictEqual(WindowsPaths.folderAbove(name, root), above, name)
+  it("reads the folder above each name of the table both clients read, as Windows splits a name in the extended form", () => {
+    const table = Schema.decodeUnknownSync(FolderAboveCases, { onExcessProperty: "error" })(
+      JSON.parse(readFileSync(new URL("../../contract/test/FolderAbove.cases.json", import.meta.url), "utf8"))
+    )
+    // More than five, so that a table that moved or lost its cases fails here rather than checking none.
+    assert.isAbove(table.cases.length, 5)
+    for (const { name, path, root, above } of table.cases) {
+      assert.strictEqual(WindowsPaths.folderAbove(path, root), above ?? undefined, name)
     }
   })
 })

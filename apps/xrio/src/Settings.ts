@@ -542,11 +542,11 @@ const madeAbsolute = Effect.fn("Settings.madeAbsolute")(function*(path: string, 
  * refuses it, rather than run. On Windows the door of a file refuses such a
  * separator first, since through a share Windows opens a file by that name.
  */
-const resolvedSetting = (resolve: typeof Storage.systemPath) =>
-  Effect.fn("Settings.resolvedSetting")(function*(path: string, where: string) {
+const resolvedSetting = (resolve: typeof Storage.systemPath, span: string) =>
+  Effect.fn(span)(function*(path: string, where: string) {
     const resolved = yield* resolve(path).pipe(
       Effect.catchTags({
-        PathRefused: (refused) =>
+        RefusedAtDoor: (refused) =>
           Effect.fail(new SettingProblem({ message: `${where} cannot be used: ${refused.reason}` })),
         StorageUnavailable: () => Effect.succeed(path)
       })
@@ -561,14 +561,14 @@ const resolvedSetting = (resolve: typeof Storage.systemPath) =>
  * system resolves it (`resolvedSetting`), through the door of a file `xrio`
  * runs or reads (`Storage.systemPath`).
  */
-const systemPathOf = resolvedSetting(Storage.systemPath)
+const systemPathOf = resolvedSetting(Storage.systemPath, "Settings.systemPathOf")
 
 /**
  * The browser directory a setting names, as the system resolves it
  * (`resolvedSetting`), through the door of a folder of `xrio`'s own
  * (`Storage.ownFolderPath`), as the state directory's.
  */
-const ownFolderPathOf = resolvedSetting(Storage.ownFolderPath)
+const ownFolderPathOf = resolvedSetting(Storage.ownFolderPath, "Settings.ownFolderPathOf")
 
 /** Whether `path` ends with a separator: a `/`, or the system's own, which is `\` on Windows. */
 const endsWithSeparator = (path: string): boolean => path.endsWith("/") || path.endsWith(sep)

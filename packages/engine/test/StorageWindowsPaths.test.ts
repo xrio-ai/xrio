@@ -68,7 +68,7 @@ const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at 
 
 /** Why the walk refuses a link or a junction at `part` that appeared after the door read the path, following it not. */
 const appeared = (part: string) =>
-  `${part} became a link or a junction after the path was read, so what the resolve opens there is what it leads to, `
+  `${part} became a link or a junction after the path was read, so what the resolve opens at its end is what it leads to, `
   + "which is not read before the path is resolved: name what it leads to"
 
 /** The ways in of a folder of `xrio`'s own, which read the folder that holds it before anything resolves the path. */
@@ -419,7 +419,7 @@ describe.runIf(onWindows)(
                 Effect.provideService(FileSystem.FileSystem, appearing(part, () => make(part)))
               )
             )
-            assert.deepStrictEqual([resolved._tag, resolved.reason], ["PathRefused", appeared(part)], name)
+            assert.deepStrictEqual([resolved._tag, resolved.reason], ["RefusedAtDoor", appeared(part)], name)
             const folderPart = join(parent, `${name}-folder`)
             const opened = yield* Effect.flip(
               Storage.openStateDirectory(join(folderPart, "state")).pipe(

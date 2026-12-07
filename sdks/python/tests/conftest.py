@@ -192,6 +192,18 @@ def spellings_table() -> dict[str, Any]:
     return table
 
 
+@functools.cache
+def folder_above_table() -> dict[str, Any]:
+    """Names in the extended form, each with its root and the folder above it, which the Engine's tests read too.
+
+    Read from the repository at the first call, as ``spellings_table`` is, for the same reason.
+    """
+    table: dict[str, Any] = json.loads(
+        (REPOSITORY / "packages" / "contract" / "test" / "FolderAbove.cases.json").read_text(encoding="utf-8")
+    )
+    return table
+
+
 def place_of(base: str, pipe: str) -> dict[str, str]:
     """The parts of a place the spellings are written at, as the contract's ``placeOf`` gives them, for ``base``."""
     drive = base[:2]

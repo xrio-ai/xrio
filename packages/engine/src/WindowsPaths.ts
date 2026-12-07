@@ -9,6 +9,20 @@ import { folderNameOf, type WindowsReading } from "xrio-contract/windows"
 const bareRoot = (root: string) => root.replace(/\\$/u, "")
 
 /**
+ * `name`, a name in the extended form as `folderNameOf` gives it, without the
+ * separators that end it, which Windows' reading of a folder's name leaves
+ * out.
+ */
+export const withoutEndingSeparators = (name: string) => name.replace(/\\+$/u, "")
+
+/**
+ * Whether `name`, a name in the extended form as `folderNameOf` gives it, is
+ * no more than `root`, the root of the drive or the share it starts with,
+ * which no folder holds and which is no link.
+ */
+export const isRoot = (name: string, root: string) => withoutEndingSeparators(name).length <= bareRoot(root).length
+
+/**
  * Why the Engine refuses to open `path`, a folder's path, on Windows, or
  * `undefined` where it opens it, by how Windows reads it and how Node opens
  * it, as `windows` gives Windows' reading (`windowsReadingOf`). Node's file
@@ -55,9 +69,8 @@ export const problemOf = (path: string, windows: WindowsReading): string | undef
  * no folder holds; `undefined` where `name` is that root.
  */
 export const folderAbove = (name: string, root: string) => {
-  const bare = root.replace(/\\$/u, "")
-  const trimmed = name.replace(/\\+$/u, "")
-  if (trimmed.length <= bare.length) return undefined
-  const above = trimmed.slice(0, trimmed.lastIndexOf("\\")).replace(/\\+$/u, "")
-  return above.length <= bare.length ? root : above
+  if (isRoot(name, root)) return undefined
+  const trimmed = withoutEndingSeparators(name)
+  const above = withoutEndingSeparators(trimmed.slice(0, trimmed.lastIndexOf("\\")))
+  return isRoot(above, root) ? root : above
 }

@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from conftest import place_of, reason_of, spellings_at, spellings_table
+from conftest import folder_above_table, place_of, reason_of, spellings_at, spellings_table
 from hypothesis import given
 from hypothesis import strategies as st
 from test_windows_access import acl_bytes
@@ -418,17 +418,10 @@ def test_folder_above_is_the_root_or_a_proper_prefix_that_ends_before_a_separato
     assert len(above) > len(bare), name
 
 
-@pytest.mark.parametrize(
-    ("name", "root", "above"),
-    [
-        ("\\\\?\\C:\\a\\state", "\\\\?\\C:\\", "\\\\?\\C:\\a"),
-        ("\\\\?\\C:\\a\\\\state\\\\", "\\\\?\\C:\\", "\\\\?\\C:\\a"),
-        ("\\\\?\\C:\\a", "\\\\?\\C:\\", "\\\\?\\C:\\"),
-        ("\\\\?\\C:\\", "\\\\?\\C:\\", None),
-        ("\\\\?\\UNC\\server\\share\\a", "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\"),
-        ("\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", None),
-    ],
-)
-def test_folder_above_reads_a_name_as_windows_splits_it(name: str, root: str, above: str | None) -> None:
-    """The folder above, read as Windows splits a name in the extended form, as the Engine's ``folderAbove`` is."""
-    assert _folder_above(name, root) == above
+def test_folder_above_reads_each_name_of_the_table_as_the_engine_does() -> None:
+    """The folder above each name of the table the Engine's tests read too, as Windows splits an extended name."""
+    cases = folder_above_table()["cases"]
+    # More than five, so that a table that moved or lost its cases fails here rather than checking none.
+    assert len(cases) > 5
+    for case in cases:
+        assert _folder_above(case["path"], case["root"]) == case["above"], case["name"]
