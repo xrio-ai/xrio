@@ -3,11 +3,13 @@
 // hosted job's two publishing steps. No workflow or registry is invoked.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { parse } from "yaml"
+import { stringsOf } from "./fixtures/workflow-values.mjs"
 
-const path = new URL("../../.github/workflows/publish-packages.yml", import.meta.url)
-const source = readFileSync(path, "utf8")
+const directory = new URL("../../.github/workflows/", import.meta.url)
+const manual = "publish-packages.yml"
+const source = readFileSync(new URL(manual, directory), "utf8")
 const workflow = parse(source)
 assert.deepEqual(workflow.on, {
   workflow_dispatch: {
@@ -76,6 +78,42 @@ assert.match(publishPyPI.run, /"xrio-\$version-py3-none-any\.whl" "xrio-\$versio
 assert.deepEqual(source.match(/\bsecrets\b/gu), ["secrets", "secrets"])
 assert.ok(job.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined))
 assert.equal(job["continue-on-error"], undefined)
+
+// Read both the source and decoded YAML. Reusable workflow jobs must
+// neither name a registry secret nor forward the whole secrets context.
+const registrySecret = /\b(?:NPM_TOKEN|PYPI_TOKEN)\b/iu
+const allSecrets = /toJSON\s*\(\s*secrets\s*\)|secrets\s*:\s*inherit/iu
+const inheritsSecrets = (entry) =>
+  Object.entries(entry ?? {}).some(([key, value]) =>
+    key.toLowerCase() === "secrets" && typeof value === "string" && value.trim().toLowerCase() === "inherit"
+  )
+
+const exposesRegistrySecret = (name, text) => {
+  const definition = parse(text)
+  const decoded = stringsOf(definition).join("\n")
+  const outsidePublishSteps = (read) => name === manual ? read.replace(npm, "").replace(pypi, "") : read
+  return [text, decoded].some((read) => registrySecret.test(outsidePublishSteps(read)) || allSecrets.test(read))
+    || [definition, ...Object.values(definition?.jobs ?? {})].some(inheritsSecrets)
+}
+
+for (const name of readdirSync(directory).filter((file) => /\.ya?ml$/u.test(file))) {
+  assert.equal(exposesRegistrySecret(name, readFileSync(new URL(name, directory), "utf8")), false, name)
+}
+
+const other = "ci.yml"
+const elsewhere = [
+  [other, "env:\n  TOKEN: " + npm],
+  [other, "jobs:\n  test:\n    env:\n      TOKEN: " + pypi],
+  [other, "jobs:\n  test:\n    steps:\n      - env:\n          TOKEN: ${{ secrets['pypi_token'] }}"],
+  [other, "env:\n  TOKEN: \"${{ secrets.NPM_\\u0054OKEN }}\""],
+  [other, "jobs:\n  reuse:\n    'secrets': 'inherit'"],
+  [other, "env:\n  TOKENS: ${{ toJSON(secrets) }}"],
+  [manual, source + "\nenv:\n  TOKEN: " + pypi],
+  [manual, source.replace("    runs-on:", "    env:\n      TOKEN: " + npm + "\n    runs-on:")]
+]
+for (const [name, text] of elsewhere) {
+  assert.equal(exposesRegistrySecret(name, text), true, name + "\n" + text)
+}
 process.stdout.write(
   "publish-packages.yml keeps registry tokens in the upload steps of a manually started hosted job\n"
 )

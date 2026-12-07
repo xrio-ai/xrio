@@ -8,8 +8,11 @@
 // checked in the caller's event context. For a shell step,
 // check the run and repository scripts it names for registry uploads,
 // release commands and release API writes without an explicit draft flag.
-// The scan uses patterns. It skips comments, quoted message text and test
-// bodies, and follows literal script names and working directories.
+// The scan uses patterns. It skips comments, quoted message text and
+// JavaScript and Python test bodies, and follows literal script names in
+// literal working directories. It does not resolve computed paths or
+// subprocess commands in those tests. The package publishing workflow's
+// test checks that they cannot receive either registry secret.
 //
 // A publishing job may run in a workflow triggered only by release
 // publication, when its own condition begins with the release event and
@@ -57,8 +60,13 @@ const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
 const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
-const npmFixtureCall =
-  /^\s*PATH=\$work\/bin:\$PATH NODE_AUTH_TOKEN=\$\{TOKEN-fixture-npm-token\} NPM_CALLS=\$work\/calls NPM_INTEGRITY=\$1\s+bash "\$here\/publish-npm\.sh" v0\.1\.0 "\$work\/packages" >"\$work\/stdout" 2>"\$work\/stderr"$/u
+const npmFixtureCall = [
+  "env -i PATH=\"$PATH\" HOME=\"$work/home\" NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null",
+  "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
+  "NODE_AUTH_TOKEN=\"${TOKEN-fixture-npm-token}\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
+  "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
+  "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
+].join(" ")
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
@@ -141,7 +149,9 @@ const publishingLine = (run, directory, read, gated) => {
     if (path === guard) continue
     const lines = commandLines(path ? read(path) : run, path)
       // The fixture calls the publisher with its stand-in and a dummy token.
-      .filter((line) => path !== "infra/release/test-publish-npm.sh" || !npmFixtureCall.test(line))
+      .filter((line) =>
+        path !== "infra/release/test-publish-npm.sh" || line.trim().replace(/\s+/gu, " ") !== npmFixtureCall
+      )
       // Ignore the asserted message, keeping any commands after grep.
       .map((line) =>
         path === "infra/release/test-check-draft.sh"
@@ -435,7 +445,7 @@ const apiCases = [
     "the npm fixture runs with the live command on PATH",
     {
       "infra/release/test-publish-npm.sh": text("infra/release/test-publish-npm.sh").replace(
-        "PATH=$work/bin:$PATH ",
+        "PATH=\"$PATH\" ",
         ""
       )
     }

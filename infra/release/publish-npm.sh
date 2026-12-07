@@ -3,6 +3,7 @@
 # Publishes the npm archives already checked by prepare-package-publish.sh.
 # A partial release can be retried when npm holds the very same bytes.
 set -euo pipefail
+unset CDPATH
 
 die() {
   echo "publish-npm.sh: $*" >&2
@@ -24,7 +25,23 @@ registry=https://registry.npmjs.org/
 
 for name in xrio-contract xrio-dev xrio-sdk; do
   archive="./$name-$version.tgz"
-  if npm publish "$archive" --registry="$registry" --access=public --ignore-scripts --provenance=false; then
+  tag=latest
+  if ! latest=$(npm view "$name" dist-tags.latest --json --prefer-online --registry="$registry"); then
+    # A package's first release has no registry entry. Other read failures
+    # leave us unable to tell whether publishing would move latest backward.
+    node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).error?.code === "E404" ? 0 : 1)' \
+      <<<"$latest" || die "cannot read the latest npm version of $name"
+    latest=
+  fi
+  if [[ -n $latest ]]; then
+    [[ $latest =~ ^\"([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?\"$ ]] ||
+      die "invalid latest npm version of $name"
+    current=${BASH_REMATCH[1]}
+    if ! printf '%s\n' "$current" "$version" | sort -V -C; then
+      tag="release-$version"
+    fi
+  fi
+  if npm publish "$archive" --tag="$tag" --registry="$registry" --access=public --ignore-scripts --provenance=false; then
     continue
   fi
   integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)

@@ -3,6 +3,7 @@
 # Checks the published release handoff with a real version tag, package
 # archives, and the stand-in for GitHub's API. It makes no registry request.
 set -euo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
