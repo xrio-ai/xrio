@@ -61,9 +61,9 @@ const sharedDraftBody =
 const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const npmFixtureCall = [
-  "env -i PATH=\"$PATH\" HOME=\"$work/home\" NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null",
+  "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
-  "NODE_AUTH_TOKEN=\"${TOKEN-fixture-npm-token}\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
+  "NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
   "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
   "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
 ].join(" ")
@@ -148,7 +148,7 @@ const publishingLine = (run, directory, read, gated) => {
     // The guard reads its examples as text and never executes them.
     if (path === guard) continue
     const lines = commandLines(path ? read(path) : run, path)
-      // The fixture calls the publisher with its stand-in and a dummy token.
+      // The fixture calls the publisher with its stand-in and no credentials.
       .filter((line) =>
         path !== "infra/release/test-publish-npm.sh" || line.trim().replace(/\s+/gu, " ") !== npmFixtureCall
       )
