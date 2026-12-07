@@ -520,6 +520,7 @@ def test_reads_a_state_directory_whose_name_is_longer_than_the_system_takes_whol
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows reads a .. by the name's text, as the Engine there does")
+@pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
 def test_refuses_a_state_directory_past_the_systems_limit_that_goes_up_from_a_file(tmp_path: Path) -> None:
     # The C library's realpath, the Engine's, refuses it: glibc's reads the name a part at a time and meets the folder
     # that is not one, and macOS's refuses the name as too long; Python's own realpath, on 3.10 to 3.12, would read the
@@ -536,6 +537,7 @@ def test_refuses_a_state_directory_past_the_systems_limit_that_goes_up_from_a_fi
     sys.platform != "darwin" and platform.libc_ver()[0] != "glibc",
     reason="glibc's and macOS's realpath are the C libraries whose reading of the name is known",
 )
+@pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
 def test_reads_a_state_directory_that_goes_up_from_a_file_as_the_c_library_does(tmp_path: Path) -> None:
     # glibc's realpath, the Engine's on Linux, refuses a folder in the name that is not one; macOS's, the Engine's
     # there, takes the file's own folder, whose key the client then reads, as the Engine would read it.
@@ -553,45 +555,50 @@ def test_reads_a_state_directory_that_goes_up_from_a_file_as_the_c_library_does(
 @pytest.mark.skipif(_c_library() is None, reason="Python cannot call the C library here, a stated limit")
 def test_resolves_a_name_as_the_engines_realpath_does(tmp_path: Path) -> None:
     # The Engine resolves a state directory with Node's fs.promises.realpath, the C library's realpath by the symbol
-    # a program built on the system calls, which on macOS is realpath$DARWIN_EXTSN where ctypes finds realpath. Each
-    # name resolves to the same path in both, the folder's own case and form of a character included where the file
-    # system gives them, or is refused by both with the same error.
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "state").mkdir()
-    (tmp_path / "café").mkdir()
+    # Node's libuv imports, which on macOS is realpath$DARWIN_EXTSN where ctypes finds realpath. Each name resolves to
+    # the same bytes in both, the folder's own case and form of a character included where the file system gives
+    # them, or is refused by both with the same error. Names go both ways as bytes, so that any locale can run it.
+    base = os.fsencode(tmp_path)
+    for folder in (b"sub", b"state", b"caf\xc3\xa9"):
+        Path(path_named(tmp_path, folder)).mkdir()
     (tmp_path / "marker").write_text("")
     (tmp_path / "here").symlink_to(".")
     (tmp_path / "first").symlink_to("state")
     (tmp_path / "second").symlink_to("first")
-    base = str(tmp_path)
     names = [
-        base + "/state",
-        base + "/second",
-        base + "/missing",
-        base + "/marker/..",
-        base + "/marker/inside",
-        base + "/sub/.." * 700,
-        base + "/sub/.." * 700 + "/marker/..",
-        base + "/here" * 50,
-        base + "/" + "a" * 256,
-        base + "/STATE",
-        base + "/café",
+        base + b"/state",
+        base + b"/second",
+        base + b"/missing",
+        base + b"/marker/..",
+        base + b"/marker/inside",
+        base + b"/sub/.." * 700,
+        base + b"/sub/.." * 700 + b"/marker/..",
+        base + b"/here" * 50,
+        base + b"/" + b"a" * 256,
+        base + b"/STATE",
+        # The folder's name in another form: e and a combining acute accent, where the folder's is one character.
+        base + b"/cafe\xcc\x81",
     ]
     script = (
         "const { realpath } = require('fs/promises');"
+        "const found = (bytes) => ({ path: bytes.toString('hex') });"
         "const refused = (error) => ({ code: error.code });"
-        "Promise.all(JSON.parse(process.argv[1]).map((name) => realpath(name).catch(refused)))"
-        ".then((found) => process.stdout.write(JSON.stringify(found)))"
+        "const names = JSON.parse(process.argv[1]).map((name) => Buffer.from(name, 'hex'));"
+        "Promise.all(names.map((name) => realpath(name, { encoding: 'buffer' }).then(found, refused)))"
+        ".then((answers) => process.stdout.write(JSON.stringify(answers)))"
     )
     engines = json.loads(
         subprocess.run(
-            ["node", "-e", script, json.dumps(names)], capture_output=True, text=True, encoding="utf-8", check=True
+            ["node", "-e", script, json.dumps([name.hex() for name in names])],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout
     )
 
-    def clients(name: str) -> str | dict[str, str]:
+    def clients(name: bytes) -> dict[str, str]:
         try:
-            return _real_path(name, sys.platform)
+            return {"path": os.fsencode(_real_path(os.fsdecode(name), sys.platform)).hex()}
         except OSError as error:
             # _real_path raises with the C library's own error number, so one without a number matches no code.
             return {"code": errno.errorcode.get(error.errno or 0, "no error number")}

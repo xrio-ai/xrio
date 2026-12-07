@@ -691,7 +691,8 @@ def _real_path(name: str, platform: str) -> str:
     name alike: a folder in it that is not one, as a name that goes up from a
     file, too many links, or a name longer than the C library takes, is
     refused as the Engine refuses it. On macOS, ``ctypes`` finds the symbol
-    ``realpath``, where Node, built there, calls ``realpath$DARWIN_EXTSN``; on
+    ``realpath``, where Node's libuv imports ``realpath$DARWIN_EXTSN``, as
+    the arm64 builds of Node 26.14.0 from nodejs.org and from Homebrew do; on
     an arm64 Mac the two read alike every name the tests hold the client to
     Node on, and there a name that goes up from a file is taken as the file's
     own folder, by the Engine as by the client. On another C library, as
