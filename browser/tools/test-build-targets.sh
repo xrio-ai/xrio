@@ -441,11 +441,12 @@ widevine_restore() {
   mv "$work/common.gn.saved" "$work/browser/args/common.gn"
   unset XRIO_TEST_WIDEVINE_DEFAULT
 }
-# Fails unless a build with Widevine support on is refused for the system and
-# processor given, a build naming no other processor than the host's.
+# Fails unless a build with Widevine support on is refused as one for the
+# system and processor given, on a host with the processor given third, or the
+# second where none is.
 widevine_refused() {
-  local system=$1 cpu=$2
-  if XRIO_TEST_HOST_CPU=$cpu "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
+  local system=$1 cpu=$2 host=${3:-$2}
+  if XRIO_TEST_HOST_CPU=$host "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
     die "a $system $cpu build with Widevine support on was not refused"
   fi
   grep -qF "the $system $cpu build has Widevine support on: only Linux x64 builds may have it" "$work/build.log" || {
@@ -466,6 +467,17 @@ if [[ $(host_system) == linux ]]; then
     widevine_refused linux arm64
     widevine_restore
   done
+  # The system and processor are GN's, not the host's or the script's: a
+  # build that names arm64 on an x64 host is refused, and so is one whose
+  # settings name Windows though the script was not asked for it.
+  widevine_on
+  echo 'target_cpu = "arm64"' >>"$work/browser/args/common.gn"
+  widevine_refused linux arm64 x64
+  widevine_restore
+  widevine_on
+  echo 'target_os = "win"' >>"$work/browser/args/common.gn"
+  widevine_refused win x64
+  widevine_restore
 fi
 # GN escapes each byte of a character outside ASCII apart, so a ninja file can
 # hold bytes that are not UTF-8, as a crate's author's name does in Chromium's

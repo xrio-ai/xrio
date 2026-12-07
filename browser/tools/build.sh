@@ -217,17 +217,21 @@ fi
 # Widevine support is Linux x64's alone. The build reads the settings as GN
 # resolved them, so that neither browser/args nor a default of Chromium's or of
 # a patch can turn it on for another system or processor unseen. A build that
-# names no target processor is for the host's, as Chromium's BUILDCONFIG.gn
-# has it.
+# names no target system or processor is for the host's, as Chromium's
+# BUILDCONFIG.gn has it.
 settings=$(cd "$src" && gn args "$out" --list --short) || die "gn cannot list the build's settings"
-widevine=$(sed -n 's/^enable_widevine = //p' <<<"$settings")
-cpu=$(sed -n 's/^target_cpu = "\(.*\)"$/\1/p' <<<"$settings")
-[[ -n $cpu ]] || cpu=$(sed -n 's/^host_cpu = "\(.*\)"$/\1/p' <<<"$settings")
+gn_setting() { sed -n "s/^$1 = //p" <<<"$settings"; }
+gn_string() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" <<<"$settings"; }
+widevine=$(gn_setting enable_widevine)
+system=$(gn_string target_os)
+[[ -n $system ]] || system=$(gn_string host_os)
+cpu=$(gn_string target_cpu)
+[[ -n $cpu ]] || cpu=$(gn_string host_cpu)
 case $widevine in
   false) ;;
   true)
-    [[ $target_os == linux && $cpu == x64 ]] ||
-      die "the $target_os ${cpu:-unknown processor} build has Widevine support on: only Linux x64 builds may have it"
+    [[ $system == linux && $cpu == x64 ]] ||
+      die "the ${system:-unknown system} ${cpu:-unknown processor} build has Widevine support on: only Linux x64 builds may have it"
     ;;
   *) die "gn gives enable_widevine as '$widevine', which the build cannot read as on or off" ;;
 esac
