@@ -44,18 +44,25 @@ import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } f
 /** A port of the leak tests' STUN addresses that the other tests leave free. */
 const stunPort = 3479
 
+/** Where a datagram came from: its sender's address and port. */
+interface Sender {
+  readonly address: string
+  readonly port: number
+}
+
 /**
  * A STUN server on both STUN addresses that answers each binding request
- * with the address it came from, as a public one does, and records it.
+ * with the address it came from, as a public one does, and records where
+ * each datagram came from.
  */
 const serveAnsweringStun = Effect.fn("WebRtcUdp.serveAnsweringStun")(function*() {
-  const from: Array<string> = []
+  const from: Array<Sender> = []
   for (const family of ["v4", "v6"] as const) {
     yield* Effect.acquireRelease(
       Effect.callback<ReturnType<typeof createSocket>, LeakSetupError>((resume) => {
         const socket = createSocket(family === "v4" ? "udp4" : "udp6")
         socket.on("message", (bytes, sender) => {
-          from.push(sender.address)
+          from.push({ address: sender.address, port: sender.port })
           const request = readMessage(bytes)
           if (request?.type !== messageTypes.bindingRequest) return
           socket.send(
@@ -132,7 +139,9 @@ const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
   const stun = yield* serveAnsweringStun()
   const exit = yield* serveSocks5Exit()
   const withoutUdp = yield* serveSocks5Exit(false)
-  const relay = yield* Relay.make().pipe(
+  // Its own UDP sockets on the loopback, so that nothing of the test's
+  // listens on the machine's network, which on macOS is the Mac's own.
+  const relay = yield* Relay.make({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
     Effect.provide(Guard.layer({ allow: [addresses.stun.v4, addresses.stun.v6] }))
   )
   const { pin } = yield* makeCertificate()
@@ -250,25 +259,37 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
               [addresses.exit.v4, "0.0.0.0 0"]
             ])
             // No address of the machine's anywhere a page reads one. On macOS
-            // the exit's address is the loopback's (`Fixtures.addresses`), so
-            // the candidate above holds it, which names the exit and not the
-            // machine; any other of the machine's still fails.
-            const exitOwn = new Set([addresses.exit.v4, addresses.exit.v6].map(canonicalAddress))
-            const machineOwn = new Set([...machineAddresses()].filter((address) => !exitOwn.has(address)))
-            const shown = addressesIn([...read.candidates, ...addressLines(read.sdp)].join("\n"))
-            assert.deepStrictEqual(
-              shown.filter((address) => machineOwn.has(address)).map((text) => withAddressesShown(text)),
-              []
+            // the exit's IPv4 address is the loopback's (`Fixtures.addresses`),
+            // so it names the exit, and not the machine, where the
+            // server-reflexive candidate gives it: that candidate's line, the
+            // SDP's connection line, which carries the default candidate's
+            // address, and that candidate's statistic. Anywhere else, and any
+            // other of the machine's addresses anywhere, fails.
+            const machineOwn = machineAddresses()
+            const exitV4 = canonicalAddress(addresses.exit.v4)
+            const givesTheExit = (line: string) => fieldsOf(line).type === "srflx" || line.startsWith("c=")
+            const shown = [...read.candidates, ...addressLines(read.sdp)].flatMap((line) =>
+              addressesIn(line).filter((address) =>
+                machineOwn.has(address) && !(address === exitV4 && givesTheExit(line))
+              )
             )
+            assert.deepStrictEqual(shown.map((text) => withAddressesShown(text)), [])
             for (const statistic of read.statistics) {
+              const address = canonicalAddress(statistic.address ?? "")
               assert.isFalse(
-                machineOwn.has(canonicalAddress(statistic.address ?? "")),
+                machineOwn.has(address) && !(address === exitV4 && statistic.type === "srflx"),
                 withAddressesShown(JSON.stringify(statistic))
               )
             }
-            // STUN saw the exit alone, and the exit relayed IPv4 alone.
+            // STUN saw the exit alone, every datagram from one of its relays,
+            // and the exit relayed IPv4 alone.
             assert.isNotEmpty(stun)
-            assert.deepStrictEqual([...new Set(stun)], [addresses.exit.v4])
+            const exitRelays = new Set(exit.relayPorts.map((port) => `${addresses.exit.v4}:${port}`))
+            assert.deepStrictEqual(
+              stun.filter((sender) => !exitRelays.has(`${sender.address}:${sender.port}`)),
+              [],
+              "STUN heard from another than the exit's relay"
+            )
             assert.isNotEmpty(exit.relayed, "The exit relayed no datagram")
             assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
             assert.deepStrictEqual(exit.users.slice(-1), ["user-session-udp"])

@@ -10,11 +10,16 @@ import { createSocket } from "node:dgram"
 import { createServer, isIP, type Socket } from "node:net"
 import { addresses, LeakSetupError, listenOn } from "./Fixtures.ts"
 
-/** What the exit carried: each association's credentials, and each datagram by its peer. */
+/**
+ * What the exit carried: each association's credentials, each datagram by its
+ * peer, and the port of each association's relay, on the exit's IPv4 address,
+ * which every datagram it relays leaves from.
+ */
 interface Socks5Exit {
   readonly port: number
   readonly users: ReadonlyArray<string>
   readonly relayed: ReadonlyArray<{ readonly peer: string; readonly bytes: number }>
+  readonly relayPorts: ReadonlyArray<number>
 }
 
 /** Reads a request's address and port at `at`, or undefined while incomplete. */
@@ -56,6 +61,7 @@ const addressBytes = (address: string): Array<number> => {
 export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*(carriesUdp: boolean = true) {
   const users: Array<string> = []
   const relayed: Array<{ readonly peer: string; readonly bytes: number }> = []
+  const relayPorts: Array<number> = []
   const relayFor = (control: Socket) => {
     const relay = createSocket("udp4")
     relay.on("error", () => relay.close())
@@ -77,6 +83,7 @@ export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*
     })
     relay.bind(0, addresses.exit.v4, () => {
       const port = relay.address().port
+      relayPorts.push(port)
       control.write(Buffer.from([5, 0, 0, 1, ...addresses.exit.v4.split(".").map(Number), port >> 8, port & 0xff]))
     })
     control.on("close", () => relay.close())
@@ -123,6 +130,6 @@ export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*
   const port = yield* listenOn(server, "127.0.0.1", "The SOCKS5 exit").pipe(
     Effect.mapError((error) => new LeakSetupError({ message: error.message }))
   )
-  const exit: Socks5Exit = { port, users, relayed }
+  const exit: Socks5Exit = { port, users, relayed, relayPorts }
   return exit
 })

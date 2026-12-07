@@ -380,12 +380,11 @@ describe("presentation", () => {
 
   it.effect("refuses before the browser starts only what no browser on this machine can present", () =>
     Effect.gen(function*() {
-      const machine = SessionPool.machineOs
       yield* SessionPool.checkOs(undefined)
-      yield* SessionPool.checkOs(machine)
-      const other = yield* Effect.exit(SessionPool.checkOs(machine === "windows" ? "macos" : "windows"))
+      yield* SessionPool.checkOs(SessionPool.machineOs)
+      const other = yield* Effect.exit(SessionPool.checkOs(SessionPool.machineOs === "windows" ? "macos" : "windows"))
       // On Linux, Xrio Browser may present it.
-      assert.strictEqual(other._tag, machine === "linux" ? "Success" : "Failure")
+      assert.strictEqual(other._tag, SessionPool.machineOs === "linux" ? "Success" : "Failure")
     }))
 
   it.effect("refuses macOS on Linux alone with what a request asks, so that elsewhere a browser's own failure stands", () =>
@@ -1139,15 +1138,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             browserLimits: { sessionsPerBrowser: 1 },
             launchOf: (first) => (options) => (++launches % 2 === 1 ? first : chrome).launch(options)
           })
-          const sessions = []
-          for (let made = 0; made < 3; made += 1) {
-            sessions.push(yield* freshClosed(pool, { os: SessionPool.machineOs }))
-          }
-          const [first, second, third] = sessions
+          const options = { os: SessionPool.machineOs }
+          const first = yield* freshClosed(pool, options)
+          const second = yield* freshClosed(pool, options)
+          const third = yield* freshClosed(pool, options)
           assert.strictEqual(launches, 3)
-          assert.strictEqual(xrio.madeBy(first?.browserContext.id ?? ""), "Xrio.createSessionContext")
-          assert.strictEqual(chrome.madeBy(second?.browserContext.id ?? ""), "Target.createBrowserContext")
-          assert.strictEqual(xrio.madeBy(third?.browserContext.id ?? ""), "Xrio.createSessionContext")
+          assert.strictEqual(xrio.madeBy(first.browserContext.id), "Xrio.createSessionContext")
+          assert.strictEqual(chrome.madeBy(second.browserContext.id), "Target.createBrowserContext")
+          assert.strictEqual(xrio.madeBy(third.browserContext.id), "Xrio.createSessionContext")
         }).pipe(Effect.scoped)
     )
   }
