@@ -213,7 +213,9 @@ const edits = [
   ]
 ]
 
-const failures = problems().map((problem) => `a step that publishes runs on more than a release's publishing: ${problem}`)
+const failures = problems().map((problem) =>
+  `a step that publishes runs on more than a release's publishing: ${problem}`
+)
 for (const [what, path, from, to] of edits) {
   const original = text(path)
   if (!original.includes(from)) {
@@ -226,4 +228,6 @@ if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
 }
-process.stdout.write(`No workflow publishes but on a person's action, and each of ${edits.length} edits that would is refused\n`)
+process.stdout.write(
+  `No workflow publishes but on a person's action, and each of ${edits.length} edits that would is refused\n`
+)

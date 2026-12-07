@@ -241,7 +241,11 @@ const problems = (text) => {
     if (runs.some((run) => /\b(?:pnpm|npm|npx|pip|uv|install-node)\b/u.test(run))) {
       found.push(`6: ${name} installs something`)
     }
-    if (runs.some((run) => [...run.matchAll(/\bbash\s+(\S+)/gu)].some(([, script]) => !script.startsWith("infra/release/")))) {
+    if (
+      runs.some((run) =>
+        [...run.matchAll(/\bbash\s+(\S+)/gu)].some(([, script]) => !script.startsWith("infra/release/"))
+      )
+    ) {
       found.push(`6: ${name} runs a script outside infra/release`)
     }
   }
@@ -261,18 +265,38 @@ const edits = [
   ["1", "on:\n  push:\n", "on:\n  workflow_dispatch:\n  push:\n"],
   ["2", "permissions: {}\n", "permissions:\n  contents: write\n"],
   ["2", "      contents: read\n    outputs:\n      tags:", "      contents: write\n    outputs:\n      tags:"],
-  ["2", "      contents: write\n    outputs:\n      sums:", "      contents: write\n      actions: write\n    outputs:\n      sums:"],
+  [
+    "2",
+    "      contents: write\n    outputs:\n      sums:",
+    "      contents: write\n      actions: write\n    outputs:\n      sums:"
+  ],
   ["2", "      contents: read\n    outputs:\n      sums:", "      contents: write\n    outputs:\n      sums:"],
   ["2", "      contents: write\n    steps:", "      contents: write\n      packages: write\n    steps:"],
   ["2", "    needs: pin\n", ""],
   ["2", "\njobs:\n", "\njobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"],
-  ["3", "    needs: packages\n    runs-on: ubuntu-24.04\n", "    needs: packages\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"],
-  ["3", "    needs: browser-inputs\n    runs-on: ubuntu-24.04\n", "    needs: browser-inputs\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"],
+  [
+    "3",
+    "    needs: packages\n    runs-on: ubuntu-24.04\n",
+    "    needs: packages\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
+  ],
+  [
+    "3",
+    "    needs: browser-inputs\n    runs-on: ubuntu-24.04\n",
+    "    needs: browser-inputs\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
+  ],
   ["3", "    timeout-minutes: 30\n", "    timeout-minutes: 60\n"],
   ["3", "    needs: packages\n", "    needs: packages\n    if: always()\n"],
   ["3", "    needs: packages\n", "    needs: packages\n    environment: release\n"],
-  ["3", "      - name: Build and check the packages\n", "      - name: Build and check the packages\n        continue-on-error: true\n"],
-  ["3", "      - name: Upload the packages to a draft release\n", "      - name: Upload the packages to a draft release\n        if: false\n"],
+  [
+    "3",
+    "      - name: Build and check the packages\n",
+    "      - name: Build and check the packages\n        continue-on-error: true\n"
+  ],
+  [
+    "3",
+    "      - name: Upload the packages to a draft release\n",
+    "      - name: Upload the packages to a draft release\n        if: false\n"
+  ],
   ["3", "    shell: bash\n", "    shell: sh\n"],
   ["4", checkout, "actions/checkout@v7"],
   ["4", "          fetch-depth: 0\n", ""],
@@ -291,9 +315,17 @@ const edits = [
     "      - name: Build and check the packages\n        env:\n",
     "      - name: Build and check the packages\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n"
   ],
-  ["5", "          sparse-checkout: infra/release\n", "          sparse-checkout: infra/release\n          token: ${{ github.token }}\n"],
+  [
+    "5",
+    "          sparse-checkout: infra/release\n",
+    "          sparse-checkout: infra/release\n          token: ${{ github.token }}\n"
+  ],
   ["6", "    outputs:\n      tags:", "    outputs:\n      head: ${{ github.sha }}\n      tags:"],
-  ["6", "          bash infra/release/check-sums.sh \"$RUNNER_TEMP/pin\"", "          true || bash infra/release/check-sums.sh \"$RUNNER_TEMP/pin\""],
+  [
+    "6",
+    "          bash infra/release/check-sums.sh \"$RUNNER_TEMP/pin\"",
+    "          true || bash infra/release/check-sums.sh \"$RUNNER_TEMP/pin\""
+  ],
   [
     "6",
     "      - name: Upload the packages to a draft release\n",
