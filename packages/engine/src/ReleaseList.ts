@@ -415,7 +415,7 @@ export interface UsableDatabase {
 }
 
 /**
- * The download for `platform` of the security build `version` of `list`,
+ * The download for `platform` of a stable security build of `version` in `list`,
  * the list at `listUrl`, as `xrio browser update` can use it, or why it
  * cannot: from the first such build that has one in `personaSchema`, the
  * Persona schema the release reads, else from the first that has one, so
@@ -573,7 +573,7 @@ const usableOf = (record: unknown, listUrl: URL, platform: string): Result.Resul
 }
 
 /**
- * The security builds a list names for a platform, as an Engine of this
+ * The stable security builds a list names for a platform, as an Engine of this
  * release judges them (`foundIn`): their versions; of those the versions
  * whose download `xrio browser update` can install, as `downloadOf` judges
  * it; for each of those, the Persona schema its archive's library is in; and
@@ -587,7 +587,7 @@ export interface Found {
 }
 
 /**
- * The builds a list's records of one version hold for a platform, by their
+ * The stable builds a list's records of one version hold for a platform, by their
  * identifiers (`BuildIdentifier`): the one the update takes (`chosenOf`) of
  * its security builds, where its record gives one, and every one its
  * records give, of a security build or not, in the list's order, newest
