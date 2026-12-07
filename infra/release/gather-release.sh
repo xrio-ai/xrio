@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Gathers a release's files for the release workflow, which runs it in each
-# job that gathers them, files and draft, so that both check the same tag
+# job that gathers them, files and list, so that both check the same tag
 # the same way:
 #
 #   gather-release.sh <tag> <folder> <out> <notes> <outputs>
@@ -12,7 +12,7 @@
 # repository: that writes the files into <out> and the release's text to
 # <notes>, and prints the build's arguments to the list's writer, which this
 # script prints too. It appends to <outputs>, a job's GITHUB_OUTPUT, the
-# output sums, <out>/SHA256SUMS: files gives them, and draft checks against
+# output sums, <out>/SHA256SUMS: files gives them, and list checks against
 # them that it gathered the archives files gathered. attest attests the
 # sums draft uploads, those of the signed macOS archive where there is one.
 set -euo pipefail

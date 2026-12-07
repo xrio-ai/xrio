@@ -29,7 +29,7 @@ name: Release
 # the Developer ID certificate and has Apple notarize it, by
 # infra/release/sign-mac.sh; that job alone holds the certificate and the
 # notary key. Before then, a rehearsal signs the app ad hoc and sends
-# nothing to Apple. The job draft takes the signed app, checked, to put in
+# nothing to Apple. The job list takes the signed app, checked, to put in
 # place of the unsigned archive, packed by browser/tools/pack.py --signed
 # once it has checked the signed app against the unsigned one, so that the
 # draft's macOS archive, SHA256SUMS, the list and the attestation are those
@@ -39,7 +39,26 @@ name: Release
 # remove-artifacts deletes both once the jobs that use them have ended,
 # however they ended. A stated limit: they are downloadable for the minutes
 # between each one's upload and that job.
-# test-release-workflow.mjs holds the workflow to these rules.
+#
+# No job that can write the repository, or holds a secret, installs
+# anything or runs on our own runners, which keep what a job leaves for the
+# next one and on which every pull request's install runs: what an install
+# wrote there could run later with that job's token. So the release's files
+# and its list are made on our own runner, which mounts the folder the
+# build was packed into, by the job list, which installs the workspace for
+# the list's writer and can only read; it hands every file to the job draft
+# as the run's artifact release-files, with a manifest of their SHA-256s,
+# whose own SHA-256 is list's output. draft runs on a runner GitHub hosts
+# and discards after the job, installs nothing, checks every file against
+# the manifest and the manifest against that SHA-256, and makes the draft.
+# remove-artifacts deletes release-files with the macOS artifacts, and reads
+# the run's artifacts again until none of them is listed. A stated limit,
+# the same as the macOS artifacts': while the repository is public, the
+# release's archives can be downloaded from the run's artifacts by any
+# signed-in GitHub user for the minutes between list and remove-artifacts,
+# before a person publishes the draft.
+# test-release-workflow.mjs holds the workflow to these rules, and
+# infra/ci-runner/test-writing-jobs.mjs every workflow to the first.
 on:
   push:
     # Each pattern is matched against the whole tag, + as one or more of
@@ -196,7 +215,7 @@ jobs:
           retention-days: 90
       # As a tar file, which keeps the bundle's links and modes, as the
       # artifact's zip file would not, and none of macOS's own metadata.
-      - name: Give the signed app to the job draft
+      - name: Give the signed app to the job list
         id: give
         run: |
           apps=("$RUNNER_TEMP"/signed/*.app)
@@ -210,26 +229,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The release's files, with SHA256SUMS and the release list, uploaded to a
-  # draft release, once the macOS app is signed, or at once when the release
+  # The release's files, with SHA256SUMS and the release list, made ready
+  # for the draft, once the macOS app is signed, or at once when the release
   # holds no macOS archive. It runs on our own runner, which mounts the
   # folder the build was packed into, and gathers the files from it again,
-  # checked against the SHA-256s files gave. The job's token goes to the two
-  # scripts that call GitHub's API, in their env, and to actions/checkout
-  # through its input.
-  draft:
-    name: the release's files, uploaded to a draft release
+  # checked against the SHA-256s files gave. Its token reads alone, and goes
+  # to earlier-list.sh, in its env, and to actions/checkout through its
+  # input. It hands the files to draft as the run's artifact release-files,
+  # with the SHA-256 of their manifest as its output manifest, and the
+  # earlier release's tag and list's id as its output earlier.
+  list:
+    name: the release's files and list, made for the draft
     needs: [files, macos]
     if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     runs-on: [self-hosted, linux, x64, xrio-bench]
     timeout-minutes: 30
     permissions:
-      # To make the draft release and upload its files.
-      contents: write
+      # To check out the tagged commit while the repository is private, and
+      # read the newest published release's list.
+      contents: read
     outputs:
-      sums: ${{ steps.sums.outputs.sums }}
-      list: ${{ steps.list.outputs.sha256 }}
-      draft: ${{ steps.upload.outputs.draft }}
+      manifest: ${{ steps.manifest.outputs.sha256 }}
+      earlier: ${{ steps.earlier.outputs.earlier }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -275,20 +296,15 @@ jobs:
         run: |
           bash infra/release/place-signed-mac.sh "$RUNNER_TEMP/release" "$MACOS" \
             "$RUNNER_TEMP/macos-signed/macos-signed.tar"
-      # The SHA-256s of the archives this job uploads, which attest attests.
-      - name: Give the SHA-256s of the archives uploaded
-        id: sums
-        run: |
-          {
-            echo "sums<<SHA256SUMS"
-            cat "$RUNNER_TEMP/release/SHA256SUMS"
-            echo SHA256SUMS
-          } >>"$GITHUB_OUTPUT"
-      # Its release's tag and the list's id go in earlier, empty with no release published.
+      # Its release's tag and the list's id go in earlier, empty with no
+      # release published, and to draft as the output earlier.
       - name: Fetch the list of the newest published release
+        id: earlier
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash infra/release/earlier-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/earlier-list.json" >"$RUNNER_TEMP/earlier"
+        run: |
+          bash infra/release/earlier-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/earlier-list.json" >"$RUNNER_TEMP/earlier"
+          echo "earlier=$(<"$RUNNER_TEMP/earlier")" >>"$GITHUB_OUTPUT"
       - name: Write the release list
         env:
           TAG: ${{ github.ref_name }}
@@ -299,18 +315,101 @@ jobs:
           node packages/engine/scripts/write-release-list.ts \
             --downloads-at "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
             --out "$RUNNER_TEMP/release/release-list.unsigned.json" "${previous[@]}" "${build[@]}"
+      # Everything draft uploads, with the release's notes, in one folder,
+      # and the SHA-256 of each file in its manifest, by its path there.
+      - name: Write the manifest of what draft takes
+        id: manifest
+        run: |
+          handed="$RUNNER_TEMP/handed"
+          mkdir "$handed"
+          mv "$RUNNER_TEMP/release" "$handed/release"
+          cp "$RUNNER_TEMP/notes.md" "$handed/"
+          (cd "$handed" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >"$RUNNER_TEMP/manifest")
+          mv "$RUNNER_TEMP/manifest" "$handed/manifest"
+          sum=$(sha256sum "$handed/manifest")
+          echo "sha256=${sum%% *}" >>"$GITHUB_OUTPUT"
+      - name: Give the release's files to the job draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/handed
+          if-no-files-found: error
+          retention-days: 1
+
+  # The release's files uploaded to a draft release, from the artifact list
+  # gave, on a runner GitHub hosts and discards after the job, never on our
+  # own runners. It installs nothing, and runs nothing of the repository's
+  # but upload-draft.sh and the github-api.sh it sources, with the runner's
+  # Node, which is not pinned, for their JSON. It takes from list the files,
+  # each checked against the manifest, which is checked against the SHA-256
+  # list gave, a file the manifest does not name failing the job; and the
+  # earlier release, as data that upload-draft.sh holds to a tag and an id
+  # and checks against GitHub before and after it makes the draft.
+  # The job's token goes to upload-draft.sh, in its env, and to
+  # actions/checkout through its input.
+  draft:
+    name: the release's files, uploaded to a draft release
+    needs: list
+    if: ${{ !cancelled() && needs.list.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # To make the draft release and upload its files.
+      contents: write
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+      list: ${{ steps.list.outputs.sha256 }}
+      draft: ${{ steps.upload.outputs.draft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            infra/release/upload-draft.sh
+            infra/release/github-api.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/handed
+      - name: Check the release's files against the manifest list gave
+        env:
+          SHA256: ${{ needs.list.outputs.manifest }}
+        run: |
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::The job list gave no SHA-256 of its manifest."
+            exit 1
+          }
+          cd "$RUNNER_TEMP/handed"
+          echo "$SHA256  manifest" | sha256sum --check --strict
+          sha256sum --check --strict manifest
+          named=$(sed -E 's/^[0-9a-f]{64}  //' manifest | LC_ALL=C sort)
+          held=$(find . -type f ! -path ./manifest | LC_ALL=C sort)
+          [[ $held == "$named" ]] || {
+            echo "::error::The artifact holds files its manifest does not name, or lacks some it names."
+            exit 1
+          }
+      # The SHA-256s of the archives this job uploads, which attest attests.
+      - name: Give the SHA-256s of the archives uploaded
+        id: sums
+        run: |
+          {
+            echo "sums<<SHA256SUMS"
+            cat "$RUNNER_TEMP/handed/release/SHA256SUMS"
+            echo SHA256SUMS
+          } >>"$GITHUB_OUTPUT"
       # The signing job takes the text from the run's artifact, and checks it
       # against this SHA-256, which reaches it through the job's outputs.
       - name: Give the list's SHA-256 to the signing job
         id: list
         run: |
-          sum=$(sha256sum "$RUNNER_TEMP/release/release-list.unsigned.json")
+          sum=$(sha256sum "$RUNNER_TEMP/handed/release/release-list.unsigned.json")
           echo "sha256=${sum%% *}" >>"$GITHUB_OUTPUT"
       - name: Give the list's text to the signing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-list-text
-          path: ${{ runner.temp }}/release/release-list.unsigned.json
+          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json
           if-no-files-found: error
           retention-days: 1
       # The draft's id goes to upload-list, so that the signed list goes to
@@ -320,9 +419,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          # Read as data: upload-draft.sh holds it to a tag and an id, and to
+          # the newest published release as GitHub gives it.
+          EARLIER: ${{ needs.list.outputs.earlier }}
         run: |
-          bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$(<"$RUNNER_TEMP/earlier")" \
-            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/* >"$RUNNER_TEMP/draft"
+          bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$EARLIER" \
+            "$RUNNER_TEMP/handed/notes.md" "$RUNNER_TEMP/handed/release"/* >"$RUNNER_TEMP/draft"
           echo "draft=$(<"$RUNNER_TEMP/draft")" >>"$GITHUB_OUTPUT"
       # GitHub makes artifact attestations for a private repository only on a
       # plan this organization is not on, so while the repository is private
@@ -453,16 +555,16 @@ jobs:
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"
 
-  # The macOS archive's two artifacts deleted, once the jobs that upload and
-  # take them have ended, whatever they did, so that neither the unsigned
-  # archive nor the signed app stays downloadable before the release is
-  # checked and published. It runs on a runner GitHub hosts, with no
-  # checkout and no secret, and its token can delete the run's artifacts and
-  # do nothing else. A failed deletion fails the run, so that check-draft.sh
-  # refuses the draft.
+  # The artifacts that hold the release's archives deleted, the macOS
+  # archive's two and release-files, once the jobs that upload and take them
+  # have ended, whatever they did, so that none stays downloadable before
+  # the release is checked and published. It runs on a runner GitHub hosts,
+  # with no checkout and no secret, and its token can delete the run's
+  # artifacts and do nothing else. A failed deletion fails the run, so that
+  # check-draft.sh refuses the draft.
   remove-artifacts:
-    name: the macOS artifacts, deleted
-    needs: [files, macos, draft]
+    name: the release's artifacts, deleted
+    needs: [files, macos, list, draft]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -470,15 +572,18 @@ jobs:
       # To delete the run's artifacts.
       actions: write
     steps:
-      - name: Delete the macOS archive's artifacts
+      - name: Delete the artifacts that hold the release's archives
         env:
           GITHUB_TOKEN: ${{ github.token }}
         # Each listing and deletion is tried, whatever the one before it did,
-        # so that a failure to delete the first leaves the second deleted;
-        # any failure fails the job.
+        # so that a failure to delete the first leaves the others deleted;
+        # any failure fails the job. GitHub can still list a deleted artifact
+        # for some seconds, so each name is then listed again, every 10
+        # seconds for a minute, until none of it is listed.
         run: |
           failed=0
-          for name in macos-unsigned macos-signed; do
+          names=(macos-unsigned macos-signed release-files)
+          for name in "${names[@]}"; do
             if ! ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id'); then
               echo "::error::The run's artifacts named $name could not be listed."
               failed=1
@@ -492,5 +597,17 @@ jobs:
                 failed=1
               fi
             done
+          done
+          for name in "${names[@]}"; do
+            for try in 1 2 3 4 5 6 7; do
+              if ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id') &&
+                [[ -z $ids ]]; then
+                echo "No artifact named $name is listed."
+                continue 2
+              fi
+              ((try == 7)) || sleep 10
+            done
+            echo "::error::An artifact named $name is still listed, or cannot be listed, a minute after the deletions."
+            failed=1
           done
           exit "$failed"

@@ -82,6 +82,7 @@ jobs:
       - run: node infra/ci-runner/test-public-text-workflow.mjs
       - run: node infra/ci-runner/test-ci-workflow.mjs
       - run: node infra/ci-runner/test-windows-workflow.mjs
+      - run: node infra/ci-runner/test-writing-jobs.mjs
       - run: node infra/release/test-release-workflow.mjs
       - run: bash infra/release/test-sign-mac.sh
       - run: bash infra/release/test-sign-mac-scripts.sh
