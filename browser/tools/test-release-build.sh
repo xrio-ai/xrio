@@ -58,6 +58,9 @@ tools=$work/browser/tools
 while IFS= read -r name; do
   if [[ -f $work/$name ]]; then printf '%s\n' "$name"; fi
 done <"$repo/browser/source-archive-files.txt" >"$work/browser/source-archive-files.txt"
+# A new input discovered by the compiled graph belongs under browser/xrio
+# in the source archive, independently of the checked-in tool inventory.
+printf 'int new_source() { return 1; }\n' >"$work/browser/xrio/common/new_source.cc"
 version=$(<"$repo/browser/chromium_version.txt")
 name=xrio-browser-$version-$platform
 
@@ -87,7 +90,7 @@ cat >"$src/third_party/siso/cipd/siso" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
-  'query inputs') printf '%s\n' chrome ../../chrome/VERSION ;;
+  'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
   'query deps' | 'query commands') ;;
   'fs export') echo '{"entries":[]}' ;;
   *) exit 1 ;;
@@ -123,6 +126,7 @@ set -euo pipefail
 out=$2
 shift 2
 echo "$out $*" >>"$XRIO_TEST_BUILDS"
+[[ -s xrio/common/new_source.cc ]] || { echo "the build lacks its new source file" >&2; exit 1; }
 mkdir -p "$out/locales"
 for binary in chrome chrome_crashpad_handler chrome_management_service chrome_sandbox libffmpeg.so; do
   objcopy --add-symbol xrio_test=.text:0 "$(readlink -f "$(command -v bash)")" "$out/$binary"
@@ -278,6 +282,8 @@ check_record "$folder" "$run"
 python3 -B "$tools/source-archive.py" pack "$work/source.tar.xz" "$src" --build "$src/$output"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"
+cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
+  die "the archive omitted a compiled input from the wrapper's source tree"
 sed -i 's/^chrome_pgo_phase = 2$/chrome_pgo_phase = 0/' "$work/extracted/browser/args/release.gn"
 bash "$work/extracted/browser/tools/build.sh" --out rebuilt "$src" release chrome >"$work/rebuilt.log" 2>&1 ||
   { cat "$work/rebuilt.log" >&2; die "the extracted tools could not rebuild the browser"; }

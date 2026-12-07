@@ -205,7 +205,9 @@ if [[ -n $taken ]]; then
 fi
 
 if $source_manifest; then
+  source_started=$(date +%s)
   python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
+  source_seconds=$(( $(date +%s) - source_started ))
 fi
 # GN only warns about a setting it does not know, a misspelled one for
 # example, and builds as if it were absent. A silently ignored line such as
@@ -319,8 +321,11 @@ if $chrome_requested; then
     if $source_manifest; then
       source_targets=(chrome)
       if $packaging_requested; then source_targets+=(chrome/installer/mac:copies); fi
+      source_started=$(date +%s)
       python3 -B "$browser_dir/tools/source-archive.py" record "$src" "$src/$out" \
         "$src/$out/XRIO_CHROME_BUILD.txt.new" "$target_os" "${source_targets[@]}"
+      source_seconds=$(( $(date +%s) - source_started + source_seconds ))
+      echo "== $(date -u +%FT%TZ) recorded source inputs in $source_seconds seconds"
     fi
     mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
   fi

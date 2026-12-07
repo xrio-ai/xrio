@@ -3,6 +3,7 @@
 from hashlib import sha256
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 from random import Random
@@ -65,6 +66,19 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("end-of-stream", result.stderr)
 
+    def test_refuses_missing_tar_end_blocks_and_trailing_tar_members(self):
+        self.assertEqual(self.check("src/input.cc", b"int main() {}\n").returncode, 0)
+        payload = lzma.decompress(self.archive.read_bytes())[:2048]
+        hidden = io.BytesIO()
+        with tarfile.open(fileobj=hidden, mode="w") as archive:
+            archive.addfile(tarfile.TarInfo("src/third_party/unrar/hidden.cc"), io.BytesIO())
+        for trailer in (b"", bytes(1024) + b"bad tar padding", bytes(1024) + hidden.getvalue()):
+            with self.subTest(trailer=trailer[:16], size=len(trailer)):
+                self.archive.write_bytes(lzma.compress(payload + trailer))
+                result = self.run_source_tool("check", self.archive)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("tar end", result.stderr)
+
     def test_refuses_unrar_and_profiles_by_name(self):
         for name, diagnosis in (
             ("src/third_party/unrar/src/unrar.cpp", "UnRAR"),
@@ -85,12 +99,29 @@ class SourceArchiveTests(unittest.TestCase):
     def test_resolves_equivalent_shell_path_spellings(self):
         random = Random(183)
         for _ in range(50):
-            path = f"../../generated/input {random.randrange(123456)} file.js"
+            prefix = random.choice(("./", "../", "./../", "../../", "./../../"))
+            path = f"{prefix}generated/input {random.randrange(123456)} file.js"
             cut = random.randrange(len(path))
             adjacent = shlex.quote(path[:cut]) + '"' + path[cut:] + '"'
             for spelling in (shlex.quote(path), f'"{path}"', path.replace(" ", "\\ "), adjacent):
                 self.assertEqual(list(explicit_paths(f"tool --data={spelling}")), [path])
         self.assertEqual(list(explicit_paths('tool --data=../../some/"real input.js"')), ["../../some/real input.js"])
+
+    def test_refuses_a_changed_build_tool_executable_mode(self):
+        src, out, record, _ = self.build_fixture()
+        captured = self.capture(src, out, record)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        changed = self.root / "changed-mode.tar.xz"
+        with tarfile.open(self.archive, "r:xz") as original, tarfile.open(changed, "w:xz") as altered:
+            for member in original:
+                if member.name == "browser/tools/fetch-fonts.sh":
+                    member.mode = 0o644
+                altered.addfile(member, original.extractfile(member) if member.isfile() else None)
+        result = self.run_source_tool("check", changed, "--src", src, "--build", out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("executable mode differs from the build: browser/tools/fetch-fonts.sh", result.stderr)
 
     def test_refuses_the_bytes_of_a_pinned_profile_under_another_name(self):
         tools = self.root / "browser" / "tools"

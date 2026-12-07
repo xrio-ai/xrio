@@ -118,27 +118,62 @@ def refuse_excluded(name, profile_names):
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
 
 
-def check_archive(path, expected=None, tracked=None):
+def check_archive(path, expected=None, tracked=None, modes=None):
     """Check restrictions and, when supplied, compare the build input digests."""
     profile_names, profile_digests = pinned_profiles()
     missing = dict(expected or {})
     tree_files = dict(tracked or {})
     with subprocess.Popen(["xz", "-dc", "--", str(path)], stdout=subprocess.PIPE) as decompress:
-        read_tar(decompress.stdout, profile_names, profile_digests, missing, tree_files, tracked is not None)
+        read_tar(TarStream(decompress.stdout), profile_names, profile_digests, missing, tree_files,
+                 tracked is not None, modes or {})
         if decompress.wait():
             raise SourceArchiveError("XZ end-of-stream validation failed")
     if missing or tree_files:
         raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(missing.keys() | tree_files.keys())))
 
 
-def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, comparing):
+class TarStream:
+    """Keep the bytes the tar parser may have read beyond its last member."""
+
+    def __init__(self, source):
+        self.source = source
+        self.offset = 0
+        self.tail = b""
+
+    def read(self, size):
+        """Read sequentially and retain at least one record of read-ahead."""
+        chunk = self.source.read(size)
+        self.offset += len(chunk)
+        self.tail = (self.tail + chunk)[-(tarfile.RECORDSIZE + 2 * tarfile.BLOCKSIZE):]
+        return chunk
+
+    def check_end(self, last_member_end):
+        """Require two zero end blocks, followed only by optional zero padding."""
+        padding_start = last_member_end - (self.offset - len(self.tail))
+        if not 0 <= padding_start <= len(self.tail):
+            raise SourceArchiveError("could not check the tar end blocks")
+        padding = self.tail[padding_start:]
+        length = len(padding)
+        if any(padding):
+            raise SourceArchiveError("archive has nonzero bytes at or after the tar end blocks")
+        while padding := self.source.read(1 << 20):
+            length += len(padding)
+            if any(padding):
+                raise SourceArchiveError("archive has nonzero bytes after the tar end blocks")
+        if length < 2 * tarfile.BLOCKSIZE:
+            raise SourceArchiveError("archive is missing tar end blocks")
+
+
+def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, comparing, modes):
     """Validate the tar payload and drain the decompressor through the physical end."""
     with tarfile.open(fileobj=uncompressed, mode="r|") as archive:
         members = set()
         links = set()
         has_file = False
+        last_member_end = 0
         for member in archive:
             name = member.name
+            last_member_end = member.offset_data + member.size + (-member.size % tarfile.BLOCKSIZE)
             if name in members or not safe_name(name):
                 raise SourceArchiveError(f"archive holds an invalid or repeated path: {name}")
             members.add(name)
@@ -162,15 +197,13 @@ def read_tar(uncompressed, profile_names, profile_digests, missing, tree_files, 
                 continue
             if not member.isfile():
                 raise SourceArchiveError(f"archive holds an unsupported member: {name}")
+            if name in modes and modes[name] != member.mode:
+                raise SourceArchiveError(f"archive executable mode differs from the build: {name}")
             has_file |= bool(member.size and name.startswith("src/"))
             with archive.extractfile(member) as contents:
                 head = contents.read(max(map(len, PROFILE_HEADS)))
                 verify_contents(name, member, head, contents, profile_digests, missing, git_file)
-        # Tar ends before the XZ footer. Read through it so the decompressor
-        # also checks the stream footer, even when all tar members were valid.
-        while padding := uncompressed.read(1 << 20):
-            if any(padding):
-                raise SourceArchiveError("archive has data after the tar stream")
+        uncompressed.check_end(last_member_end)
     if not has_file:
         raise SourceArchiveError("archive contains no nonempty source file")
     for name in members:
@@ -292,7 +325,7 @@ def require_digest(expected, name, digest):
 
 def archive_plan(folders):
     """Name the Git trees, added files and checksums needed by the builds."""
-    trees, additions, expected, platforms = {}, {}, {}, set()
+    trees, additions, expected, modes, platforms = {}, {}, {}, {}, set()
     for folder in folders:
         manifest = build_manifest(folder)
         system = manifest["target"]
@@ -314,27 +347,30 @@ def archive_plan(folders):
             else:
                 entry = f"src/{name}"
             require_digest(expected, entry, digest)
-        for name, digest in manifest["buildTools"].items():
+        for name, metadata in manifest["buildTools"].items():
             if not safe_name(name) or not (
                 name.startswith(("browser/", "packages/engine/personas/")) or name == "infra/ci-runner/browser-inputs.sh"
             ):
                 raise SourceArchiveError(f"invalid build tool path: {name}")
             additions[name] = REPOSITORY / name
-            require_digest(expected, name, digest)
+            require_digest(expected, name, metadata["sha256"])
+            mode = metadata["mode"]
+            if mode not in (0o644, 0o755) or modes.setdefault(name, mode) != mode:
+                raise SourceArchiveError(f"builds disagree on the executable mode for {name}")
         for name in (MANIFEST, BUILD_RECORD, "args.gn"):
             entry = f"{platform}/{name}"
             additions[entry] = folder / name
             digest = hashlib.sha256(manifest["args"].encode("utf-8")).hexdigest() if name == "args.gn" else digest_file(folder / name)
             require_digest(expected, entry, digest)
     expected["REBUILDING.md"] = hashlib.sha256(REBUILDING.encode("utf-8")).hexdigest()
-    return trees, additions, expected
+    return trees, additions, expected, modes
 
 
 def pack_archive(path, src, folders):
     """Write the archive, compare it with the builds, then publish it."""
     if path.exists() or path.is_symlink():
         raise SourceArchiveError(f"archive already exists: {path}")
-    trees, additions, expected = archive_plan(folders)
+    trees, additions, expected, modes = archive_plan(folders)
     repositories = git_entries(src, trees)
     tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
@@ -351,7 +387,7 @@ def pack_archive(path, src, folders):
                 compressor.stdin.close()
                 if compressor.wait():
                     raise SourceArchiveError("xz could not compress the source archive")
-        check_archive(staged, expected, tracked)
+        check_archive(staged, expected, tracked, modes)
         os.link(staged, path)
 
 
@@ -381,10 +417,10 @@ def main():
             if bool(args.build) != bool(args.src):
                 raise SourceArchiveError("--src and --build are required together")
             if args.build:
-                trees, _, expected = archive_plan(args.build)
+                trees, _, expected, modes = archive_plan(args.build)
                 repositories = git_entries(args.src, trees)
                 tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
-                check_archive(args.archive, expected, tracked)
+                check_archive(args.archive, expected, tracked, modes)
             else:
                 check_archive(args.archive)
         elif args.command == "pack":

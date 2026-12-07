@@ -82,7 +82,7 @@ def git(src, *arguments):
 SHELL_WORD = re.compile(
     r"""(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'";&|<>()]+)+"""
 )
-PATH_START = re.compile(r"(?:(?<=^)|(?<=[=,@])|(?<=-I)|(?<=-L))(?:\.\./|/)")
+PATH_START = re.compile(r"(?:(?<=^)|(?<=[=,@])|(?<=-I)|(?<=-L))(?:\.\.?/|/)")
 
 
 def explicit_paths(command):
@@ -227,7 +227,7 @@ def tool_version(name, src, siso, name_paths):
     return {"chromiumDepsSha256": digest_file(src / "DEPS")}
 
 
-def build_tool_files():
+def build_tool_files(copied):
     """The Xrio inputs and scripts used to rebuild, relative to the repository."""
     inventory = "browser/source-archive-files.txt"
     paths = (REPOSITORY / inventory).read_text(encoding="utf-8").splitlines()
@@ -244,7 +244,16 @@ def build_tool_files():
             if Path(name).name != name or name in (".", ".."):
                 raise SourceArchiveError(f"invalid patch name in {series.name}: {name}")
             files.add((series.parent / name).relative_to(REPOSITORY).as_posix())
-    return {name: digest_file(REPOSITORY / name) for name in sorted(files)}
+    files.update(f"browser/{name}" for name in copied if name.startswith("xrio/"))
+    result = {}
+    for name in sorted(files):
+        path = REPOSITORY / name
+        digest = digest_file(path)
+        if name.startswith("browser/xrio/") and (compiled := copied.get(name.removeprefix("browser/"))):
+            if compiled != digest:
+                raise SourceArchiveError(f"Xrio source differs from the repository copy: {name}")
+        result[name] = {"sha256": digest, "mode": 0o755 if path.stat().st_mode & 0o111 else 0o644}
+    return result
 
 
 def prepare_source_manifest(src, out):
@@ -382,7 +391,7 @@ def source_manifest(src, out, record, system, targets):
         "chromeBuild": digest_file(record),
         "args": args.decode("utf-8"),
         "matchedSisoDigests": matched_siso,
-        "buildTools": build_tool_files(),
+        "buildTools": build_tool_files(copied),
         "repositories": revisions,
         "trees": {
             name: git(src / name, "rev-parse", f"{revision}^{{tree}}").strip()
