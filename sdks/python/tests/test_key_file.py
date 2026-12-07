@@ -620,7 +620,7 @@ def test_resolves_a_name_as_the_engines_realpath_does(tmp_path: Path) -> None:
 
     def clients(name: bytes) -> dict[str, str]:
         try:
-            return {"path": os.fsencode(_real_path(os.fsdecode(name), sys.platform)).hex()}
+            return {"path": os.fsencode(_real_path(os.fsdecode(name))).hex()}
         except OSError as error:
             # _real_path raises with the C library's own error number, so one without a number matches no code.
             return {"code": errno.errorcode.get(error.errno or 0, "no error number")}

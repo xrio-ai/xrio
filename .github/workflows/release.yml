@@ -2,8 +2,9 @@
 name: Release
 
 # A release of one build of Xrio Browser, made when its tag is pushed:
-# browser-<version>, or browser-<version>-<n> for a later build of the same
-# version, on the commit the build was made from. Anyone with write access to
+# browser-<version>, browser-<version>-<n> for a later build of the same
+# version, or browser-<version>-next.<yyyymmdd> for a nightly prerelease,
+# on the commit the build was made from. Anyone with write access to
 # the repository can push such a tag; a fork cannot, and no pull request
 # starts this workflow. Before the tag, a maintainer packs the build on the
 # build server into ~/xrio/ci/releases/<tag>/, which the runners mount
@@ -12,12 +13,13 @@ name: Release
 #
 # The workflow makes a draft release and never publishes one: a person
 # publishes the draft once they have read it and the run has passed whole.
-# Each release's list holds the builds of the list before it, so one draft
-# waits at a time: a run refuses while another browser tag's draft is not
-# yet published or removed. The draft holds the list's text as its writer
-# wrote it, release-list.unsigned.json, and the list as it is served,
-# release-list.json, that text signed by a job of its own on a runner
-# GitHub hosts. That job alone holds the release's signing key, and only
+# Each channel's list holds the builds of the list before it, so one draft
+# per channel waits at a time. Stable drafts carry the writer's text in
+# release-list.unsigned.json and the signed list in release-list.json.
+# For nightly drafts these are release-list.next.unsigned.json and
+# release-list.next.json. Only stable releases advance the release-list
+# branch. The job that signs the list runs on a runner GitHub hosts. It
+# alone holds the release's signing key, and only
 # while the repository is public: before then every run is a rehearsal,
 # which signs with a key made in the job and lost with it, so that the
 # release's key signs nothing while the repository is private. The first
@@ -74,6 +76,7 @@ on:
     tags:
       - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+"
       - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+"
+      - "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-next.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
 
 # Each job names the permissions it needs; the workflow gives none.
 permissions: {}
@@ -109,7 +112,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ contains(github.ref_name, '-next.') && '0' || '1' }}
           persist-credentials: false
+      - name: Check the nightly tag is on main
+        if: github.event.repository.visibility == 'public' && contains(github.ref_name, '-next.')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
       - name: Gather the release's files
@@ -309,21 +316,24 @@ jobs:
             "$RUNNER_TEMP/macos-signed/macos-signed.tar"
       # Its release's tag and the list's id go in earlier, empty with no
       # release published, and to draft as the output earlier.
-      - name: Fetch the list of the newest published release
+      - name: Fetch the newest published list for this channel
         id: earlier
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.gather.outputs.channel }}
         run: |
-          bash infra/release/earlier-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/earlier-list.json" >"$RUNNER_TEMP/earlier"
+          bash infra/release/earlier-list.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/earlier-list.json" "$CHANNEL" >"$RUNNER_TEMP/earlier"
           echo "earlier=$(<"$RUNNER_TEMP/earlier")" >>"$GITHUB_OUTPUT"
       - name: Write the release list
         env:
           TAG: ${{ github.ref_name }}
+          CHANNEL: ${{ steps.gather.outputs.channel }}
         run: |
           mapfile -t build <"$RUNNER_TEMP/build-arguments"
           previous=()
           if [[ -s $RUNNER_TEMP/earlier ]]; then previous=(--previous "$RUNNER_TEMP/earlier-list.json"); fi
           node packages/engine/scripts/write-release-list.ts \
+            --channel "$CHANNEL" \
             --downloads-at "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
             --out "$RUNNER_TEMP/release/release-list.unsigned.json" "${previous[@]}" "${build[@]}"
       # Everything draft uploads, with the release's notes, in one folder,
@@ -544,10 +554,12 @@ jobs:
   # job of its own on a runner GitHub hosts, which can write the repository
   # and holds no key. upload-signed-list.sh uploads to the draft the job
   # draft made, by its id, and refuses a list that carries another text than
-  # the one draft wrote, and a draft whose release-list.unsigned.json is
-  # another text; the list's signature is verified by check-draft.sh before
-  # anyone publishes the release. The job's token goes to that script alone,
-  # in its env, and to actions/checkout through its input.
+  # the one draft wrote, or a draft whose unsigned list does not match that
+  # text. The assets are release-list.unsigned.json and release-list.json
+  # for stable drafts, and release-list.next.unsigned.json and
+  # release-list.next.json for nightly drafts. check-draft.sh verifies the
+  # signature before publication. The job's token goes to the upload script
+  # in its env and to actions/checkout through its input.
   upload-list:
     name: the signed list, uploaded to the draft release
     needs: [draft, sign]

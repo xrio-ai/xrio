@@ -6,8 +6,8 @@
 #
 #   gather-release.sh <tag> <folder> <out> <notes> <outputs>
 #
-# <tag> must be browser-<version> or browser-<version>-<n>, a release of one
-# build of Xrio Browser. It runs release-files.sh on <folder> for that
+# <tag> names a stable or nightly build of Xrio Browser.
+# It runs release-files.sh on <folder> for that
 # version, with the working directory, the workflow's checkout, as the
 # repository: that writes the files into <out> and the release's text to
 # <notes>, and prints the build's arguments to the list's writer, which this
@@ -32,10 +32,14 @@ outputs=$5
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
-[[ $tag =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] ||
-  die "the tag $tag is not browser-<version> or browser-<version>-<n>"
-bash "$here/release-files.sh" . "${BASH_REMATCH[1]}" "$folder" "$out" "$notes"
+# shellcheck source=github-api.sh
+source "$here/github-api.sh"
+channel=$(browser_channel "$tag")
+version=$(browser_release_version "$tag" "$channel") ||
+  die "the tag $tag is not browser-<version>, browser-<version>-<n>, or browser-<version>-next.<yyyymmdd>"
+bash "$here/release-files.sh" . "$version" "$folder" "$out" "$notes"
 {
+  echo "channel=$channel"
   echo "sums<<SHA256SUMS"
   cat "$out/SHA256SUMS"
   echo SHA256SUMS

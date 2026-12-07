@@ -154,6 +154,7 @@ describe("PinnedBuildWriter", () => {
       "it is no release list"
     ],
     ["a list of no build", { issuedAt, builds: [] }, "it names no build"],
+    ["a next build as the first build", withFirst({ channel: "next" }), "its first build is for the next channel"],
     ["a list with no time it was written", { builds: written.builds }, "it is no release list"],
     [
       "a list whose bytes break UTF-8",

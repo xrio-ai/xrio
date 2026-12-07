@@ -77,7 +77,7 @@ const writeRequest =
   /(?:-X\s*|--(?:method|request)[=\s]+)(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)-(?:f|F|d)(?:\s|["'])|\s--(?:json|data(?:-ascii|-binary|-raw|-urlencode)?|field|raw-field|input|form(?:-string)?)(?:=|\s)/u
 const releaseCommand = /\bgh\s+release\s+(?:create|edit|upload)\b/u
 const sharedDraftBody =
-  /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
+  /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: prerelease === "true" \}\)\)\s*$/u
 const shellRedirectionWord = `(?:\\d+|\\{[A-Za-z_]\\w*\\})?(?:${shellRedirection.source})`
 const plainShellWord = /(?:\\.|[^\s"';&|<>\\]+|"(?:\\.|[^"\\])*"|'[^']*')+/u
 const shellArgument = new RegExp(`${shellRedirectionWord}|${plainShellWord.source}`, "gu")
@@ -486,14 +486,14 @@ const edits = [
   [
     "the draft's helper sending a release as no draft",
     "infra/release/github-api.sh",
-    "body, draft: true, prerelease: false",
-    "body, draft: false, prerelease: false"
+    "body, draft: true, prerelease: prerelease === \"true\"",
+    "body, draft: false, prerelease: prerelease === \"true\""
   ],
   [
     "the draft helper omitting the draft field",
     "infra/release/github-api.sh",
-    "body, draft: true, prerelease: false",
-    "body, prerelease: false"
+    "body, draft: true, prerelease: prerelease === \"true\"",
+    "body, prerelease: prerelease === \"true\""
   ],
   [
     "a release made with REST request fields",

@@ -229,11 +229,22 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session preconnect", (
         }
       })
       const logPath = `${directory}/netlog.json`
-      // Each hinted name resolves to an address of its own, which the resolver logs.
-      const connection = yield* launch([
-        `--log-net-log=${logPath}`,
-        "--host-resolver-rules=MAP session.hinted.test 127.0.0.3, MAP regular.hinted.test 127.0.0.4"
-      ], directory)
+      // Each hinted name resolves to an address of its own, which the resolver
+      // logs. Chromium takes `--no-proxy-server` over the profile's proxy, so
+      // the profile's proxy file needs the driver's switch left out.
+      const connection = yield* launch(
+        [
+          `--log-net-log=${logPath}`,
+          "--host-resolver-rules=MAP session.hinted.test 127.0.0.3, MAP regular.hinted.test 127.0.0.4"
+        ],
+        directory,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ["--no-proxy-server"]
+      )
       yield* Effect.scoped(Effect.gen(function*() {
         yield* open(connection, yield* BrowserContext.make(connection), `${hinting.url}/session`)
         yield* open(connection, undefined, `${hinting.url}/regular`)

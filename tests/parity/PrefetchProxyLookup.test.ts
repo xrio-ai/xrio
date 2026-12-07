@@ -157,10 +157,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Prefetch proxy lookup"
                 proxy: { mode: "pac_script", pac_url: fixture.pacUrl, pac_mandatory: true }
               })
             )
-            const connection = yield* launch([
-              `--ignore-certificate-errors-spki-list=${publicKeyHash}`,
-              "--host-resolver-rules=MAP *.test 127.0.0.1"
-            ], directory)
+            // Chromium takes `--no-proxy-server` over the profile's proxy,
+            // so the profile's proxy file needs the driver's switch left out.
+            const connection = yield* launch(
+              [
+                `--ignore-certificate-errors-spki-list=${publicKeyHash}`,
+                "--host-resolver-rules=MAP *.test 127.0.0.1"
+              ],
+              directory,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              ["--no-proxy-server"]
+            )
             const { targetId } = yield* connection.send("Target.createTarget", {
               url: "about:blank",
               ...(session ? { browserContextId: (yield* BrowserContext.make(connection)).id } : {})

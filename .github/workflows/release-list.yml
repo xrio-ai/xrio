@@ -13,7 +13,7 @@ name: Release list
 # what the second writes.
 #
 # A run writes its own release's list, and only while its release is the
-# newest published browser release: so a list is checked by the keys of the
+# newest published stable browser release: so a list is checked by the keys of the
 # commit its own release was made from, and a run of an older release,
 # started again, neither moves the branch back nor checks another release's
 # list. Where another release is the newest, check passes, says that the
@@ -60,7 +60,8 @@ jobs:
   # out of Git's settings.
   check:
     name: the published release's list, checked
-    if: github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-')
+    # Nightly prereleases carry their own list on the release.
+    if: github.event.repository.visibility == 'public' && startsWith(github.event.release.tag_name, 'browser-') && !contains(github.event.release.tag_name, '-next.')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

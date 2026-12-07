@@ -60,10 +60,10 @@ run() { # <tag>
     >"$work/stdout" 2>"$work/stderr"
 }
 
-# Both tag forms give release-files.sh their version, which its archive must
+# All three tag forms give release-files.sh their version, which its archive must
 # be of: it writes the release's files and text, the build's arguments to the
 # list's writer are printed, and its SHA256SUMS is the output sums.
-for tag in browser-$version browser-$version-2; do
+for tag in browser-$version browser-$version-2 browser-$version-next.20261207; do
   run "$tag" || {
     cat "$work/stderr" >&2
     fail "Refused: $tag"
@@ -74,7 +74,9 @@ for tag in browser-$version browser-$version-2; do
     >"$work/expected"
   cmp -s "$work/expected" "$work/stdout" || fail "$tag: the build's arguments are not printed: $(<"$work/stdout")"
   (cd "$work/out" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$tag: SHA256SUMS does not check"
-  [[ $(<"$work/outputs") == "sums<<SHA256SUMS"$'\n'"$(<"$work/out/SHA256SUMS")"$'\n'"SHA256SUMS" ]] ||
+  channel=stable
+  [[ $tag != *-next.* ]] || channel=next
+  [[ $(<"$work/outputs") == "channel=$channel"$'\n'"sums<<SHA256SUMS"$'\n'"$(<"$work/out/SHA256SUMS")"$'\n'"SHA256SUMS" ]] ||
     fail "$tag: the output sums is not SHA256SUMS: $(<"$work/outputs")"
   grep -qF "*$archive" "$work/outputs" || fail "$tag: the output sums does not name $archive"
 done
@@ -87,7 +89,7 @@ grep -qF "is neither an archive of 150.0.7800.13 named" "$work/stderr" ||
 
 for tag in browser-150.0.7800 browser-150.0.7800.12-x browser-150.0.7800.12- v150.0.7800.12 "browser-150.0.7800.12 -2"; do
   if run "$tag"; then fail "Not refused: the tag $tag"; fi
-  grep -qF "the tag $tag is not browser-<version> or browser-<version>-<n>" "$work/stderr" ||
+  grep -qF "the tag $tag is not browser-<version>, browser-<version>-<n>, or browser-<version>-next.<yyyymmdd>" "$work/stderr" ||
     fail "The tag $tag refused without saying why"
   [[ ! -e $work/out && ! -e $work/notes.md ]] || fail "The tag $tag reached release-files.sh"
   [[ ! -s $work/outputs ]] || fail "The output sums was given for the tag $tag"
@@ -100,4 +102,4 @@ grep -qF "holds no file security that says yes or no" "$work/stderr" ||
   fail "A folder release-files.sh refuses was refused without its reason: $(<"$work/stderr")"
 [[ ! -s $work/outputs && ! -s $work/stdout ]] || fail "The output sums or the build's arguments were given though release-files.sh failed"
 
-echo "gather-release.sh: takes the two tag forms alone, gives release-files.sh their version, prints its arguments and gives SHA256SUMS as sums"
+echo "gather-release.sh: gathers the files for stable and nightly tags and reports their channel and checksums"

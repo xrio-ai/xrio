@@ -3,12 +3,12 @@
 # Checks a browser release's draft before a person publishes it, and ends 0
 # only where they may:
 #
-#   GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>
+#   GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved> [stable|next]
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
 #
 # save, run before the tag is pushed, writes to <saved>, a new file, the
-# repository's browser releases as they are, a line each (release_lines);
-# it refuses while a browser tag's draft waits, as the release run does.
+# channel and the repository's browser releases in that channel, a line
+# each (release_lines). It refuses while that channel has a draft waiting.
 #
 # check reads the release run <run> of <tag> and the tag's draft, and
 # downloads the draft's files into <folder>, a new folder. In order, each of
@@ -22,8 +22,8 @@
 # 3. <tag>'s release is a draft whose every file was uploaded by the
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
-#    run's; it holds only the files a release run uploads and the signed
-#    list, release-list.json. Each file is downloaded once and checked
+#    run's; it holds only the files a release run uploads and the channel's
+#    signed list. Each file is downloaded once and checked
 #    against GitHub's SHA-256. The draft holds the location database's
 #    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
@@ -34,9 +34,9 @@
 # 5. GitHub's attestation of each browser archive and source part verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
-# 6. release-list.json passes the draft list's check (check-draft-list.ts in
+# 6. The signed list passes the draft list's check (check-draft-list.ts in
 #    this repository's packages/engine/scripts): read as an Engine of this
-#    repository reads it, signing release-list.unsigned.json, the text the
+#    repository reads it, signing the channel's unsigned list, the text the
 #    list's writer wrote in the run, byte for byte, so that every field the
 #    writer wrote is the one signed; its newest build the one the list's
 #    writer writes from the archives and the location database; and the rest
@@ -54,8 +54,8 @@
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit, and the release-list branch still
-#    serves the list checked in step 6.
+#    <tag> still names the run's commit, and for a stable release the
+#    release-list branch still serves the list checked in step 6.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -105,7 +105,7 @@ uploader="github-actions[bot]"
 # The browser releases of <releases>, as browser_lines gives them, sorted,
 # into <out>.
 release_lines() { # <releases> <out>
-  browser_lines "$1" | awk 'NF' | LC_ALL=C sort >"$2"
+  browser_channel_lines "$channel" "$1" | awk 'NF' | LC_ALL=C sort >"$2"
 }
 
 # The one release of <tag> in <releases>, as all_releases joins them, which
@@ -114,8 +114,9 @@ release_lines() { # <releases> <out>
 draft_of() { # <releases> <tag>
   json '
     const found = value.filter((release) => release.tag_name === args[0])
-    return found.length === 1 && found[0].draft === true ? JSON.stringify(found[0]) : undefined
-  ' "$2" <"$1"
+    return found.length === 1 && found[0].draft === true
+      && (found[0].prerelease === true) === (args[1] === "next") ? JSON.stringify(found[0]) : undefined
+  ' "$2" "$channel" <"$1"
 }
 
 # The release's id, then each file's id and name, of the release on
@@ -158,10 +159,12 @@ needs_push() { # <owner/name> <work>
 }
 
 if [[ ${1-} == save ]]; then
-  (($# == 3)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved>"
+  (($# == 3 || $# == 4)) || die "usage: GITHUB_TOKEN=... bash infra/release/check-draft.sh save <owner/name> <saved> [stable|next]"
   repository=$2
   saved=$3
+  channel=${4:-stable}
   github_needs "$repository"
+  browser_pattern "$channel" >/dev/null || die "unknown release channel: $channel"
   [[ ! -e $saved && ! -L $saved ]] || die "$saved exists already: name a new file"
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -171,8 +174,8 @@ if [[ ${1-} == save ]]; then
   fi
   pending=$(pending_draft "$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
-  release_predecessor "$work/lines" >/dev/null || die "the previous browser release cannot be used"
-  cp -- "$work/lines" "$saved" || die "$saved cannot be written"
+  release_predecessor "$work/lines" "$channel" >/dev/null || die "the previous browser release cannot be used"
+  { printf 'channel %s\n' "$channel" && cat "$work/lines"; } >"$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
   exit 0
 fi
@@ -185,13 +188,18 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-version=$(browser_release_version "$tag") || die "$tag is not a browser release's tag"
+channel=$(browser_channel "$tag")
+version=$(browser_release_version "$tag" "$channel") || die "$tag is not a browser release's tag"
+list_name=$(browser_list_name "$channel")
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
+IFS= read -r saved_channel <"$saved" && [[ $saved_channel == "channel $channel" ]] ||
+  die "the snapshot was saved for another release channel or has no channel: save the $channel channel before pushing the tag"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+tail -n +2 "$saved" >"$work/saved" || die "the snapshot $saved cannot be read"
 needs_push "$repository" "$work"
 
 # 1 and 8: the releases of one answer, <releases>, are those saved, with
@@ -200,7 +208,7 @@ as_saved() { # <releases> <when>
   release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
   awk -F '\t' -v tag="$tag" '$2 == tag && $1 == "draft" { found = 1; next } { print } END { exit !found }' \
     "$work/lines" >"$work/others" || die "$tag has no draft among the browser releases $2"
-  cmp -s "$saved" "$work/others" ||
+  cmp -s "$work/saved" "$work/others" ||
     die "the browser releases $2 are not those of $saved with this draft: one was published, removed or had its list replaced since the save. Remove the draft and its tag, and start again from the save"
 }
 tag_on_run() { # <when>
@@ -255,14 +263,26 @@ mkdir -m 700 -- "$folder"
 {
   read -r _
   while read -r _ name; do
-    allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
+    case $name in
+      "$list_name.json" | "$list_name.unsigned.json") ;;
+      release-list.json | release-list.unsigned.json | release-list.next.json | release-list.next.unsigned.json)
+        die "the draft holds $name, which is not a list asset of the $channel channel"
+        ;;
+      *) allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag" ;;
+    esac
     release_asset "$repository" "$work/draft.json" "$name" "$folder/$name" >/dev/null ||
       die "$name of the draft could not be verified and downloaded"
   done
 } <"$work/identity"
-[[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
-[[ -f $folder/release-list.unsigned.json ]] ||
-  die "the draft holds no release-list.unsigned.json, the text the list's writer wrote in the run, which the signed list must sign"
+[[ -f $folder/$list_name.json ]] || die "the draft holds no $list_name.json, the signed list: it is not published unsigned"
+[[ -f $folder/$list_name.unsigned.json ]] ||
+  die "the draft holds no $list_name.unsigned.json, the text the list's writer wrote in the run, which the signed list must sign"
+json '
+  const builds = value.builds
+  if (!Array.isArray(builds) || builds.length === 0) return undefined
+  const channel = args[0] === "next" ? "next" : undefined
+  return builds.every((build) => build?.channel === channel) ? "" : undefined
+' "$channel" <"$folder/$list_name.unsigned.json" >/dev/null || die "the draft list does not match the $channel channel"
 notice=$folder/$notice_name
 [[ -f $notice ]] || die "the draft holds no $notice_name, the location database's credit"
 credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "$notice_name gives no line of DB-IP's credit"
@@ -301,19 +321,22 @@ for file in "$folder"/*; do
 done
 
 # 6: the signed list, based on the predecessor and keeping what the branch serves.
-newest=$(release_predecessor "$saved") || die "the newest published release in $saved cannot be read"
+newest=$(release_predecessor "$work/saved" "$channel") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
   read -r _ earlier earlier_id lists <<<"$newest"
   [[ $(list_asset_id "$lists") != none ]] ||
-    die "$earlier, the newest published release, has no release-list.json: no list is written on it"
+    die "$earlier, the newest published release, has no $list_name.json: no list is written on it"
   release_by_id "$work/releases.json" "$earlier_id" >"$work/earlier.json" ||
     die "the release $earlier cannot be read"
-  release_asset "$repository" "$work/earlier.json" release-list.json "$work/earlier-list.json" >/dev/null ||
-    die "the release-list.json of $earlier could not be verified and downloaded"
+  release_asset "$repository" "$work/earlier.json" "$list_name.json" "$work/earlier-list.json" >/dev/null ||
+    die "the $list_name.json of $earlier could not be verified and downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
 fi
-branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+branch=none
+if [[ $channel == stable ]]; then
+  branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+fi
 if [[ $branch != none ]]; then
   branch_list_at "$repository" "$branch" "$work/branch-list.json" ||
     die "the list the release-list branch serves at $branch cannot be read"
@@ -321,9 +344,9 @@ if [[ $branch != none ]]; then
 fi
 node "$root/packages/engine/scripts/check-draft-list.ts" \
   --downloads-at "https://github.com/$repository/releases/download/$tag/" \
-  --location-database "${databases[0]}" --unsigned "$folder/release-list.unsigned.json" \
+  --location-database "${databases[0]}" --unsigned "$folder/$list_name.unsigned.json" \
   ${earlier_list[@]+"${earlier_list[@]}"} \
-  "$folder/release-list.json" "${platformed[@]}" || die "release-list.json fails the draft list's check"
+  "$folder/$list_name.json" "${platformed[@]}" || die "$list_name.json fails the draft list's check"
 
 # 7: each archive's library, loaded as this checkout's Engine loads it.
 for archive in "${archives[@]}"; do
@@ -358,11 +381,15 @@ cmp -s "$work/kept" "$work/checked" ||
   die "the draft's files at the end, by the SHA-256 GitHub keeps for each, are not the files checked: one was replaced, added or removed"
 json 'return value.body ?? ""' <"$work/draft.json" | cmp -s - "$work/body" || die "the draft's text changed during the check"
 tag_on_run "at the end"
-branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
-[[ $branch_now == "$branch" ]] || die "the release-list branch changed during the check: run the check again"
+if [[ $channel == stable ]]; then
+  branch_now=$(list_branch "$repository") || die "the release-list branch cannot be read at the end"
+  [[ $branch_now == "$branch" ]] || die "the release-list branch changed during the check: run the check again"
+fi
 
 # gh takes GH_TOKEN, then GITHUB_TOKEN, before its stored login, so a
 # read-only token left in the shell would publish nothing: the command clears
 # both and publishes with gh's stored login, and asks for no token on the
 # command line, where a shell's history would keep it.
-echo "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false"
+publish_args=
+[[ $channel != next ]] || publish_args=" --prerelease --latest=false"
+echo "Every check passed. Publish the draft now, with nothing else first, by gh's stored login of an account that can write the repository's releases: env -u GH_TOKEN -u GITHUB_TOKEN gh release edit $tag -R $repository --draft=false$publish_args"

@@ -22,7 +22,8 @@ export const headerValue = (rawHeaders: ReadonlyArray<string>, name: string): st
   return undefined
 }
 
-class FixtureServerError extends Schema.TaggedError<FixtureServerError>()("FixtureServerError", {
+/** A fixture server that could not listen, or has no TCP port. */
+export class FixtureServerError extends Schema.TaggedError<FixtureServerError>()("FixtureServerError", {
   message: Schema.String
 }) {}
 

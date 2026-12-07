@@ -162,7 +162,9 @@ check_chrome_record() {
   local variant=$1 identity
   if building_for_mac; then
     identity="chrome_app $(hash_directory "$src/out/xrio-$variant/Chromium.app")"
-    identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
+    if [[ $variant == release ]]; then
+      identity+=$'\n'"chrome_packaging $(hash_directory "$src/out/xrio-$variant/Chromium Packaging")"
+    fi
   else
     identity="chrome $(sha256sum <"$src/out/xrio-$variant/chrome" | cut -d' ' -f1)"
   fi
@@ -213,8 +215,8 @@ for variant in release dcheck; do
     [[ ! -e $XRIO_TEST_PROFILE_FETCHES ]] || die "the $variant build fetched profiles"
   fi
   printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"
-  # On macOS, a build of chrome also builds its packaging folder.
-  if building_for_mac; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
+  # On macOS, a release build of chrome also builds its packaging folder.
+  if building_for_mac && [[ $variant == release ]]; then echo chrome/installer/mac:copies >>"$work/expected.txt"; fi
   diff -u "$work/expected.txt" "$XRIO_TEST_TARGETS"
   test -f "$src/out/xrio-$variant/XRIO_PERSONA_VALIDATOR_BUILD.txt"
   check_chrome_record "$variant"
@@ -425,6 +427,60 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
   die "a ninja file the build no longer reads refused it"
 }
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+# Widevine support is Linux x64's alone. The settings fixture turns it on by
+# a line in common.gn, which every build reads, or, given "default", as a
+# default of Chromium's or of a patch would, with no line in browser/args.
+widevine_on() {
+  cp "$work/browser/args/common.gn" "$work/common.gn.saved"
+  grep -v '^enable_widevine = ' "$work/common.gn.saved" >"$work/browser/args/common.gn" || true
+  if [[ ${1:-} == default ]]; then
+    export XRIO_TEST_WIDEVINE_DEFAULT=true
+  else
+    echo 'enable_widevine = true' >>"$work/browser/args/common.gn"
+  fi
+}
+widevine_restore() {
+  mv "$work/common.gn.saved" "$work/browser/args/common.gn"
+  unset XRIO_TEST_WIDEVINE_DEFAULT
+}
+# Fails unless a build with Widevine support on is refused as one for the
+# system and processor given, on a host with the processor given third, or the
+# second where none is.
+widevine_refused() {
+  local system=$1 cpu=$2 host=${3:-$2}
+  if XRIO_TEST_HOST_CPU=$host "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1; then
+    die "a $system $cpu build with Widevine support on was not refused"
+  fi
+  grep -qF "the $system $cpu build has Widevine support on: only Linux x64 builds may have it" "$work/build.log" || {
+    cat "$work/build.log" >&2
+    die "a $system $cpu build with Widevine support on failed for another reason"
+  }
+}
+# A Linux x64 build may have it on, and a Linux arm64 build may not, each built
+# for the host's processor, as a Linux build is. The macOS and Windows cases
+# are below, with the builds for those systems.
+if [[ $(host_system) == linux ]]; then
+  for way in setting default; do
+    widevine_on "$way"
+    XRIO_TEST_HOST_CPU=x64 "$work/browser/tools/build.sh" --gen-only "$src" dcheck >"$work/build.log" 2>&1 || {
+      cat "$work/build.log" >&2
+      die "a Linux x64 build with Widevine support on by its $way was refused"
+    }
+    widevine_refused linux arm64
+    widevine_restore
+  done
+  # The system and processor are GN's, not the host's or the script's: a
+  # build that names arm64 on an x64 host is refused, and so is one whose
+  # settings name Windows though the script was not asked for it.
+  widevine_on
+  echo 'target_cpu = "arm64"' >>"$work/browser/args/common.gn"
+  widevine_refused linux arm64 x64
+  widevine_restore
+  widevine_on
+  echo 'target_os = "win"' >>"$work/browser/args/common.gn"
+  widevine_refused win x64
+  widevine_restore
+fi
 # GN escapes each byte of a character outside ASCII apart, so a ninja file can
 # hold bytes that are not UTF-8, as a crate's author's name does in Chromium's
 # own: in a UTF-8 locale, macOS's awk and sed stop at them, sed where the path
@@ -486,6 +542,12 @@ done
 chmod +x "$work/macos"/*
 (
   export PATH="$work/macos:$PATH"
+  # A macOS build with Widevine support on is refused.
+  for way in setting default; do
+    widevine_on "$way"
+    widevine_refused mac arm64
+    widevine_restore
+  done
   record=$src/out/xrio-release/XRIO_CHROME_BUILD.txt
   build_chrome() { "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; }
   packaging="$src/out/xrio-release/Chromium Packaging"
@@ -538,6 +600,19 @@ grep -qF "fixture license scan failed" "$work/build.log"
   printf '%s\n' content_unittests | diff -u - "$XRIO_TEST_TARGETS" ||
     die "a build on macOS of other targets than chrome built the packaging folder"
   [[ -f $packaging/signing/pipeline.py ]] || die "a build on macOS of other targets than chrome removed the packaging folder"
+  # Only a release build is packed and signed, so a build of chrome of
+  # another variant asks for no packaging folder, whose tools need not
+  # compile under its settings, and its record names the app alone, as
+  # check-build-records.sh reads it.
+  for variant in dcheck asan; do
+    "$work/browser/tools/build.sh" "$src" "$variant" >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+    printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests | diff -u - "$XRIO_TEST_TARGETS" ||
+      die "a $variant build of chrome on macOS asked for the packaging folder"
+    [[ ! -e $src/out/xrio-$variant/Chromium\ Packaging ]] || die "a $variant build of chrome on macOS built the packaging folder"
+    check_chrome_record "$variant"
+    "$work/browser/tools/check-build-records.sh" "$src" "$variant" >"$work/records.log" 2>&1 ||
+      { cat "$work/records.log" >&2; die "check-build-records.sh took a $variant build on macOS for another"; }
+  done
   # A file or link of the bundle, or a file of the packaging folder, that
   # cannot be read leaves no record.
   for unreadable in /fixture.pak /current.pak /pipeline.py; do
@@ -812,6 +887,13 @@ refused() {
   [[ ! -s $mounts ]] || die "a refused Windows build left the toolchain mounted"
   [[ ! -e $src/build/win_toolchain.json ]] || die "a refused Windows build left its toolchain record"
 }
+
+# A Windows build with Widevine support on is refused, before it compiles.
+for way in setting default; do
+  widevine_on "$way"
+  refused "the win x64 build has Widevine support on: only Linux x64 builds may have it"
+  widevine_restore
+done
 
 win_build || { cat "$work/build.log" >&2; die "the Windows build failed"; }
 printf '%s\n' chrome xrio/common:xrio_persona_validator_fixture content_unittests >"$work/expected.txt"

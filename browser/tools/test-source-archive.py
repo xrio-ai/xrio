@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-from base64 import urlsafe_b64encode
+from base64 import b64decode, urlsafe_b64encode
 from hashlib import sha256
 import io
 import json
@@ -45,6 +45,32 @@ class SourceArchiveTests(unittest.TestCase):
     def test_accepts_an_unrelated_profile_fixture_tracked_by_chromium(self):
         result = self.check("src/android_webview/tools/captured_sites_tests/test/data/us.profile", b'{"profile": []}')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_checks_the_dxc_profile_format_fixtures_at_their_recorded_paths(self):
+        data = TOOLS.parents[1] / "tests/fixtures/dxc-profile-formats/fixtures.json"
+        fixtures = json.loads(data.read_text(encoding="utf-8"))
+        root = "src/third_party/dawn/third_party/directx-shader-compiler/src"
+        for path in (
+            "test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+            "tools/clang/test/Profile/Inputs/c-general.profdata.v1",
+        ):
+            name = f"{root}/{path}"
+            contents = b64decode(fixtures[path], validate=True)
+            with self.subTest(name=name):
+                result = self.check(name, contents)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            sibling = f"{root}/test/tools/llvm-cov/Inputs/{Path(path).name}"
+            fixture_error = "DXC fixture differs from its recorded SHA-256"
+            for archive_path, payload, diagnosis in (
+                (name, bytes([contents[0] ^ 1]) + contents[1:], fixture_error),
+                (name, contents[:-1] + bytes([contents[-1] ^ 1]), fixture_error),
+                (sibling, contents, "archive holds an optimization profile"),
+            ):
+                with self.subTest(name=archive_path, changed_header=payload[0] != contents[0]):
+                    result = self.check(archive_path, payload)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{diagnosis}: {archive_path}", result.stderr)
 
     def test_refuses_the_downloaded_mac_angle_shader_cache(self):
         result = self.check("src/ui/gl/resources/angle-metal/gpu_shader_cache.bin", b"precompiled shader")
@@ -140,13 +166,18 @@ class SourceArchiveTests(unittest.TestCase):
             f"version 100.0.0.0\nv8 x64.profile {len(profile)} {sha256(profile).hexdigest()}\n",
             encoding="utf-8",
         )
-        result = self.check("src/third_party/dependency/data.bin", profile, tools)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("optimization profile", result.stderr)
+        for name in (
+            "src/third_party/dependency/data.bin",
+            "src/third_party/dawn/third_party/directx-shader-compiler/src/test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+        ):
+            with self.subTest(name=name):
+                result = self.check(name, profile, tools)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"archive holds an optimization profile: {name}", result.stderr)
         other = self.check("src/third_party/dependency/data.bin", profile.upper(), tools)
         self.assertEqual(other.returncode, 0, other.stderr)
 
-    def build_fixture(self):
+    def build_fixture(self, *, checkout_crlf=False):
         src = self.root / "chromium" / "src"
         out = src / "out" / "release"
         out.mkdir(parents=True)
@@ -163,20 +194,25 @@ class SourceArchiveTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(src)], check=True)
+        if checkout_crlf:
+            subprocess.run(["git", "-C", str(src), "config", "core.autocrlf", "false"], check=True)
+            (src / ".gitattributes").write_bytes(b"*.h text=auto eol=crlf\n")
+            (src / "uncompiled.h").write_bytes(b"// unused\n")
         subprocess.run(["git", "-C", str(src), "add", "."], check=True)
         subprocess.run(
             ["git", "-C", str(src), "-c", "user.email=test@example.invalid", "-c", "user.name=Fixture",
              "commit", "-qm", "Sources"],
             check=True,
         )
+        if checkout_crlf:
+            for name in ("input.h", "uncompiled.h"):
+                (src / name).unlink()
+            subprocess.run(["git", "-C", str(src), "checkout", "--", "input.h", "uncompiled.h"], check=True)
         revision = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"], text=True).strip()
         (out / "build.ninja.d").write_text("build.ninja.stamp: ../../BUILD.gn\n", encoding="utf-8")
         (out / "args.gn").write_text("is_official_build = true\n", encoding="utf-8")
         (out / ".siso_filegroups").write_text('{"filegroups": {}}\n', encoding="utf-8")
-        (out / "siso-export.json").write_text(json.dumps({"entries": [{
-            "name": str(src / "input.h"),
-            "digest": {"hash": sha256(b"#pragma once\n").hexdigest()},
-        }]}), encoding="utf-8")
+        self.write_siso_digest(src / "input.h", out)
         record = out / "XRIO_CHROME_BUILD.txt"
         record.write_text(f"variant release\nsource {revision}\nchrome {'a' * 64}\n", encoding="utf-8")
         siso = src / "third_party" / "siso" / "cipd" / "siso"
@@ -195,6 +231,12 @@ class SourceArchiveTests(unittest.TestCase):
         )
         siso.chmod(0o755)
         return src, out, record, revision
+
+    def write_siso_digest(self, path, out):
+        (out / "siso-export.json").write_text(json.dumps({"entries": [{
+            "name": str(path),
+            "digest": {"hash": sha256(path.read_bytes()).hexdigest()},
+        }]}), encoding="utf-8")
 
     def run_source_tool(self, *arguments, environment=None):
         return subprocess.run(
@@ -440,6 +482,61 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(packed.returncode, 0)
         self.assertIn("archive input differs from the build: src/input.cc", packed.stderr)
         self.assertFalse(self.archive.exists())
+
+    def test_packs_the_git_checkout_bytes_of_a_compiled_crlf_header(self):
+        src, out, record, _ = self.build_fixture(checkout_crlf=True)
+        self.assertEqual((src / "input.h").read_bytes(), b"#pragma once\r\n")
+        captured = self.capture(src, out, record)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+
+        # The recorded tree still supplies the header after a checkout edit.
+        (src / ".gitattributes").write_bytes(b"*.h -text\n")
+        (src / "input.h").write_bytes(b"// edited after building\n")
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        with tarfile.open(self.archive, "r:xz") as archive:
+            self.assertEqual(archive.extractfile("src/input.h").read(), b"#pragma once\r\n")
+            self.assertEqual(archive.extractfile("src/uncompiled.h").read(), b"// unused\n")
+        checked = self.run_source_tool("check", self.archive, "--src", src, "--build", out)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_refuses_a_build_that_read_a_changed_crlf_header(self):
+        src, out, record, _ = self.build_fixture(checkout_crlf=True)
+        header = src / "input.h"
+        header.write_bytes(b"// edited before building\r\n")
+        self.write_siso_digest(header, out)
+        captured = self.capture(src, out, record)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out)
+        self.assertNotEqual(packed.returncode, 0)
+        self.assertIn("archive input differs from the build: src/input.h", packed.stderr)
+        self.assertFalse(self.archive.exists())
+
+    def test_packs_a_capture_from_an_older_build_tools_checkout(self):
+        src, out, record, _ = self.build_fixture(checkout_crlf=True)
+        previous = self.root / "previous-tools"
+        for path in ("browser", "infra/ci-runner", "packages/engine/personas"):
+            shutil.copytree(TOOLS.parents[1] / path, previous / path, ignore=shutil.ignore_patterns("__pycache__"))
+        name = "browser/tools/source-archive.py"
+        script = previous / name
+        original = script.read_bytes()
+        old_bytes = original + b"\n# Earlier version used for the build.\n"
+        script.write_bytes(old_bytes)
+        for arguments in (("prepare", src, out), ("record", src, out, record, "linux")):
+            subprocess.run([sys.executable, "-B", str(script), *map(str, arguments)], check=True)
+
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out, "--build-tools", previous)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        with tarfile.open(self.archive, "r:xz") as archive:
+            self.assertEqual(archive.extractfile(name).read(), old_bytes)
+            self.assertEqual(archive.extractfile("src/input.h").read(), b"#pragma once\r\n")
+
+        script.write_bytes(original)
+        invalid = self.root / "wrong-tools.tar.xz"
+        refused = self.run_source_tool("pack", invalid, src, "--build", out, "--build-tools", previous)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"archive input differs from the build: {name}", refused.stderr)
+        self.assertFalse(invalid.exists())
 
     def test_refuses_a_generated_input_changed_after_compilation(self):
         src, out, record, _ = self.build_fixture()

@@ -2587,6 +2587,21 @@ class MacPackTest(unittest.TestCase):
         self.assertEqual((paths, status), ([], 1))
         self.assertIn("has no Chromium Packaging", error)
 
+    def test_refuses_a_build_of_another_variant_than_release(self):
+        # build.sh makes the packaging folder for a release build alone, so
+        # a DCHECK build's record names none.
+        record = self.fixture.out / "XRIO_CHROME_BUILD.txt"
+        self.fixture.record(variant="dcheck")
+        record.write_text("".join(line for line in record.read_text().splitlines(True)
+                                  if not line.startswith("chrome_packaging ")))
+        shutil.rmtree(self.fixture.out / PACKAGING)
+        refusal = "is of a dcheck build for macOS, and pack.py packs a release one alone"
+        with self.assertRaisesRegex(pack.PackError, refusal):
+            self.fixture.pack(variant="dcheck")
+        paths, status, error = self.list_paths()
+        self.assertEqual((paths, status), ([], 1))
+        self.assertIn(refusal, error)
+
     def test_runs_no_gn_and_reads_none_of_its_files(self):
         # The fixture's gn fails; and gn's files written after the build
         # change nothing of a bundle the record identifies.

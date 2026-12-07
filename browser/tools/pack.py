@@ -21,7 +21,8 @@ pack.py alone decides what a stage holds and how its binaries are stripped.
 With --list, it prints the files of OUT the archive takes from the build
 itself, including the generated credits and SPDX file. On macOS it lists
 the build's links too. It prints one path in OUT per line for a
-build of any variant, and writes nothing. It chooses them as below, and of
+Linux or Windows build of any variant and a macOS release build, and
+writes nothing. It chooses them as below, and of
 the checks below runs those of the choice alone: build.sh's record names
 inputs and the browser, its settings are no newer than it, the files the
 installer requires are among what the build made, every other file the
@@ -236,7 +237,9 @@ The linker-defined executable header may remain as the sole local entry.
 The archive packs on the Mac, with the checkout it was built in. Beside the bundle,
 it takes the packaging folder, Chromium Packaging, whose scripts and
 entitlements files a release signs the app with, the same way, held to the
-record's checksum of that folder: --signed leaves it out. To them it adds
+record's checksum of that folder: --signed leaves it out. build.sh makes
+that folder for a release build alone, so a macOS build of another variant
+is refused, by --list too. To them it adds
 the Persona library and the build file, and no fonts, since a macOS build
 applies no Persona and a Session on a Mac presents the Mac's own.
 
@@ -1228,7 +1231,7 @@ def read_record(out, variant):
     """build.sh's record of the last build of chrome in OUT, as
     record_fields() reads it, naming each line its system identifies the
     browser by once: a build of VARIANT, or of any variant when VARIANT is
-    None."""
+    None, but a macOS build of a release alone."""
     path = out / "XRIO_CHROME_BUILD.txt"
     text, stat, fields = record_fields(path, variant, "build chrome with build.sh")
     systems = fields.get("target_os", [])
@@ -1241,6 +1244,12 @@ def read_record(out, variant):
         raise PackError(f"{path} names the target system {' '.join(systems)}, which pack.py does not pack")
     else:
         system = MACOS if "chrome_app" in fields else LINUX
+    variants = fields.get("variant", [])
+    if system is MACOS and variants != ["release"]:
+        raise PackError(
+            f"{path} is of a {' '.join(variants) or 'unnamed'} build for macOS, and pack.py packs a release one "
+            "alone, the variant build.sh makes the packaging folder for"
+        )
     checksums = {}
     for identifying in (*system.identity, *LICENSE_IDENTITIES):
         values = fields.get(identifying.line, [])
@@ -2596,8 +2605,9 @@ def pack_signed(unsigned, signed, archive, repo=REPOSITORY):
 
 def build_paths(src, out):
     """The paths in OUT of the files and links the archive takes from the
-    build itself, sorted, for a build of any variant: what --list prints. A
-    link's is its path in the archive, as a macOS build's every path is."""
+    build itself, sorted, for a Linux or Windows build of any variant and a
+    macOS release build: what --list prints. A link's is its path in the
+    archive, as a macOS build's every path is."""
     record = read_record(out, variant=None)
     check_graph(out, record.written, record.system)
     files = taken_from_build(src, out, record)

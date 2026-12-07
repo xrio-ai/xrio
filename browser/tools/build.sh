@@ -12,9 +12,11 @@
 # content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT, or with
 # --out to CHROMIUM_SRC/out/NAME, a folder's name alone, as release-build.sh
 # builds a release into a folder of its own.
-# On macOS, a build of chrome also builds Chromium's packaging folder, whose
-# scripts and entitlements files a release signs the app with
-# (chrome/installer/mac:copies), and records it with the app.
+# On macOS, a release build of chrome also builds Chromium's packaging folder,
+# whose scripts and entitlements files a release signs the app with
+# (chrome/installer/mac:copies), and records it with the app. A build of
+# another variant leaves it out, since only a release build is packed and
+# signed.
 # A build is for the system it runs on, Linux or macOS. On Linux,
 # --target-os win cross-compiles for Windows x64 instead, with args/win.gn
 # added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT unless --out
@@ -152,9 +154,12 @@ done
 if $source_manifest && { $gen_only || ! $chrome_requested || [[ $variant != release ]]; }; then
   die "--source-manifest requires a release build of chrome"
 fi
-# On macOS, a build of chrome also makes the folder the app is signed from.
+# On macOS, a release build of chrome also makes the folder the app is signed
+# from. No other variant is signed, and its tools need not compile under
+# another variant's settings: ASan's, with the SDK release builds take, fails
+# on its disk image library.
 packaging_requested=false
-if $chrome_requested && [[ $target_os == mac ]]; then
+if $chrome_requested && [[ $target_os == mac && $variant == release ]]; then
   packaging_requested=true
   targets+=(chrome/installer/mac:copies)
 fi
@@ -214,6 +219,27 @@ fi
 # example, and builds as if it were absent. A silently ignored line such as
 # safe_browsing_use_unrar would ship code we must not ship, so it is an error.
 (cd "$src" && gn gen --fail-on-unused-args "$out")
+# Widevine support is Linux x64's alone. The build reads the settings as GN
+# resolved them, so that neither browser/args nor a default of Chromium's or of
+# a patch can turn it on for another system or processor unseen. A build that
+# names no target system or processor is for the host's, as Chromium's
+# BUILDCONFIG.gn has it.
+settings=$(cd "$src" && gn args "$out" --list --short) || die "gn cannot list the build's settings"
+gn_setting() { sed -n "s/^$1 = //p" <<<"$settings"; }
+gn_string() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" <<<"$settings"; }
+widevine=$(gn_setting enable_widevine)
+system=$(gn_string target_os)
+[[ -n $system ]] || system=$(gn_string host_os)
+cpu=$(gn_string target_cpu)
+[[ -n $cpu ]] || cpu=$(gn_string host_cpu)
+case $widevine in
+  false) ;;
+  true)
+    [[ $system == linux && $cpu == x64 ]] ||
+      die "the ${system:-unknown system} ${cpu:-unknown processor} build has Widevine support on: only Linux x64 builds may have it"
+    ;;
+  *) die "gn gives enable_widevine as '$widevine', which the build cannot read as on or off" ;;
+esac
 # The profiles of Chromium's and V8's the generated build reads, by the
 # compiler's -fprofile-use and mksnapshot's --turbo-profiling-input, must be
 # exactly those checked above. So a profile taken by a default the reader above
