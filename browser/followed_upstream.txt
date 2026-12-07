@@ -6,7 +6,10 @@
 # so tools/check-followed-upstream.sh compares these blobs with the release's:
 # staging refuses a build until every line matches, which a new Chromium
 # version's changes make someone check. A line asks for the follower to be
-# read against its file again when the file changes, not to match it.
+# read against its file again when the file changes, not to match it. The
+# list also names the files Xrio Browser's own credit entries rest on, which
+# args/common.gn and xrio/notices follow: the license tool, what it reads
+# and what it leaves out.
 #
 # One line for each file a follower follows:
 #

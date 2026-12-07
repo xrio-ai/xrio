@@ -8,7 +8,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { noticeEntries, oneSpaced, requiredCredits, root } from "./BrowserNotices.ts"
+import { noticeEntries, requiredCredits, root, shownDigest } from "./BrowserNotices.ts"
 
 /**
  * The folders `browser/args/common.gn` gives the setting
@@ -31,6 +31,9 @@ const headerNotice = (file: string): string => {
   return (end === -1 ? lines : lines.slice(0, end)).map((line) => line.replace(/^\/\/ ?/, "")).join("\n")
 }
 
+/** `text` with each run of white space one space, and none at its ends. */
+const oneSpaced = (text: string): string => text.replace(/\s+/g, " ").trim()
+
 /** The license text the entry named `name` holds in its folder, or none. */
 const license = (name: string): string => noticeEntries().find((entry) => entry.name === name)?.license ?? ""
 
@@ -39,13 +42,13 @@ describe("Xrio Browser's credit entries", () => {
     assert.deepStrictEqual(namedFolders(), noticeEntries().map(({ folder }) => `xrio/notices/${folder}`))
   })
 
-  it("are each a credit the notices need, and a text an entry holds has the words its credit asks for", () => {
+  it("are each a credit the notices need, and a text an entry's folder holds is that credit's whole", () => {
     for (const entry of noticeEntries()) {
       const credit = requiredCredits.find(({ name, url }) => name === entry.name && url === entry.url)
       assert.isDefined(credit, `${entry.folder}: ${entry.name} at ${entry.url} is not a required credit`)
       assert.isNotEmpty(entry.licenseFiles, entry.folder)
       if (entry.license === undefined) continue
-      for (const words of credit.holds) assert.include(oneSpaced(entry.license), oneSpaced(words), entry.folder)
+      assert.strictEqual(shownDigest(entry.license), credit.sha256, entry.folder)
     }
   })
 

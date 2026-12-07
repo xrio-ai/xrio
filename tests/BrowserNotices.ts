@@ -6,6 +6,7 @@
  * build's arguments name each folder, and `chrome://credits` shows each
  * entry; the tests that hold the two read the entries here.
  */
+import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -61,12 +62,10 @@ export interface RequiredCredit {
   readonly name: string
   /** The address the credits link it to. */
   readonly url: string
-  /**
-   * Words its license text must hold, each as one run of words, with any
-   * white space between them: its first words and its last, so that a cut
-   * text fails, and any the credit is there for.
-   */
-  readonly holds: ReadonlyArray<string>
+  /** The files its license text is, as Chromium's license tool joins them, from Chromium's source root. */
+  readonly from: string
+  /** The SHA-256, in hex, of that text as `shownText` gives it. */
+  readonly sha256: string
 }
 
 /**
@@ -75,89 +74,84 @@ export interface RequiredCredit {
  * gives in older words. Then two of the tool's own that the notices need
  * whole: libaom's, for the Alliance for Open Media's patent license, and
  * FFmpeg's, for the LGPL 2.1 of the separate media library.
+ *
+ * Each text is held whole by its hash, read from its files at Chromium
+ * 156.0.8078.80 and the Rust toolchain that release pins, and found the same
+ * on the credits page a release build of it wrote. A version move that
+ * changes one fails the credits' parity test until that text is read again
+ * and its hash written here.
  */
 export const requiredCredits: ReadonlyArray<RequiredCredit> = [
   {
     name: "Xrio Browser",
     url: "https://github.com/xrio-dev/xrio",
-    holds: [
-      "GNU AFFERO GENERAL PUBLIC LICENSE Version 3, 19 November 2007",
-      "how to apply and follow the GNU AGPL, see <http://www.gnu.org/licenses/>."
-    ]
+    from: "xrio/notices/xrio-browser/LICENSE",
+    sha256: "e759409d48ed8c7d1710186d8180a602bd81bfe1d7cb6713c780e761534648c9"
   },
   {
     name: "The Rust Standard Library",
     url: "https://github.com/rust-lang/rust",
-    holds: [
-      "<title>Copyright notices for The Rust Standard Library</title>",
-      "The Rust Standard Library is dual-licensed under Apache 2.0 and MIT terms.",
-      "</html>"
-    ]
+    from: "third_party/rust-toolchain/share/doc/rustc/COPYRIGHT-library.html",
+    sha256: "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469"
   },
   {
     name: "SipHash",
     url: "https://github.com/veorq/SipHash",
-    holds: ["CC0 1.0 Universal", "For more information, please see <http://creativecommons.org/publicdomain/zero/1.0/>"]
+    from: "v8/third_party/siphash/LICENSE",
+    sha256: "5537d4d10b76b81b6e8dfd8b644480a4b1efa332fbb0cdb61126c5be781ef7b4"
   },
   {
     name: "DFA UTF-8 Decoder",
     url: "http://bjoern.hoehrmann.de/utf-8/decoder/dfa/",
-    holds: [
-      "Copyright (c) 2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>",
-      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
-    ]
+    from: "v8/third_party/utf8-decoder/LICENSE",
+    sha256: "8d045c5f6fb6fddb06e4ab97c2b15d520e5b36b7106366bf3fd4a3b4cd564847"
   },
   {
     name: "Python's list sort, in V8's array sort",
     url: "https://github.com/python/cpython",
-    holds: [
-      "A. HISTORY OF THE SOFTWARE",
-      "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
-      "ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE."
-    ]
+    from: "v8/third_party/v8/builtins/LICENSE",
+    sha256: "f4f69651cfee181ff060ad4ce219dd3a08f7c4dc9115efe321c89af1a93ab499"
   },
   {
     name: "valgrind",
     url: "https://valgrind.org/",
-    holds: [
-      "Copyright (C) 2000-2010 Julian Seward. All rights reserved.",
-      "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
-    ]
+    from: "v8/third_party/valgrind/LICENSE",
+    sha256: "6856ef7999fd470f6adee999386fbe84d39abe654e4d12365118e7d34cd6029b"
   },
   {
     name: "AOCL-LibM",
     url: "https://github.com/amd/aocl-libm-ose",
-    holds: [
-      "Copyright (C) 2008-2022 Advanced Micro Devices, Inc. All rights reserved.",
-      "ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
-    ]
+    from: "xrio/notices/aocl-libm/LICENSE",
+    sha256: "92ee8b8848a123653c34251e7f73ca6edb402e636210330e1475ee0e280a8483"
   },
   {
     name: "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package",
     url: "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html",
-    holds: [
-      "Copyright Takuya OOURA, 1996-2001",
-      "You may use, copy, modify and distribute this code for any purpose (include commercial use) and without fee.",
-      "Please refer to this package when you modify this code."
-    ]
+    from: "xrio/notices/fft2d/LICENSE",
+    sha256: "a128f1b097ab90b5c0c490d8765c86bd1b6cc9cebbaafa558354977a49e2556e"
   },
   {
     name: "Alliance for Open Media Video Codec",
     url: "https://aomedia.googlesource.com/aom/",
-    holds: [
-      "Alliance for Open Media Patent License 1.0",
-      "the Alliance for Open Media as a Final Deliverable for which this License was issued."
-    ]
+    from: "third_party/libaom/source/libaom/LICENSE, third_party/libaom/source/libaom/PATENTS",
+    sha256: "4b3f74053d38f2b1426c271e68d6a2a0e2ec94cbff5582a32bd98b9f09dd473f"
   },
   {
     name: "ffmpeg",
     url: "https://git.ffmpeg.org/ffmpeg.git",
-    holds: ["GNU LESSER GENERAL PUBLIC LICENSE Version 2.1, February 1999", "END OF TERMS AND CONDITIONS"]
+    from: "third_party/ffmpeg/CREDITS.chromium",
+    sha256: "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327"
   }
 ]
 
-/** `text` with each run of white space one space, and none at its ends. */
-export const oneSpaced = (text: string): string => text.replace(/\s+/g, " ").trim()
+/**
+ * `text`, a license text, as the credits page's `pre` gives it: each line
+ * ending one line feed, as an HTML parser makes them, and its ends trimmed.
+ */
+const shownText = (text: string): string => text.replace(/\r\n?/g, "\n").trim()
+
+/** The SHA-256, in hex, of `text` as `shownText` gives it. */
+export const shownDigest = (text: string): string => createHash("sha256").update(shownText(text), "utf8").digest("hex")
 
 /** Each entry of `noticesFolder`, in its folders' order by name. */
 export const noticeEntries = (): ReadonlyArray<NoticeEntry> =>

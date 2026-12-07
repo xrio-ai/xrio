@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { Connection } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
-import { noticeEntries, oneSpaced, requiredCredits } from "../BrowserNotices.ts"
+import { noticeEntries, requiredCredits, shownDigest } from "../BrowserNotices.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 
 /** One entry of the credits page: its title, its homepage link and its license's text. */
@@ -48,15 +48,15 @@ layer(NodeServices.layer, { excludeTestServices: true })("Credits", (it) => {
   // tool does not find. The credits are written out in requiredCredits, so
   // that an entry's folder removed with its line in the arguments fails too;
   // libaom's and FFmpeg's are Chromium's own, which the notices need whole.
-  it.effect("chrome://credits lists each credit a release's notices need, its license text whole", () =>
+  it.effect("chrome://credits lists each credit a release's notices need, with its license text whole", () =>
     Effect.gen(function*() {
       const credits = yield* readCredits(yield* launch())
-      for (const { holds, name, url } of requiredCredits) {
+      for (const { from, name, sha256, url } of requiredCredits) {
         const listed = credits.filter((product) => product.name === name && product.url === url)
         assert.isNotEmpty(listed, `${name} at ${url}`)
         assert.isTrue(
-          listed.some(({ license }) => holds.every((words) => oneSpaced(license).includes(oneSpaced(words)))),
-          `${name} at ${url}: no entry's text holds ${JSON.stringify(holds)}`
+          listed.some(({ license }) => shownDigest(license) === sha256),
+          `${name} at ${url}: no entry's text has the SHA-256 ${sha256} of ${from} at the release`
         )
       }
     }).pipe(Effect.scoped))
