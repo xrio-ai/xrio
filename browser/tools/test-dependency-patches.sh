@@ -465,6 +465,10 @@ git -C "$dependency" reset -q --hard "$dependency_xrio"
 dependency_patch=$copy/patches/third_party/dep/A-change-to-the-dependency.patch
 sed '/^---$/,$d' "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" >"$dependency_patch"
 check "it fails where a series entry changes nothing" series_fails "changes nothing"
+# The same entry as a plain format-patch writes it, with a signature and
+# short blob ids, still holds the same change.
+git -C "$dependency" format-patch --stdout -1 "$dependency_xrio~1" >"$dependency_patch"
+check "a series entry with format-patch's signature reads as the same patch" series_says 0 same
 cp "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" "$dependency_patch"
 # A merge that takes back a patch's change, from a side branch of the
 # release with a commit that changes nothing: no patch holds what it builds.
