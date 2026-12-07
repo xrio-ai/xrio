@@ -91,6 +91,8 @@ export const isNewer = (version: string, than: string): boolean => {
 /** One build of Xrio Browser. */
 export const Build = Schema.Struct({
   version: BuildVersion,
+  /** The nightly channel. Stable builds leave this field absent. */
+  channel: Schema.optionalKey(Schema.Literal("next")),
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   security: Schema.Boolean,
   /**
@@ -249,7 +251,7 @@ interface OfVersion {
 }
 
 /**
- * For each platform any build of `list` has a download for, by Node's
+ * For each platform any stable build of `list` has a download for, by Node's
  * platform name, what its records give (`Records`), in one pass over them:
  * the one way `downloadOf` and `foundIn` find a version's download, so
  * that the warning names the update only for a download the update takes.
@@ -257,6 +259,7 @@ interface OfVersion {
 const recordsOf = (list: ReleaseList): Map<string, Records> => {
   const all = new Map<string, Records>()
   for (const build of list.builds) {
+    if (build.channel === "next") continue
     for (const platform of Object.keys(build.downloads)) {
       const records: Records = all.get(platform) ?? { versions: [], byVersion: new Map<string, OfVersion>() }
       all.set(platform, records)
@@ -453,7 +456,7 @@ export const withoutBuilds = (list: ReleaseList, platform: string, builds: Reado
 })
 
 /**
- * What `judge` makes of the first build of `version` in `list` whose
+ * What `judge` makes of the first stable build of `version` in `list` whose
  * download for `platform` holds the build identified as `build`, and that it
  * takes, or why none: the reason of the first it refused, where no later one
  * is taken, or else `none`. So a rebuild of the version, and a record of that
@@ -469,7 +472,7 @@ const firstOfBuild = <A>(
 ): Result.Result<A, string> => {
   let refused: Result.Result<A, string> | undefined
   for (const listed of list.builds) {
-    if (listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
+    if (listed.channel === "next" || listed.version !== version || !Object.hasOwn(listed.downloads, platform)) continue
     const record = listed.downloads[platform]
     const identified = decodeIdentified(record)
     if (Option.isNone(identified) || identified.value.build !== build) continue
@@ -481,7 +484,7 @@ const firstOfBuild = <A>(
 }
 
 /**
- * The download for `platform` of the build of `version` whose identifier is
+ * The download for `platform` of the stable build of `version` whose identifier is
  * `build` in `list`, the list at `listUrl`, as `xrio browser install` can
  * use it, or why it cannot: the first such download that can be used, as
  * `usableOf` judges each for the install and the update alike, of a
@@ -506,7 +509,7 @@ export const downloadOfBuild = (
   )
 
 /**
- * The location database of the build of `version` whose download for
+ * The location database of the stable build of `version` whose download for
  * `platform` holds the build identified as `build`, in `list`, the list at
  * `listUrl`, as `xrio browser update` can fetch it, or why it cannot: found
  * as `downloadOfBuild` finds the build (`firstOfBuild`), read as
@@ -618,8 +621,8 @@ export interface KnownBuild {
 }
 
 /**
- * What `list`, the list at `listUrl`, names for `platform`, as `Found`, for a
- * release that reads `personaSchema`: none where it has no download for it.
+ * What stable builds `list`, the list at `listUrl`, names for `platform`, as
+ * `Found`, for a release that reads `personaSchema`.
  * Each version's download is found as `downloadOf` finds it (`chosenOf`) and
  * judged once by the same rule (`usableOf`), so that the work is linear in
  * the list's download records, as a list of many builds and platforms within

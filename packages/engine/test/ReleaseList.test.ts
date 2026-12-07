@@ -714,6 +714,52 @@ describe("ReleaseList", () => {
     })
   })
 
+  it("passes over a signed next build when selecting a stable browser and database", () => {
+    const listUrl = new URL("https://releases.test/browsers/list.json")
+    const version = "156.0.8078.95"
+    const platform = "linux-x64"
+    const identifier = "1".repeat(16)
+    const download = {
+      url: "stable.tar.gz",
+      sha256: "0".repeat(64),
+      size: 1,
+      executable: "chrome",
+      build: identifier,
+      personaSchema: 1
+    }
+    const database = { url: "stable.mmdb.gz", sha256: "a".repeat(64), size: 2, buildEpoch: 1_759_536_000 }
+    const stable = { version, security: true, downloads: { [platform]: download }, locationDatabase: database }
+    const next = {
+      ...stable,
+      channel: "next",
+      downloads: { [platform]: { ...download, url: "next.tar.gz", sha256: "1".repeat(64) } },
+      locationDatabase: { ...database, url: "next.mmdb.gz" }
+    }
+    const read =
+      Result.getOrThrow(ReleaseList.opened(Buffer.from(signedList({ issuedAt: 1, builds: [next, stable] })), [
+        testKey.trusted
+      ])).list
+    assert.deepStrictEqual(ReleaseList.foundIn(read, listUrl, platform, 1).builds.get(version)?.inOrder, [identifier])
+    assert.deepStrictEqual(
+      Result.map(ReleaseList.downloadOf(read, listUrl, version, platform, 1), (usable) => usable.download),
+      Result.succeed(download)
+    )
+    assert.deepStrictEqual(
+      Result.map(
+        ReleaseList.downloadOfBuild(read, listUrl, version, identifier, platform),
+        (usable) => usable.download
+      ),
+      Result.succeed(download)
+    )
+    assert.deepStrictEqual(
+      Result.map(
+        ReleaseList.locationDatabaseOf(read, listUrl, version, identifier, platform),
+        (usable) => usable.database
+      ),
+      Result.succeed(database)
+    )
+  })
+
   it("finds a version's download by its build identifier past a record of it that cannot be used", () => {
     const listUrl = new URL("https://releases.test/browsers/list.json")
     const pinned = "1".repeat(16)
