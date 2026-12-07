@@ -82,7 +82,10 @@ assert.equal(job["continue-on-error"], undefined)
 // Read both the source and decoded YAML. Reusable workflow jobs must
 // neither name a registry secret nor forward the whole secrets context.
 const registrySecret = /\b(?:NPM_TOKEN|PYPI_TOKEN)\b/iu
-const allSecrets = /toJSON\s*\(\s*secrets\s*\)|secrets\s*:\s*inherit/iu
+const allSecrets = /\btoJSON\s*\(\s*(?:\(\s*)*secrets\s*\)|\bsecrets\s*:\s*inherit/iu
+// GitHub expression strings use single quotes, doubled to escape a quote.
+// Requiring a literal key keeps each referenced secret visible to this check.
+const computedSecret = /\bsecrets\s*(?:\)\s*)*\[(?!\s*'(?:[^']|'')*'\s*\])/iu
 const inheritsSecrets = (entry) =>
   Object.entries(entry ?? {}).some(([key, value]) =>
     key.toLowerCase() === "secrets" && typeof value === "string" && value.trim().toLowerCase() === "inherit"
@@ -92,7 +95,9 @@ const exposesRegistrySecret = (name, text) => {
   const definition = parse(text)
   const decoded = stringsOf(definition).join("\n")
   const outsidePublishSteps = (read) => name === manual ? read.replace(npm, "").replace(pypi, "") : read
-  return [text, decoded].some((read) => registrySecret.test(outsidePublishSteps(read)) || allSecrets.test(read))
+  return [text, decoded].some((read) =>
+    registrySecret.test(outsidePublishSteps(read)) || allSecrets.test(read) || computedSecret.test(read)
+  )
     || [definition, ...Object.values(definition?.jobs ?? {})].some(inheritsSecrets)
 }
 
@@ -108,12 +113,17 @@ const elsewhere = [
   [other, "env:\n  TOKEN: \"${{ secrets.NPM_\\u0054OKEN }}\""],
   [other, "jobs:\n  reuse:\n    'secrets': 'inherit'"],
   [other, "env:\n  TOKENS: ${{ toJSON(secrets) }}"],
+  [other, "jobs:\n  test:\n    env:\n      TOKEN: ${{ secrets[vars.X] }}"],
+  [other, "env:\n  TOKEN: ${{ (SeCrEtS) [ format('PREFIX_{0}', vars.X) ] }}"],
+  [other, "env:\n  TOKEN: \"${{ secrets\\u005bvars.X] }}\""],
+  [other, "env:\n  TOKENS: ${{ ToJson ( ( secrets ) ) }}"],
   [manual, source + "\nenv:\n  TOKEN: " + pypi],
   [manual, source.replace("    runs-on:", "    env:\n      TOKEN: " + npm + "\n    runs-on:")]
 ]
 for (const [name, text] of elsewhere) {
   assert.equal(exposesRegistrySecret(name, text), true, name + "\n" + text)
 }
+assert.equal(exposesRegistrySecret(other, "env:\n  TOKEN: ${{ secrets [ 'OTHER_TOKEN' ] }}"), false)
 process.stdout.write(
   "publish-packages.yml keeps registry tokens in the upload steps of a manually started hosted job\n"
 )
