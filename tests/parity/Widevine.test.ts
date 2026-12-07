@@ -48,9 +48,9 @@ const manifest = {
  * Puts a stand-in for the module's library at `path`. On Linux, a link to
  * the C library this process has loaded: the browser loads the library
  * named in the folder before its zygote starts, and calls into it only once
- * a page creates `MediaKeys`. Elsewhere, where the browser has no Widevine
- * support to read the folder with, an empty file. The folder is the test's,
- * and Google's module is never fetched for it.
+ * a page creates `MediaKeys`. Elsewhere an empty file, which a browser with no
+ * Widevine support never reads. The folder is the test's, and Google's
+ * module is never fetched for it.
  */
 const placeLibraryStandIn = Effect.fn("Widevine.placeLibraryStandIn")(function*(path: string) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -105,12 +105,12 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     Effect.gen(function*() {
       assert.strictEqual(yield* answer(undefined), "NotSupportedError")
     }))
-  it.effect("a module folder the hint file names gives a page Widevine on Linux alone", () =>
+  it.effect("a module folder the hint file names gives a page Widevine on Linux x64 alone", () =>
     Effect.gen(function*() {
-      // Only a Linux build has Widevine support, and reads the hint file.
+      // Only a build for Linux on x64 has Widevine support, and reads the hint file.
       assert.strictEqual(
         yield* answer(yield* profileNamingModule()),
-        process.platform === "linux" ? "granted SW_SECURE_DECODE" : "NotSupportedError"
+        process.platform === "linux" && process.arch === "x64" ? "granted SW_SECURE_DECODE" : "NotSupportedError"
       )
     }))
 })

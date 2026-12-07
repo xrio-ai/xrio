@@ -86,4 +86,4 @@ Forward-no-crash-to-macOS-s-crash-reporter.patch
 Declare-the-credits-extra-notice-folders.patch
 Start-no-cast-discovery-as-the-router-starts.patch
 Register-no-Widevine-component.patch
-Turn-on-Widevine-support-on-Linux.patch
+Take-Widevine-support-s-default-from-Xrio.patch

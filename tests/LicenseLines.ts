@@ -112,6 +112,7 @@ const sourceExtensions: ReadonlyMap<string, CommentSyntax> = new Map([
   [".conf", markupComments],
   [".css", cssComments],
   [".gn", hashComments],
+  [".gni", hashComments],
   [".h", cComments],
   [".html", markupComments],
   [".inc", cComments],

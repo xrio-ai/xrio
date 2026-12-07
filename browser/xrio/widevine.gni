@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Where Xrio Browser is built with Widevine support: Linux on x64 alone, where
+# the browser loads a module the user supplies. Linux on arm64 is not yet a
+# supported system, and macOS and Windows load a module another way, so each
+# keeps Chromium's default, off for a build that is not Google Chrome. The
+# patch "Take Widevine support's default from Xrio" makes this enable_widevine's
+# default, which an args file cannot set by system, since it cannot read the
+# target's. Wherever it is on, the patch "Register no Widevine component" keeps
+# the component updater from ever fetching a module.
+xrio_widevine_support = is_linux && target_cpu == "x64"

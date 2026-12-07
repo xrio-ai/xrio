@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:36:53 +0000
+Subject: Take Widevine support's default from Xrio
+
+Widevine support's default comes from xrio/widevine.gni, Xrio's own build
+configuration, which turns it on for Linux on x64 alone, so that the
+browser can load a module the user supplies there. Everywhere else
+Chromium's default holds. Its component is never registered, by the patch
+"Register no Widevine component".
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/Widevine.test.ts, "a module folder the hint file names gives a page Widevine on Linux x64 alone"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ third_party/widevine/cdm/widevine.gni | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/widevine/cdm/widevine.gni b/third_party/widevine/cdm/widevine.gni
+index e8427c48432305af2baa5685b8788118339b17ae..5c76e632aa5adff2ef13ce0198e99063f283ce4c 100644
+--- a/third_party/widevine/cdm/widevine.gni
++++ b/third_party/widevine/cdm/widevine.gni
+@@ -5,6 +5,7 @@
+ import("//build/config/chrome_build.gni")
+ import("//build/config/chromeos/args.gni")
+ import("//media/media_options.gni")
++import("//xrio/widevine.gni")
+ 
+ declare_args() {
+   # Enables Widevine key system support. Enabled by default in Google Chrome,
+@@ -12,7 +13,7 @@ declare_args() {
+   # Can be optionally enabled in Chromium on non-Android platforms. Please see
+   # //src/third_party/widevine/LICENSE file for details.
+   enable_widevine = ((is_chrome_branded || is_chrome_for_testing_branded) &&
+-                     !is_fuchsia) || is_android
++                     !is_fuchsia) || is_android || xrio_widevine_support
+ }
+ 
+ # Disable Widevine when running linux-chromeos.
