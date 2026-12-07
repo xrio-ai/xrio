@@ -13,7 +13,7 @@ import { imageOnlyPdf } from "../ImageOnlyPdf.ts"
 import { lowDiskRefusal } from "../reference/Allowed.ts"
 import { answerWithin } from "../reference/Probe.ts"
 import { openRegularPage } from "../RegularPage.ts"
-import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched } from "./Launch.ts"
+import { browserEventBound, browserExitBound, closeBrowser, launch, type Launched, launchScreen } from "./Launch.ts"
 import { concurrentTests } from "./Scheduling.ts"
 import { listen } from "./Server.ts"
 
@@ -329,7 +329,7 @@ const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switche
   const driverSwitches = Browser.switches({
     executablePath: "",
     headless: true,
-    screen: { width: 1920, height: 1080 },
+    screen: launchScreen,
     webRtcPolicy: "default",
     environment: {}
   }, userDataDir)
