@@ -54,11 +54,12 @@ release() { # <id> <tag> <draft> <made> [<published>]
     const { createHash } = require("node:crypto")
     const { readFileSync } = require("node:fs")
     const [assets, id, tag, draft, made, published] = process.argv.slice(1)
-    const asset = (name, number) => ({ name, id: number,
+    const asset = (name, number) => ({ name, id: number, state: "uploaded",
+      created_at: "2026-12-01T00:15:00Z", uploader: { login: "github-actions[bot]" },
       digest: "sha256:" + createHash("sha256").update(readFileSync(assets + "/" + number)).digest("hex") })
     console.log(JSON.stringify({ id: Number(id), tag_name: tag, draft: draft === "true", created_at: made,
       published_at: published || null, assets: [asset("release-list.unsigned.json", id * 10 + 1),
-        asset("release-list.json", id * 10 + 2), { name: "SHA256SUMS", id: id * 10 + 3, digest: "sha256:" + "0".repeat(64) }] }))
+        asset("release-list.json", id * 10 + 2)] }))
   ' "$work/assets" "$@"
 }
 # The fixture's lists, each its tag's: two drafts' and two published
@@ -88,8 +89,25 @@ browser-150.0.7800.12-3 $commit"
 run() { # <visibility> [<standard input>]
   rm -rf "$work/log" "$work/out"
   mkdir "$work/log"
+  local runs jobs
+  runs=$(node -e '
+    const [head_sha, conclusion] = process.argv.slice(1)
+    const tags = ["browser-150.0.7800.12", "browser-150.0.7800.12-2", "browser-150.0.7800.12-3"]
+    const workflow_runs = tags.map((head_branch) => ({ id: 1, run_attempt: 1, path: ".github/workflows/release.yml",
+      head_branch, head_sha, conclusion, status: "completed", event: "push",
+      run_started_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:30:00Z" }))
+    console.log(JSON.stringify({ total_count: workflow_runs.length, workflow_runs }))
+  ' "${RUN_COMMIT:-$commit}" "${RUN_CONCLUSION:-success}")
+  jobs=$(node -e '
+    const [attestation, upload] = process.argv.slice(1)
+    console.log(JSON.stringify({ total_count: 3, jobs: [
+      { name: "the signed list, uploaded to the draft release", conclusion: upload },
+      { name: "the macOS app, signed", conclusion: "skipped" },
+      { name: "an attestation of each archive", conclusion: attestation }
+    ] }))
+  ' "$([[ $1 == public ]] && echo success || echo skipped)" "${UPLOAD_CONCLUSION:-success}")
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    bash "$here/pin-release.sh" o/r "$1" "$work/out" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
+    FAKE_RUNS=$runs FAKE_JOBS=$jobs bash "$here/pin-release.sh" o/r "$1" "$work/out" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
 }
 passes() { # <the case> <run's arguments>...
   run "${@:2}" || {
@@ -137,6 +155,15 @@ refused "is not a browser release's tag and the commit" "a short commit" private
 refused "no published release of browser-150.0.7800.12" "a public repository with drafts alone" public "browser-150.0.7800.12 $commit"
 refused "no draft of browser-149.0.7700.5" "a private repository with published releases alone" private "browser-149.0.7700.5 $commit"
 FAKE_TAG_SHAS=dddddddddddddddddddddddddddddddddddddddd refused "browser-150.0.7800.12-2 was moved" "a tag moved" private
+FAKE_TAG_SHAS="$commit dddddddddddddddddddddddddddddddddddddddd" refused "browser-150.0.7800.12-2 was moved" "a tag moved during the check" private
+RUN_COMMIT=dddddddddddddddddddddddddddddddddddddddd refused "no completed, passed browser release run" "a moved tag whose run was at another commit" private
+RUN_CONCLUSION=failure refused "no completed, passed browser release run" "a failed run" private
+UPLOAD_CONCLUSION=skipped refused "not every required job" "the signed list upload was skipped" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.pop()
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "including release-list.json" "a draft without a signed list" private
+FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets[0].created_at = "2026-12-02T00:00:00Z"
+  console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "uploaded all its files" "an asset replaced after the run" private
+
 lists 121 browser-150.0.7800.12-2 150.0.7800.11
 releases
 refused "is not 150.0.7800.12 with its files" "a list of another version" private

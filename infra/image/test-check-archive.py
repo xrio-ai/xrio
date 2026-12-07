@@ -131,6 +131,30 @@ class CheckArchive(unittest.TestCase):
         self.assertNotEqual(len(DOWNLOAD), len(DATABASE))
         self.assertIn(f"location database {DATABASE_SUM}, {len(DATABASE)} bytes, unpacked from it", lines)
 
+    def test_release_list_requires_the_same_build(self):
+        path = archive(self.folder.name)
+        release_list = Path(self.folder.name) / "release-list.json"
+        first = pin(security=True, issuedAt=123)
+        release_list.write_text(json.dumps({"builds": [first]}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--release-list", str(release_list), str(path), COMMIT, VERSION],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for field, replacement in (("sha256", "a" * 64), ("build", "1" * 16)):
+            with self.subTest(field=field):
+                other = pin()
+                other["downloads"]["linux-x64"][field] = replacement
+                release_list.write_text(json.dumps({"builds": [other, first]}), encoding="utf-8")
+                with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
+                    check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+        other = pin()
+        other["locationDatabase"]["sha256"] = "b" * 64
+        release_list.write_text(json.dumps({"builds": [other]}), encoding="utf-8")
+        with self.assertRaisesRegex(check_archive.Refused, "pins a different build"):
+            check_archive.check(path, COMMIT, VERSION, release_list=release_list)
+
     def test_refuses_another_commit_or_none(self):
         self.refused(archive(self.folder.name), f"not {'f' * 40}", commit="f" * 40)
         self.refused(

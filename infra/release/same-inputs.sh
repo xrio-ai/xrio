@@ -9,9 +9,8 @@
 # A line for each such tag, "<tag> <the commit it names>", in the order Git
 # lists the tags; nothing when none has. A browser release's tag is one
 # browser_release_version in github-api.sh takes. Each commit's inputs are
-# hashed by browser-inputs.sh with that commit's own browser/tools/common.sh,
-# from its browser/ folder alone, as release-files.sh holds a browser
-# release's archives to its tagged commit's hash: two commits whose inputs
+# hashed by its own browser-inputs.sh for Linux and Windows, as
+# release-files.sh holds a browser release's archives to its commit's hash: two commits whose inputs
 # are the same but are hashed by two versions of that script that disagree
 # are not taken as the same, and a new browser release is made. The checkout
 # must hold the tags and their commits, as one made with the whole history
@@ -36,9 +35,10 @@ trap 'rm -rf "$work"' EXIT
 hash_of() { # <commit>
   local tree=$work/$1
   if [[ ! -d $tree ]]; then
-    mkdir "$tree" && git archive "$1" browser | tar -x -C "$tree" || return 1
+    mkdir "$tree" && git archive "$1" browser infra/ci-runner/browser-inputs.sh | tar -x -C "$tree" || return 1
   fi
-  bash "$here/../ci-runner/browser-inputs.sh" "$tree"
+  bash "$tree/infra/ci-runner/browser-inputs.sh" "$tree" release &&
+    bash "$tree/infra/ci-runner/browser-inputs.sh" "$tree" release win
 }
 
 commit=$(git rev-parse --verify --quiet "$1^{commit}") || die "$1 is no commit of this checkout"

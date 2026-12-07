@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds the packages of a release of xrio, each as its registry would take
-# it, with the build of Xrio Browser the release pins, checks them, and
+# Builds the packages of a release of xrio, with the build of Xrio Browser the release pins, checks them, and
 # writes what its draft holds:
 #
-#   package-files.sh <owner/name> <tag> <pin> <out>
+#   package-files.sh <owner/name> <tag> <changelog> <pin> <out>
 #
 # Run in a checkout of the commit <tag> names, v<version>, with the
 # workspace installed. <pin> is the folder pin-release.sh wrote: the browser
@@ -12,9 +11,8 @@
 # release-list.unsigned.json, with, where that release is published, its
 # list as served, release-list.json. In order, each of these must hold, or
 # it says which does not and exits 1, the checks that build nothing first:
-# 1. xrio-dev's changelog, apps/xrio/CHANGELOG.md, which the release pull
-#    request writes, has a section for <version>, so that the tag is on a
-#    release's commit.
+# 1. The given changelog has a section for <version>. The workflow passes
+#    xrio-dev's changelog and checks the tagged commit before this step.
 # 2. Each package's manifest gives <version>: xrio-dev's, xrio-contract's
 #    and xrio-sdk's package.json, and the Python SDK's pyproject.toml.
 # 3. A published browser release's list passes check-published-list.ts, as
@@ -33,7 +31,9 @@
 # Into <out>, a new folder, it writes files/, the five packages and
 # SHA256SUMS, which names each of them, and notes.md, the draft's text: the
 # browser release the packages pin, then that changelog's section. Nothing
-# is published.
+# is published. The npm packages keep their manifests' private flag until
+# it is removed on main for launch. The archives this script checks are
+# the archives a release will publish, byte for byte.
 set -euo pipefail
 
 die() {
@@ -41,12 +41,13 @@ die() {
   exit 1
 }
 
-(($# == 4)) || die "usage: package-files.sh <owner/name> <tag> <pin> <out>"
+(($# == 5)) || die "usage: package-files.sh <owner/name> <tag> <changelog> <pin> <out>"
 repository=$1
 tag=$2
 unset CDPATH
-pin=$(cd "$3" && pwd) || die "$3 is not a folder"
-out=$4
+changelog=$3
+pin=$(cd "$4" && pwd) || die "$4 is not a folder"
+out=$5
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 [[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "the tag $tag is not v<version>"
@@ -58,8 +59,8 @@ source "$root/infra/packages/pack.sh"
 
 # 1. The changelog's section for the version, from its heading to the next.
 section=$(awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' \
-  "$root/apps/xrio/CHANGELOG.md" 2>/dev/null) || die "apps/xrio/CHANGELOG.md cannot be read: tag the release pull request's merge"
-[[ -n ${section//[[:space:]]/} ]] || die "apps/xrio/CHANGELOG.md has no section for $version: tag the release pull request's merge"
+  "$changelog" 2>/dev/null) || die "$changelog cannot be read"
+[[ -n ${section//[[:space:]]/} ]] || die "$changelog has no section for $version"
 
 # 2. The manifests.
 for folder in apps/xrio packages/contract packages/sdk; do

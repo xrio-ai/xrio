@@ -107,6 +107,7 @@ jobs:
       - run: node infra/release/test-release-pr-workflow.mjs
       - run: node infra/release/test-package-release-workflow.mjs
       - run: node infra/release/test-no-publish.mjs
+      - run: bash infra/release/test-check-package-tag.sh
       - run: bash infra/release/test-same-inputs.sh
       - run: bash infra/release/test-pin-release.sh
       - run: bash infra/release/test-package-files.sh

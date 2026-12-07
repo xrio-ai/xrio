@@ -6,18 +6,18 @@
 # version, and SHA256SUMS naming them, xrio-dev pinning the list's first
 # build, and the draft's text, the browser release pinned and then the
 # changelog's section for the version alone, from its heading to the next.
-# It refuses, saying why and before it builds anything: a tag that is not
-# v<version>; a version the
-# changelog has no section for; one the manifests do not give; a published
-# browser release whose list is not signed by a key the Engine trusts; and
-# an <out> that exists.
+# It refuses an invalid tag, a missing changelog section, conflicting
+# manifest versions, an untrusted signed list or an existing output folder.
+# It preserves any changelog or pin already in the checkout.
 set -euo pipefail
 shopt -s inherit_errexit
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-changelog=$root/apps/xrio/CHANGELOG.md
 work=$(mktemp -d)
+changelog=$work/CHANGELOG.md
+pin_file=$root/apps/xrio/pinned-build.json
+trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "$*" >&2
@@ -28,13 +28,23 @@ fail() {
 # without Git's data skips this test, saying so.
 top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) || top=""
 if [[ $top != "$(cd "$root" && pwd -P)" && ${GITHUB_ACTIONS:-} != true ]]; then
-  rm -rf "$work"
   echo "skipped: $root is no Git checkout, whose list of files the check of the packed xrio-dev reads; CI runs this test in one"
   exit 0
 fi
-[[ ! -e $changelog ]] || fail "$changelog exists: this test writes its own, and runs where there is none"
-# The changelog written here, and the pin the build leaves in the package's folder.
-trap 'rm -rf "$work"; rm -f "$changelog" "$root/apps/xrio/pinned-build.json"' EXIT
+if [[ -e $pin_file || -L $pin_file ]]; then
+  cp -a -- "$pin_file" "$work/original-pin"
+fi
+restore() {
+  rm -f -- "$pin_file"
+  if [[ -e $work/original-pin || -L $work/original-pin ]]; then
+    mv -- "$work/original-pin" "$pin_file"
+  fi
+  rm -rf -- "$work"
+}
+trap restore EXIT
+if [[ -f $root/apps/xrio/CHANGELOG.md ]]; then
+  cp -- "$root/apps/xrio/CHANGELOG.md" "$work/checkout-changelog"
+fi
 version=$(node -p 'require(process.argv[1]).version' "$root/apps/xrio/package.json")
 next=$(node -p 'const [a, b, c] = process.argv[1].split("."); [a, b, Number(c) + 1].join(".")' "$version")
 printf '# xrio-dev\n\n## %s\n\n### Patch Changes\n\n- Later.\n\n## %s\n\n### Minor Changes\n\n- "The" first.\n\n## %s\n\n- Earlier.\n' \
@@ -65,7 +75,7 @@ browser=$(node -e "
 
 run() { # <tag> [<pin>]
   rm -rf "$work/out"
-  bash "$here/package-files.sh" o/r "$1" "${2:-$work/draft}" "$work/out" >"$work/stdout" 2>"$work/stderr"
+  bash "$here/package-files.sh" o/r "$1" "$changelog" "${2:-$work/draft}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 refused() { # <what the refusal says> <the case> <run's arguments>...
   if run "${@:3}"; then fail "Not refused: $2"; fi
@@ -73,7 +83,14 @@ refused() { # <what the refusal says> <the case> <run's arguments>...
     cat "$work/stderr" >&2
     fail "Refused without saying \"$1\": $2"
   }
-  [[ ! -e $root/apps/xrio/pinned-build.json ]] || fail "It built xrio-dev before refusing: $2"
+  if [[ -L $work/original-pin ]]; then
+    [[ -L $pin_file && $(readlink "$pin_file") == "$(readlink "$work/original-pin")" ]] ||
+      fail "It changed the existing pin before refusing: $2"
+  elif [[ -e $work/original-pin ]]; then
+    cmp -s "$work/original-pin" "$pin_file" || fail "It changed the existing pin before refusing: $2"
+  else
+    [[ ! -e $pin_file ]] || fail "It built xrio-dev before refusing: $2"
+  fi
 }
 
 refused "the tag v$version-rc.1 is not v<version>" "a prerelease's tag" "v$version-rc.1"
@@ -81,7 +98,7 @@ refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
 refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
 refused "the list of browser-$browser is refused" "a published release's list signed by nothing" "v$version" "$work/published"
 rm -rf "$work/out" && mkdir "$work/out"
-if bash "$here/package-files.sh" o/r "v$version" "$work/draft" "$work/out" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
+if bash "$here/package-files.sh" o/r "v$version" "$changelog" "$work/draft" "$work/out" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
 grep -qF "cannot be made: name a new folder" "$work/stderr" || fail "Refused without saying why: an <out> that exists"
 
 run "v$version" || {
@@ -89,13 +106,27 @@ run "v$version" || {
   fail "Refused: the draft's list at the packages' version"
 }
 expected=("SHA256SUMS" "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz" "xrio-contract-$version.tgz" "xrio-dev-$version.tgz" "xrio-sdk-$version.tgz")
-[[ $(cd "$work/out/files" && LC_ALL=C ls) == "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)" ]] ||
-  fail "It wrote $(cd "$work/out/files" && ls | tr '\n' ' ')"
+actual=$(find "$work/out/files" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+[[ $actual == "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)" ]] || fail "It wrote: $actual"
 [[ $(cut -d' ' -f3 "$work/out/files/SHA256SUMS" | LC_ALL=C sort) == "$(printf '%s\n' "${expected[@]:1}" | LC_ALL=C sort)" ]] ||
   fail "SHA256SUMS names other files than the packages"
 (cd "$work/out/files" && sha256sum --check --strict --quiet SHA256SUMS) || fail "A package is not of the SHA-256 SHA256SUMS gives"
+for folder in apps/xrio packages/contract packages/sdk; do
+  manifest=$root/$folder/package.json
+  name=$(node -p 'require(process.argv[1]).name' "$manifest")
+  flag=$(tar -xzOf "$work/out/files/$name-$version.tgz" package/package.json |
+    node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).private')
+  [[ $flag == "$(node -p 'require(process.argv[1]).private' "$manifest")" ]] ||
+    fail "$name packed a different private flag than its source manifest"
+  printf '%s: private=%s\n' "$name" "$flag"
+done
 pinned=$(tar -xzOf "$work/out/files/xrio-dev-$version.tgz" package/pinned-build.json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
 [[ $pinned == "$browser" ]] || fail "xrio-dev pins $pinned, not $browser"
 [[ $(<"$work/out/notes.md") == "Pins Xrio Browser $browser, of the release browser-$browser."$'\n\n### Minor Changes\n\n- "The" first.' ]] ||
   fail "The draft's text is $(<"$work/out/notes.md")"
+if [[ -f $work/checkout-changelog ]]; then
+  cmp -s "$work/checkout-changelog" "$root/apps/xrio/CHANGELOG.md" || fail "It changed the checkout's changelog"
+else
+  [[ ! -e $root/apps/xrio/CHANGELOG.md ]] || fail "It created a changelog in the checkout"
+fi
 echo "package-files.sh: every case passed"

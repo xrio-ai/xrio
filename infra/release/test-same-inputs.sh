@@ -25,6 +25,8 @@ fail() {
 repository=$work/repository
 git init -q "$repository"
 cp -R "$root/browser" "$repository/browser"
+mkdir -p "$repository/infra/ci-runner"
+cp "$root/infra/ci-runner/browser-inputs.sh" "$repository/infra/ci-runner/"
 committed() { # <message>
   git -C "$repository" add -A && git -C "$repository" commit -q -m "$1" && git -C "$repository" rev-parse HEAD
 }
@@ -44,6 +46,12 @@ head=$(committed "outside the browser")
 sed -i 's/cut -c1-16/cut -c1-15/' "$repository/browser/tools/common.sh"
 grep -qF 'cut -c1-15' "$repository/browser/tools/common.sh" || fail "The fixture's hashing script was not changed"
 rehashed=$(committed "the inputs hashed otherwise")
+git -C "$repository" checkout "$head" -- browser/tools/common.sh
+echo 'echo "changed hasher"' >>"$repository/infra/ci-runner/browser-inputs.sh"
+hasher=$(committed "the hasher changed")
+git -C "$repository" checkout "$head" -- infra/ci-runner/browser-inputs.sh
+printf '\n# changed\n' >>"$repository/browser/args/win.gn"
+windows=$(committed "only Windows inputs changed")
 git -C "$repository" rm -q browser/patches/series
 broken=$(committed "the patch series removed")
 
@@ -66,6 +74,8 @@ prints "a commit beside the inputs" "$outside" "browser-1.0.0.0 $first"$'\n'"bro
 prints "a commit outside the browser" "$head" "browser-2.0.0.0 $changed"
 prints "a commit by its tag" browser-2.0.0.0 "browser-2.0.0.0 $changed"
 prints "inputs hashed otherwise" "$rehashed" ""
+prints "the browser inputs script changed" "$hasher" ""
+prints "Windows inputs changed" "$windows" ""
 refused "is no commit of this checkout" "a commit the checkout lacks" dddddddddddddddddddddddddddddddddddddddd
 refused "the browser inputs of $broken cannot be hashed" "a commit whose inputs cannot be hashed" "$broken"
 git -C "$repository" tag browser-3.0.0.0 "$broken"

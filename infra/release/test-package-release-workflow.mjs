@@ -2,13 +2,10 @@
 // Holds package-release.yml to the rules its header gives:
 // 1. it starts on the push of a tag v<version> alone, three numbers, and on
 //    no other event, a pull request's among them;
-// 2. the workflow gives no permission; it has four jobs, browser-inputs,
-//    pin, packages and draft, each needing the one before it; browser-inputs
-//    and packages can read the repository's contents and nothing else, pin
-//    and draft can write them and nothing else;
-// 3. browser-inputs, pin and draft run on runners GitHub hosts, packages on
-//    our own, each within its time, with no environment, container or step
-//    condition, and none goes on past its own failure;
+// 2. permissions are scoped per job. The package and image checks both
+//    need the verified pin, and the draft needs both checks;
+// 3. only the image check runs on our own runner. Every job has a timeout,
+//    no environment, container or step condition, and cannot ignore failure;
 // 4. every action is pinned by its commit, and each step uses the action it
 //    does today with what it gives it: no checkout keeps the token in Git's
 //    settings, browser-inputs checks out the whole history, pin and draft
@@ -52,7 +49,12 @@ const expectedSteps = {
     { uses: checkout, with: { "fetch-depth": 0, "persist-credentials": false } },
     {
       id: "same",
+      env: {
+        TAG: "${{ github.ref_name }}",
+        VISIBILITY: "${{ github.event.repository.visibility }}"
+      },
       run: [
+        "bash infra/release/check-package-tag.sh \"$TAG\" \"$GITHUB_SHA\" \"$VISIBILITY\"",
         "tags=$(bash infra/release/same-inputs.sh \"$GITHUB_SHA\")",
         "{ echo \"tags<<TAGS\"; echo \"$tags\"; echo TAGS; } >>\"$GITHUB_OUTPUT\""
       ].join("\n")
@@ -75,16 +77,32 @@ const expectedSteps = {
     },
     kept("browser-release-list", "pin")
   ],
-  "packages": [
+  "image": [
     { uses: checkout, with: { "persist-credentials": false } },
-    { run: "bash infra/ci-runner/cleanup-tmp.sh" },
     { uses: download, with: { name: "browser-release-list", path: "${{ runner.temp }}/pin" } },
     { env: { SUMS: "${{ needs.pin.outputs.sums }}" }, run: checked("pin") },
+    {
+      env: { TAG: "${{ github.ref_name }}" },
+      run: [
+        String.raw`[[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || exit 1`,
+        "python3 -B infra/image/check-archive.py --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" \\",
+        "  \"/opt/xrio/images/$TAG/xrio-image.tar\" \"$GITHUB_SHA\" \"${BASH_REMATCH[1]}\""
+      ].join("\n")
+    }
+  ],
+  "packages": [
+    { uses: checkout, with: { "persist-credentials": false } },
+    { uses: download, with: { name: "browser-release-list", path: "${{ runner.temp }}/pin" } },
+    { env: { SUMS: "${{ needs.pin.outputs.sums }}" }, run: checked("pin") },
+    { run: "bash infra/release/install-node.sh" },
+    { run: "bash infra/release/install-python.sh" },
     { run: "pnpm install --frozen-lockfile" },
     {
       env: { TAG: "${{ github.ref_name }}" },
-      run:
-        "bash infra/release/package-files.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$RUNNER_TEMP/pin\" \"$RUNNER_TEMP/release\""
+      run: [
+        "bash infra/release/package-files.sh \"$GITHUB_REPOSITORY\" \"$TAG\" apps/xrio/CHANGELOG.md \\",
+        "  \"$RUNNER_TEMP/pin\" \"$RUNNER_TEMP/release\""
+      ].join("\n")
     },
     {
       id: "sums",
@@ -117,18 +135,24 @@ const expectedJobs = {
     "needs": "browser-inputs",
     "runs-on": "ubuntu-24.04",
     "minutes": 10,
-    "permissions": { contents: "write" },
+    "permissions": { actions: "read", contents: "write" },
     "outputs": { sums: "${{ steps.pin.outputs.sums }}" }
+  },
+  "image": {
+    "needs": "pin",
+    "runs-on": ["self-hosted", "linux", "x64", "xrio-bench"],
+    "minutes": 20,
+    "permissions": { contents: "read" }
   },
   "packages": {
     "needs": "pin",
-    "runs-on": ["self-hosted", "linux", "x64", "xrio-bench"],
+    "runs-on": "ubuntu-24.04",
     "minutes": 30,
     "permissions": { contents: "read" },
     "outputs": { sums: "${{ steps.sums.outputs.sums }}" }
   },
   "draft": {
-    "needs": "packages",
+    "needs": ["packages", "image"],
     "runs-on": "ubuntu-24.04",
     "minutes": 10,
     "permissions": { contents: "write" }
@@ -185,7 +209,7 @@ const problems = (text) => {
   for (const name of names) {
     const job = jobs[name] ?? {}
     if (!same(job.permissions, expectedJobs[name].permissions)) found.push(`2: ${name} holds other permissions`)
-    if (job.needs !== expectedJobs[name].needs) found.push(`2: ${name} needs another job`)
+    if (!same(job.needs, expectedJobs[name].needs)) found.push(`2: ${name} needs another job`)
   }
 
   // 3. Where and how the jobs run.
@@ -267,26 +291,32 @@ const edits = [
   ["2", "      contents: read\n    outputs:\n      tags:", "      contents: write\n    outputs:\n      tags:"],
   [
     "2",
-    "      contents: write\n    outputs:\n      sums:",
-    "      contents: write\n      actions: write\n    outputs:\n      sums:"
+    "      actions: read\n      contents: write\n    outputs:\n      sums:",
+    "      actions: write\n      contents: write\n    outputs:\n      sums:"
   ],
   ["2", "      contents: read\n    outputs:\n      sums:", "      contents: write\n    outputs:\n      sums:"],
   ["2", "      contents: write\n    steps:", "      contents: write\n      packages: write\n    steps:"],
   ["2", "    needs: pin\n", ""],
+  ["2", "    needs: [packages, image]\n", "    needs: packages\n"],
   ["2", "\njobs:\n", "\njobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"],
   [
     "3",
-    "    needs: packages\n    runs-on: ubuntu-24.04\n",
-    "    needs: packages\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
+    "    needs: [packages, image]\n    runs-on: ubuntu-24.04\n",
+    "    needs: [packages, image]\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
   ],
   [
     "3",
     "    needs: browser-inputs\n    runs-on: ubuntu-24.04\n",
     "    needs: browser-inputs\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
   ],
+  [
+    "3",
+    "    needs: pin\n    runs-on: ubuntu-24.04\n",
+    "    needs: pin\n    runs-on: [self-hosted, linux, x64, xrio-bench]\n"
+  ],
   ["3", "    timeout-minutes: 30\n", "    timeout-minutes: 60\n"],
-  ["3", "    needs: packages\n", "    needs: packages\n    if: always()\n"],
-  ["3", "    needs: packages\n", "    needs: packages\n    environment: release\n"],
+  ["3", "    needs: [packages, image]\n", "    needs: [packages, image]\n    if: always()\n"],
+  ["3", "    needs: [packages, image]\n", "    needs: [packages, image]\n    environment: release\n"],
   [
     "3",
     "      - name: Build and check the packages\n",
@@ -337,6 +367,17 @@ const edits = [
     "      - run: bash infra/ci-runner/cleanup-tmp.sh\n      - name: Find the browser release and download its list\n"
   ],
   ["6", "      - run: pnpm install --frozen-lockfile\n", ""],
+  ["6", "      - run: bash infra/release/install-python.sh\n", ""],
+  [
+    "6",
+    "          bash infra/release/check-package-tag.sh",
+    "          true || bash infra/release/check-package-tag.sh"
+  ],
+  [
+    "6",
+    "          python3 -B infra/image/check-archive.py",
+    "          true || python3 -B infra/image/check-archive.py"
+  ],
   ["6", "\"$GITHUB_SHA\" \\\n", "\"$(git rev-parse HEAD)\" \\\n"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["7", "  group: package-release-${{ github.ref_name }}", "  group: package-release"]

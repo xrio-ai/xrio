@@ -14,6 +14,8 @@
 # the newer. It refuses when there is none, so that a release of xrio is
 # made only once the browser it pins has a release; and when that tag no
 # longer names the commit given, as when it was moved since the checkout.
+# Every asset must come from a completed, passed browser release run at
+# that commit, including release-list.json, the last file uploaded.
 #
 # Into <out>, a new folder, it writes that release as GitHub gives it,
 # release.json, and downloads from it release-list.unsigned.json, the list's
@@ -76,6 +78,38 @@ json 'return JSON.stringify(value.find((release) => release.id === Number(args[0
 rm -- "$out/releases.json"
 tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 
+run=$(github --fail-with-body \
+  "$api/repos/$repository/actions/workflows/release.yml/runs?event=push&branch=$tag&status=success&per_page=100" |
+  json '
+    const [tag, commit, release] = args
+    const runs = value.workflow_runs
+    const assets = JSON.parse(require("node:fs").readFileSync(release, "utf8")).assets
+    if (!Array.isArray(runs) || runs.length !== value.total_count || !Array.isArray(assets)
+      || !assets.some((asset) => asset.name === "release-list.json" && asset.state === "uploaded")) return undefined
+    const made = runs.find((run) => run.path === ".github/workflows/release.yml"
+      && run.event === "push" && run.head_branch === tag && run.head_sha === commit
+      && run.status === "completed" && run.conclusion === "success"
+      && typeof run.run_started_at === "string" && typeof run.updated_at === "string"
+      && assets.every((asset) => asset.state === "uploaded" && asset.uploader?.login === "github-actions[bot]"
+        && typeof asset.created_at === "string" && asset.created_at >= run.run_started_at && asset.created_at <= run.updated_at))
+    if (Number.isSafeInteger(made?.id) && Number.isSafeInteger(made?.run_attempt)) return made.id + " " + made.run_attempt
+  ' "$tag" "${commits[$tag]}" "$out/release.json") ||
+  die "$tag has no completed, passed browser release run at its tagged commit that uploaded all its files, including release-list.json"
+read -r run_id run_attempt <<<"$run"
+github --fail-with-body "$api/repos/$repository/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" |
+  json '
+    const [visibility] = args
+    const jobs = value.jobs
+    if (!Array.isArray(jobs) || jobs.length !== value.total_count) return undefined
+    const attestation = "an attestation of each archive"
+    const upload = "the signed list, uploaded to the draft release"
+    const maySkip = (name) => name === "the macOS app, signed" || (name === attestation && visibility !== "public")
+    if (jobs.some((job) => job.name === upload && job.conclusion === "success")
+      && jobs.some((job) => job.name === attestation)
+      && jobs.every((job) => job.conclusion === "success" || (job.conclusion === "skipped" && maySkip(job.name)))) return ""
+  ' "$visibility" >/dev/null ||
+  die "not every required job of the browser release run for $tag passed"
+
 release_asset "$repository" "$out/release.json" release-list.unsigned.json "$out/release-list.unsigned.json" >/dev/null ||
   die "the list's text of $tag cannot be downloaded"
 if [[ $visibility == public ]]; then
@@ -93,4 +127,5 @@ json '
     ? "" : undefined
 ' "$version" "https://github.com/$repository/releases/download/$tag/" <"$out/release-list.unsigned.json" >/dev/null ||
   die "the first build of $tag's list is not $version with its files in that release's downloads"
+tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 echo "$tag"
