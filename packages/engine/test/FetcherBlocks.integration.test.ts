@@ -609,7 +609,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             onReady: () => Deferred.doneUnsafe(watching, Exit.void)
           }).pipe(
             Stream.filter((event) => event._tag === "Create"),
-            // Browser setup consumes none of this clock's budget. Once the headers are held, spend the page's share.
+            // The page gets nine tenths of the Fetch's budget. Reading and rendering have the rest.
             Stream.tap(({ path }) => path === "stalled.held" ? clock.adjust(timeoutMs * 0.9) : Effect.void),
             Stream.filter(({ path }) => path === "stalled.released"),
             Stream.runHead
