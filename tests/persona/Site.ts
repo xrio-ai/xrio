@@ -63,6 +63,13 @@ const WebGpuReport = Schema.Struct({
   })
 })
 
+/**
+ * The keyboard layout map, as key code and character pairs in code order;
+ * null where its permissions policy refuses the window, as in a cross-site
+ * frame.
+ */
+const KeyboardLayout = Schema.NullOr(Schema.Array(Schema.Tuple([Schema.String, Schema.String])))
+
 /** What one scope reads about its browser. */
 const ScopeReport = Schema.Struct({
   hardwareConcurrency: Schema.Number,
@@ -147,12 +154,7 @@ const ScopeReport = Schema.Struct({
     unload: Schema.Boolean,
     /** The encoding the window decoded its page's bytes in. */
     characterSet: Schema.String,
-    /**
-     * The keyboard layout map, as key code and character pairs in code
-     * order; null where its permissions policy refuses the window, as in a
-     * cross-site frame.
-     */
-    keyboardLayout: Schema.NullOr(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+    keyboardLayout: KeyboardLayout,
     /** V8's heap limit, as `performance.memory` reports it. */
     jsHeapSizeLimit: Schema.NullOr(Schema.Number),
     /** The battery, with Infinity as the string "Infinity". */
@@ -276,6 +278,9 @@ const WebAuthnScopeReport = Schema.Struct({
 
 /** What the WebAuthn page and its cross-site frame read; workers have no `PublicKeyCredential`. */
 export const WebAuthnReport = Schema.Struct({ page: WebAuthnScopeReport, frame: WebAuthnScopeReport })
+
+/** What the keyboard page and its cross-site frame read of the keyboard layout map. */
+export const KeyboardReport = Schema.Struct({ page: KeyboardLayout, frame: KeyboardLayout })
 
 /**
  * The media types, decoder codecs and sizes, and encoder codecs and modes the
@@ -730,6 +735,20 @@ export class ProbeSiteError extends Schema.TaggedError<ProbeSiteError>()("ProbeS
 }) {}
 
 /**
+ * Reads the keyboard layout map, or null where its permissions policy refuses
+ * the window, as in a cross-site frame. Any other failure fails the reading.
+ */
+const readKeyboardLayout = `async function readKeyboardLayout() {
+  try {
+    const map = await navigator.keyboard.getLayoutMap()
+    return [...map.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError") return null
+    throw error
+  }
+}`
+
+/**
  * Runs in every scope. Screen, window and pointer input exist only in
  * windows. The accent color is read from CSS AccentColor, as #rrggbb. A
  * family is found by measurement when text set in it, before a generic
@@ -813,17 +832,7 @@ function readElementFonts() {
   element.remove()
   return fonts
 }
-// The keyboard layout map, or null where its permissions policy refuses the
-// window, as in a cross-site frame. Any other failure fails the reading.
-async function readKeyboardLayout() {
-  try {
-    const map = await navigator.keyboard.getLayoutMap()
-    return [...map.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "SecurityError") return null
-    throw error
-  }
-}
+${readKeyboardLayout}
 const webGlParameters = ${JSON.stringify(webGlParameters)}
 const sampledFormats = ${JSON.stringify(sampledFormats)}
 const probedExtensions = ${JSON.stringify(probedExtensions)}
@@ -1384,6 +1393,24 @@ window.report = (async () => ({ page: await readWebAuthn(), frame: await fromFra
     type: "text/html",
     body:
       `<!DOCTYPE html><script>${readWebAuthn}\nreadWebAuthn().then((report) => parent.postMessage(report, "*"))</script>`
+  },
+  // A page whose window.report resolves to what it and its cross-site frame
+  // read of the keyboard layout map, and nothing else, so that many Sessions
+  // can read it at once within an ASan run's memory.
+  "/keyboard": {
+    type: "text/html",
+    body: `<!DOCTYPE html><body><script>${readKeyboardLayout}
+const fromFrame = new Promise((resolve) => addEventListener("message", (event) => resolve(event.data)))
+const frame = document.createElement("iframe")
+frame.src = "http://localhost:${port}/keyboard-frame" + location.search
+document.body.append(frame)
+window.report = (async () => ({ page: await readKeyboardLayout(), frame: await fromFrame }))()
+</script>`
+  },
+  "/keyboard-frame": {
+    type: "text/html",
+    body: `<!DOCTYPE html><script>${readKeyboardLayout}
+readKeyboardLayout().then((layout) => parent.postMessage(layout, "*"))</script>`
   },
   "/media-worker.js": {
     type: "text/javascript",
