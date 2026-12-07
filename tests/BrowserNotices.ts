@@ -108,6 +108,15 @@ export const requiredCredits: ReadonlyArray<RequiredCredit> = [
     ]
   },
   {
+    name: "Python's list sort, in V8's array sort",
+    url: "https://github.com/python/cpython",
+    holds: [
+      "A. HISTORY OF THE SOFTWARE",
+      "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
+      "ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE."
+    ]
+  },
+  {
     name: "valgrind",
     url: "https://valgrind.org/",
     holds: [

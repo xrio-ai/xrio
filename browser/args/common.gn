@@ -64,6 +64,7 @@ extra_third_party_notice_dirs = [
   "xrio/notices/rust-std",
   "xrio/notices/siphash",
   "xrio/notices/utf8-decoder",
+  "xrio/notices/v8-array-sort",
   "xrio/notices/valgrind",
   "xrio/notices/xrio-browser",
 ]
