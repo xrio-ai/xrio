@@ -42,23 +42,8 @@ printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$vers
   >"$work/tree/xrio-build.json"
 printf 'chrome\n' >"$work/tree/chrome"
 tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome
-python3 -c '
-import hashlib, json, pathlib, sys
-
-folder, archive, inputs = sys.argv[1:]
-run = "local-20261207T060000Z-1"
-times = ("outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded")
-record = {
-    "archive": archive,
-    "sha256": hashlib.sha256((pathlib.Path(folder) / archive).read_bytes()).hexdigest(),
-    "run": run,
-    "output": "out/release-" + run,
-    **{time: "2026-12-07T06:00:00Z" for time in times},
-    "chromeBuild": "inputs " + inputs + "\nvariant release\n",
-}
-(pathlib.Path(folder) / (archive.removesuffix(".tar.xz") + ".record.json")).write_text(json.dumps(record))
-' "$work/packed" "$archive" "$inputs"
 printf 'database' | gzip >"$work/packed/$database"
+python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$inputs" "$work/packed/$database"
 echo no >"$work/packed/security"
 
 run() { # <tag>

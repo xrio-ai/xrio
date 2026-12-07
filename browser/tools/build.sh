@@ -18,8 +18,8 @@
 # A build is for the system it runs on, Linux or macOS. On Linux,
 # --target-os win cross-compiles for Windows x64 instead, with args/win.gn
 # added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT unless --out
-# names another. It needs a
-# checkout whose .gclient says target_os = ["win"], and Microsoft's toolchain
+# names another. It needs a checkout whose .gclient says target_os = ["win"],
+# and Microsoft's toolchain
 # in the folder XRIO_WIN_TOOLCHAIN names (win-toolchain.sh).
 # The checkout must be on the xrio branch (import.sh), and each dependency
 # with patches on its own xrio branch. Our own code, browser/xrio, is copied
@@ -54,6 +54,12 @@ while (( $# > 0 )); do
       ;;
     --out)
       (( $# >= 2 )) || die "$usage"
+      # A name alone, so that the output stays in the checkout's out/, two
+      # folders below src, as a Windows test binary finds the source tree
+      # (pack.py --tests); and never empty, which would build into the
+      # default folder.
+      folder_name "$2" ||
+        die "--out takes a folder's name in out/, of letters, digits, dots, dashes and underscores: not '$2'"
       out_name=$2
       shift
       ;;
@@ -67,11 +73,6 @@ elif [[ $target_os != "$(host_system)" ]]; then
   die "no target system '$target_os' here: $(host_system), the default, or win"
 fi
 (( $# >= 2 )) || die "$usage"
-# A name alone, so that the output stays in the checkout's out/, two folders
-# below src, as a Windows test binary finds the source tree (pack.py --tests).
-if [[ -n $out_name && ! $out_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  die "--out takes a folder's name in out/, of letters, digits, dots, dashes and underscores: not '$out_name'"
-fi
 src=$(chromium_src "$1")
 variant=$2
 shift 2

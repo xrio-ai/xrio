@@ -216,9 +216,10 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
-# --out names the output folder in out/, by its name alone: a path, or a name
-# that starts with a dot or a dash, is refused before anything is written.
-for name in ../elsewhere nested/out .hidden -dash; do
+# --out names the output folder in out/, by its name alone: a path, a name
+# that starts with a dot or a dash, or none, is refused before anything is
+# written.
+for name in ../elsewhere nested/out .hidden -dash ""; do
   if "$work/browser/tools/build.sh" --out "$name" "$src" dcheck >"$work/build.log" 2>&1; then
     die "--out $name was taken"
   fi

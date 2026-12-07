@@ -96,10 +96,14 @@ printf en >"$out/locales/en-US.pak"
 [[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
 EOF
 # curl: serves a small database, as DB-IP does, a copy of which it leaves in
-# XRIO_TEST_SERVED.
+# XRIO_TEST_SERVED; with XRIO_TEST_NO_NETWORK, fails as with no network.
 cat >"$work/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n ${XRIO_TEST_NO_NETWORK:-} ]]; then
+  echo "curl: (6) Could not resolve host" >&2
+  exit 6
+fi
 while (($# > 1)); do
   if [[ $1 == --output ]]; then output=$2; fi
   shift
@@ -121,55 +125,75 @@ cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.i
 export XRIO_FONT_CACHE=$work/font-cache
 unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT
 
+# Runs release-build.sh from the test's folder, where a relative FOLDER lies.
 release_build() { # [<argument>...]
   rm -f "$XRIO_TEST_BUILDS"
-  "$tools/release-build.sh" "$@" >"$work/log" 2>&1
+  (cd "$work" && "$tools/release-build.sh" "$@") >"$work/log" 2>&1
 }
+outputs() { if [[ -d $src/out ]]; then find "$src/out" -mindepth 1 -maxdepth 1 -name 'release-*' | LC_ALL=C sort; fi; }
 built() { # <why>
   release_build "${@:2}" || {
     cat "$work/log" >&2
     die "$1 was refused"
   }
 }
+# Checks that a run is refused, with its reason, having built nothing and
+# made no output directory.
 refused() { # <what the refusal says> <the case> [<argument>...]
+  local before
+  before=$(outputs)
   if release_build "${@:3}"; then die "not refused: $2"; fi
   grep -qF -- "$1" "$work/log" || {
     cat "$work/log" >&2
     die "refused without saying \"$1\": $2"
   }
   [[ ! -e $XRIO_TEST_BUILDS ]] || die "built before refusing: $2"
+  [[ $(outputs) == "$before" ]] || die "made an output directory before refusing: $2"
 }
 field() { # <record> <field>
   node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]])' "$1" "$2"
 }
 # Checks the record of the archive in <folder>: its archive's name and
-# SHA-256, the run and the output directory it names, and build.sh's
-# record of the build, as the folder holds it.
+# SHA-256, the run, build.sh's record of the build, as the run's output
+# directory holds it, and the database it names, the one in <folder> or
+# none.
 check_record() { # <folder> <run>
-  local record=$1/$name.record.json output=out/release-$2
+  local record=$1/$name.record.json output=out/release-$2 database=
   [[ $(field "$record" archive) == "$name.tar.xz" ]] || die "the record names another archive"
   [[ $(field "$record" sha256) == "$(sha256sum <"$1/$name.tar.xz" | cut -d' ' -f1)" ]] ||
     die "the record gives another SHA-256 than the archive's"
-  [[ $(field "$record" run) == "$2" && $(field "$record" output) == "$output" ]] ||
-    die "the record names another run or output directory than $2's, $output"
+  [[ $(field "$record" run) == "$2" ]] || die "the record names another run than $2"
+  if [[ -e $1/dbip-city-lite.mmdb.gz ]]; then database=$(sha256sum <"$1/dbip-city-lite.mmdb.gz" | cut -d' ' -f1); fi
+  [[ $(field "$record" locationDatabase) == "$database" ]] || die "the record names another database than $1's"
   [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
     die "the record does not hold build.sh's record of the build"
   [[ $(<"$XRIO_TEST_DESCRIBED") == "$output" ]] || die "pack.py read another folder than $output: $(<"$XRIO_TEST_DESCRIBED")"
 }
 
-# A run where nothing names it, as on a Mac, with the database: it
-# builds chrome alone, of the release variant, in a folder it makes and names
-# after the run, packs it into the release's folder, which it makes, and
-# records it there; then keeps DB-IP's file in that folder and the database
-# beside it.
+# A run where nothing names it, as on a Mac, with the database, whose
+# download fails: it downloads before it builds, so nothing is built and
+# nothing is put in the release's folder, which it has not made yet.
 folder=$work/releases/browser-$version
-built "a run of its own" --location-database "$src" "$folder/"
+before=$(outputs)
+XRIO_TEST_NO_NETWORK=1 release_build --location-database "$src" "releases/browser-$version/" &&
+  die "a run whose download failed passed"
+[[ ! -e $XRIO_TEST_BUILDS && ! -e $folder ]] || die "a run whose download failed built, or made the release's folder"
+[[ $(outputs) != "$before" ]] || die "a run whose download failed made no output directory of its own"
+# The same command again, the folder written relative to the working
+# directory, as the download's script refuses for its own paths when they
+# hold a . folder: it builds chrome alone, of the release variant, in a
+# folder it makes and names after the run, packs it into the release's
+# folder, which it makes, and records it there; and keeps DB-IP's file in
+# that folder and the database beside it.
+built "a run of its own" --location-database "$src" "./releases/browser-$version/"
 output=$(sed -n 's/^\(out\/release-local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
 [[ -n $output && $(wc -l <"$XRIO_TEST_BUILDS") == 1 ]] ||
   die "it did not build chrome alone in a folder named after its run: $(<"$XRIO_TEST_BUILDS")"
 grep -qxF "variant release" "$src/$output/XRIO_CHROME_BUILD.txt" || die "it did not build the release variant"
 run=${output#out/release-}
 grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it made does not name its run"
+grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_BUILD.txt" ||
+  die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
 cmp -s "$work/served" "$folder/dbip-city-lite.mmdb.gz" || die "DB-IP's file was not kept in the release's folder"
 [[ $(<"$folder.mmdb") == database ]] || die "the database was not written beside the release's folder"
@@ -202,9 +226,12 @@ rm -r "$work/other"
 mkdir -p "$src/out/release-unmade"
 XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory the run did not make" \
   "$src" "$work/other"
-printf 'run another\nmade 2026-12-07T06:00:00Z\n' >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
+printf 'run another\nfolder %s\nmade 2026-12-07T06:00:00Z\n' "$work/other" >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
 XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory another run made" \
   "$src" "$work/other"
+printf 'run unmade\nfolder %s\nmade 2026-12-07T06:00:00Z\n' "$work/elsewhere" >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it for $work/other" \
+  "an output directory the run made for another folder" "$src" "$work/other"
 XRIO_BUILD_UNIT=../escape refused "is not a folder's name" "a run that names no folder" "$src" "$work/other"
 refused "usage: release-build.sh" "no folder" "$src"
 mkdir -p "$work/uname"
