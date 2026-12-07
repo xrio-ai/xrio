@@ -38,7 +38,7 @@ assert.equal(
 assert.equal(job["runs-on"], "ubuntu-24.04")
 assert.deepEqual(job.permissions, { attestations: "read", contents: "read", "id-token": "write" })
 assert.equal(job.env, undefined)
-assert.equal(job.environment, undefined)
+assert.equal(job.environment, "package-publishing")
 
 const input = "${{ inputs.tag }}"
 const npm = "${{ secrets.NPM_TOKEN }}"

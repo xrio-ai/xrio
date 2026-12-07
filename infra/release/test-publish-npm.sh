@@ -5,6 +5,7 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+real_npm=$(command -v npm)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "test-publish-npm.sh: $*" >&2; exit 1; }
@@ -13,8 +14,12 @@ mkdir -p "$work/bin" "$work/packages" "$work/home" "$work/fallback"
 cat >"$work/bin/npm" <<'NPM'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $NPM_CONFIG_USERCONFIG == /dev/null && $NPM_CONFIG_GLOBALCONFIG == /dev/null ]]
+[[ ! -s $NPM_CONFIG_USERCONFIG && ! -s $NPM_CONFIG_GLOBALCONFIG ]]
 [[ $* == *--registry=https://registry.npmjs.org/* ]]
+# Check the actual npm config loader without reaching a registry.
+if [[ $1 == view && $2 == xrio-contract && $3 == dist-tags.latest ]]; then
+  "$REAL_NPM" config get userconfig >/dev/null
+fi
 case $1 in
   publish)
     [[ $* == *--ignore-scripts* && $* == *--provenance=false* ]]
@@ -72,7 +77,7 @@ run() {
   fi
   env -i PATH="$PATH" HOME="$work/home" \
     NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1 \
-    NPM_CALLS="$work/calls" NPM_INTEGRITY="$1" \
+    REAL_NPM="$real_npm" NPM_CALLS="$work/calls" NPM_INTEGRITY="$1" \
     NPM_STATE="${2:-older}" NPM_LATEST="$work/latest" NPM_OLDER_UPLOADS="$work/older-uploads" \
     bash "$here/publish-npm.sh" v0.1.0 "$work/packages" >"$work/stdout" 2>"$work/stderr"
 }

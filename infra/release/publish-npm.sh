@@ -15,8 +15,10 @@ die() {
 version=${BASH_REMATCH[1]}
 cd -- "$2"
 # Let npm exchange GitHub's OIDC identity without loading registry credentials
-# from the runner's npm configuration.
-export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null
+# from the runner's npm configuration. npm loads these as distinct files.
+global_config=$(mktemp)
+trap 'rm -f -- "$global_config"' EXIT
+export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=$global_config
 registry=https://registry.npmjs.org/
 
 for name in xrio-contract xrio-dev xrio-sdk; do

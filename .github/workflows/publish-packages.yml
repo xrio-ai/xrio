@@ -31,6 +31,9 @@ jobs:
       && github.actor_id == '107770894'
       && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
+    # Restrict this environment's deployments to the main branch before
+    # registering it as a trusted publisher on either registry.
+    environment: package-publishing
     timeout-minutes: 20
     permissions:
       attestations: read

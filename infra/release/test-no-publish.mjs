@@ -63,7 +63,7 @@ const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const npmFixtureCall = [
   "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
-  "NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
+  "REAL_NPM=\"$real_npm\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
   "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
   "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
 ].join(" ")
