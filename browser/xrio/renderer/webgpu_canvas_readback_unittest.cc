@@ -23,6 +23,7 @@
 #include "base/test/test_timeouts.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/viz/test/test_gpu_service_holder.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/gles2_implementation.h"
@@ -139,6 +140,14 @@ class GlContextProvider : public blink::WebGraphicsContext3DProvider {
 class WebGpuCanvasReadbackTest : public testing::Test {
  protected:
   void SetUp() override {
+#if BUILDFLAG(IS_WIN)
+    // On Windows the WebGPU decoder takes its adapter by the LUID of ANGLE's
+    // Direct3D 11 device, and ANGLE on SwiftShader has none, so it gives no
+    // adapter before it lists any, SwiftShader's included. Chrome on Windows
+    // offers no WebGPU over this GL; elsewhere a missing adapter is a failure.
+    GTEST_SKIP() << "Chrome on Windows gives WebGPU no adapter over ANGLE on "
+                    "SwiftShader, which has no Direct3D 11 device";
+#endif
     ASSERT_EQ(gl::GetANGLEImplementation(),
               gl::ANGLEImplementation::kSwiftShader);
     gpu::GpuPreferences preferences;

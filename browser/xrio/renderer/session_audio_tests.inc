@@ -4,6 +4,7 @@
 #include <string>
 
 #include "base/test/scoped_command_line.h"
+#include "build/build_config.h"
 #include "xrio/common/session_audio.h"
 #include "xrio/common/session_platform.h"
 
@@ -104,7 +105,11 @@ TEST_F(SessionWebAudioDeviceTest, SizesBuffersForAContextsOwnRate) {
   EXPECT_EQ(FramesPerBuffer(kPlayback), 882);
 }
 
-// Chrome on macOS sizes these hints as it does on Linux.
+// Chrome on macOS sizes these hints as it does on Linux. A Session presenting
+// another system than Windows takes the size the host's build chose, which is
+// macOS's only where the host is not Windows; if a Windows build ever presents
+// a Persona, SessionWebAudioBufferSize must compute that size itself.
+#if !BUILDFLAG(IS_WIN)
 TEST_F(SessionWebAudioDeviceTest, SizesBuffersAsChromeOnTheMac) {
   StartAsSessionRenderer(xrio::kMacNavigatorPlatform, "44100,2,512",
                          "14,14,22");
@@ -112,6 +117,7 @@ TEST_F(SessionWebAudioDeviceTest, SizesBuffersAsChromeOnTheMac) {
   EXPECT_EQ(FramesPerBuffer(kBalanced), 441);
   EXPECT_EQ(FramesPerBuffer(kPlayback), 1024);
 }
+#endif
 
 // With the period as the device's only one, an exact hint gets the period, or
 // whole periods, as on Windows; with no smallest period it would round up
