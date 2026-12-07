@@ -258,9 +258,10 @@ one build give the same archive, byte for byte: its entries are sorted,
 owned by no one, dated 0 and compressed at a fixed preset. Once written, the
 archive is read back and refused, and removed, if it holds a file or a link
 the list does not name, misses one it names, holds a link to another target
-than the list's, an ELF file with a symbol table, a Mach-O file with local
-symbols, a file MICROSOFT_FILES names or a profile; and it is published only
-where no file has appeared meanwhile.
+than the list's, an ELF file with a symbol table, a Mach-O file with a local
+symbol other than the sole executable header entry, a file MICROSOFT_FILES
+names or a profile; and it is published only where no file has appeared
+meanwhile.
 """
 
 import argparse
@@ -1828,8 +1829,9 @@ def check(archive, expected, links=None, refusing=ARCHIVE_REFUSALS):
     paths and its symbolic links those LINKS gives the targets of, no more
     and no fewer, it holds nothing but files, folders and links, and none of
     its files is one a reader of REFUSING gives True of, by default an ELF
-    file with a symbol table or a Mach-O file with local symbols: the
-    archive's file sizes by path."""
+    file with a symbol table or a Mach-O file with local symbols other
+    than the sole executable header entry. Gives the archive's file sizes
+    by path."""
     links = links or {}
     sizes, found, profiles = {}, {}, []
     refused = {refusal: [] for refusal in refusing}
