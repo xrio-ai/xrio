@@ -100,6 +100,9 @@ jobs:
       - run: bash infra/release/test-install-node.sh
       - run: bash infra/release/test-check-release-note.sh
       - run: node infra/release/test-release-note-workflow.mjs
+      - run: bash infra/release/test-version-release.sh
+      - run: bash infra/release/test-open-release-pr.sh
+      - run: node infra/release/test-release-pr-workflow.mjs
       - run: bash infra/ci-runner/test-dockerfile.sh
       - run: bash infra/ci-runner/test-check-browser-logs.sh
       - run: bash infra/ci-runner/test-find-browsers.sh

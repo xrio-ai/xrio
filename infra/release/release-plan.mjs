@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reads the release plan `changeset status --output` writes, for
-// check-release-note.sh: which of the notes a pull request adds count as its
-// release note, and whether the plan would make the release 1.0.0.
+// Reads the release plan `changeset status --output` writes: for
+// check-release-note.sh, which of the notes a pull request adds count as its
+// release note, and for version-release.sh, the version the plan gives the
+// release; for both, whether the plan would make the release 1.0.0.
 //
 //   node release-plan.mjs <plan.json> <config.json> <added>
+//   node release-plan.mjs --version <plan.json> <config.json>
 //
 // <added> is a file of the ids of the notes the head adds, each ended by a
 // NUL.
+//
+// With --version, it prints the version the plan moves the release's own
+// fixed group to, the one that holds xrio-dev, and prints nothing when the
+// plan moves none of its packages, as when every note is empty. A plan that
+// moves the group's packages to more than one version is refused.
 //
 // A note counts when it is Changesets' empty note, which names no package,
 // or when it moves a package of the release's own fixed group, the one that
@@ -26,14 +33,15 @@ const fail = (why) => {
   process.stderr.write(`release-plan.mjs: ${why}\n`)
   process.exit(2)
 }
-const [planPath, configPath, addedPath] = process.argv.slice(2)
+const versionOnly = process.argv[2] === "--version"
+const [planPath, configPath, addedPath] = process.argv.slice(versionOnly ? 3 : 2)
 let plan
 let config
-let added
+let added = []
 try {
   plan = JSON.parse(readFileSync(planPath, "utf8"))
   config = JSON.parse(readFileSync(configPath, "utf8"))
-  added = readFileSync(addedPath, "utf8").split("\0").filter(Boolean)
+  if (!versionOnly) added = readFileSync(addedPath, "utf8").split("\0").filter(Boolean)
 } catch (error) {
   fail(`the plan, the configuration or the list of notes could not be read: ${error.message}`)
 }
@@ -74,5 +82,18 @@ if (crossing.length > 0) {
   )
 }
 
-for (const refusal of refusals) process.stderr.write(`check-release-note.sh: ${refusal}\n`)
+if (versionOnly) {
+  const moved = [
+    ...new Set(
+      plan.releases.filter((release) => release.type !== "none" && released(release.name)).map((release) =>
+        release.newVersion
+      )
+    )
+  ]
+  if (moved.length > 1) refusals.push(`the notes would move the release's packages to more than one version: ${moved.join(" ")}`)
+  else if (refusals.length === 0 && moved.length === 1) process.stdout.write(`${moved[0]}\n`)
+}
+
+const reader = versionOnly ? "version-release.sh" : "check-release-note.sh"
+for (const refusal of refusals) process.stderr.write(`${reader}: ${refusal}\n`)
 process.exit(refusals.length > 0 ? 1 : 0)
