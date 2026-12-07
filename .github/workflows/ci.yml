@@ -127,6 +127,11 @@ jobs:
       - run: node infra/image/test-image-workflow.mjs
       - name: Check the shell scripts
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR
+      # actionlint over the workflows: GitHub runs no job of a file it
+      # refuses, so a push would show such a file only as a run with no job.
+      - name: Check the workflows
+        run: bash infra/ci-runner/check-workflows.sh
+      - run: bash infra/ci-runner/test-check-workflows.sh
       - run: bash browser/tools/test-import-backups.sh
       - run: bash browser/tools/test-dependency-patches.sh
       - run: bash browser/tools/test-followed-upstream.sh

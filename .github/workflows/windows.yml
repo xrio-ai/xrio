@@ -257,7 +257,7 @@ jobs:
           status=0
           for python in 3.10 3.15; do
             pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-            CI= node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
+            CI='' node infra/ci-runner/pytest-except.mjs "$python" --except "${left_out[@]}" || status=1
           done
           exit "$status"
       - name: Stop the listener watch
