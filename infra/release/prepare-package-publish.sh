@@ -58,29 +58,16 @@ for name in "${npm[@]}"; do
   ' "$name" "$version" >/dev/null || die "$name-$version.tgz is not a publishable package of this release"
 done
 
-# The draft job records the checksum file from the checked build outside
-# the release's editable assets. Accept it only from the tag's package run.
-artifact_name=package-checksums-$id
-artifact=$(github --fail "$api/repos/$repository/actions/artifacts?name=$artifact_name&per_page=100" | json '
-  const assets = value.artifacts
-  if (!Array.isArray(assets) || assets.length !== value.total_count) return undefined
-  const matching = assets.filter((item) => item.name === args[0] && item.expired === false)
-  if (matching.length !== 1) return undefined
-  const { id, workflow_run: run } = matching[0]
-  return Number.isSafeInteger(id) && Number.isSafeInteger(run?.id) ? id + " " + run.id : undefined
-' "$artifact_name") || die "$tag has no retained checksum manifest for release $id"
-read -r artifact_id run_id <<<"$artifact"
-github --fail "$api/repos/$repository/actions/runs/$run_id" | json '
-  const [id, tag, commit] = args
-  const matched = String(value.id) === id && value.event === "push" && value.head_branch === tag
-    && value.head_sha === commit && value.path === ".github/workflows/package-release.yml"
-  return matched ? "" : undefined
-' "$run_id" "$tag" "$commit" >/dev/null || die "the checksum manifest is not from the package build of $tag"
-github --fail --location --output "$work/checked.zip" "$api/repos/$repository/actions/artifacts/$artifact_id/zip" ||
-  die "cannot download the checked package manifest"
-unzip -p "$work/checked.zip" SHA256SUMS >"$work/checked-sums" ||
-  die "the retained package artifact has no checksum manifest"
-cmp -s "$work/SHA256SUMS" "$work/checked-sums" || die "$tag's SHA256SUMS differs from the checked package build"
+# Bind the checksum file to this release ID. Its attestation remains
+# available independently of the build's retained Actions artifacts.
+{
+  printf 'release %s\n' "$id"
+  cat "$work/SHA256SUMS"
+} >"$work/package-manifest"
+GH_TOKEN=$GITHUB_TOKEN gh attestation verify "$work/package-manifest" --repo "$repository" \
+  --signer-workflow "$repository/.github/workflows/package-release.yml" \
+  --source-ref "refs/tags/$tag" --source-digest "$commit" --deny-self-hosted-runners ||
+  die "$tag's SHA256SUMS has no matching attestation from the checked package build"
 
 [[ $(read_release) == "$id" && $(assets_digest <"$work/release.json") == "$assets" ]] ||
   die "$tag's release changed while downloading its packages"

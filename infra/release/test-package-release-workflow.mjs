@@ -6,6 +6,7 @@
 //    need the verified pin, and the draft needs both checks;
 // 3. every job runs on a GitHub-hosted runner with a timeout,
 //    no environment, container or step condition, and cannot ignore failure;
+//    only the public repository attests the manifest from a successful draft;
 // 4. every action is pinned by its commit, and each step uses the action it
 //    does today with what it gives it: no checkout keeps the token in Git's
 //    settings, browser-inputs checks out the whole history, pin and draft
@@ -148,18 +149,23 @@ const expectedSteps = {
         "release=$(bash infra/release/upload-package-draft.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" \\",
         "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\")",
         "[[ $release =~ ^[0-9]+$ ]]",
-        "echo \"release=$release\" >>\"$GITHUB_OUTPUT\""
+        "{",
+        "  echo \"manifest<<MANIFEST\"",
+        "  printf 'release %s\\n' \"$release\"",
+        "  cat \"$RUNNER_TEMP/release/files/SHA256SUMS\"",
+        "  echo MANIFEST",
+        "} >>\"$GITHUB_OUTPUT\""
       ].join("\n")
+    }
+  ],
+  "attest": [
+    {
+      env: { MANIFEST: "${{ needs.draft.outputs.manifest }}" },
+      run: "printf '%s\\n' \"$MANIFEST\" >\"$RUNNER_TEMP/package-manifest\""
     },
     {
-      if: "github.event.repository.visibility == 'public'",
-      uses: upload,
-      with: {
-        name: "package-checksums-${{ steps.draft.outputs.release }}",
-        path: "${{ runner.temp }}/release/files/SHA256SUMS",
-        "if-no-files-found": "error",
-        "retention-days": 30
-      }
+      uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
+      with: { "subject-path": "${{ runner.temp }}/package-manifest" }
     }
   ]
 }
@@ -195,12 +201,20 @@ const expectedJobs = {
     "needs": ["packages", "image"],
     "runs-on": "ubuntu-24.04",
     "minutes": 10,
-    "permissions": { contents: "write" }
+    "permissions": { contents: "write" },
+    "outputs": { manifest: "${{ steps.draft.outputs.manifest }}" }
+  },
+  "attest": {
+    "needs": "draft",
+    "if": "github.event.repository.visibility == 'public'",
+    "runs-on": "ubuntu-24.04",
+    "minutes": 10,
+    "permissions": { "id-token": "write", attestations: "write" }
   }
 }
 
 const workflowKeys = new Set(["name", "on", "permissions", "defaults", "concurrency", "jobs"])
-const jobKeys = new Set(["name", "needs", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"])
+const jobKeys = new Set(["name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"])
 const stepKeys = new Set(["name", "id", "uses", "with", "env", "run", "if"])
 const unlisted = (value, listed) => Object.keys(value ?? {}).filter((key) => !listed.has(key))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -249,6 +263,7 @@ const problems = (text) => {
   // 3. Where and how the jobs run.
   for (const name of names) {
     const job = jobs[name] ?? {}
+    if (!same(job.if, expectedJobs[name].if)) found.push(`3: ${name} has an unexpected condition`)
     if (!same(job["runs-on"], expectedJobs[name]["runs-on"])) found.push(`3: ${name} runs on another runner`)
     if (!Number.isInteger(job["timeout-minutes"]) || job["timeout-minutes"] > expectedJobs[name].minutes) {
       found.push(`3: ${name} may run longer than ${expectedJobs[name].minutes} minutes`)
@@ -318,6 +333,11 @@ const problems = (text) => {
 // Each edit, as the rule it must break, the text it replaces and its
 // replacement, each replacing the first place its text is found.
 const edits = [
+  [
+    "3",
+    "    if: github.event.repository.visibility == 'public'",
+    "    if: always()"
+  ],
   ["1", "    tags:\n      - \"v[0-9]+.[0-9]+.[0-9]+\"\n", "    tags:\n      - \"v*\"\n"],
   ["1", "on:\n  push:\n", "on:\n  pull_request:\n  push:\n"],
   ["1", "on:\n  push:\n", "on:\n  workflow_dispatch:\n  push:\n"],
@@ -329,7 +349,7 @@ const edits = [
     "      actions: write\n      contents: write\n    outputs:\n      sums:"
   ],
   ["2", "      contents: read\n    outputs:\n      sums:", "      contents: write\n    outputs:\n      sums:"],
-  ["2", "      contents: write\n    steps:", "      contents: write\n      packages: write\n    steps:"],
+  ["2", "      contents: write\n    outputs:", "      contents: write\n      packages: write\n    outputs:"],
   ["2", "    needs: pin\n", ""],
   ["2", "    needs: [packages, image]\n", "    needs: packages\n"],
   ["2", "\njobs:\n", "\njobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"],

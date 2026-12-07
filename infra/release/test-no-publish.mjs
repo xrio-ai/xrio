@@ -57,11 +57,13 @@ const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
 const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
+const npmFixtureCall =
+  /^\s*PATH=\$work\/bin:\$PATH NODE_AUTH_TOKEN=\$\{TOKEN-fixture-npm-token\} NPM_CALLS=\$work\/calls NPM_INTEGRITY=\$1\s+bash "\$here\/publish-npm\.sh" v0\.1\.0 "\$work\/packages" >"\$work\/stdout" 2>"\$work\/stderr"$/u
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
 // Whether <path> is a test's, whose text holds what it checks as data.
-const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
+const isTestData = (path) => /(?:^|\/)(?:test[-_][^/]*\.(?:mjs|py|ts)|fixtures\/.*)$/u.test(path)
 
 // Resolve literal working directories conservatively across shell branches.
 const inside = (path) => path !== ".." && !path.startsWith("../")
@@ -138,8 +140,16 @@ const publishingLine = (run, directory, read, gated) => {
     // The guard reads its examples as text and never executes them.
     if (path === guard) continue
     const lines = commandLines(path ? read(path) : run, path)
+      // The fixture calls the publisher with its stand-in and a dummy token.
+      .filter((line) => path !== "infra/release/test-publish-npm.sh" || !npmFixtureCall.test(line))
+      // Ignore the asserted message, keeping any commands after grep.
+      .map((line) =>
+        path === "infra/release/test-check-draft.sh"
+          ? line.replace(/^(\s*grep -qF )"Every check passed\. Publish the draft now,[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
+          : line
+      )
     const script = lines.join("\n")
-    if (!isTest(path)) {
+    if (!isTestData(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
@@ -149,8 +159,6 @@ const publishingLine = (run, directory, read, gated) => {
     if (path === "" || /\.(?:sh|mjs|py)$/u.test(path)) {
       for (const folder of directories(script, workingDirectory)) {
         for (const named of namedFiles(script, new Set([folder, dirname(path), ""]))) {
-          // This one fixture sets PATH to its stand-in npm and checks its calls.
-          if (path === "infra/release/test-publish-npm.sh" && named === "infra/release/publish-npm.sh") continue
           const key = JSON.stringify([named, folder])
           if (seen.has(key)) continue
           seen.add(key)
@@ -413,6 +421,22 @@ const apiCases = [
       [publicationWorkflow]: text(publicationWorkflow).replace(
         publicationAnchor,
         "      - run: gh release edit v0.1.0 --draft=false\n      - name: Write the list to the release-list branch"
+      )
+    }
+  ],
+  [
+    "a test wrapper runs a registry command",
+    {
+      ...withBeforeUpload("bash infra/release/test-prepare-package-publish.sh"),
+      "infra/release/test-prepare-package-publish.sh": "npm publish packed.tgz"
+    }
+  ],
+  [
+    "the npm fixture runs with the live command on PATH",
+    {
+      "infra/release/test-publish-npm.sh": text("infra/release/test-publish-npm.sh").replace(
+        "PATH=$work/bin:$PATH ",
+        ""
       )
     }
   ],

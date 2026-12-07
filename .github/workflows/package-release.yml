@@ -223,6 +223,8 @@ jobs:
     permissions:
       # To make the draft release and upload its files.
       contents: write
+    outputs:
+      manifest: ${{ steps.draft.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -250,12 +252,29 @@ jobs:
           release=$(bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
             "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256")
           [[ $release =~ ^[0-9]+$ ]]
-          echo "release=$release" >>"$GITHUB_OUTPUT"
-      - name: Retain the checked package manifest for publishing
-        if: github.event.repository.visibility == 'public'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          {
+            echo "manifest<<MANIFEST"
+            printf 'release %s\n' "$release"
+            cat "$RUNNER_TEMP/release/files/SHA256SUMS"
+            echo MANIFEST
+          } >>"$GITHUB_OUTPUT"
+
+  # Bind the checked package bytes to this draft's release ID so the
+  # publishing job can verify them even after workflow artifacts expire.
+  attest:
+    name: an attestation of the checked package manifest
+    needs: draft
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the checked package manifest
+        env:
+          MANIFEST: ${{ needs.draft.outputs.manifest }}
+        run: printf '%s\n' "$MANIFEST" >"$RUNNER_TEMP/package-manifest"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          name: package-checksums-${{ steps.draft.outputs.release }}
-          path: ${{ runner.temp }}/release/files/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 30
+          subject-path: ${{ runner.temp }}/package-manifest

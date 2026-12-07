@@ -13,6 +13,17 @@ source "$here/fixtures/assertions.sh"
 
 mkdir -p "$work/bin" "$work/files" "$work/assets" "$work/repository/apps/xrio" "$work/package"
 ln -s "$here/fixtures/curl.sh" "$work/bin/curl"
+cat >"$work/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $GH_TOKEN == fixture-github-token ]]
+[[ $1 == attestation && $2 == verify ]]
+manifest=$3
+shift 3
+[[ $* == "--repo o/r --signer-workflow o/r/.github/workflows/package-release.yml --source-ref refs/tags/v0.1.0 --source-digest $TEST_COMMIT --deny-self-hosted-runners" ]]
+cmp -s "$manifest" "$TEST_ATTESTED_MANIFEST"
+GH
+chmod +x "$work/bin/gh"
 cd "$work/repository"
 git init -q --initial-branch=main
 git config user.name "Release fixture"
@@ -63,15 +74,13 @@ run() {
   mkdir "$work/log"
   PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
     FAKE_ASSETS_DIR=$work/assets FAKE_TAG_SHAS=${TEST_TAG_SHAS:-$commit} FAKE_RELEASE="$published" \
-    FAKE_ARTIFACT_LIST='{"total_count":1,"artifacts":[{"id":102,"name":"package-checksums-7","expired":false,"workflow_run":{"id":101}}]}' \
-    FAKE_ARTIFACT_ZIP=$work/checked.zip FAKE_RUN="${TEST_RUN:-$package_run}" \
+    TEST_COMMIT=$commit TEST_ATTESTED_MANIFEST=${ATTESTED_MANIFEST:-$work/attested} \
     bash "$here/prepare-package-publish.sh" o/r "${1:-v0.1.0}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 published=$(release)
-package_run='{"id":101,"event":"push","path":".github/workflows/package-release.yml","head_branch":"v0.1.0","head_sha":"'$commit'"}'
-(cd "$work/files" && zip -q "$work/checked.zip" SHA256SUMS)
+{ printf 'release 7\n'; cat "$work/files/SHA256SUMS"; } >"$work/attested"
 cp "$work/files/xrio-dev-0.1.0.tgz" "$work/original.tgz"
-passes "the stable published release"
+passes "the stable published release even with no retained workflow artifact"
 for name in "${names[@]}"; do
   cmp -s "$work/files/$name" "$work/out/$name" || fail "expected $name byte for byte"
 done
@@ -112,12 +121,12 @@ published=$(release)
 refused "is not a publishable package" "wrong npm name"
 cp "$work/original.tgz" "$work/files/xrio-dev-0.1.0.tgz"
 published=$(release)
-TEST_RUN=${package_run/package-release.yml/image.yml} refused "not from the package build" "wrong workflow"
+ATTESTED_MANIFEST=$work/missing refused "no matching attestation" "missing attestation"
 TEST_TAG_SHAS=cccccccccccccccccccccccccccccccccccccccc refused "no longer names the checked commit" "moved tag"
 FAKE_RELEASE_LATER=${published/\"id\":7/\"id\":8} refused "release changed while downloading" "changed release"
 [[ ! -e $work/out ]] || fail "a refused release left files to publish"
 printf '{"name":"xrio-dev","version":"0.1.0","description":"a replacement"}\n' >"$work/package/package.json"
 tar -C "$work" -czf "$work/files/xrio-dev-0.1.0.tgz" package/package.json
 published=$(release)
-refused "differs from the checked package build" "replaced package and matching release checksum"
+refused "no matching attestation" "replaced package and matching release checksum"
 echo "prepare-package-publish.sh checks the release, version tag, assets and npm manifests before handing on any package"

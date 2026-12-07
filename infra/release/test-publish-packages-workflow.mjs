@@ -2,6 +2,7 @@
 // Holds the manual release gate and both registry credentials to the
 // hosted job's two publishing steps. No workflow or registry is invoked.
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { parse } from "yaml"
 
@@ -33,15 +34,19 @@ assert.equal(
   ].join(" && ")
 )
 assert.equal(job["runs-on"], "ubuntu-24.04")
-assert.deepEqual(job.permissions, { actions: "read", contents: "read" })
+assert.deepEqual(job.permissions, { attestations: "read", contents: "read" })
 assert.equal(job.env, undefined)
 
 const input = "${{ inputs.tag }}"
 const npm = "${{ secrets.NPM_TOKEN }}"
 const pypi = "${{ secrets.PYPI_TOKEN }}"
 const token = "${{ github.token }}"
-const [checkout, node, prepare, python, publishNpm, publishPyPI] = job.steps
-assert.equal(job.steps.length, 6)
+const [checkRef, checkout, node, prepare, python, publishNpm, publishPyPI] = job.steps
+assert.equal(job.steps.length, 7)
+assert.equal(checkRef.run, "[[ $GITHUB_REF == refs/heads/main ]]")
+for (const [ref, status] of [["refs/heads/main", 0], ["refs/heads/Main", 1], ["refs/tags/main", 1]]) {
+  assert.equal(spawnSync("bash", ["-c", checkRef.run], { env: { GITHUB_REF: ref } }).status, status)
+}
 assert.match(checkout.uses, /^actions\/checkout@[0-9a-f]{40}$/u)
 assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false })
 assert.equal(
