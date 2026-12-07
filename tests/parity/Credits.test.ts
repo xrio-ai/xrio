@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import type { Connection } from "@xrio-dev/driver"
 import { Effect, Schema } from "effect"
-import { noticeEntries } from "../BrowserNotices.ts"
+import { noticeEntries, oneSpaced, requiredCredits } from "../BrowserNotices.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 
 /** One entry of the credits page: its title, its homepage link and its license's text. */
@@ -45,29 +45,29 @@ layer(NodeServices.layer, { excludeTestServices: true })("Credits", (it) => {
   // Patch "Declare the credits' extra notice folders", with the build's
   // arguments that name browser/xrio/notices: without it, chrome://credits
   // lists neither Xrio Browser nor the code in it that Chromium's license
-  // tool does not find.
-  it.effect("chrome://credits lists Xrio Browser, and each entry of its own, with its license", () =>
+  // tool does not find. The credits are written out in requiredCredits, so
+  // that an entry's folder removed with its line in the arguments fails too;
+  // libaom's and FFmpeg's are Chromium's own, which the notices need whole.
+  it.effect("chrome://credits lists each credit a release's notices need, its license text whole", () =>
+    Effect.gen(function*() {
+      const credits = yield* readCredits(yield* launch())
+      for (const { holds, name, url } of requiredCredits) {
+        const listed = credits.filter((product) => product.name === name && product.url === url)
+        assert.isNotEmpty(listed, `${name} at ${url}`)
+        assert.isTrue(
+          listed.some(({ license }) => holds.every((words) => oneSpaced(license).includes(oneSpaced(words)))),
+          `${name} at ${url}: no entry's text holds ${JSON.stringify(holds)}`
+        )
+      }
+    }).pipe(Effect.scoped))
+
+  it.effect("chrome://credits shows each entry of browser/xrio/notices once, with the text its folder holds", () =>
     Effect.gen(function*() {
       const credits = yield* readCredits(yield* launch())
       for (const entry of noticeEntries()) {
         const listed = credits.filter(({ name, url }) => name === entry.name && url === entry.url)
         assert.lengthOf(listed, 1, `${entry.folder}: ${entry.name} at ${entry.url}`)
-        const shown = listed[0]?.license.trim() ?? ""
-        if (entry.license === undefined) assert.isNotEmpty(shown, entry.folder)
-        else assert.strictEqual(shown, entry.license.trim(), entry.folder)
+        if (entry.license !== undefined) assert.strictEqual(listed[0]?.license.trim(), entry.license.trim(), entry.folder)
       }
-    }).pipe(Effect.scoped))
-
-  // Chromium's own entries carry two texts that a binary's notices must:
-  // the Alliance for Open Media's patent license, which libaom's
-  // README.chromium names beside its license, and the LGPL 2.1 of the
-  // separate media library, FFmpeg's, in its CREDITS.chromium.
-  it.effect("chrome://credits keeps the AV1 patent license and the media library's LGPL", () =>
-    Effect.gen(function*() {
-      const credits = yield* readCredits(yield* launch())
-      const license = (name: string) => credits.find((product) => product.name === name)?.license ?? ""
-      assert.include(license("Alliance for Open Media Video Codec"), "Alliance for Open Media Patent License 1.0")
-      assert.include(license("ffmpeg"), "GNU LESSER GENERAL PUBLIC LICENSE")
-      assert.include(license("ffmpeg"), "Version 2.1, February 1999")
     }).pipe(Effect.scoped))
 })

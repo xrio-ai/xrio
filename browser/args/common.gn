@@ -56,7 +56,8 @@ generate_about_credits = true
 # Browser itself, and code in the browser that the tool does not find, or
 # whose license its copy gives in older words. The patch "Declare the credits'
 # extra notice folders" declares this setting, which Chromium's credits rule
-# reads.
+# reads. followed_upstream.txt names the license tool, V8's third_party folder
+# and Chromium's fft2d license, so that a version move reads the list again.
 extra_third_party_notice_dirs = [
   "xrio/notices/aocl-libm",
   "xrio/notices/fft2d",

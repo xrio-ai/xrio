@@ -8,4 +8,7 @@ Shipped: yes
 
 Description:
 xrio/common/windows_log10f.cc is a port of this library's FMA3 log10f,
-with its tables. LICENSE is the library's own, at the revision above.
+with its tables. LICENSE is the notice at the head of the file ported,
+src/isa/avx2/gas/log10f_fma3.S at the revision above, without its comment
+marks. The library's own LICENSE file, at that revision, ends partway
+through the disclaimer that this notice gives whole.

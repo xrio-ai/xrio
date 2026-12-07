@@ -75,18 +75,19 @@ below the list, or at an address the entry gives.
 - browser/xrio/common/windows_log10f.cc: a port of AMD's log10f, with its
   tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
-- browser/xrio/notices/aocl-libm/LICENSE: AOCL-LibM's license, from
-  amd/aocl-libm-ose's LICENSE at 29fd054f, for Xrio Browser's credits;
-  Copyright 2008-2022 and 2022-2023 Advanced Micro Devices, Inc.;
+- browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
+  ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
   BSD-3-Clause; its text in the file.
+- browser/xrio/notices/aocl-libm/LICENSE: the notice at the head of
+  src/isa/avx2/gas/log10f_fma3.S in amd/aocl-libm-ose at 29fd054f, the file
+  the log10f port follows, without its comment marks, for Xrio Browser's
+  credits; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
+  its text in the file.
 - browser/xrio/notices/fft2d/LICENSE: the license Takuya Ooura gives his FFT
   package, from the License section of his page at
   https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html, for Xrio Browser's
   credits; Copyright 1996-2001 Takuya Ooura; his own terms, their text in
   the file.
-- browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
-  ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
-  BSD-3-Clause; its text in the file.
 - infra/ci-runner/seccomp.json: Docker's default seccomp profile, from
   moby/moby at docker-v29.1.3, with one rule added; Copyright 2013-2018
   Docker, Inc.; Apache-2.0, Docker's license and notice below.

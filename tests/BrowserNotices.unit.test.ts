@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Xrio Browser's own credit entries, `browser/xrio/notices`, against the
- * build's arguments that add them to `chrome://credits`, and Xrio Browser's
- * entry against the repository's license. The parity test `Credits.test.ts`
- * reads the page a build shows.
+ * build's arguments that add them to `chrome://credits`, against the credits
+ * a release's notices need, and against the texts they stand for. The parity
+ * test `Credits.test.ts` reads the page a build shows.
  */
 import { assert, describe, it } from "@effect/vitest"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { noticeEntries, root } from "./BrowserNotices.ts"
+import { noticeEntries, oneSpaced, requiredCredits, root } from "./BrowserNotices.ts"
 
 /**
  * The folders `browser/args/common.gn` gives the setting
@@ -21,19 +21,34 @@ const namedFolders = (): ReadonlyArray<string> => {
   return [...list.matchAll(/"([^"]*)"/g)].map((match) => match[1] ?? "")
 }
 
+/**
+ * The notice the comment at the head of `file` gives, after its SPDX line:
+ * the lines up to the first that is not a `//` comment, without their marks.
+ */
+const headerNotice = (file: string): string => {
+  const lines = readFileSync(join(root, file), "utf8").split("\n").slice(1)
+  const end = lines.findIndex((line) => !line.startsWith("//"))
+  return (end === -1 ? lines : lines.slice(0, end)).map((line) => line.replace(/^\/\/ ?/, "")).join("\n")
+}
+
 describe("Xrio Browser's credit entries", () => {
   it("are each named by the build's arguments, which name no other folder", () => {
     assert.deepStrictEqual(namedFolders(), noticeEntries().map(({ folder }) => `xrio/notices/${folder}`))
   })
 
-  it("each have a name, an address and a license file, and Xrio Browser's license is the repository's", () => {
+  it("are each a credit the notices need, and a text an entry holds has the words its credit asks for", () => {
     for (const entry of noticeEntries()) {
-      assert.isNotEmpty(entry.name, entry.folder)
-      assert.match(entry.url, /^https?:\/\//, entry.folder)
+      const credit = requiredCredits.find(({ name, url }) => name === entry.name && url === entry.url)
+      assert.isDefined(credit, `${entry.folder}: ${entry.name} at ${entry.url} is not a required credit`)
       assert.isNotEmpty(entry.licenseFiles, entry.folder)
+      if (entry.license === undefined) continue
+      for (const words of credit.holds) assert.include(oneSpaced(entry.license), oneSpaced(words), entry.folder)
     }
-    const browser = noticeEntries().find(({ name }) => name === "Xrio Browser")
-    assert.strictEqual(browser?.url, "https://github.com/xrio-dev/xrio")
-    assert.strictEqual(browser?.license, readFileSync(join(root, "LICENSE"), "utf8"))
+  })
+
+  it("give Xrio Browser the repository's license, and AOCL-LibM the notice the log10f port carries", () => {
+    const license = (name: string) => noticeEntries().find((entry) => entry.name === name)?.license ?? ""
+    assert.strictEqual(license("Xrio Browser"), readFileSync(join(root, "LICENSE"), "utf8"))
+    assert.strictEqual(oneSpaced(license("AOCL-LibM")), oneSpaced(headerNotice("browser/xrio/common/windows_log10f.cc")))
   })
 })
