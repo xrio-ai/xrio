@@ -53,9 +53,10 @@ setInterval(() => {
 `
 
 /**
- * Reports, as `/report?from=<from>&zone=<timezone>&when=<event>`, the timezone
- * of the document it runs in: every millisecond while it changes, every 10
- * milliseconds anyway, and when the document is hidden and unloaded.
+ * Reports, as `/report?from=<from>&host=<the document's host>&zone=<timezone>&when=<event>`,
+ * the timezone of the document it runs in: every millisecond while it
+ * changes, every 10 milliseconds anyway, and on the document's
+ * `visibilitychange` and `pagehide` events.
  */
 const reportTimezone = (from: string) => `
 const report = (when) =>

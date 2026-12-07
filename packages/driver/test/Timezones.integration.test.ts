@@ -235,7 +235,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
 
   for (const by of ["the driver", "the page itself"] as const) {
     it.effect.skipIf(!xrioBrowser)(
-      `keeps a Session's timezone in a page's document until it has unloaded, when ${by} sends the page to another site`,
+      `keeps a Session's timezone in a page's document up to its pagehide, when ${by} sends the page to another site`,
       () =>
         Effect.gen(function*() {
           const server = yield* makeTestServer
@@ -245,7 +245,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Timezones", (it) => {
           yield* Page.navigate(page, `${server.origin}/reporting`, { until: "load", maxWait })
           yield* Effect.sleep("300 millis")
           // To a renderer of its own: the document left reports its timezone
-          // until it has unloaded, every millisecond while it changes. Through
+          // up to its `pagehide`, every millisecond while it changes. Through
           // DevTools, its process lost the timezone with its target first.
           const otherSite = otherSiteOf(server.origin)
           yield* by === "the driver"
