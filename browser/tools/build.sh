@@ -194,7 +194,12 @@ fi
 # builder's own, outside those two folders, is left to them. Only the ninja
 # files the build reads count, build.ninja and those it reaches by subninja or
 # include, since gn gen leaves the file of a target that no longer exists.
-read_profiles=$(cd "$src/$out" && awk '
+# GN escapes each byte of a character outside ASCII apart, as in a crate's
+# author's name, so the files can hold bytes that are not UTF-8, at which
+# macOS's awk and sed stop in a UTF-8 locale, and on which GNU grep drops a
+# line: every command here that reads them, or a path taken from them, reads
+# bytes.
+read_profiles=$(cd "$src/$out" && LC_ALL=C awk '
   BEGIN {
     queue[1] = "build.ninja"; seen["build.ninja"] = 1; files = 1
     for (i = 1; i <= files; i++) {
@@ -213,8 +218,8 @@ read_profiles=$(cd "$src/$out" && awk '
       close(file)
     }
   }') || die "the generated build files cannot be read for the profiles they take"
-read_profiles=$(sed -E 's#^(\.\./\.\./)##' <<<"$read_profiles" |
-  { grep -E '^(chrome/build/pgo_profiles|v8/tools/builtins-pgo/profiles)/' || true; } | LC_ALL=C sort -u)
+read_profiles=$(LC_ALL=C sed -E 's#^(\.\./\.\./)##' <<<"$read_profiles" |
+  { LC_ALL=C grep -E '^(chrome/build/pgo_profiles|v8/tools/builtins-pgo/profiles)/' || true; } | LC_ALL=C sort -u)
 expected=$(if [[ -n $checked ]]; then LC_ALL=C sort -u <<<"$checked"; fi)
 [[ $read_profiles == "$expected" ]] ||
   die "the build reads the profiles [${read_profiles//$'\n'/, }], and the settings took and checked [${expected//$'\n'/, }]: name each profile a build takes in browser/args, and list it"

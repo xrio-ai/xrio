@@ -15,7 +15,8 @@ work=$(mktemp -d)
 # as a build requires.
 toolchain_work=$(mktemp -d)
 # A case below takes away its fixture's ~/xrio's read access, which rm needs.
-trap 'chmod -f u+rwx "$toolchain_work/home/xrio" || true; rm -rf "$work" "$toolchain_work"' EXIT
+# Only the Windows part, which runs on Linux, makes that folder.
+trap '[[ ! -d $toolchain_work/home/xrio ]] || chmod u+rwx "$toolchain_work/home/xrio" || true; rm -rf "$work" "$toolchain_work"' EXIT
 cp -R "$browser_dir" "$work/browser"
 # The fixture checkout pins no dependency, so none of the repository's
 # patches to dependencies can apply to it.
@@ -253,6 +254,38 @@ printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/chrome-linux-earl
   die "a ninja file the build no longer reads refused it"
 }
 rm "$src/out/xrio-dcheck/obj/left-by-an-earlier-build.ninja"
+# GN escapes each byte of a character outside ASCII apart, so a ninja file can
+# hold bytes that are not UTF-8, as a crate's author's name does in Chromium's
+# own: in a UTF-8 locale, macOS's awk and sed stop at them, sed where the path
+# does not start with ../../, and GNU grep drops a line that holds them. Read:
+# such a line in a file build.ninja reaches, and a profile of the builder's
+# own in the output folder whose name holds them, which is left to the
+# builder. Refused: a profile in Chromium's profile folder whose name holds
+# them, which no setting took.
+[[ $(LC_ALL=C.UTF-8 locale charmap) == UTF-8 ]] || die "this system has no locale C.UTF-8, which the build's reading of bytes that are not UTF-8 is checked in"
+release_out=$src/out/xrio-release
+dcheck_out=$src/out/xrio-dcheck
+for out in "$release_out" "$dcheck_out"; do
+  cp "$out/build.ninja" "$out/build.ninja.saved"
+  echo 'subninja obj/escaped.ninja' >>"$out/build.ninja"
+done
+read_escaped() {
+  LC_ALL=C.UTF-8 "$work/browser/tools/build.sh" --gen-only "$src" release >"$work/build.log" 2>&1 || {
+    cat "$work/build.log" >&2
+    die "a release build was refused for $1"
+  }
+}
+printf 'rustenv = CARGO_PKG_AUTHORS=Volker\\$ Str\\\303\\\266bel\n' >"$release_out/obj/escaped.ninja"
+read_escaped "a generated file that holds bytes that are not UTF-8"
+printf 'cflags = -fprofile-use=Str\\\303\\\266bel.profdata\n' >"$release_out/obj/escaped.ninja"
+read_escaped "a profile of the builder's own whose name holds bytes that are not UTF-8"
+printf 'cflags = -fprofile-use=../../chrome/build/pgo_profiles/Str\\\303\\\266bel.profdata\n' >"$dcheck_out/obj/escaped.ninja"
+LC_ALL=C.UTF-8 refused_build "a DCHECK build that reads a profile whose name holds bytes that are not UTF-8" \
+  "$work/browser/tools/build.sh" --gen-only "$src" dcheck
+for out in "$release_out" "$dcheck_out"; do
+  mv "$out/build.ninja.saved" "$out/build.ninja"
+  rm "$out/obj/escaped.ninja"
+done
 
 # What a build does on macOS, on every system: a stand-in uname says the build
 # runs there, on an arm64 Mac, and stand-ins for sha256sum and readlink cannot
