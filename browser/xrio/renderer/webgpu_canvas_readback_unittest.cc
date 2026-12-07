@@ -41,6 +41,10 @@
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/gl/gl_implementation.h"
 
+#if BUILDFLAG(IS_WIN)
+#include "ui/gl/gl_angle_util_win.h"
+#endif
+
 namespace xrio {
 namespace {
 
@@ -142,11 +146,14 @@ class WebGpuCanvasReadbackTest : public testing::Test {
   void SetUp() override {
 #if BUILDFLAG(IS_WIN)
     // On Windows the WebGPU decoder takes its adapter by the LUID of ANGLE's
-    // Direct3D 11 device, and ANGLE on SwiftShader has none, so it gives no
-    // adapter before it lists any, SwiftShader's included. Chrome on Windows
-    // offers no WebGPU over this GL; elsewhere a missing adapter is a failure.
-    GTEST_SKIP() << "Chrome on Windows gives WebGPU no adapter over ANGLE on "
-                    "SwiftShader, which has no Direct3D 11 device";
+    // Direct3D 11 device (CreatePreferredAdapter), and where ANGLE has none,
+    // as on SwiftShader, it gives no adapter before it lists any, SwiftShader's
+    // included. Chrome on Windows then offers no WebGPU over this GL; elsewhere
+    // a missing adapter is a failure.
+    if (!gl::QueryD3D11DeviceObjectFromANGLE()) {
+      GTEST_SKIP() << "Chrome on Windows gives WebGPU no adapter where ANGLE "
+                      "has no Direct3D 11 device, as on SwiftShader";
+    }
 #endif
     ASSERT_EQ(gl::GetANGLEImplementation(),
               gl::ANGLEImplementation::kSwiftShader);

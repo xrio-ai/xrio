@@ -106,7 +106,7 @@ TEST_F(SessionWebAudioDeviceTest, SizesBuffersForAContextsOwnRate) {
 }
 
 // Chrome on macOS sizes these hints as it does on Linux. A Session presenting
-// another system than Windows takes the size the host's build chose, which is
+// a system other than Windows takes the size the host's build chose, which is
 // macOS's only where the host is not Windows; if a Windows build ever presents
 // a Persona, SessionWebAudioBufferSize must compute that size itself.
 #if !BUILDFLAG(IS_WIN)
