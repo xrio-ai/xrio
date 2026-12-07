@@ -223,11 +223,12 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   const pagePort = yield* listen(pageServer)
   // Every updater request must match the pinned protocol. Unexpected bodies
   // intentionally fail instead of becoming false silence.
-  const readUpdateRequests = () =>
+  const readUpdateRequests = Effect.fn("ComponentUpdate.updateRequests")(() =>
     Effect.forEach(requests, (request) =>
       Schema.decodeEffect(UpdateRequest)(request.body).pipe(
         Effect.map((payload) => ({ elapsedMs: request.elapsedMs, apps: payload.request.apps }))
       ))
+  )
   const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
     return (yield* readUpdateRequests()).flatMap((request) =>
       request.apps
@@ -240,11 +241,6 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     return new Set((yield* readUpdateRequests()).flatMap((request) => request.apps.map((app) => app.appid)))
   })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
-  const googleAsOwnServer = (...options: ReadonlyArray<string>) => [
-    `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
-    trust,
-    `--component-updater=${[`url-source=https://${googleUpdateHost}${googleUpdatePath}`, ...options].join(",")}`
-  ]
   // Google's update server's name reaches the fixture and every other name
   // nothing: the first rule that matches a name applies.
   const googleAlone = (...componentOptions: ReadonlyArray<string>) => [
@@ -269,7 +265,11 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
      */
     fastSwitches: ownServer("fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
-    googleAsOwnServer: googleAsOwnServer(),
+    googleAsOwnServer: [
+      `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
+      trust,
+      `--component-updater=url-source=https://${googleUpdateHost}${googleUpdatePath}`
+    ],
     /**
      * Puts the fixture in the place of Google's update server, by its name,
      * and no other name reaches anything, for a browser started without the
@@ -307,14 +307,32 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
 })
 
 /**
+ * Whether a switch of the driver's is one a browser needs to be controlled
+ * at all: its pipe, its user data directory, headless mode and the page it
+ * opens.
+ */
+const controlSwitch = (argument: string) =>
+  argument === "--remote-debugging-pipe" || argument.startsWith("--user-data-dir=") || argument === "--headless" ||
+  argument === "about:blank"
+
+/**
  * Starts the browser as a user starts it, with `switches` for the fixture and
- * the browser's control alone: on a user data directory of its own that the
- * driver has not prepared, with none of the driver's request settings, and
- * without its switches against background requests.
+ * the driver's switches for its control alone: on a user data directory of
+ * its own that the driver has not prepared, with none of the driver's
+ * request settings.
  */
 const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switches: ReadonlyArray<string>) {
   const fileSystem = yield* FileSystem.FileSystem
   const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-as-user-" })
+  // The driver's switches as `launch` gives them, which it refuses to leave
+  // out when they differ from its own.
+  const driverSwitches = Browser.switches({
+    executablePath: "",
+    headless: true,
+    screen: { width: 1920, height: 1080 },
+    webRtcPolicy: "default",
+    environment: {}
+  }, userDataDir)
   return yield* launch(
     switches,
     userDataDir,
@@ -323,7 +341,7 @@ const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switche
     undefined,
     true,
     undefined,
-    ["--disable-background-networking", "--disable-component-update"]
+    driverSwitches.filter((argument) => !controlSwitch(argument))
   )
 })
 
