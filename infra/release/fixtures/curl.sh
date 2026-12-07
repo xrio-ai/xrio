@@ -166,6 +166,12 @@ case "$method $url" in
     fi
     printf '%s\n' "$FAKE_RELEASE" | answer
     ;;
+  "GET "*/actions/artifacts\?name=*)
+    printf '%s\n' "$FAKE_ARTIFACT_LIST" | answer
+    ;;
+  "GET "*/actions/artifacts/*/zip)
+    answer <"$FAKE_ARTIFACT_ZIP"
+    ;;
   "GET "*/actions/runs/*/jobs\?per_page=100)
     printf '%s\n' "$FAKE_JOBS" | answer
     ;;

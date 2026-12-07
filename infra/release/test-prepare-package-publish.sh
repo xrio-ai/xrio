@@ -63,9 +63,14 @@ run() {
   mkdir "$work/log"
   PATH=$work/bin:$PATH GITHUB_API_URL=https://api.example GITHUB_TOKEN=$token FAKE_LOG=$work/log \
     FAKE_ASSETS_DIR=$work/assets FAKE_TAG_SHAS=${TEST_TAG_SHAS:-$commit} FAKE_RELEASE="$published" \
+    FAKE_ARTIFACT_LIST='{"total_count":1,"artifacts":[{"id":102,"name":"package-checksums-7","expired":false,"workflow_run":{"id":101}}]}' \
+    FAKE_ARTIFACT_ZIP=$work/checked.zip FAKE_RUN="${TEST_RUN:-$package_run}" \
     bash "$here/prepare-package-publish.sh" o/r "${1:-v0.1.0}" "$work/out" >"$work/stdout" 2>"$work/stderr"
 }
 published=$(release)
+package_run='{"id":101,"event":"push","path":".github/workflows/package-release.yml","head_branch":"v0.1.0","head_sha":"'$commit'"}'
+(cd "$work/files" && zip -q "$work/checked.zip" SHA256SUMS)
+cp "$work/files/xrio-dev-0.1.0.tgz" "$work/original.tgz"
 passes "the stable published release"
 for name in "${names[@]}"; do
   cmp -s "$work/files/$name" "$work/out/$name" || fail "expected $name byte for byte"
@@ -105,9 +110,14 @@ refused "is not a publishable package" "private npm manifest"
 npm_archive a-different-package false xrio-dev-0.1.0.tgz
 published=$(release)
 refused "is not a publishable package" "wrong npm name"
-npm_archive xrio-dev false xrio-dev-0.1.0.tgz
+cp "$work/original.tgz" "$work/files/xrio-dev-0.1.0.tgz"
 published=$(release)
+TEST_RUN=${package_run/package-release.yml/image.yml} refused "not from the package build" "wrong workflow"
 TEST_TAG_SHAS=cccccccccccccccccccccccccccccccccccccccc refused "no longer names the checked commit" "moved tag"
 FAKE_RELEASE_LATER=${published/\"id\":7/\"id\":8} refused "release changed while downloading" "changed release"
 [[ ! -e $work/out ]] || fail "a refused release left files to publish"
+printf '{"name":"xrio-dev","version":"0.1.0","description":"a replacement"}\n' >"$work/package/package.json"
+tar -C "$work" -czf "$work/files/xrio-dev-0.1.0.tgz" package/package.json
+published=$(release)
+refused "differs from the checked package build" "replaced package and matching release checksum"
 echo "prepare-package-publish.sh checks the release, version tag, assets and npm manifests before handing on any package"

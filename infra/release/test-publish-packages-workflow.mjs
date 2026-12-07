@@ -33,7 +33,7 @@ assert.equal(
   ].join(" && ")
 )
 assert.equal(job["runs-on"], "ubuntu-24.04")
-assert.deepEqual(job.permissions, { contents: "read" })
+assert.deepEqual(job.permissions, { actions: "read", contents: "read" })
 assert.equal(job.env, undefined)
 
 const input = "${{ inputs.tag }}"
@@ -44,7 +44,14 @@ const [checkout, node, prepare, python, publishNpm, publishPyPI] = job.steps
 assert.equal(job.steps.length, 6)
 assert.match(checkout.uses, /^actions\/checkout@[0-9a-f]{40}$/u)
 assert.deepEqual(checkout.with, { "fetch-depth": 0, "persist-credentials": false })
-assert.equal(node.run, "bash infra/release/install-node.sh")
+assert.equal(
+  node.run,
+  [
+    "bash infra/release/install-node-runtime.sh \"$RUNNER_TEMP/node\"",
+    "echo \"$RUNNER_TEMP/node/bin\" >>\"$GITHUB_PATH\"",
+    ""
+  ].join("\n")
+)
 assert.deepEqual(prepare.env, { GITHUB_TOKEN: token, TAG: input })
 assert.equal(
   prepare.run,
@@ -52,7 +59,7 @@ assert.equal(
 )
 assert.equal(python.run, "bash infra/release/install-python.sh")
 assert.deepEqual(publishNpm.env, { NODE_AUTH_TOKEN: npm, TAG: input })
-assert.equal(publishNpm.run, "bash infra/release/publish-npm.sh \"$TAG\" \"$RUNNER_TEMP/packages\"")
+assert.match(publishNpm.run, /^bash infra\/release\/publish-npm\.sh "\$TAG" "\$RUNNER_TEMP\/packages"$/u)
 assert.deepEqual(publishPyPI.env, { UV_PUBLISH_TOKEN: pypi, TAG: input })
 assert.match(publishPyPI.run, /uv --no-config publish --trusted-publishing never --no-attestations/u)
 assert.match(publishPyPI.run, /cd "\$RUNNER_TEMP\/packages"/u)

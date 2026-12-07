@@ -239,6 +239,7 @@ jobs:
           printf '%s\n' "$SUMS" >"$RUNNER_TEMP/release.sums"
           bash infra/release/check-sums.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/release.sums"
       - name: Upload the packages to a draft release
+        id: draft
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -246,5 +247,15 @@ jobs:
         run: |
           [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
           printf '%s\n' "$IMAGE_SHA256" >"$RUNNER_TEMP/release/xrio-image.sha256"
-          bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
-            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256"
+          release=$(bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256")
+          [[ $release =~ ^[0-9]+$ ]]
+          echo "release=$release" >>"$GITHUB_OUTPUT"
+      - name: Retain the checked package manifest for publishing
+        if: github.event.repository.visibility == 'public'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-checksums-${{ steps.draft.outputs.release }}
+          path: ${{ runner.temp }}/release/files/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30

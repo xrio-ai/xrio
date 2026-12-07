@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     defaults:
       run:
@@ -42,7 +43,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash infra/release/install-node.sh
+      - name: Set up the pinned Node runtime
+        run: |
+          bash infra/release/install-node-runtime.sh "$RUNNER_TEMP/node"
+          echo "$RUNNER_TEMP/node/bin" >>"$GITHUB_PATH"
       - name: Check the published release's package archives
         env:
           GITHUB_TOKEN: ${{ github.token }}

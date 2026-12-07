@@ -25,6 +25,7 @@ import { parse } from "yaml"
 import { commandLines } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
+const guard = relative(root, fileURLToPath(import.meta.url))
 const workflows = ".github/workflows"
 const manualPackages = "publish-packages.yml"
 
@@ -134,19 +135,22 @@ const publishingLine = (run, directory, read, gated) => {
   const pending = [{ path: "", directory }]
   while (pending.length > 0) {
     const { path, directory: workingDirectory } = pending.shift()
-    // Tests can invoke the real publishing script with a stand-in registry
-    // command, or quote an invocation while checking a workflow's text.
-    if (isTest(path)) continue
+    // The guard reads its examples as text and never executes them.
+    if (path === guard) continue
     const lines = commandLines(path ? read(path) : run, path)
-    const match = lines.find((line, index) =>
-      publishesRelease(line, lines[index - 1] ?? "", path)
-      || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
-    )
-    if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
     const script = lines.join("\n")
+    if (!isTest(path)) {
+      const match = lines.find((line, index) =>
+        publishesRelease(line, lines[index - 1] ?? "", path)
+        || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
+      )
+      if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
+    }
     if (path === "" || /\.(?:sh|mjs|py)$/u.test(path)) {
       for (const folder of directories(script, workingDirectory)) {
         for (const named of namedFiles(script, new Set([folder, dirname(path), ""]))) {
+          // This one fixture sets PATH to its stand-in npm and checks its calls.
+          if (path === "infra/release/test-publish-npm.sh" && named === "infra/release/publish-npm.sh") continue
           const key = JSON.stringify([named, folder])
           if (seen.has(key)) continue
           seen.add(key)
@@ -396,6 +400,13 @@ const apiCases = [
     withBeforeUpload(`${releaseRequestBody} '{"draft":true}' && ${releaseRequestBody} '{"tag_name":"v0.1.0"}'`)
   ],
   ["a publishing command after a message", withBeforeUpload("echo \"Publishing package\" && npm publish packed.tgz")],
+  [
+    "a test wrapper calls the real publishing script",
+    {
+      ...withBeforeUpload("bash infra/release/test-prepare-package-publish.sh"),
+      "infra/release/test-prepare-package-publish.sh": "bash infra/release/publish-npm.sh v0.1.0 packages"
+    }
+  ],
   [
     "a release event that publishes another release",
     {

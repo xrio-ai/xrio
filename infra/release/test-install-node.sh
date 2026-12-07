@@ -39,7 +39,7 @@ for ((i = 1; i < $#; i++)); do
 done
 ' >"$work/bin/curl"
 chmod +x "$work/bin/curl"
-ln -s "$here/install-node.sh" "$work/repo/infra/release/"
+ln -s "$here/install-node.sh" "$here/install-node-runtime.sh" "$work/repo/infra/release/"
 # The Dockerfile's pins, with <sha256> as Node's.
 dockerfile() { # <sha256>
   printf 'FROM ubuntu\nARG NODE_VERSION=%s\nARG NODE_SHA256=%s\nARG PNPM_VERSION="4.5.6"\n' "$version" "$1" \
@@ -74,13 +74,20 @@ run || {
 [[ $(paste -sd ' ' "$work/log/npm") == "install --global --prefix $work/temp/node pnpm@4.5.6" ]] ||
   fail "pnpm was not installed at the pinned version into Node's folder: $(paste -sd ' ' "$work/log/npm")"
 
+# The publishing job uses the same pinned archive without running npm.
+rm "$work/log/npm"
+PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ARCHIVE=$work/node.tar.xz \
+  bash "$work/repo/infra/release/install-node-runtime.sh" "$work/node-only" >/dev/null
+[[ -x $work/node-only/bin/npm ]] || fail "Node-only setup did not unpack the pinned archive"
+[[ ! -e $work/log/npm ]] || fail "Node-only setup ran npm"
+
 # Refusals, with nothing installed.
 dockerfile "$(printf '0%.0s' {1..64})"
 refused "an archive of another SHA-256" "computed checksum did NOT match"
 dockerfile "$sum"
 FAKE_CURL_FAILS=1 refused "a failed download"
 printf 'FROM ubuntu\nARG NODE_VERSION=%s\n' "$version" >"$work/repo/infra/ci-runner/Dockerfile"
-refused "a Dockerfile with no SHA-256 or pnpm" "pins no Node version, SHA-256 and pnpm version this reads"
+refused "a Dockerfile with no SHA-256 or pnpm" "pins no pnpm version this reads"
 dockerfile "$sum"
 if RUNNER_TEMP='' bash "$work/repo/infra/release/install-node.sh" 2>"$work/stderr"; then fail "Not refused: outside a job"; fi
 grep -qF "RUNNER_TEMP and GITHUB_PATH are not set" "$work/stderr" || fail "Refused outside a job without saying why"

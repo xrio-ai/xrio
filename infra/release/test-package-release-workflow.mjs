@@ -136,6 +136,7 @@ const expectedSteps = {
     { uses: download, with: { name: "package-release", path: "${{ runner.temp }}/release" } },
     { env: { SUMS: "${{ needs.packages.outputs.sums }}" }, run: checked("release") },
     {
+      id: "draft",
       env: {
         GITHUB_TOKEN: "${{ github.token }}",
         TAG: "${{ github.ref_name }}",
@@ -144,9 +145,21 @@ const expectedSteps = {
       run: [
         "[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1",
         "printf '%s\\n' \"$IMAGE_SHA256\" >\"$RUNNER_TEMP/release/xrio-image.sha256\"",
-        "bash infra/release/upload-package-draft.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" \\",
-        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\""
+        "release=$(bash infra/release/upload-package-draft.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" \\",
+        "  \"$RUNNER_TEMP/release/notes.md\" \"$RUNNER_TEMP/release/files\"/* \"$RUNNER_TEMP/release/xrio-image.sha256\")",
+        "[[ $release =~ ^[0-9]+$ ]]",
+        "echo \"release=$release\" >>\"$GITHUB_OUTPUT\""
       ].join("\n")
+    },
+    {
+      if: "github.event.repository.visibility == 'public'",
+      uses: upload,
+      with: {
+        name: "package-checksums-${{ steps.draft.outputs.release }}",
+        path: "${{ runner.temp }}/release/files/SHA256SUMS",
+        "if-no-files-found": "error",
+        "retention-days": 30
+      }
     }
   ]
 }
@@ -188,7 +201,7 @@ const expectedJobs = {
 
 const workflowKeys = new Set(["name", "on", "permissions", "defaults", "concurrency", "jobs"])
 const jobKeys = new Set(["name", "needs", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"])
-const stepKeys = new Set(["name", "id", "uses", "with", "env", "run"])
+const stepKeys = new Set(["name", "id", "uses", "with", "env", "run", "if"])
 const unlisted = (value, listed) => Object.keys(value ?? {}).filter((key) => !listed.has(key))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // <step>'s <keys> that it holds, a run trimmed of its last line break.
@@ -250,6 +263,11 @@ const problems = (text) => {
   ]
   if (keys.length > 0) found.push(`3: it holds keys beyond today's: ${keys.join(", ")}`)
   if (!same(workflow.defaults, { run: { shell: "bash" } })) found.push("3: its steps run in another shell")
+  for (const name of names) {
+    if (stepsOf(name).length === expectedSteps[name].length && !stepsHold(stepsOf(name), name, ["if"])) {
+      found.push(`3: ${name} has an unexpected step condition`)
+    }
+  }
 
   // 4. The actions: pinned, and each the one expected, with what it is given.
   for (const name of Object.keys(jobs)) {
