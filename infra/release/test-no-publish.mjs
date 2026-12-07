@@ -22,7 +22,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
-import { commandText } from "../ci-runner/shell-commands.mjs"
+import { commandLines } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const workflows = ".github/workflows"
@@ -119,7 +119,8 @@ const publishesRelease = (line, previous, path) => {
       continue
     }
     // create_draft writes this body immediately before sending that file.
-    const sharedDraft = path === "infra/release/github-api.sh" && sharedDraftBody.test(previous)
+    const sharedDraft = path === "infra/release/github-api.sh"
+      && [previous, ...line.split("\n")].some((part) => sharedDraftBody.test(part))
       && line.includes(">\"$request\"") && command.includes("--data-binary \"@$request\"")
     if (!sharedDraft && !asksForDraft(command)) return true
   }
@@ -132,8 +133,8 @@ const publishingLine = (run, directory, read, gated) => {
   const pending = [{ path: "", directory }]
   while (pending.length > 0) {
     const { path, directory: workingDirectory } = pending.shift()
-    const script = commandText(path ? read(path) : run, path)
-    const lines = script.split("\n")
+    const lines = commandLines(path ? read(path) : run, path)
+    const script = lines.join("\n")
     if (!isTest(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
@@ -355,7 +356,10 @@ const apiDraft = {
   )
 }
 const withBeforeUpload = (run) => ({
-  [packageWorkflow]: text(packageWorkflow).replace(uploadStep, `      - run: |\n          ${run}\n${uploadStep}`)
+  [packageWorkflow]: text(packageWorkflow).replace(
+    uploadStep,
+    `      - run: |\n${run.split("\n").map((line) => "          " + line).join("\n")}\n${uploadStep}`
+  )
 })
 const publicationWorkflow = `${workflows}/release-list.yml`
 const publicationAnchor = "      - name: Write the list to the release-list branch"
@@ -410,6 +414,12 @@ const apiCases = [
     }
   ]
 ]
+const multilineDraft = withBeforeUpload(
+  `${releaseRequestBody} '${JSON.stringify({ tag_name: "v0.1.0", draft: true }, null, 2)}'`
+)
+const multilinePublished = withBeforeUpload(
+  `curl --json '${JSON.stringify({ tag_name: "v0.1.0", body: "draft: true" }, null, 2)}' ${releaseEndpointInShell}`
+)
 const failures = problems().map((problem) => `a workflow can publish without the required manual action: ${problem}`)
 for (const [what, path, from, to] of edits) {
   const original = text(path)
@@ -435,6 +445,9 @@ const jsonDraft = withBeforeUpload(`${releaseRequestBody} '{"tag_name":"v0.1.0",
 if (problems(apiDraft).length !== 0 || problems(jsonDraft).length !== 0) {
   failures.push("an explicit API request for a draft is refused")
 }
+if (problems(multilineDraft).length !== 0) failures.push("a multiline JSON request for a draft is refused")
+if (problems(multilinePublished).length === 0) failures.push("a multiline JSON request can publish on its own")
+
 const localRegistry = {
   [publicationWorkflow]: text(publicationWorkflow) + "\n  local:\n    uses: ./.github/workflows/called.yml\n",
   [`${workflows}/called.yml`]:
@@ -481,6 +494,6 @@ if (failures.length > 0) {
 }
 process.stdout.write(
   `No workflow publishes but on a person's action, and each of ${
-    edits.length + apiCases.length + 1
+    edits.length + apiCases.length + 2
   } edits that would is refused\n`
 )

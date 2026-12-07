@@ -245,4 +245,6 @@ sleep 1
 python3 -B "$here/set-python-version.py" "$repo/sdks/python" 0.0.0 >/dev/null
 [[ $(stat -c %Y "$repo/sdks/python/pyproject.toml") == "$before" ]] || fail "a project already at its version was written"
 
+node "$here/test-package-notes.mjs"
+
 echo "version-release.sh writes each release as its notes plan it, and refuses or stops where it must"

@@ -56,13 +56,45 @@ const messageCommands = (line, start) => {
   return kept
 }
 
-/** Keep logical command lines while omitting comments and quoted message prose. */
-export const commandText = (text, path = "") => {
+// A newline inside a shell quote is part of the command's argument.
+const shellLines = (text) => {
+  const lines = []
+  let start = 0
+  let index = 0
+  while (index < text.length) {
+    const character = text[index]
+    if (character === "'" || character === "\"" || character === "`") {
+      index = shellEnd(text, index + 1, character)
+      continue
+    }
+    if (character === "\\") {
+      index += 2
+      continue
+    }
+    if (character === "#" && (index === start || /[\s;&|()]/u.test(text[index - 1]))) {
+      const newline = text.indexOf("\n", index)
+      index = newline < 0 ? text.length : newline
+      continue
+    }
+    if (character === "\n") {
+      lines.push(text.slice(start, index))
+      start = index + 1
+    }
+    index += 1
+  }
+  return [...lines, text.slice(start)]
+}
+
+/** Read logical command lines while omitting comments and quoted message prose. */
+export const commandLines = (text, path = "") => {
   const comment = /\.(?:mjs|ts)$/u.test(path) ? /^\s*(?:\/\/|\/\*|\*)/u : /^\s*#/u
   const shell = path === "" || path.endsWith(".sh")
-  const logicalText = shell ? text.replace(/\\\r?\n/gu, "") : text
-  return logicalText.split("\n").filter((line) => !comment.test(line)).map((line) => {
+  const lines = shell ? shellLines(text.replace(/\\\r?\n/gu, "")) : text.split("\n")
+  return lines.filter((line) => !comment.test(line)).map((line) => {
     const message = shell && /^\s*(?:echo|printf)\b/u.exec(line)
     return message ? messageCommands(line, message[0].length) : line
-  }).join("\n")
+  })
 }
+
+/** Join logical commands for checks that search the script text. */
+export const commandText = (text, path) => commandLines(text, path).join("\n")

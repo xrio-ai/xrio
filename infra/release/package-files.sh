@@ -3,7 +3,7 @@
 # Builds the packages of a release of xrio, with the build of Xrio Browser the release pins, checks them, and
 # writes what its draft holds:
 #
-#   package-files.sh <owner/name> <tag> <pin> <out> <changelog>...
+#   package-files.sh <owner/name> <tag> <pin> <out> (--workspace <checkout> | <changelog>...)
 #
 # Run in a checkout of the commit <tag> names, v<version>, with the
 # workspace installed. <pin> is the folder pin-release.sh wrote: the browser
@@ -42,7 +42,7 @@ die() {
   exit 1
 }
 
-(($# >= 5)) || die "usage: package-files.sh <owner/name> <tag> <pin> <out> <changelog>..."
+(($# >= 5)) || die "usage: package-files.sh <owner/name> <tag> <pin> <out> (--workspace <checkout> | <changelog>...)"
 repository=$1
 tag=$2
 unset CDPATH

@@ -34,6 +34,35 @@ try {
 }
 if (changelogs.length === 0) fail("the workspace release group has no changelogs")
 
+// Changesets uses a level-two version heading. Markdown examples can use
+// the same spelling inside a backtick or tilde fence.
+const versionHeading = /^## ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)\s*$/u
+const fenceLine = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u
+const notesForVersion = (contents, wantedVersion) => {
+  let fence
+  let collecting = false
+  const notes = []
+  for (const line of contents.split("\n")) {
+    const marker = fenceLine.exec(line)
+    if (fence !== undefined) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && marker[2].trim() === "") {
+        fence = undefined
+      }
+    } else if (marker) {
+      fence = marker[1]
+    } else {
+      const heading = versionHeading.exec(line)
+      if (heading) {
+        if (collecting) break
+        collecting = heading[1] === wantedVersion
+        continue
+      }
+    }
+    if (collecting) notes.push(line)
+  }
+  return collecting ? notes.join("\n").trim() : undefined
+}
+
 const sections = []
 for (const changelog of changelogs) {
   let contents
@@ -42,13 +71,11 @@ for (const changelog of changelogs) {
   } catch {
     fail(`${changelog} cannot be read`)
   }
-  const [heading, ...versions] = contents.split(/^## /mu)
-  const section = versions.find((text) => text.split("\n", 1)[0].trim() === version)
-  if (section === undefined) fail(`${changelog} has no section for ${version}`)
-  const firstLine = section.indexOf("\n")
-  const notes = firstLine < 0 ? "" : section.slice(firstLine + 1).trim()
+  const notes = notesForVersion(contents, version)
+  if (notes === undefined) fail(`${changelog} has no section for ${version}`)
   if (notes.length > 0 && notes !== "No changes in this release.") {
-    sections.push({ name: heading.split("\n")[0].replace(/^# /u, "").trim(), notes })
+    const [heading] = contents.split("\n", 1)
+    sections.push({ name: heading.replace(/^# /u, "").trim(), notes })
   }
 }
 if (sections.length === 0) fail(`the changelogs have no release notes for ${version}`)
