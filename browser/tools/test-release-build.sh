@@ -306,7 +306,22 @@ scratch=$(<"$work/interrupted-scratch")
 [[ -s $scratch/source.tar.xz && -s $scratch/partaaaaaa && $scratch/partaaaaaa -ef $source_prefix.tar.xz.part1 &&
    ! -e $source_prefix.sha256 ]] || die "the interruption did not leave a split archive and a published part"
 cp "$scratch/sha256" "$work/original-source.sha256"
-bash "$stage_source" "$folder" "$work" "$src" "$src/$output"
+# Model the first attempt's disk budget with the archive and its split copy.
+# At split time, any surviving release parts still count toward that budget.
+budget=$(du --bytes --total -- "$scratch/source.tar.xz" "$scratch"/part* | tail -n 1 | cut -f1)
+mkdir "$work/retry-stage"
+cat >"$work/retry-stage/split" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+archive=\${@: -2:1}
+used=\$(du --bytes --total -- "\$archive" $(printf %q "$source_prefix.tar.xz.part")* | tail -n 1 | cut -f1)
+split_size=\$(wc -c <"\$archive")
+((used + split_size <= $budget)) || { echo "split: source staging exceeds the first attempt's disk budget" >&2; exit 1; }
+exec $(printf %q "$(command -v split)") "\$@"
+EOF
+chmod +x "$work/retry-stage/split"
+PATH="$work/retry-stage:$PATH" bash "$stage_source" "$folder" "$work" "$src" "$src/$output"
 [[ ! -e $scratch ]] || die "staging did not reclaim populated scratch after interruption"
 cmp "$work/original-source.sha256" "$source_prefix.sha256"
 

@@ -25,12 +25,22 @@ prefix=xrio-browser-$version.source
 checksum_path=$folder/$prefix.sha256
 exec {release_lock}<"$folder"
 flock -xn "$release_lock" || die "another source stage holds $folder"
-# Reclaim the previous attempt's archive and split copy under the lock.
-# Scratch stays outside the folder that gathering checks.
+shopt -s nullglob
 scratch=$folder.source-staging
+# Unpublished hard links would keep the split bytes allocated after scratch
+# is removed. Match the link to its split file before reclaiming it.
+if [[ ! -e $checksum_path && ! -L $checksum_path && ! -L $scratch ]]; then
+  number=0
+  for part in "$scratch"/part*; do
+    number=$((number + 1))
+    target=$folder/$prefix.tar.xz.part$number
+    if [[ -f $part && ! -L $part && ! -L $target && $part -ef $target ]]; then
+      rm -- "$target"
+    fi
+  done
+fi
 rm -rf -- "$scratch"
 [[ ! -e $checksum_path && ! -L $checksum_path ]] || die "$checksum_path exists already"
-shopt -s nullglob
 
 mkdir -m 700 -- "$scratch"
 published=()
@@ -55,7 +65,7 @@ for part in "$scratch"/part*; do
   number=$((number + 1))
   target=$folder/$prefix.tar.xz.part$number
   if [[ -e $target || -L $target ]]; then
-    # A previous attempt may have installed this whole part before it stopped.
+    # Keep an existing part only if it matches the verified bytes.
     [[ -f $target && ! -L $target ]] || die "$target is not a regular file"
     cmp -s -- "$part" "$target" ||
       die "$target differs from the verified source part"
