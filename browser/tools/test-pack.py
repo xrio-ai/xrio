@@ -2701,7 +2701,7 @@ LINUX_ARCHIVE = f"xrio-browser-{VERSION}-linux-x64.tar.xz"
 
 
 class PlaceSignedMacTest(SignedApp, unittest.TestCase):
-    """infra/release/place-signed-mac.sh, as the release's draft job runs it,
+    """infra/release/place-signed-mac.sh, as the release's list job runs it,
     with this pack.py, on SignedApp's archive and app, in a release folder
     as release-files.sh writes it."""
 

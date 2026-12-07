@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Puts the signed macOS archive in place of the unsigned one among a
-# release's gathered files, for the release workflow's job draft:
+# release's gathered files, for the release workflow's job list:
 #
 #   place-signed-mac.sh <release> <name> <signed app>
 #
