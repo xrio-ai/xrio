@@ -7,7 +7,9 @@
 #
 # <folder> holds:
 # - the build's archives, one per platform, each made by
-#   browser/tools/pack.py and named xrio-browser-<version>-<platform>.tar.xz;
+#   browser/tools/release-build.sh and named
+#   xrio-browser-<version>-<platform>.tar.xz, with its record beside it,
+#   xrio-browser-<version>-<platform>.record.json;
 # - the location database the build's release is tested with, one .mmdb.gz,
 #   as DB-IP publishes it, named with letters, digits, dots, dashes and
 #   underscores, and not starting with a dot;
@@ -15,8 +17,10 @@
 #   security issue, as each weekly Chromium update does, which the release
 #   list tells each Engine.
 # Each archive and the database is copied once into <out>, a folder that
-# must not exist, and every check reads the copy, so that a file replaced in
-# <folder> meanwhile cannot pair one file's checks with another's bytes.
+# must not exist, and each record read once, and every check reads the copy,
+# so that a file replaced in <folder> meanwhile cannot pair one file's
+# checks with another's bytes. The records are not among the release's
+# files.
 #
 # It refuses, with the reason:
 # - anything in <folder> but those files, a folder or a link among them, so
@@ -27,7 +31,18 @@
 #   or inputs other than <repository>'s browser/, as browser-inputs.sh hashes
 #   them, so that a release's archives are those of the commit it is made
 #   from;
-# - no location database, or more than one;
+# - an archive without its record, or whose record does not show that it was
+#   built from an empty output directory and packed in the same run: one
+#   that is not JSON of exactly the fields release-build.sh writes, or does
+#   not give the archive's name and SHA-256, a run its output directory can
+#   be named after, the times it made that directory, built and packed, each
+#   a time that exists, in that order, and build.sh's whole record of a
+#   release build of the archive's inputs for its platform, with a revision
+#   of each dependency <repository>'s browser/patches patches; and a record
+#   without its archive;
+# - no location database, or more than one, or one that no record names as
+#   the one release-build.sh downloaded with that build, or that a record
+#   names another than;
 # - no security file, or one that says anything but yes or no.
 #
 # Then it writes <out>/SHA256SUMS, each archive's SHA-256 and name, in the
@@ -67,6 +82,11 @@ notice=$repository/apps/xrio/$notice_name
 # The line DB-IP's terms ask a user of the database to show, as the notice gives it.
 credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "$notice gives no line of DB-IP's credit"
 inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository") || die "the browser inputs of $repository cannot be hashed"
+# The dependencies the release's patches change, each of whose revisions
+# build.sh records, as browser/tools/common.sh lists them.
+# shellcheck disable=SC2016 # Expanded by the inner shell.
+dependencies=$(bash -c 'source "$1" && patched_dependencies' bash "$repository/browser/tools/common.sh") ||
+  die "the dependencies $repository's browser/patches patches cannot be listed"
 
 mkdir "$out"
 shopt -s nullglob dotglob
@@ -75,7 +95,9 @@ shopt -u nullglob dotglob
 
 archives=()
 databases=()
+declare -A records=()
 security=
+database_sha256=
 for entry in "${entries[@]}"; do
   name=${entry##*/}
   [[ -f $entry && ! -L $entry ]] || die "$name is not a regular file"
@@ -85,19 +107,26 @@ for entry in "${entries[@]}"; do
     continue
   elif [[ $name =~ $archive_name && ${BASH_REMATCH[1]} == "$version" ]]; then
     archives+=("$name=${BASH_REMATCH[2]}")
+  elif [[ $name =~ $record_name && ${BASH_REMATCH[1]} == "$version" ]]; then
+    records[${BASH_REMATCH[2]}]=$(<"$entry")
+    continue
   elif [[ $name =~ $database_name ]]; then
     databases+=("$name")
   else
-    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores and not starting with a dot, nor the file security"
+    die "$name is neither an archive of $version named xrio-browser-$version-<platform>.tar.xz, its record named xrio-browser-$version-<platform>.record.json, a location database (.mmdb.gz) named with letters, digits, dots, dashes and underscores and not starting with a dot, nor the file security"
   fi
   cp -- "$entry" "$out/$name"
 done
 ((${#archives[@]} > 0)) || die "$folder holds no archive named xrio-browser-$version-<platform>.tar.xz"
 ((${#databases[@]} == 1)) || die "$folder holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -n $security ]] || die "$folder holds no file security that says yes or no"
+database_sha256=$(sha256sum <"$out/${databases[0]}") || die "${databases[0]} cannot be read"
+database_named=0
 
 for archive in "${archives[@]}"; do
   name=${archive%=*}
+  platform=${archive#*=}
+  [[ -n ${records[$platform]+set} ]] || die "$name has no record beside it, ${name%.tar.xz}.record.json: build and pack it with browser/tools/release-build.sh"
   build_file=$(tar -xJOf "$out/$name" xrio-build.json 2>/dev/null) || die "$name has no xrio-build.json at its top"
   # The build file is JSON that pack.py writes; node reads it strictly, and
   # prints its two fields on two lines, or fails on any other shape.
@@ -111,7 +140,65 @@ for archive in "${archives[@]}"; do
   [[ $built_version == "$version" ]] || die "$name holds a build of version $built_version, not $version as named"
   [[ $built_inputs == "$inputs" ]] ||
     die "$name was built from the inputs $built_inputs, not $repository's browser/, $inputs: pack the build of this commit"
+  sha256=$(sha256sum <"$out/$name") || die "$name cannot be read"
+  # Node reads the record strictly, and prints why it does not show the
+  # archive built and packed so, or nothing; then whether it names the
+  # location database, yes or no.
+  # shellcheck disable=SC2016 # JavaScript's own template strings.
+  read_record=$(node -e '
+    const [text, name, platform, sha256, inputs, database, dependencies] = process.argv.slice(1)
+    const times = ["outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"]
+    const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
+    const hex = (length) => `[0-9a-f]{${length}}`
+    // build.sh writes these lines, as browser/tools/common.sh has it: the
+    // inputs, the variant, the revisions compiled, and what identifies the
+    // browser, the whole app and its packaging folder on macOS.
+    const identity = platform.startsWith("darwin-")
+      ? `chrome_app ${hex(64)}\nchrome_packaging ${hex(64)}`
+      : `chrome ${hex(64)}`
+    const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const revisions = dependencies.split("\n").filter((path) => path !== "")
+      .map((path) => `dependency ${literal(path)} ${hex(40)}\n`).join("")
+    const chromeBuild = new RegExp(
+      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n${revisions}${identity}\n?$`,
+    )
+    let record
+    try { record = JSON.parse(text) } catch { record = undefined }
+    const why = (() => {
+      if (typeof record !== "object" || record === null || Array.isArray(record)) return "is not a JSON object"
+      const keys = Object.keys(record).sort()
+      if (keys.join() !== [...fields].sort().join()) return `has the fields ${keys.join(", ")}, not ${fields.join(", ")}`
+      if (fields.some((field) => typeof record[field] !== "string")) return "has a field that is not a string"
+      if (record.archive !== name) return `names the archive ${record.archive}`
+      if (record.sha256 !== sha256) return `gives the SHA-256 ${record.sha256}, not ${sha256}, that of the archive`
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(record.run)) return "names no run its output directory can be named after"
+      // A time that exists reads back the same once parsed.
+      const exists = (time) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) &&
+        !Number.isNaN(Date.parse(time)) && new Date(time).toISOString() === time.replace("Z", ".000Z")
+      if (!times.every((time) => exists(record[time]))) return "gives a time that is not one, as YYYY-MM-DDThh:mm:ssZ"
+      if (times.some((time, i) => i > 0 && record[times[i - 1]] > record[time])) return `gives the times ${times.map((time) => record[time]).join(", ")}, not in the order ${times.join(", ")}`
+      if (!chromeBuild.test(record.chromeBuild)) return `gives no whole record of a release build of the inputs the archive gives for ${platform}`
+      if (record.locationDatabase !== "" && record.locationDatabase !== database) return `names another location database than the one in the folder, ${record.locationDatabase}`
+      return ""
+    })()
+    console.log(why)
+    console.log(why === "" && record.locationDatabase !== "" ? "yes" : "no")
+  ' "${records[$platform]}" "$name" "$platform" "${sha256%% *}" "$built_inputs" "${database_sha256%% *}" \
+    "$dependencies") ||
+    die "the record of $name cannot be read"
+  { read -r why && read -r names_database; } <<<"$read_record"
+  [[ -z $why ]] || die "the record of $name $why: build and pack it with browser/tools/release-build.sh"
+  [[ $names_database == no ]] || database_named=$((database_named + 1))
+  unset "records[$platform]"
 done
+for platform in "${!records[@]}"; do
+  die "$folder holds the record of an archive for $platform, xrio-browser-$version-$platform.record.json, and not the archive"
+done
+# The database is the one a run of release-build.sh downloaded, which no
+# other record names, so that the release lists the newest DB-IP published
+# when it was built.
+((database_named == 1)) ||
+  die "${databases[0]} is named by $database_named records, not one: download it with release-build.sh --location-database"
 
 (
   cd "$out"

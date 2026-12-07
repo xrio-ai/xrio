@@ -30,10 +30,11 @@ inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
 [[ $inputs != "$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$repo")" ]] ||
   fail "The copy's browser inputs are this repository's"
 
-# A release's folder, as a maintainer packs it: a stand-in for an archive of
-# the copy's build of $version that holds what release-files.sh reads of
-# one, a build file and a chrome at its top; the location database and the
-# security file.
+# A release's folder, as release-build.sh packs it: a stand-in for an
+# archive of the copy's build of $version that holds what release-files.sh
+# reads of one, a build file and a chrome at its top, with the record
+# release-build.sh writes beside it, which test-release-files.sh checks in
+# full; the location database and the security file.
 archive=xrio-browser-$version-linux-x64.tar.xz
 database=dbip-city-lite-2026-12.mmdb.gz
 mkdir "$work/packed" "$work/tree"
@@ -42,6 +43,7 @@ printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$vers
 printf 'chrome\n' >"$work/tree/chrome"
 tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome
 printf 'database' | gzip >"$work/packed/$database"
+python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$work/repo" "$inputs" "$work/packed/$database"
 echo no >"$work/packed/security"
 
 run() { # <tag>
@@ -72,7 +74,7 @@ done
 
 # A tag of another version: release-files.sh is given that version, and refuses the archive of this one.
 if run browser-150.0.7800.13; then fail "Not refused: a tag of a version the folder holds no archive of"; fi
-grep -qF "$archive is neither an archive of 150.0.7800.13 named" "$work/stderr" ||
+grep -qF "is neither an archive of 150.0.7800.13 named" "$work/stderr" ||
   fail "A tag of another version refused without saying why: $(<"$work/stderr")"
 [[ ! -s $work/outputs ]] || fail "The output sums was given though release-files.sh failed"
 

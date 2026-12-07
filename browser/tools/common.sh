@@ -568,6 +568,13 @@ building_for_mac() {
   [[ $(uname -s) == Darwin ]]
 }
 
+# Whether a name is one folder's, of letters, digits, dots, dashes and
+# underscores, starting with a letter or a digit, so that it names no other
+# folder and no command reads it as an option.
+folder_name() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+
 # The system a build is for when it names none: the one it runs on.
 host_system() {
   if building_for_mac; then echo mac; else echo linux; fi
