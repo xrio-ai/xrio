@@ -8,7 +8,8 @@
 // checked in the caller's event context. For a shell step,
 // check the run and repository scripts it names for registry uploads,
 // release commands and release API writes without an explicit draft flag.
-// The scan uses patterns. It skips comments, quoted message text and
+// The scan reads literal commands by Bash's syntax and npm's own option
+// definitions. It skips comments, quoted message text and
 // JavaScript and Python test bodies, and follows literal script names in
 // literal working directories. It does not resolve computed paths, commands
 // built through eval or variables, or non-literal strings passed to sh -c
@@ -28,7 +29,7 @@ import { createRequire } from "node:module"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
-import { commandLines, shellCommands } from "../ci-runner/shell-commands.mjs"
+import { commandLines, shellCommands, shellRedirection } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const guard = relative(root, fileURLToPath(import.meta.url))
@@ -77,7 +78,10 @@ const writeRequest =
 const releaseCommand = /\bgh\s+release\s+(?:create|edit|upload)\b/u
 const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
-const shellArgument = /(?:\\.|[^\s"';&|\\]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
+const shellRedirectionWord = `(?:\\d+|\\{[A-Za-z_]\\w*\\})?(?:${shellRedirection.source})`
+const plainShellWord = /(?:\\.|[^\s"';&|<>\\]+|"(?:\\.|[^"\\])*"|'[^']*')+/u
+const shellArgument = new RegExp(`${shellRedirectionWord}|${plainShellWord.source}`, "gu")
+const isShellRedirection = new RegExp(`^(?:${shellRedirectionWord})$`, "u")
 const npmFixtureCall = [
   "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
@@ -130,7 +134,11 @@ const shellWord = (word) =>
     if (part.startsWith("\"")) return part.slice(1, -1).replace(/\\([$`"\\])/gu, "$1")
     return part.startsWith("'") ? part.slice(1, -1) : part.slice(1)
   })
-const shellWords = (line) => [...line.matchAll(shellArgument)].map(([word]) => shellWord(word))
+const shellArguments = (line) =>
+  [...line.matchAll(shellArgument)].map(([word]) => word).filter((word, index, words) =>
+    !isShellRedirection.test(word) && !isShellRedirection.test(words[index - 1] ?? "")
+  )
+const shellWords = (line) => shellArguments(line).map(shellWord)
 const shellPrefixes = new Set([
   "!",
   "if",
@@ -142,23 +150,48 @@ const shellPrefixes = new Set([
   "do",
   "command",
   "exec",
-  "env",
   "time"
 ])
-const commandWord = (words) =>
-  words.findIndex((word) => !shellPrefixes.has(word) && !/^(?:-|[A-Za-z_]\w*=)/u.test(word))
+const envOptionsWithValues = new Set([
+  "-a",
+  "--argv0",
+  "-C",
+  "--chdir",
+  "-f",
+  "--file",
+  "-S",
+  "--split-string",
+  "-u",
+  "--unset"
+])
+
+const commandWord = (words) => {
+  let throughEnv = false
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]
+    if (/(?:^|\/)env$/u.test(word)) {
+      throughEnv = true
+    } else if (throughEnv && envOptionsWithValues.has(word)) {
+      index += 1
+    } else if (!shellPrefixes.has(word) && !/^(?:-|[A-Za-z_]\w*=)/u.test(word)) {
+      return index
+    }
+  }
+  return -1
+}
 
 // Re-read shell source passed as a literal argument to -c. The quoting
 // marks data for the outer shell, which the inner shell executes as code.
 const literalShellSource = (command) => {
-  const argumentsAsWritten = [...command.matchAll(shellArgument)].map(([word]) => word)
+  const argumentsAsWritten = shellArguments(command)
   const words = argumentsAsWritten.map(shellWord)
   const shell = commandWord(words)
   if (!/(?:^|\/)(?:bash|sh)$/u.test(words[shell] ?? "")) return undefined
   const option = words.findIndex((word, index) => index > shell && /^-[a-z]*c[a-z]*$/u.test(word))
-  const source = argumentsAsWritten[option + 1]
+  const sourceIndex = option + (words[option + 1] === "--" ? 2 : 1)
+  const source = argumentsAsWritten[sourceIndex]
   return option >= 0 && /^(?:'[^']*'|"(?:\\.|[^"$`\\])*"|\\.|[^\s"'`$\\])+$/u.test(source ?? "")
-    ? words[option + 1]
+    ? words[sourceIndex]
     : undefined
 }
 
@@ -396,7 +429,18 @@ const edits = [
     ["npm approval in a brace group", "{ npm stage approve staged-id; }"],
     ["npm approval in a command substitution", "echo \"$(npm stage approve staged-id)\""],
     ["npm approval in a backtick substitution", "echo \"`npm stage approve staged-id`\""],
-    ["npm approval in a literal shell command", "bash -c 'npm stage approve staged-id'"]
+    ["npm approval in a literal shell command", "bash -c 'npm stage approve staged-id'"],
+    ["npm approval after an input redirection", "</dev/null npm stage approve staged-id"],
+    ["npm approval after an output redirection", ">/dev/null npm stage approve staged-id"],
+    ["npm approval with a redirection among the arguments", "npm stage </dev/null approve staged-id"],
+    ["npm approval after clearing an environment variable", "env -u NODE_OPTIONS npm stage approve staged-id"],
+    ["npm approval after env changes the directory", "env --chdir /tmp npm stage approve staged-id"],
+    [
+      "npm approval in a case arm inside a command substitution",
+      "echo \"$(case ready in ready) npm stage approve staged-id;; esac)\""
+    ],
+    ["npm approval in a literal Bash command after the option boundary", "bash -c -- 'npm stage approve staged-id'"],
+    ["npm approval in a literal sh command after the option boundary", "sh -c -- 'npm stage approve staged-id'"]
   ].map(([name, command]) => [
     name,
     "infra/release/publish-npm.sh",
