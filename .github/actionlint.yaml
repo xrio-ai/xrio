@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# actionlint's settings, read by infra/ci-runner/check-workflows.sh.
+self-hosted-runner:
+  # Our own runners' label, which the jobs that run on them ask for.
+  labels:
+    - xrio-bench
+paths:
+  # GitHub's workflow syntax gives concurrency a key queue, which
+  # release-pr.yml sets, and the pinned actionlint, its newest release, does
+  # not know it yet. So that one message is passed over in that one file, and
+  # every other key there is still checked. It goes when a release of
+  # actionlint knows the key, which check-workflows.sh's version, when it
+  # moves, is read again for.
+  .github/workflows/release-pr.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
