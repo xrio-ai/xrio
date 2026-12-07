@@ -666,6 +666,19 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
+  // Only a build for Linux or ChromeOS applies a Persona. Elsewhere a Session
+  // presents the machine itself, so a Persona given there is refused rather
+  // than accepted and left unapplied, which would tell the caller a device is
+  // presented. It is refused first, so that a request with one hears why
+  // whatever else it holds.
+#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+  if (persona) {
+    callback->sendFailure(Response::InvalidParams(
+        "persona: this build applies no Persona; a Session on this system "
+        "presents the machine itself, so make it without one"));
+    return;
+  }
+#endif
   // Only a proxy can carry the context's UDP, the machine never does, and
   // only one its pages' UDP sockets can use.
   if (proxy_carries_udp.value_or(false) &&
@@ -675,17 +688,6 @@ void SessionContextHandler::CreateSessionContext(
         "HTTP proxy given by its IP address, with no fallback after it"));
     return;
   }
-  // Only a build for Linux applies a Persona. Elsewhere a Session presents the
-  // machine itself, so a Persona given there is refused rather than accepted
-  // and left unapplied, which would tell the caller a device is presented.
-#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
-  if (persona) {
-    callback->sendFailure(Response::InvalidParams(
-        "persona: this build applies no Persona; a Session on this system "
-        "presents the machine itself, so make it without one"));
-    return;
-  }
-#endif
   // Without a Persona, the Session presents the machine itself, and only its
   // own settings are checked.
   std::optional<AdmittedPersona> admitted;
