@@ -7,7 +7,7 @@ import { join, sep } from "node:path"
 import { keyText, Place } from "../src/ConfigFile.ts"
 import { joinedAsWritten } from "../src/Folders.ts"
 import { comparable, engineOptionsFor, pathSettings, valuesOf } from "../src/Settings.ts"
-import { settingsRead } from "./ReadSettings.ts"
+import { settingsRead, settingsReadOrProblem } from "./ReadSettings.ts"
 
 // Written to run on Windows too: every path is made with this system's separator, and a link to a folder is a
 // junction there, which needs no privilege.
@@ -71,6 +71,20 @@ const engineIn = (root: string, args: ReadonlyArray<string>, platform: NodeJS.Pl
  * is spelled through the folder itself, and a link stands only before a file that is there.
  */
 const linksRefusedAtTheirEnd = process.platform === "win32"
+
+/**
+ * The problem the settings read with `args` in `folder` are refused with on `platform`, or "taken"; on Windows with
+ * the variables its folders are read from, each a full path of Windows' that names nothing here.
+ */
+const problemIn = (folder: string, args: ReadonlyArray<string>, platform: NodeJS.Platform) =>
+  Effect.map(
+    settingsReadOrProblem(
+      { workingDirectory: folder, platform, home: folder },
+      args,
+      platform === "win32" ? { XDG_CONFIG_HOME: "C:\\config", LOCALAPPDATA: "C:\\local" } : {}
+    ),
+    ({ problem }) => Option.match(problem, { onNone: () => "taken", onSome: ({ message }) => message })
+  )
 
 /**
  * The flags that name the browser and the location database in `folder`, and the browser directory `directory`,
@@ -171,20 +185,47 @@ describe("path settings", () => {
     Effect.gen(function*() {
       const { first, link, root } = yield* folders
       const via = linksRefusedAtTheirEnd ? first : link
-      // The system refuses a file followed by a separator, as a folder that is not there.
-      const asFolder = `${join(first, "chrome")}${sep}`
-      const engine = yield* engineIn(root, ["--browser", asFolder])
-      assert.strictEqual(engine.options.browser.executablePath, asFolder)
-      const file = yield* engineIn(root, ["--browser", join(first, "chrome")])
-      assert.notDeepEqual(engine.compared.values["browser"], file.compared.values["browser"])
-      // One not made yet: its folder resolved and the separator kept, so that a file made there later is refused
-      // as the path as written refuses it, rather than run.
-      const later = yield* engineIn(root, ["--browser", `${via}${sep}later${sep}`])
-      assert.strictEqual(later.options.browser.executablePath, `${join(first, "later")}${sep}`)
+      // On Windows, where through a share a file opens by a name with a separator at its end, a file a setting names
+      // so is refused before anything opens it (SettingsWindowsPaths.test.ts); elsewhere the separator is kept.
+      if (!linksRefusedAtTheirEnd) {
+        // The system refuses a file followed by a separator, as a folder that is not there.
+        const asFolder = `${join(first, "chrome")}${sep}`
+        const engine = yield* engineIn(root, ["--browser", asFolder])
+        assert.strictEqual(engine.options.browser.executablePath, asFolder)
+        const file = yield* engineIn(root, ["--browser", join(first, "chrome")])
+        assert.notDeepEqual(engine.compared.values["browser"], file.compared.values["browser"])
+        // One not made yet: its folder resolved and the separator kept, so that a file made there later is refused
+        // as the path as written refuses it, rather than run.
+        const later = yield* engineIn(root, ["--browser", `${via}${sep}later${sep}`])
+        assert.strictEqual(later.options.browser.executablePath, `${join(first, "later")}${sep}`)
+      }
       // A folder that exists is one value with or without a separator after it.
       const directory = yield* engineIn(root, ["--browser-directory", `${via}${sep}`])
       assert.strictEqual(Option.getOrThrow(directory.settings.browserDirectory), first)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "refuse on Windows a path from a drive's current folder or from the current drive's root, as written, and take it elsewhere",
+    () =>
+      Effect.gen(function*() {
+        const { root } = yield* folders
+        const why = "it is not fully qualified, so Windows would read it from this process's current folder on that "
+          + "drive, or from the root of its current drive: name it in full, as C:\\folder"
+        const cases = [
+          ["--location-database", "C:location.mmdb"],
+          ["--location-database", "\\location.mmdb"],
+          ["--browser-directory", "C:browsers"],
+          ["--state-directory", "\\state"],
+          // A drive's letter and a colon has no separator, but is not looked up in PATH as a name alone.
+          ["--browser", "C:chrome.exe"]
+        ] as const
+        for (const [flag, path] of cases) {
+          assert.strictEqual(yield* problemIn(root, [flag, path], "win32"), `${flag} cannot be used: ${why}`, path)
+          // Elsewhere a backslash and a colon are a name's characters, read from the working directory.
+          assert.strictEqual(yield* problemIn(root, [flag, path], "linux"), "taken", path)
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   // A link to a file asks for a privilege on Windows, where no program is known by the name it is started by.
   it.effect.skipIf(process.platform === "win32")(

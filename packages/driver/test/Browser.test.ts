@@ -305,6 +305,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("writeLocalState", (it)
     }).pipe(Effect.scoped))
 })
 
+describe("searchPathOf", () => {
+  it("reads the search path by its name in any letter case on Windows, and as PATH alone elsewhere", () => {
+    const spelledAsWindows = Browser.environmentFrom({ Path: "C:\\Windows\\system32", SystemRoot: "C:\\Windows" })
+    assert.strictEqual(Browser.searchPathOf(spelledAsWindows, "win32"), "C:\\Windows\\system32")
+    assert.isUndefined(Browser.searchPathOf(spelledAsWindows, "linux"))
+    const spelledAsLinux = Browser.environmentFrom({ PATH: "/usr/bin" })
+    assert.strictEqual(Browser.searchPathOf(spelledAsLinux, "win32"), "/usr/bin")
+    assert.strictEqual(Browser.searchPathOf(spelledAsLinux, "linux"), "/usr/bin")
+    assert.isUndefined(Browser.searchPathOf({}, "win32"))
+  })
+})
+
 describe("environmentFrom", () => {
   it("keeps what a browser needs and drops everything else", () => {
     const environment = Browser.environmentFrom({

@@ -7,13 +7,15 @@ import { type Reads, readSettings, settingsFlags } from "../src/Settings.ts"
 /**
  * The settings `xrio` reads with the command line `args` and the variables
  * `env`, at `place`, with no `--config`, as every command reads them
- * (`readSettings`), or the problem they are refused with, if that is how
- * they end: the config files are those `place` holds, if any.
+ * (`readSettings`), with `options` as a command gives them, or the problem
+ * they are refused with, if that is how they end: the config files are those
+ * `place` holds, if any.
  */
 export const settingsReadOrProblem = (
   place: Whereabouts,
   args: ReadonlyArray<string>,
-  env: Readonly<Record<string, string>> = {}
+  env: Readonly<Record<string, string>> = {},
+  options: { readonly resolveDefault?: boolean } = {}
 ) =>
   Effect.gen(function*() {
     const found: Array<Reads> = []
@@ -22,7 +24,7 @@ export const settingsReadOrProblem = (
       "probe",
       { settings: settingsFlags },
       ({ settings: flags }) =>
-        readSettings(Option.none(), flags).pipe(
+        readSettings(Option.none(), flags, options).pipe(
           Effect.tap(({ reads }) => Effect.sync(() => found.push(reads))),
           Effect.tapError((problem) => Effect.sync(() => problems.push(problem)))
         )

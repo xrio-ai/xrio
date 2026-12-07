@@ -194,6 +194,21 @@ export const environmentFrom = (source: Readonly<Record<string, string | undefin
   )
 
 /**
+ * The search path `environment` gives a launch, by its variable's name as
+ * `platform` reads it: on Windows in any letter case, since Windows reads a
+ * variable's name so and gives it as `Path` by default, and elsewhere as
+ * `PATH` alone. `environmentFrom` keeps each name as it was spelled, so a
+ * lookup of `PATH` alone there finds none.
+ */
+export const searchPathOf = (
+  environment: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform
+): string | undefined =>
+  platform === "win32"
+    ? Object.entries(environment).find(([name]) => name.toUpperCase() === "PATH")?.[1]
+    : environment["PATH"]
+
+/**
  * How a system's Chromium is given its temporary directory: the variable it
  * reads, and the room the socket its ProcessSingleton makes there takes.
  */

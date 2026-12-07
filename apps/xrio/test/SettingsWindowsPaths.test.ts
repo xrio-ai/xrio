@@ -5,11 +5,11 @@ import { WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
 import { Effect, Option, Result } from "effect"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { folderNameOf } from "xrio-contract/windows"
+import { folderNameOf, nameOf } from "xrio-contract/windows"
 import { Place } from "../src/ConfigFile.ts"
 import { browserFileOf, engineOptionsFor, valuesOf } from "../src/Settings.ts"
 import { settingsReadOrProblem } from "./ReadSettings.ts"
@@ -41,11 +41,20 @@ const pipeOfOwn = (label: string) =>
 /** Time for the pipe's server to take a connection anything made. */
 const connectionTime = Effect.promise(() => setTimeout(1_000))
 
-/** The settings read in `root` with `args`, with a state directory of their own, and the problem, if refused. */
-const readIn = (root: string, args: ReadonlyArray<string>) =>
+/**
+ * The settings read in `root` with `args`, with a state directory of their own, as a command that starts a browser
+ * reads them unless `options` says otherwise, and the problem, if refused.
+ */
+const readIn = (
+  root: string,
+  args: ReadonlyArray<string>,
+  options: { readonly resolveDefault?: boolean } = {}
+) =>
   settingsReadOrProblem(
     { workingDirectory: root, platform: process.platform, home: root },
-    ["--state-directory", join(root, "state"), ...args]
+    ["--state-directory", join(root, "state"), ...args],
+    {},
+    options
   )
 
 /** The problem the settings read in `root` with `args` are refused with, or "taken" where they are not. */
@@ -75,12 +84,12 @@ const engineOptionsIn = (root: string, args: ReadonlyArray<string>) =>
   })
 
 /**
- * What the contract's rule on Windows' reading says of `path`, a pipe's name, as Windows reads it
- * (`folderNameOf`), failing the case where it takes it.
+ * What the contract's rule on Windows' reading says of `path`, as Windows reads it, by `rule`, a folder's
+ * (`folderNameOf`) unless the case gives a file's (`nameOf`), failing the case where it takes it.
  */
-const ruleOf = (path: string) =>
+const ruleOf = (path: string, rule: typeof folderNameOf = folderNameOf) =>
   Effect.map(WindowsSecurity.reading(path), (reading) => {
-    const named = folderNameOf(path, reading)
+    const named = rule(path, reading)
     assert.strictEqual(named._tag, "Refused", path)
     return named._tag === "Refused" ? named.reason : ""
   })
@@ -118,6 +127,7 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       mkdirSync(shared)
       icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
       const problem = yield* refusedIn(root, ["--browser-directory", join(shared, "browsers")])
+      assert.isFalse(existsSync(join(shared, "browsers")))
       assert.include(
         problem,
         `--browser-directory cannot be used: the folder it is in, ${
@@ -219,11 +229,125 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       const ends = [yield* lookedUp(`${entry};${holds}`), yield* lookedUp(entry)]
       yield* connectionTime
       assert.strictEqual(served.connections(), 0)
-      const passed = `${entry}\\chrome.exe`
       assert.deepStrictEqual(ends, [
         `taken: ${JSON.stringify(join(holds, "chrome.exe"))}`,
-        `The browser chrome.exe is in none of PATH's folders, ${entry}. Not looked at, as Windows would not open it as `
-        + `written: ${passed}, since ${yield* ruleOf(passed)}. Name it by its path, or put it in one of them`
+        `The browser chrome.exe is in none of PATH's folders, ${entry}. Passed over, as Windows would not read it as `
+        + `written: ${entry}, since ${yield* ruleOf(entry)}. Name it by its path, or put it in one of them`
       ])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "pass over a search path's relative entry, which Windows reads from this process's current folder, and take the next",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* folder
+        for (const held of ["tools", "bin"]) {
+          mkdirSync(join(root, held))
+          writeFileSync(join(root, held, "chrome.exe"), "")
+        }
+        const place = { workingDirectory: root, platform: process.platform, home: root }
+        const found = yield* browserFileOf("chrome.exe", `tools;${join(root, "bin")}`).pipe(
+          Effect.provideService(Place, place)
+        )
+        assert.strictEqual(found, join(root, "bin", "chrome.exe"))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("refuse a browser found in the search path as a link to a pipe, before anything follows it, connecting to none", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const pipe = yield* pipeOfOwn("search-link")
+      const holds = join(root, "bin")
+      mkdirSync(holds)
+      const link = join(holds, "chrome.exe")
+      symlinkSync(pipe.path, link, "file")
+      const place = { workingDirectory: root, platform: process.platform, home: root }
+      const ends = [yield* outcomeOf(browserFileOf("chrome.exe", holds).pipe(Effect.provideService(Place, place)))]
+      yield* connectionTime
+      assert.strictEqual(pipe.served.connections(), 0)
+      assert.deepStrictEqual(ends, [`The browser ${link} cannot be used: ${linkAtEnd(false)}`])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuse a location database below a part Windows reads as a device, naming the part, before it is opened", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      writeFileSync(join(root, "chrome.exe"), "")
+      const device = join(root, "NUL")
+      const database = join(device, "location.mmdb")
+      assert.strictEqual(
+        yield* outcomeOf(
+          engineOptionsIn(root, ["--browser", join(root, "chrome.exe"), "--location-database", database])
+        ),
+        `The location database ${database} cannot be used: its part ${device}: ${yield* ruleOf(device)}`
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "refuse a browser, a location database and a browser directory that Windows and Node read as two entries, ending in a period",
+    () =>
+      Effect.gen(function*() {
+        const root = yield* folder
+        // `bin` and `bin.` are two folders, each with its own browser and database; Windows reads `bin.\chrome.exe` as
+        // `bin\chrome.exe`, and Node's file calls open `bin.\chrome.exe`.
+        for (const made of ["bin", "bin."]) {
+          mkdirSync(win32.toNamespacedPath(join(root, made)))
+          writeFileSync(win32.toNamespacedPath(join(root, made, "chrome.exe")), made)
+          writeFileSync(win32.toNamespacedPath(join(root, made, "location.mmdb")), made)
+        }
+        const dotted = join(root, "bin.")
+        const ends = [
+          yield* outcomeOf(engineOptionsIn(root, ["--browser", join(dotted, "chrome.exe")])),
+          yield* outcomeOf(
+            engineOptionsIn(root, [
+              "--browser",
+              join(root, "bin", "chrome.exe"),
+              "--location-database",
+              join(dotted, "location.mmdb")
+            ])
+          ),
+          yield* refusedIn(root, ["--browser-directory", dotted])
+        ]
+        for (const end of ends) assert.include(end, ", another entry: name it as Windows reads it")
+        assert.match(ends[0] ?? "", /^The browser /u)
+        assert.match(ends[1] ?? "", /^The location database /u)
+        assert.match(ends[2] ?? "", /^--browser-directory cannot be used: /u)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("refuse a browser and a location database written with a separator at the end, on a drive and through a share", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      writeFileSync(join(root, "chrome.exe"), "")
+      writeFileSync(join(root, "location.mmdb"), "")
+      // Through a share Windows opens a file by a name with a separator at its end; refused before anything opens it.
+      const share = `\\\\localhost\\${root[0]}$\\${root.slice(3)}`
+      for (const base of [root, share]) {
+        const browser = `${join(base, "chrome.exe")}\\`
+        assert.strictEqual(
+          yield* outcomeOf(engineOptionsIn(root, ["--browser", browser])),
+          `The browser ${browser} cannot be used: ${yield* ruleOf(browser, nameOf)}`
+        )
+        const database = `${join(base, "location.mmdb")}\\`
+        assert.strictEqual(
+          yield* outcomeOf(
+            engineOptionsIn(root, ["--browser", join(root, "chrome.exe"), "--location-database", database])
+          ),
+          `The location database ${database} cannot be used: ${yield* ruleOf(database, nameOf)}`
+        )
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("take, for a command that starts no browser, a browser directory its door refuses, as written and unopened", () =>
+    Effect.gen(function*() {
+      const root = yield* folder
+      const shared = join(root, "shared")
+      mkdirSync(shared)
+      icacls(shared, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+      const directory = join(shared, "browsers")
+      const read = yield* readIn(root, ["--browser-directory", directory], { resolveDefault: false })
+      assert.isTrue(Option.isNone(read.problem))
+      const reads = Option.getOrThrow(read.reads)
+      assert.deepStrictEqual(reads.browserDirectory.value, Option.some(directory))
+      assert.isFalse(existsSync(directory))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

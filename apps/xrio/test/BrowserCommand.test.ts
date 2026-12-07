@@ -3806,9 +3806,9 @@ describe.runIf(process.platform === "win32")("the browser directory's setting on
       // Written with either separator, as the path module splits on both.
       for (const [part, separator] of [[".", "\\"], ["..", "\\"], [".", "/"], ["..", "/"]] as const) {
         const directory = `${win32.toNamespacedPath(parent)}\\new${separator}${part}${separator}browsers`
-        // The setting's resolution, refused, gives the path as written, not one with the part read away, which the
-        // look for a default build and the browser directory's open then refuse by the rule on Windows' reading and
-        // Node's, in words that name Node's reading, without the part.
+        // The browser directory's door refuses it as the settings are read, by the rule on Windows' reading and
+        // Node's, in words that name Node's reading, without the part, which is what `config show` gives; the
+        // directory's own open refuses it the same way.
         const named = `Node, which opens it, reads it as ${win32.toNamespacedPath(directory)}`
         const shown = yield* xrio(["config", "show", "--browser-directory", directory])
         assert.strictEqual(shown.code, usageError, shown.stderr)

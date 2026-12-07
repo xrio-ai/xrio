@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Result } from "effect"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { Effect, FileSystem, Result } from "effect"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs"
 import { lstat, realpath } from "node:fs/promises"
 import { release, tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -55,6 +65,11 @@ const linkAtEnd = "it is a link or a junction, so what the resolve opens at its 
  */
 const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is "
   + "not read before the path is resolved: name what it leads to"
+
+/** Why the walk refuses a link or a junction at `part` that appeared after the door read the path, following it not. */
+const appeared = (part: string) =>
+  `${part} became a link or a junction after the path was read, so what the resolve opens there is what it leads to, `
+  + "which is not read before the path is resolved: name what it leads to"
 
 /** The ways in of a folder of `xrio`'s own, which read the folder that holds it before anything resolves the path. */
 const foldersOpened = {
@@ -353,12 +368,69 @@ describe.runIf(onWindows)(
           const given = join(device, "state")
           const reason = reasonOf({ given: device, answer: "\\\\.\\NUL", refused: "noDisk" })
           // Windows reads the folder that holds it, by the full path, as the entry named `NUL`, which is missing, so
-          // the folder above is read in its place; then each way in refuses the part by Windows' reading of it alone,
-          // as the walk to the missing folder reaches it.
-          for (const wayIn of [waysIn.openStateDirectory, waysIn.systemPath]) {
-            const refused = yield* Effect.flip(wayIn(given))
-            assert.deepStrictEqual([refused.path, refused.reason], [device, reason])
+          // the folder above is read in its place; then the state directory's open refuses the part by Windows'
+          // reading of it alone, as the walk to the missing folder reaches it, and the ways in of a path a setting
+          // names refuse the path itself by that part, before the walk, so that the setting is refused with it.
+          const refused = yield* Effect.flip(waysIn.openStateDirectory(given))
+          assert.deepStrictEqual([refused.path, refused.reason], [device, reason])
+          for (const wayIn of [waysIn.systemPath, waysIn.ownFolderPath]) {
+            const refusedAsSetting = yield* Effect.flip(wayIn(given))
+            assert.deepStrictEqual(
+              [refusedAsSetting.path, refusedAsSetting.reason],
+              [given, `its part ${device}: ${reason}`]
+            )
           }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "refuses a link or a junction that appears at a missing part after the door read the path, following neither, connecting to none",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const pipe = `xrio-storage-appeared-${process.pid}-${Date.now()}`
+          const served = yield* servedPipe(pipe)
+          const parent = realpathSync.native(yield* folder)
+          const target = join(parent, "target")
+          mkdirSync(target)
+          // Each link is made once, as the walk reads the missing part, after the door found nothing there.
+          const appearing = (part: string, make: () => void): FileSystem.FileSystem => {
+            let made = false
+            return {
+              ...fileSystem,
+              readLink: (at) =>
+                Effect.suspend(() => {
+                  if (at === part && !made) {
+                    made = true
+                    make()
+                  }
+                  return fileSystem.readLink(at)
+                })
+            }
+          }
+          const cases = [
+            ["junction", (part: string) => symlinkSync(target, part, "junction")],
+            ["to-pipe", (part: string) => symlinkSync(`\\\\.\\pipe\\${pipe}`, part, "file")]
+          ] as const
+          for (const [name, make] of cases) {
+            const part = join(parent, `${name}-file`)
+            const resolved = yield* Effect.flip(
+              Storage.systemPath(join(part, "x")).pipe(
+                Effect.provideService(FileSystem.FileSystem, appearing(part, () => make(part)))
+              )
+            )
+            assert.deepStrictEqual([resolved._tag, resolved.reason], ["PathRefused", appeared(part)], name)
+            const folderPart = join(parent, `${name}-folder`)
+            const opened = yield* Effect.flip(
+              Storage.openStateDirectory(join(folderPart, "state")).pipe(
+                Effect.provideService(FileSystem.FileSystem, appearing(folderPart, () => make(folderPart)))
+              )
+            )
+            assert.deepStrictEqual([opened.path, opened.reason], [folderPart, appeared(folderPart)], name)
+          }
+          assert.deepStrictEqual(readdirSync(target), [])
+          yield* connectionTime
+          assert.strictEqual(served.connections(), 0)
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 
