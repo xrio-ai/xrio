@@ -3369,14 +3369,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const recordings = yield* makeRecordings
 
   /**
-   * Judges a page read in `mode`, from its HTML and, where a browser laid
-   * it out, the sizes at which it draws the elements named for a CAPTCHA, of
-   * those drawn at least as large as the Verdict reads (`captchasDrawn`),
-   * and gives it as inspected, to render from the same parse while the scope
-   * stays open.
+   * Judges a page read in `mode`, at `source.url`, which the Fetch reached
+   * from `askedFor`, the address it asked for, from its HTML and, where a
+   * browser laid it out, the sizes at which it draws the elements named for
+   * a CAPTCHA, of those drawn at least as large as the Verdict reads
+   * (`captchasDrawn`), and gives it as inspected, to render from the same
+   * parse while the scope stays open.
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
+    askedFor: string,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>
@@ -3385,6 +3387,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const inspected = yield* content.inspect(source, { mode })
     const verdict = Verdict.judge({
       _tag: "Loaded",
+      url: source.url,
+      askedFor,
       status: response.status,
       signals: inspected.signals,
       refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader),
@@ -3397,10 +3401,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /** The Verdict of a page read in `mode`, whose parse is let go at once. */
   const judge = (
     source: Content.Source,
+    askedFor: string,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>
-  ) => Effect.scoped(Effect.map(inspect(source, response, mode, captchasDrawn), ({ verdict }) => verdict))
+  ) => Effect.scoped(Effect.map(inspect(source, askedFor, response, mode, captchasDrawn), ({ verdict }) => verdict))
 
   /**
    * Reads the page's current document and judges it: for a PDF, the HTML
@@ -3437,7 +3442,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         response,
         pdf,
         drawnSizes,
-        ...yield* keep(inspect(source, response, "headless", drawnSizes))
+        ...yield* keep(inspect(source, request.url, response, "headless", drawnSizes))
       }
     }
   )
@@ -4850,7 +4855,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ? { html, url, rawHtml: served.text }
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
-      const { verdict, inspected } = yield* keep(inspect(source, { status, headers }, "http", []))
+      const { verdict, inspected } = yield* keep(inspect(source, request.url, { status, headers }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {
@@ -5771,7 +5776,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const retainedBlock = Effect.fn("Fetcher.retainedBlock")(function*() {
         const { drawnSizes, html, navigation } = retained
         if (navigation.response === undefined) return undefined
-        return yield* judge({ html, url: navigation.url }, navigation.response, "headless", drawnSizes).pipe(
+        return yield* judge({ html, url: navigation.url }, request.url, navigation.response, "headless", drawnSizes).pipe(
           Effect.map((verdict) => isBlock(verdict) ? verdict : undefined),
           Effect.orElseSucceed(() => undefined)
         )
@@ -5892,7 +5897,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const verdict = operationError !== undefined ? "error" : navigation.response === undefined
         ? "timeout"
-        : yield* judge({ html, url }, navigation.response, "headless", drawnSizes).pipe(Effect.catch((error) => {
+        : yield* judge({ html, url }, request.url, navigation.response, "headless", drawnSizes).pipe(Effect.catch((error) => {
           operationError = recordFailure(error)
           return Effect.succeed("error" as const)
         }))

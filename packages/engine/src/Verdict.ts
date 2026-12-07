@@ -12,6 +12,14 @@ export type Attempt =
   /** The page loaded, with the HTTP status of its document and what it shows. */
   | {
     readonly _tag: "Loaded"
+    /** The address of the document judged, where the page went to. */
+    readonly url: string
+    /**
+     * The address the Fetch asked for. A document at another address came
+     * from it by a redirect, or by a page that replaced itself, as a refused
+     * page does once its check has run.
+     */
+    readonly askedFor: string
     readonly status: number
     readonly signals: Content.PageSignals
     /** The delay of the response's `Refresh` header, when it has one (see `Content.refreshDelayOf`). */
@@ -63,6 +71,59 @@ export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boo
 // however thin.
 const asksOnlyForCredentials = (attempt: Loaded): boolean =>
   attempt.status === 401 && (attempt.asksForAuthentication || attempt.signals.passwordField)
+
+// The words with which an address names a check for bots: "bot" as in
+// "from=bot-detection", "botDetection" or "is_bot", and so "robot" and
+// "captcha". "challenge" is not among them, since ordinary sign-in flows name
+// their own steps so, as a password step or a code challenge.
+const botCheckWords: ReadonlySet<string> = new Set([
+  "bot",
+  "bots",
+  "robot",
+  "robots",
+  "captcha",
+  "recaptcha",
+  "hcaptcha",
+  "antibot"
+])
+
+/**
+ * The words of an address's host, path and query, its query's names and
+ * values decoded, in lower case: split wherever a letter or digit ends, and
+ * where a lowercase letter meets a capital. None for an address that does not
+ * parse.
+ */
+const wordsOf = (address: string): ReadonlySet<string> => {
+  const url = URL.parse(address)
+  if (url === null) return new Set()
+  const parts = [url.hostname, url.pathname, ...[...url.searchParams].flat()]
+  return new Set(
+    parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "")
+  )
+}
+
+/** Whether two addresses name the same document, whatever their fragments. */
+const sameDocument = (one: string, other: string): boolean => {
+  const [a, b] = [URL.parse(one), URL.parse(other)]
+  if (a === null || b === null) return one === other
+  a.hash = ""
+  b.hash = ""
+  return a.href === b.href
+}
+
+/**
+ * Whether the page is a sign-in page a site sent its visitor to as a bot: it
+ * has a password field, as a sign-in form has; the page asked for led to it,
+ * by a redirect or by replacing itself, as a refused page does; and its
+ * address names a check for bots in a word the address asked for does not
+ * hold, so that the sign-in a page about bots redirects to, whose address
+ * carries the page's own, is not one.
+ */
+const signsInABot = ({ askedFor, signals, url }: Loaded): boolean => {
+  if (!signals.passwordField || sameDocument(url, askedFor)) return false
+  const asked = wordsOf(askedFor)
+  return [...wordsOf(url)].some((word) => botCheckWords.has(word) && !asked.has(word))
+}
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -152,6 +213,21 @@ const blockOf = (attempt: Loaded): Verdict => {
  * password field a block: that is a sign-in page, which may say access is
  * restricted.
  *
+ * But a sign-in page the site sent its visitor to as a bot is `blocked`,
+ * whatever its status: the page asked for led to it, by a redirect or by
+ * replacing itself, as a refused page does once its check has run, and its
+ * address names a check for bots, "bot", "bots", "robot", "robots",
+ * "captcha", "recaptcha", "hcaptcha" or "antibot" as a word of its host,
+ * path or query, split where letters and digits end and where a lowercase
+ * letter meets a capital, that the
+ * address asked for does not hold, as `?from=bot-detection` does. The site
+ * then serves its page only to a visitor who signs in. An ordinary sign-in
+ * redirect names no such word, and is a sign-in page as before; one whose
+ * word comes from the address asked for, as a page about bots that sends
+ * its visitor to sign in with `?next=` and that page's path, is too. An
+ * address may name such a word for another reason, as a site's own robot
+ * pages do, and a sign-in page reached so is read as a block too.
+ *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
  * credentials, and is no block, whatever it says. A CAPTCHA drawn over a
@@ -185,6 +261,7 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
+  if (signsInABot(attempt)) return "blocked"
   if (standsInForTheSite(attempt)) return blockOf(attempt)
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0) return "empty"
