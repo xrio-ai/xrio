@@ -669,8 +669,9 @@ void SessionContextHandler::CreateSessionContext(
   // Only a build for Linux or ChromeOS applies a Persona. Elsewhere a Session
   // presents the machine itself, so a Persona given there is refused rather
   // than accepted and left unapplied, which would tell the caller a device is
-  // presented. It is refused first, so that a request with one hears why
-  // whatever else it holds.
+  // presented. It is refused before the command's other checks, so that a
+  // request with one hears why whatever its other settings ask; only
+  // DevTools' decoding of the parameters' types comes before it.
 #if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
   if (persona) {
     callback->sendFailure(Response::InvalidParams(

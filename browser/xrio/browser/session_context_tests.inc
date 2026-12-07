@@ -989,9 +989,9 @@ constexpr char kNoPersonaApplied[] =
 // the machine itself. It refuses every Persona it is given, a valid Windows
 // one among them, and makes no context for it, rather than accept it and
 // apply nothing, while a Session without a Persona is made. The Persona is
-// refused before any other setting is checked, so that a request with one
-// hears why whatever else it holds, as one whose proxyCarriesUdp no proxy
-// could carry.
+// refused before the command's other checks, so that a request with one
+// hears why whatever its other settings ask, as one whose proxyCarriesUdp no
+// proxy could carry.
 TEST_F(SessionContextTest, RefusesEveryPersonaWhereNoneIsApplied) {
   auto persona =
       base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
