@@ -480,8 +480,9 @@ class PackTest(unittest.TestCase):
     def test_refuses_older_fft2d_or_truncated_aom_and_ffmpeg_even_when_recorded(self):
         alterations = {
             "2-dim fixture": "You may distribute this ORIGINAL package",
-            "Alliance for Open Media Patent License 1.0": "Alliance for Open Media Patent License",
-            "GNU Lesser General Public License": "GNU Lesser",
+            "Copyright terms fixture.": "",
+            "Patent terms fixture.": "",
+            "LGPL terms fixture.": "",
         }
         for source in sorted(BUILT_LICENSES):
             for original, replacement in alterations.items():
@@ -2922,7 +2923,10 @@ class LicenseParsingTest(unittest.TestCase):
             first, second = generator.sample(range(len(packages)), 2)
             packages[second]["name"] = packages[first]["name"]
             name = packages[first]["name"]
-            expected = {sha256(texts[index]["extractedText"].encode()) for index in (first, second)}
+            expected = {
+                sha256(text["extractedText"].encode()) for package, text in zip(packages, texts)
+                if package["name"] == name
+            }
             generator.shuffle(texts)
             self.assertEqual(pack.spdx_digests(document)[name], expected)
             del texts[next(i for i, entry in enumerate(texts) if entry["licenseId"] == packages[second]["licenseConcluded"])]

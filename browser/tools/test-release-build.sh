@@ -239,6 +239,30 @@ grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it
 grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_BUILD.txt" ||
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
+tar -xJOf "$folder/$name.tar.xz" xrio-browser.spdx.json | (
+  cd "$repo/apps/xrio"
+  # Use the CLI package's pinned Ajv and the SPDX project's draft 7 schema.
+  node --input-type=module -e '
+    import assert from "node:assert/strict"
+    import { readFileSync } from "node:fs"
+    import { Ajv } from "ajv/dist/ajv.js"
+
+    const schema = JSON.parse(readFileSync(process.argv[1], "utf8"))
+    const spdx = JSON.parse(readFileSync(0, "utf8"))
+    const validate = new Ajv({ strict: false, validateFormats: false }).compile(schema)
+    assert.ok(validate(spdx), JSON.stringify(validate.errors))
+    const fileChecksumsAreValid = (document) => validate(document) &&
+      document.files.every(({ checksums }) => checksums.some(({ algorithm }) => algorithm === "SHA1"))
+    assert.ok(fileChecksumsAreValid(spdx))
+    for (const algorithm of [undefined, "SHA-1"]) {
+      const invalid = structuredClone(spdx)
+      const checksums = invalid.files[0].checksums
+      if (algorithm === undefined) checksums.shift()
+      else checksums[0].algorithm = algorithm
+      assert.equal(fileChecksumsAreValid(invalid), false)
+    }
+  ' "$repo/tests/fixtures/spdx-2.2.schema.json"
+)
 # The actual SPDX generator's output carries the font as packed, and gives
 # the document and packages the required SPDX fields missing from the fixture's
 # upstream license scan.
@@ -256,6 +280,7 @@ assert spdx["creationInfo"]["creators"]
 required = {"SPDXID", "name", "downloadLocation", "filesAnalyzed", "licenseDeclared", "licenseConcluded", "copyrightText"}
 assert all(required <= package.keys() for package in spdx["packages"])
 entry, = (entry for entry in spdx["files"] if entry["fileName"] == "./xrio_fonts/Fixture.ttf")
+assert {"algorithm": "SHA1", "checksumValue": hashlib.sha1(font).hexdigest()} in entry["checksums"]
 assert {"algorithm": "SHA256", "checksumValue": hashlib.sha256(font).hexdigest()} in entry["checksums"]
 package, = (package for package in spdx["packages"] if package["name"] == "Xrio Browser bundled fonts")
 assert package["filesAnalyzed"] and package["packageVerificationCode"]["packageVerificationCodeValue"]

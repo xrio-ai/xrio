@@ -262,7 +262,6 @@ packed
 cp "$database" "$work/packed/dbip-city-lite-2026-11.mmdb.gz"
 refused "holds 2 location databases" "two databases"
 
-echo "release-files.sh: every case passed"
 
 for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
   packed
@@ -274,3 +273,6 @@ for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; d
   record "$linux" "$inputs" "$database"
   refused "does not hold a nonempty $license file" "an archive with an empty $license"
 done
+
+python3 -B "$here/test-read-browser-archive.py"
+echo "release-files.sh: every case passed"

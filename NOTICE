@@ -16,6 +16,10 @@ where that license's text is: in the file itself, in the LICENSE of the
 folder listed, in another file the entry names, in a part of this file
 below the list, or at an address the entry gives.
 
+- tests/fixtures/spdx-2.2.schema.json: the SPDX 2.2 JSON schema for the
+  browser archive tests, from the SPDX Workgroup's v2.2.2 specification,
+  https://github.com/spdx/spdx-spec/blob/v2.2.2/schemas/spdx-schema.json.
+  CC-BY-3.0, https://creativecommons.org/licenses/by/3.0/.
 - apps/xrio/scripts/embedded/: license texts and notices kept for the xrio
   package's notices. Three are of code that npm packages embed, each
   folder's LICENSE the text itself. Two are of npm packages, each in a
