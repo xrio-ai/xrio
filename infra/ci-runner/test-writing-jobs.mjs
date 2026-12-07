@@ -145,13 +145,23 @@ const commands = (text, path = "") => {
     return message ? messageCommands(line, message[0].length) : line
   }).join("\n")
 }
-// The folders a literal cd in <text> names, read from <directory>.
-const cdFolders = (text, directory) =>
-  [...text.matchAll(/(?:^|[\s;&|(])cd\s+(["']?)([\w./-]+)\1(?=$|[\s;&|)])/gmu)].map(([, , folder]) =>
-    relative(root, resolve(root, directory, folder))
-  ).filter((folder) =>
-    !folder.startsWith("..") && existsSync(join(root, folder)) && statSync(join(root, folder)).isDirectory()
-  )
+// A literal cd can run from the starting directory or any directory an
+// earlier cd reached, since the patterns do not follow shell branches.
+const cdFolders = (text, directory) => {
+  const folders = new Set([directory])
+  for (const [, , target] of text.matchAll(/(?:^|[\s;&|(])cd\s+(["']?)([\w./-]+)\1(?=$|[\s;&|)])/gmu)) {
+    const reached = []
+    for (const start of folders) {
+      const absolute = resolve(root, start, target)
+      const folder = relative(root, absolute)
+      if (!folder.startsWith("..") && existsSync(absolute) && statSync(absolute).isDirectory()) {
+        reached.push(folder)
+      }
+    }
+    for (const folder of reached) folders.add(folder)
+  }
+  return folders
+}
 // Whether <path> is a test's, whose text holds what it checks as data.
 const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
 
@@ -188,7 +198,7 @@ const installingLine = (run, directory, read) => {
       if (line !== undefined) return `${path || "the run"}: ${line.trim()}`
     }
     if (!path || path.endsWith(".sh")) {
-      for (const folder of new Set([workingDirectory, ...cdFolders(script, workingDirectory)])) {
+      for (const folder of cdFolders(script, workingDirectory)) {
         for (const child of namedFiles(script, [folder, dirname(path), ""])) {
           pending.push({ path: child, directory: folder })
         }
@@ -377,6 +387,13 @@ const edits = [
     `${workflows}/release-list.yml`,
     "      - name: Write the list to the release-list branch\n",
     "      - run: cd infra/image && bash build.sh\n      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "1",
+    "a script run after two literal directory changes installs",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: cd infra && cd image && bash build.sh\n      - name: Write the list to the release-list branch\n"
   ],
   [
     "1",
