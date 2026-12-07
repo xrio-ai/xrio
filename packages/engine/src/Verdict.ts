@@ -101,18 +101,21 @@ const decodePercent = Option.liftThrowable(decodeURIComponent)
  * Whether `value`, a parameter of the page at `address`, names a place: it
  * holds a slash, as `next=/account` and `continue=https://...` do, or, read as
  * an address relative to that page, as a return to a page beside it is, it
- * names the path of the page asked for, the two compared decoded, as
- * `next=bots` from `/forums/bots`, or `/forums/%62ots`, to `/forums/login`
- * does. A value that so names the page asked for is read as a return even when
- * it is also the site's reason, as `from=bot-detection` from
- * `/articles/bot-detection` to `/articles/sign-in` may be: no reading of the
- * value tells the two apart, and reading it as a return keeps every ordinary
- * sign-in redirect the site's own page.
+ * names the page asked for, on the same origin and at the same path, the two
+ * paths compared decoded, as `next=bots` from `/forums/bots`, or
+ * `/forums/%62ots`, to `/forums/login` does. A value that so names the page
+ * asked for is read as a return even when it is also the site's reason, as
+ * `from=bot-detection` from `/articles/bot-detection` to `/articles/sign-in`
+ * on the same origin may be: no reading of the value tells the two apart, and
+ * reading it as a return keeps every ordinary sign-in redirect the site's own
+ * page. A sign-in page on another origin, as a check's own host, is never
+ * returned from so.
  */
 const namesAPlace = (value: string, address: string, askedFor: string): boolean => {
   if (value.includes("/")) return true
   const [place, asked] = [URL.parse(value, address), URL.parse(askedFor)]
-  return value !== "" && place !== null && asked !== null && decodedPathOf(place) === decodedPathOf(asked)
+  return value !== "" && place !== null && asked !== null && place.origin === asked.origin &&
+    decodedPathOf(place) === decodedPathOf(asked)
 }
 
 /**
@@ -260,7 +263,8 @@ const blockOf = (attempt: Loaded): Verdict => {
  * parameter the address asked for had, as a search's terms, is carried over
  * and not read; a value that names a place, the page to return to after
  * signing in, by holding a slash or by naming the page asked for as an
- * address relative to the sign-in page, the two paths compared decoded, may
+ * address relative to the sign-in page, on the same origin, the two paths
+ * compared decoded, may
  * hold such a word of the page asked for, and is not read; nor are the
  * address's host and path, where a page's own title lives, so an article
  * whose slug names robots, with a sign-in form in its sidebar, stays the
@@ -270,9 +274,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  * before it sending none. Its limits: a parameter a site adds that names
  * such a word for another reason, on a page with a sign-in form reached by a
  * redirect, is read as a block too; a reason whose value also names the page
- * asked for relative to the sign-in page, as `from=bot-detection` from
- * `/articles/bot-detection` does, is read as a return, and the page as the
- * site's own; a site that names its check in the sign-in page's path alone
+ * asked for relative to a sign-in page on the same origin, as
+ * `from=bot-detection` from `/articles/bot-detection` does, is read as a
+ * return, and the page as the site's own; a site that names its check in the sign-in page's path alone
  * is not read so; and a sign-in page that asks for its password on a later
  * step, with no password field in the document read, is not either.
  *

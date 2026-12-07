@@ -929,8 +929,8 @@ addEventListener("scroll", () => log("scrolled " + scrollY))
  * `/refused-to-recording`, a refusal that replaces itself with `/recording` 6
  * seconds after it loads; and `/goes-to-sign-in`, an ordinary page that well
  * after its default wait replaces itself with `/sign-in`, a sign-in page, at
- * an address whose query names a check for bots. With the URL of each request it received, its query
- * included.
+ * an address whose query names a check for bots. With the URL of each request
+ * it received, its query included.
  */
 export const makeActingSite = Effect.gen(function*() {
   const received: Array<string> = []

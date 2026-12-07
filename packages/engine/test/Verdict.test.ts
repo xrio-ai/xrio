@@ -250,6 +250,15 @@ describe("judge", () => {
       signInAt("https://site.test/accounts/sign-in?from=bot-detection", "https://site.test/jobs?q=bot"),
       "blocked"
     )
+    // A reason that, read beside a sign-in page on another origin, would name the path of the page asked for: no
+    // return to it, since the page asked for is on its own origin.
+    assert.strictEqual(
+      signInAt(
+        "https://accounts.site.test/articles/sign-in?from=bot-detection",
+        "https://www.site.test/articles/%62ot-detection"
+      ),
+      "blocked"
+    )
     // A new reason a parameter of the same letters, split at another `=`, holds.
     assert.strictEqual(
       signInAt("https://site.test/login?reason=bot%3Ddetected", "https://site.test/jobs?reason%3Dbot=detected"),
