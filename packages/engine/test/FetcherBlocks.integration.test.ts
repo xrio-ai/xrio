@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
-import { Clock, Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Logger, Schema } from "effect"
-import { existsSync, writeFileSync } from "node:fs"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  Schema,
+  Stream
+} from "effect"
+import { writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
 import * as Fetcher from "../src/Fetcher.ts"
@@ -569,8 +583,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               "while (1) {",
               "  if (!$released && @held && -e \"$ARGV[0].stopped\") {",
               "    $released = 1;",
+              "    (print @held) or die \"could not forward the held headers: $!\";",
               "    mark(\"$ARGV[0].released\");",
-              "    print @held;",
               "  }",
               "  next unless $input->can_read($released || !@held ? undef : 0.0002);",
               "  last unless sysread(STDIN, $buffer, 65536, length $buffer);",
@@ -586,6 +600,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ]
           )
           const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          // Start watching before the Fetch. Its detached stop can reach the filter after the Fetch returns.
+          const watching = yield* Deferred.make<void>()
+          const release = yield* fileSystem.watch(directory, {
+            onReady: () => Deferred.doneUnsafe(watching, Exit.void)
+          }).pipe(
+            Stream.filter((event) => event._tag === "Create" && event.path === "stalled.released"),
+            Stream.runHead,
+            Effect.forkScoped
+          )
+          yield* Deferred.await(watching)
           const error = yield* Effect.flip(
             Context.get(engine, Fetcher.Fetcher).fetch(
               yield* request({
@@ -596,8 +620,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             )
           )
           assert.strictEqual(site.asked(), 2)
-          assert.isTrue(existsSync(`${stalled}.released`))
           assertRefused(error, 2)
+          assert.isTrue(Option.isSome(yield* Fiber.join(release)), "the filter forwarded the held headers")
         }))
 
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
