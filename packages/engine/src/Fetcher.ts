@@ -2796,10 +2796,12 @@ interface OpenedPage {
   readonly snapshot: Page.CurrentDocument
   readonly bodies: Page.DocumentBodies
   /**
-   * Whether the request's own input on the page has begun, as its actions'
-   * typing and clicks: a document judged from then on was led to by the
-   * caller, not by the site alone (`Verdict.Attempt`'s `askedFor`). None for
-   * a page that runs no actions.
+   * Whether the request's own input on the page has begun, as its first
+   * action that sends input, a click, typing, a scroll or a script, begins
+   * it (`plan`'s `inputBegins`), a `wait` before it sending none: a document
+   * judged from then on may have been led to by the caller, not by the site
+   * alone (`Verdict.Attempt`'s `askedFor`). None for a page that runs no
+   * actions.
    */
   readonly inputBegan?: () => boolean
 }
@@ -3378,11 +3380,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /**
    * Judges a page read in `mode`, at `source.url`, which the site led the
    * Fetch to from `askedFor`, the address it asked for, or none once the
-   * caller's own input has begun, from its HTML and, where a
-   * browser laid it out, the sizes at which it draws the elements named for
-   * a CAPTCHA, of those drawn at least as large as the Verdict reads
-   * (`captchasDrawn`), and gives it as inspected, to render from the same
-   * parse while the scope stays open.
+   * caller's own input has begun, from its HTML and, where a browser laid it
+   * out, the sizes at which it draws the elements named for a CAPTCHA, of
+   * those drawn at least as large as the Verdict reads (`captchasDrawn`), and
+   * gives it as inspected, to render from the same parse while the scope
+   * stays open.
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
@@ -4472,10 +4474,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const { actions, navigation, ready } = openedPage
     // The request's actions, at most once an attempt, on the first document
     // that is no block: the one the rules' wait left, or one that replaced a
-    // block during its capture. Each document judged once they have begun was
-    // led to by the caller's input (`OpenedPage`'s `inputBegan`).
+    // block during its capture.
     let acted = false
-    const opened = { ...openedPage, inputBegan: () => acted }
+    // Whether their input has begun, as `plan` is told it does: a document
+    // judged from then on may have been led to by the caller's input
+    // (`OpenedPage`'s `inputBegan`), where one the site led the page to
+    // during a `wait` before it was not.
+    let inputBegan = false
+    const opened = { ...openedPage, inputBegan: () => inputBegan }
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer
@@ -4502,7 +4508,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const verdict = page.verdict
       scripts = yield* actions.run(
         deadline,
-        plan.inputBegins.pipe(
+        Effect.sync(() => {
+          inputBegan = true
+        }).pipe(
+          Effect.andThen(plan.inputBegins),
           Effect.andThen(
             beforeInput({
               verdict,

@@ -262,6 +262,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
+      it.effect("reads a sign-in page the site sends its visitor to as a bot during a wait, before any input, as blocked", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeActingSite
+          // The wait sends no input, so the site alone led the page there.
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({
+                url: `${origin}/goes-to-sign-in`,
+                timeoutMs: 20_000 * timeScale,
+                retryRules: { maxAttempts: 1 },
+                actions: [{ type: "wait", for: { type: "selector", selector: "#password" } }]
+              })
+            )
+          )
+          assert.deepStrictEqual(
+            error._tag === "Blocked" ? [error._tag, error.verdict] : [error._tag, error.message],
+            ["Blocked", "blocked"]
+          )
+        }))
+
       it.effect("clicks in a frame within a frame of the page's own site, named outermost first", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
