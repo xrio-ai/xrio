@@ -1520,9 +1520,11 @@ const checkReferer = (request: Pick<FetchRequest, "referer">, pool: SessionPool[
  * {@link defaultArrival} in Xrio Browser, the one browser that arrives from a
  * referrer as a link does. Every Fetch's first page in a Session is its Fresh
  * Session's first visit to the Site, which is where the default belongs. The
- * page an escalation loads in the same Session, after a first one that was no
- * block, arrives the same way, as a result opened again from the same results
- * page, in a new tab once the first has closed.
+ * page an escalation loads in the same Session, after one that was no block,
+ * takes its own attempt's arrival (`arrivalOf`): in Xrio Browser, with no
+ * referer named, Google's results again, as a result opened again from the
+ * same results page in a new tab once the first has closed, even when the
+ * attempt before it was the second after a refusal and sent no referer.
  */
 const navigateOptions = (
   request: FetchRequest,
@@ -1531,6 +1533,32 @@ const navigateOptions = (
   if (request.referer === null) return {}
   if (request.referer !== undefined) return { referrer: request.referer }
   return pool.xrioBrowser ? defaultArrival : {}
+}
+
+/** Where an attempt's page arrives from, as the browser's navigation takes it. */
+type Arrival = Pick<Page.NavigateOptions, "referrer" | "referrerPolicy">
+
+/**
+ * Where an attempt's page arrives from: as {@link navigateOptions} says, but
+ * for a second attempt after a first that arrived from
+ * {@link defaultArrival} and was refused (`blocked`), which arrives from no
+ * page instead, as `referer: null` does. Some sites refuse a first visit
+ * from Google's results that they serve when it comes as an address typed
+ * in, so one of the attempts the Retry Rules already take arrives that other
+ * common way, and the attempts after it from Google's results again. A
+ * referer the caller names, `null` included, holds for every attempt.
+ */
+const arrivalOf = (
+  request: FetchRequest,
+  pool: SessionPool["Service"],
+  attempt: number,
+  firstEnded: Retried["ended"] | undefined
+): Arrival => {
+  const arrival = navigateOptions(request, pool)
+  return attempt === 2 && firstEnded?._tag === "Verdict" && firstEnded.verdict === "blocked" &&
+      arrival === defaultArrival
+    ? {}
+    : arrival
 }
 
 /**
@@ -2580,6 +2608,8 @@ interface AttemptPlan {
   readonly responseCame: Effect.Effect<void>
   /** The attempt's number, the first being 1. */
   readonly attempt: number
+  /** Where the attempt's page arrives from (`arrivalOf`). */
+  readonly arrival: Arrival
   /**
    * Tells the Fetch that the attempt's page is now this refusal, or no longer
    * one, so that the Fetch settles on its `Blocked` as soon as the page is
@@ -3790,9 +3820,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * counted to the last that began, as the `meta` of an error counts them.
    * After an attempt the browser failed (`browserFailureOfExit`), a new
    * Session takes the next, whatever the rules say. `plan` tells `load` how
-   * the rules shape the attempt: when its `wait` ends, and how long its page
-   * may take to answer. Each Fresh Session's Exit IP check gets at most
-   * `checkShare` of the request's time left. `progress` holds what each
+   * the rules shape the attempt: when its `wait` ends, how long its page
+   * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
+   * Session's Exit IP check gets at most `checkShare` of the request's time
+   * left. `progress` holds what each
    * Session uses from when it begins preparing, and each attempt as it
    * begins, so that the Fetch's cost and the `meta` of an error it ends with
    * can be read whatever it ends with, the end of its time included.
@@ -3971,6 +4002,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
               })
             )),
           attempt: attempts,
+          // The second attempt's `retried` holds the first's end alone.
+          arrival: arrivalOf(request, pool, attempts, retried[0]?.ended),
           refused: () => Effect.void,
           refusedAtLimit: () => Effect.void,
           over: () => false
@@ -4395,7 +4428,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             request.url,
             {
               maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-              ...navigateOptions(request, pool),
+              ...plan.arrival,
               onNavigating: plan.pageAskedFor
             },
             answers,
@@ -4769,7 +4802,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // started, so that the navigation ends by `deadline`.
           const navigation = Page.navigateHeld(page, request.url, {
             maxWait: Duration.millis(deadline - (yield* Monotonic.now)),
-            ...navigateOptions(request, pool),
+            ...plan.arrival,
             // As its headers arrive, so that a `Retry-After` holds the Site while its body still comes.
             onHeld: (response) => {
               answered = true
@@ -5698,7 +5731,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const watched = yield* watchInTurn(turn, opened, request.url, {
             maxWait: Duration.millis(loadBudget),
             until: "load",
-            ...navigateOptions(request, pool),
+            ...plan.arrival,
             onNavigating: plan.pageAskedFor
           })
           // As a Fetch's attempt does, so that a page that gives no answer leaves time for a new exit.

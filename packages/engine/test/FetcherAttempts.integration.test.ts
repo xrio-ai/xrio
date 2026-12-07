@@ -183,6 +183,45 @@ const refusalNeverQuiet = (stalled: string) =>
       + `{ src: "${stalled}" })) })</script>`
   )
 
+/**
+ * A site that refuses its page with 429 to every request that carries a
+ * referer, as a site may refuse a visit from search results, and serves the
+ * article to one that arrives from no page, or to none when `refusesEvery`;
+ * with the referer each request for the page carried, in order.
+ */
+const refusingReferred = (refusesEvery = false) =>
+  Effect.gen(function*() {
+    const referers: Array<string | undefined> = []
+    const server = createServer((incoming, response) => {
+      // The browser's own requests, such as for a favicon, are not the page's.
+      if (incoming.url !== "/") {
+        response.writeHead(404).end()
+        return
+      }
+      referers.push(incoming.headers.referer)
+      const refused = refusesEvery || incoming.headers.referer !== undefined
+      response.writeHead(refused ? 429 : 200, { "content-type": "text/html; charset=utf-8" })
+      response.end(
+        refused
+          ? page("<h1>Too many requests</h1>")
+          : page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+      )
+    })
+    return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, referers }
+  })
+
+/** Fetches `url` with `fields`, under Retry Rules that answer a refusal with a new Session alone. */
+const fetchRetried = (url: string, maxAttempts: number, fields: Readonly<Record<string, unknown>> = {}) =>
+  Effect.gen(function*() {
+    const fetcher = yield* Fetcher.Fetcher
+    return yield* fetcher.fetch(
+      yield* request({ url, formats: ["text"], retryRules: { maxAttempts, blocked: ["new-session"] }, ...fields })
+    )
+  })
+
+/** Google's results page, as a Fetch that names no referer sends it in Xrio Browser. */
+const fromGoogle = "https://www.google.com/"
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -256,6 +295,77 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           )
           const referer = headersOf(received, "/arrival-default").find((header) => header.startsWith("referer:"))
           assert.strictEqual(referer, xrioBrowser ? "referer: https://www.google.com/" : undefined)
+        }))
+
+      it.effect("arrives from no page on the second attempt after a site refuses the first from Google's results", () =>
+        Effect.gen(function*() {
+          const xrioBrowser = yield* isXrioBrowserAt(executablePath ?? "")
+          // Each way an attempt loads its page: rendered, held in http Mode, and a diagnosis's.
+          const loads = [
+            [
+              "headless",
+              (url: string) => Effect.map(fetchRetried(url, 2, { mode: "headless" }), ({ data }) => data.text)
+            ],
+            ["http", (url: string) => Effect.map(fetchRetried(url, 2, { mode: "http" }), ({ data }) => data.text)],
+            [
+              "diagnosis",
+              (url: string) =>
+                Effect.map(
+                  fetcherDiagnose(url, { networkIdleTimeoutMs: 0, assertionTimeoutMs: 0 }, {
+                    retryRules: { maxAttempts: 2, blocked: ["new-session"] }
+                  }),
+                  (diagnosed) => diagnosed.html
+                )
+            ]
+          ] as const
+          for (const [name, load] of loads) {
+            const { origin, referers } = yield* refusingReferred()
+            assert.include(yield* load(`${origin}/`), "Rivers of Europe", name)
+            // Any other browser arrives from no page from the first attempt on.
+            assert.deepStrictEqual(referers, xrioBrowser ? [fromGoogle, undefined] : [undefined], name)
+          }
+        }))
+
+      it.effect("arrives from Google's results again after its one attempt from no page, when the site refuses each", () =>
+        Effect.gen(function*() {
+          const { origin, referers } = yield* refusingReferred(true)
+          const fetched = yield* Effect.result(fetchRetried(`${origin}/`, 3))
+          assert.isTrue(Result.isFailure(fetched) && fetched.failure._tag === "Blocked")
+          assert.deepStrictEqual(
+            referers,
+            (yield* isXrioBrowserAt(executablePath ?? ""))
+              ? [fromGoogle, undefined, fromGoogle]
+              : [undefined, undefined, undefined]
+          )
+        }))
+
+      it.effect("keeps on every attempt the arrival the caller names, from a page or from none", () =>
+        Effect.gen(function*() {
+          const none = yield* refusingReferred(true)
+          const fromNone = yield* Effect.result(fetchRetried(`${none.origin}/`, 2, { referer: null }))
+          assert.isTrue(Result.isFailure(fromNone) && fromNone.failure._tag === "Blocked")
+          assert.deepStrictEqual(none.referers, [undefined, undefined])
+          // Only Xrio Browser arrives from a page the caller names.
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) return
+          const named = yield* refusingReferred(true)
+          // A page of the site's own origin, whose whole URL Chrome's default referrer policy sends.
+          const referer = `${named.origin}/results?q=rivers`
+          const fromNamed = yield* Effect.result(fetchRetried(`${named.origin}/`, 2, { referer }))
+          assert.isTrue(Result.isFailure(fromNamed) && fromNamed.failure._tag === "Blocked")
+          assert.deepStrictEqual(named.referers, [referer, referer])
+        }))
+
+      it.effect("makes no attempt from no page when the Retry Rules allow one attempt", () =>
+        Effect.gen(function*() {
+          const { origin, referers } = yield* refusingReferred()
+          const fetched = yield* Effect.result(fetchRetried(`${origin}/`, 1))
+          if (!(yield* isXrioBrowserAt(executablePath ?? ""))) {
+            assert.isTrue(Result.isSuccess(fetched))
+            assert.deepStrictEqual(referers, [undefined])
+            return
+          }
+          assert.isTrue(Result.isFailure(fetched) && fetched.failure._tag === "Blocked")
+          assert.deepStrictEqual(referers, [fromGoogle])
         }))
 
       it.effect("does not retain completed cross-site frame requests in the main-frame idle counter", () =>
