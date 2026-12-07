@@ -266,6 +266,9 @@ fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
 (cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
+if $chrome_requested; then
+  python3 -B "$browser_dir/tools/write-browser-spdx.py" "$src" "$src/$out" "$target_os" "$variant" "$inputs_before"
+fi
 if $chrome_requested || $persona_requested || $native_requested; then
   [[ $inputs_before == "$(browser_input_hash "$variant" "$target_os")" ]] || die "browser inputs changed during the build: build again"
   [[ $source_before == "$(source_revisions "$src")" ]] || die "the revision of src or of a patched dependency changed during the build: build again"

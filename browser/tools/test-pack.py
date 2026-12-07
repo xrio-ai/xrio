@@ -32,6 +32,8 @@ import unittest
 from unittest import mock
 from pathlib import Path, PurePosixPath
 
+from fixtures import licenses
+
 TOOL = Path(__file__).resolve().parent / "pack.py"
 _spec = importlib.util.spec_from_file_location("pack", TOOL)
 pack = importlib.util.module_from_spec(_spec)
@@ -42,6 +44,9 @@ VERSION = (REPOSITORY / "browser/chromium_version.txt").read_text().strip()
 
 # A stand-in for Chromium's Linux installer module, with its interface.
 INSTALLER = TOOL.parent / "fixtures/installer.py"
+
+ARCHIVE_LICENSES = {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"}
+BUILT_LICENSES = {"gen/components/resources/about_credits.html", "xrio-browser.spdx.json"}
 
 FONTS = {"Anton-Regular.ttf": b"anton", "ubuntu2404/usr/share/fonts/truetype/a.ttf": b"set font"}
 
@@ -97,7 +102,18 @@ class Fixture:
         self.tools = root / "gn-tools"
         self.write(self.tools / "gn", b"#!/bin/sh\necho 'gn runs for this build' >&2\nexit 1\n")
         (self.tools / "gn").chmod(0o755)
+        self.license_outputs()
         self.build()
+
+    def license_outputs(self):
+        """The output of Chromium's credits action and the build's license scan."""
+        licenses.write_credits(self.out)
+        licenses.write_spdx(self.out / "xrio-browser.spdx.json")
+
+    def license_record(self):
+        """The lines of the build's record that identify its license outputs."""
+        outputs = {"notices": "gen/components/resources/about_credits.html", "spdx": "xrio-browser.spdx.json"}
+        return "".join(f"{key} {sha256((self.out / path).read_bytes())}\n" for key, path in outputs.items())
 
     def build(self):
         """Writes the checkout's files, the output directory and the record."""
@@ -224,7 +240,7 @@ class LinuxFixture(Fixture):
         text = self.record_head(variant) + (
             f"source {self.source()}\nchrome {sha256((self.out / 'chrome').read_bytes())}\n"
         )
-        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", (text + self.license_record()).encode())
 
     def write_sources(self, fonts):
         lines = ["# The fonts", ""] + [f"{name} {sha256(data)} https://example.com/{name}" for name, data in fonts.items()]
@@ -256,7 +272,7 @@ OWN = {
     "libffmpeg.so", "xrio_fonts/Anton-Regular.ttf", "xrio_fonts/ubuntu2404/usr/share/fonts/truetype/a.ttf",
     "personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json",
 }
-EXPECTED = (INSTALLED - set(pack.LEFT_OUT)) | OWN
+EXPECTED = (INSTALLED - set(pack.LEFT_OUT)) | OWN | ARCHIVE_LICENSES
 # What the archive takes from the build itself, by the paths in the output
 # directory that `pack.py --list` prints.
 BUILT = {
@@ -393,10 +409,71 @@ class PackTest(unittest.TestCase):
     def test_the_list_is_the_installers_without_what_it_leaves_out_with_xrios_own(self):
         self.assertEqual(set(pack.LEFT_OUT), {"chrome-management-service"})
         self.assertEqual(
-            {name.split("/")[0] + ("/" if "/" in name else "") for name in OWN},
+            {name.split("/")[0] + ("/" if "/" in name else "") for name in OWN | ARCHIVE_LICENSES},
             set(pack.XRIO_OWN),
         )
         self.assertEqual(set(files_of(self.fixture.pack())), EXPECTED)
+
+    def test_carries_the_license_notice_and_the_builds_two_license_outputs(self):
+        with tarfile.open(self.fixture.pack(), "r:xz") as archive:
+            for name, source in {
+                "LICENSE": self.fixture.repo / "browser/xrio/notices/xrio-browser/LICENSE",
+                "NOTICE": self.fixture.repo / "browser/NOTICE",
+                "THIRD_PARTY_NOTICES.html": self.fixture.out / "gen/components/resources/about_credits.html",
+                "xrio-browser.spdx.json": self.fixture.out / "xrio-browser.spdx.json",
+            }.items():
+                with self.subTest(name=name):
+                    self.assertEqual(archive.extractfile(name).read(), source.read_bytes())
+
+    def test_refuses_a_build_without_either_license_output(self):
+        for source in ("gen/components/resources/about_credits.html", "xrio-browser.spdx.json"):
+            with self.subTest(source=source):
+                artifact = self.fixture.out / source
+                artifact.unlink(missing_ok=True)
+                with self.assertRaisesRegex(pack.PackError, f"{re.escape(source)}.*missing"):
+                    self.fixture.pack()
+                self.fixture.license_outputs()
+
+    def test_refuses_empty_license_outputs(self):
+        for source in sorted(BUILT_LICENSES):
+            with self.subTest(source=source):
+                (self.fixture.out / source).write_bytes(b"")
+                self.fixture.record()
+                with self.assertRaisesRegex(pack.PackError, f"{re.escape(source)}.*empty"):
+                    self.fixture.pack()
+                self.fixture.license_outputs()
+                self.fixture.record()
+
+    def test_refuses_a_license_output_changed_since_the_build(self):
+        for source in sorted(BUILT_LICENSES):
+            with self.subTest(source=source):
+                artifact = self.fixture.out / source
+                timestamp = artifact.stat().st_mtime_ns
+                artifact.write_bytes(artifact.read_bytes() + b" ")
+                os.utime(artifact, ns=(timestamp, timestamp))
+                with self.assertRaisesRegex(pack.PackError, "is not the one build.sh recorded"):
+                    self.fixture.pack()
+                self.fixture.license_outputs()
+                self.fixture.record()
+
+    def test_refuses_notices_lacking_each_supplement_even_with_a_build_record(self):
+        credits = self.fixture.out / "gen/components/resources/about_credits.html"
+        page = credits.read_text()
+        for product in page.splitlines()[1:]:
+            with self.subTest(product=product):
+                credits.write_text(page.replace(product + "\n", ""))
+                self.fixture.record()
+                with self.assertRaisesRegex(pack.PackError, "lacks the required license text"):
+                    self.fixture.pack()
+
+    def test_refuses_a_spdx_document_with_no_license_text(self):
+        spdx = self.fixture.out / "xrio-browser.spdx.json"
+        document = json.loads(spdx.read_text())
+        document["hasExtractedLicensingInfos"] = []
+        spdx.write_text(json.dumps(document))
+        self.fixture.record()
+        with self.assertRaisesRegex(pack.PackError, "xrio-browser.spdx.json lacks the required license text"):
+            self.fixture.pack()
 
     def test_leaves_out_the_setuid_sandbox_the_build_has(self):
         self.assertTrue((self.fixture.out / "chrome_sandbox").exists())
@@ -668,10 +745,10 @@ class PackTest(unittest.TestCase):
                     self.fixture.write_deps(RUNTIME_DEPS)
 
     def test_lists_what_it_takes_from_the_build_by_its_paths_there(self):
-        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        self.assertEqual(self.list_paths(), (sorted(BUILT | BUILT_LICENSES), 0, ""))
         # Whatever the build's variant, which a stage for CI may be of.
         self.fixture.record(variant="dcheck")
-        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        self.assertEqual(self.list_paths(), (sorted(BUILT | BUILT_LICENSES), 0, ""))
 
     def test_reads_the_installer_as_the_build_compiled_it_though_the_checkout_moved_since(self):
         # A commit after the build whose installer no longer lists
@@ -683,7 +760,7 @@ class PackTest(unittest.TestCase):
         self.assertNotEqual(moved, installer)
         self.fixture.installer.write_text(moved)
         self.fixture.commit(record=False)
-        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        self.assertEqual(self.list_paths(), (sorted(BUILT | BUILT_LICENSES), 0, ""))
         self.assertEqual(set(files_of(self.fixture.pack())), EXPECTED)
 
     def test_refuses_a_record_naming_no_source_revision_or_one_the_checkout_lacks(self):
@@ -730,7 +807,7 @@ class PackTest(unittest.TestCase):
     def test_lists_a_folder_with_files_an_earlier_build_left_as_one_without(self):
         Fixture.write(self.fixture.out / "PrivacySandboxAttestationsPreloaded/manifest.json", b"left")
         Fixture.write(self.fixture.out / "locales/en-XA.pak", b"left by an earlier build")
-        self.assertEqual(self.list_paths(), (sorted(BUILT), 0, ""))
+        self.assertEqual(self.list_paths(), (sorted(BUILT | BUILT_LICENSES), 0, ""))
 
     def test_refuses_a_required_artifact_or_the_english_locale_this_build_does_not_make(self):
         for name in ("icudtl.dat", "locales/en-US.pak"):
@@ -1054,7 +1131,7 @@ class WindowsFixture(Fixture):
             f"chrome {sha256((self.out / 'chrome.exe').read_bytes())}\n"
             f"chrome_dll {sha256((self.out / 'chrome.dll').read_bytes())}\n"
         )
-        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", (text + self.license_record()).encode())
 
 
 class WindowsPackTest(unittest.TestCase):
@@ -1075,7 +1152,7 @@ class WindowsPackTest(unittest.TestCase):
 
     def test_the_list_is_chromiums_installer_list_less_what_the_packer_names_with_the_library_and_build_file(self):
         self.assertEqual(set(pack.LEFT_OUT_ON_WINDOWS), {"d3dcompiler_47.dll", "Logo.png", "SmallLogo.png"})
-        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
 
     def test_leaves_out_the_start_tiles_images_by_name_though_the_build_writes_them(self):
         packed = set(files_of(self.fixture.pack()))
@@ -1098,10 +1175,10 @@ class WindowsPackTest(unittest.TestCase):
         # without both either way.
         for name in START_TILE:
             (self.fixture.out / name).unlink()
-        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
         printed, status, _ = self.list_paths()
         self.assertEqual(status, 0)
-        self.assertEqual(printed, sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
+        self.assertEqual(printed, sorted((WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}) | BUILT_LICENSES))
 
     def test_refuses_by_name_a_listed_name_that_matches_nothing_unless_named_as_made_by_no_windows_build(self):
         self.assertEqual(set(pack.NOT_MADE_ON_WINDOWS), set(NOT_MADE_ON_WINDOWS))
@@ -1169,7 +1246,7 @@ class WindowsPackTest(unittest.TestCase):
     def test_takes_the_sections_the_archive_step_is_given(self):
         self.fixture.write_step(ARCHIVE_OPTIONS.replace(" --use_static_angle=True", "") + " --include_snapshotblob=1")
         files = set(files_of(self.fixture.pack("other-options.tar.xz")))
-        self.assertEqual(files - WINDOWS_EXPECTED, {"libEGL.dll", "libGLESv2.dll", "snapshot_blob.bin"})
+        self.assertEqual(files - WINDOWS_EXPECTED - ARCHIVE_LICENSES, {"libEGL.dll", "libGLESv2.dll", "snapshot_blob.bin"})
         self.fixture.write_step(ARCHIVE_OPTIONS.replace(" --enable_hidpi=1", "").replace(" --include_dxc=1", ""))
         files = set(files_of(self.fixture.pack("fewer-sections.tar.xz")))
         self.assertEqual(WINDOWS_EXPECTED - files, {"chrome_200_percent.pak", "dxcompiler.dll"})
@@ -1325,12 +1402,12 @@ class WindowsPackTest(unittest.TestCase):
         printed, status, error = self.list_paths()
         self.assertEqual((status, error), (0, ""))
         self.assertIn("ffmpeg.dll", printed)
-        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED)
+        self.assertEqual(set(files_of(self.fixture.pack())), WINDOWS_EXPECTED | ARCHIVE_LICENSES)
 
     def test_lists_what_it_takes_from_a_windows_build_by_its_paths_there(self):
         printed, status, _ = self.list_paths()
         self.assertEqual(status, 0)
-        self.assertEqual(printed, sorted(WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}))
+        self.assertEqual(printed, sorted((WINDOWS_EXPECTED - {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}) | BUILT_LICENSES))
 
     def test_reports_chrome_exe_as_it_was_built(self):
         printed = io.StringIO()
@@ -2049,7 +2126,7 @@ MAC_LINKS = {
     f"{FRAMEWORK}/Resources": "Versions/Current/Resources",
 }
 MAC_FILES = set(MAC_BINARIES) | set(MAC_RESOURCES) | {MAC_SCRIPT}
-MAC_EXPECTED = MAC_FILES | {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}
+MAC_EXPECTED = MAC_FILES | {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"} | ARCHIVE_LICENSES
 
 
 class MacFixture(Fixture):
@@ -2104,7 +2181,7 @@ class MacFixture(Fixture):
             f"source {self.source()}\nchrome_app {self.folder_sha256('Chromium.app')}\n"
             f"chrome_packaging {self.folder_sha256(PACKAGING)}\n"
         )
-        self.write(self.out / "XRIO_CHROME_BUILD.txt", text.encode())
+        self.write(self.out / "XRIO_CHROME_BUILD.txt", (text + self.license_record()).encode())
 
     def relink(self, name, target):
         """Points the link NAME of the output directory at TARGET, then
@@ -2189,7 +2266,7 @@ class MacPackTest(unittest.TestCase):
         self.assertIn(f"Chromium.app/Contents/MacOS/Chromium: {built} bytes as built, ", printed.getvalue())
 
     def test_lists_the_bundles_files_and_links_by_their_paths_there(self):
-        self.assertEqual(self.list_paths(), (sorted(MAC_FILES | set(MAC_LINKS)), 0, ""))
+        self.assertEqual(self.list_paths(), (sorted(MAC_FILES | set(MAC_LINKS) | BUILT_LICENSES), 0, ""))
 
     def test_refuses_a_bundle_other_than_the_recorded_one_by_a_file_or_a_links_target(self):
         # Each change is as old as the record, and leaves every link inside
@@ -2508,9 +2585,13 @@ class MacSignedTest(SignedApp, unittest.TestCase):
     def test_holds_the_signed_app_with_the_library_and_a_build_file_and_not_the_packaging_folder(self):
         archive, _ = self.pack_signed()
         library = {"personas/desktop-a.json", "personas/laptop-b.json", "xrio-build.json"}
-        self.assertEqual(set(files_of(archive)), APP_FILES | set(SEALS) | library)
+        self.assertEqual(set(files_of(archive)), APP_FILES | set(SEALS) | library | ARCHIVE_LICENSES)
         self.assertEqual(links_of(archive), MAC_LINKS)
         with tarfile.open(archive, "r:xz") as tar:
+            with tarfile.open(self.unsigned, "r:xz") as unsigned:
+                for name in sorted(ARCHIVE_LICENSES):
+                    with self.subTest(name=name):
+                        self.assertEqual(tar.extractfile(name).read(), unsigned.extractfile(name).read())
             for name in sorted(APP_FILES | set(SEALS)):
                 with self.subTest(name=name):
                     self.assertEqual(tar.extractfile(name).read(), (self.app / name).read_bytes())

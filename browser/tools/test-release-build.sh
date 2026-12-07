@@ -64,6 +64,8 @@ IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
 cp "$here/fixtures/installer.py" "$src/chrome/installer/linux/common/installer.py"
 git -C "$src" init -q
+mkdir -p "$src/tools/licenses"
+cp "$here/fixtures/licenses.py" "$src/tools/licenses/licenses.py"
 git -C "$src" config user.name "Release build test"
 git -C "$src" config user.email "test@example.invalid"
 git -C "$src" add chrome
@@ -104,6 +106,7 @@ done
 printf resources >"$out/resources.pak"
 printf icu >"$out/icudtl.dat"
 printf en >"$out/locales/en-US.pak"
+python3 "$XRIO_TEST_LICENSE_FIXTURE" "$out"
 [[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
 EOF
 # curl: serves a small database, as DB-IP does, a copy of which it leaves in
@@ -145,6 +148,7 @@ fi
 exec $(printf %q "$(command -v strip)") "\$@"
 EOF
 chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl" "$work/bin/strip"
+export XRIO_TEST_LICENSE_FIXTURE="$src/tools/licenses/licenses.py"
 export PATH="$work/bin:$PATH" XRIO_TEST_PROFILES_GN=$work/profiles-gn/gn
 export XRIO_TEST_DESCRIBED=$work/described.txt XRIO_TEST_BUILDS=$work/builds.txt XRIO_TEST_SERVED=$work/served
 # One font, already in the font cache, in place of the real list, which
