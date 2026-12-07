@@ -49,7 +49,10 @@ const registryPublishers = [
   /\bskopeo\b.*\bcopy\b/u,
   /\b(?:crane|oras)\b.*\b(?:push|copy|cp)\b/u
 ]
-const npmStageApproval = /\bnpm\s+stage\s+approve\b/u
+// npm permits global options before the command. Its workflow may stage
+// archives, and the registry's interactive approval makes them public.
+const directNpmPublish = /\bnpm\b(?:(?!\bstage\s+publish\b)[^;&|\n])*\bpublish\b/u
+const npmStageApproval = /\bnpm\b[^;&|\n]*\bstage\s+approve\b/u
 const statusFunction = /\b(?:always|cancelled|failure|success)\s*\(/u
 const releaseEvent = /^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*'release'\s*(?:&&|(?:\}\})?\s*$)/u
 const releaseEndpoint = /(?:[\s/"']|^)releases\b(?![\w-]|\/(?:assets|generate-notes)\b)/u
@@ -66,7 +69,7 @@ const npmFixtureCall = [
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
   "REAL_NPM=\"$real_npm\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
   "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
-  "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
+  "bash \"$here/publish-npm.sh\" \"${3:-v0.1.0}\" \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
 ].join(" ")
 const packageWorkflowTest = "infra/release/test-publish-packages-workflow.mjs"
 const readNpmPublisher =
@@ -168,6 +171,7 @@ const publishingLine = (run, directory, read, gated) => {
     if (!isTestData(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
+        || directNpmPublish.test(line)
         || npmStageApproval.test(line)
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
       )
@@ -284,6 +288,18 @@ const edits = [
     `${workflows}/${manualPackages}`,
     "      - name: Publish the Python wheel and source archive\n",
     "      - run: npm stage approve staged-id\n      - name: Publish the Python wheel and source archive\n"
+  ],
+  [
+    "an npm approval with a registry option before the command",
+    `${workflows}/${manualPackages}`,
+    "      - name: Publish the Python wheel and source archive\n",
+    "      - run: npm --registry=https://registry.npmjs.org/ stage approve staged-id\n      - name: Publish the Python wheel and source archive\n"
+  ],
+  [
+    "the Python upload step also publishes directly to npm",
+    `${workflows}/${manualPackages}`,
+    "          uv --no-config publish",
+    "          npm publish release.tgz\n          uv --no-config publish"
   ],
   [
     "the workflow test executes the publisher it usually reads",
@@ -531,7 +547,7 @@ if (problems(multilinePublished).length === 0) failures.push("a multiline JSON r
 const localRegistry = {
   [publicationWorkflow]: text(publicationWorkflow) + "\n  local:\n    uses: ./.github/workflows/called.yml\n",
   [`${workflows}/called.yml`]:
-    "on: workflow_call\njobs:\n  registry:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npm publish release.tgz\n"
+    "on: workflow_call\njobs:\n  registry:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npm stage publish release.tgz\n"
 }
 if (problems(localRegistry).length !== 0) failures.push("a local reusable workflow loses its caller's publication gate")
 
