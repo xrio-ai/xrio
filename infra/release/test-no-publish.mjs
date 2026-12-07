@@ -49,10 +49,6 @@ const registryPublishers = [
   /\bskopeo\b.*\bcopy\b/u,
   /\b(?:crane|oras)\b.*\b(?:push|copy|cp)\b/u
 ]
-// npm permits global options before the command. Its workflow may stage
-// archives, and the registry's interactive approval makes them public.
-const directNpmPublish = /\bnpm\b(?:(?!\bstage\s+publish\b)[^;&|\n])*\bpublish\b/u
-const npmStageApproval = /\bnpm\b[^;&|\n]*\bstage\s+approve\b/u
 const statusFunction = /\b(?:always|cancelled|failure|success)\s*\(/u
 const releaseEvent = /^\s*(?:\$\{\{\s*)?github\.event_name\s*==\s*'release'\s*(?:&&|(?:\}\})?\s*$)/u
 const releaseEndpoint = /(?:[\s/"']|^)releases\b(?![\w-]|\/(?:assets|generate-notes)\b)/u
@@ -64,6 +60,21 @@ const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
 const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
+const npmPublishCommands = new Set(["pu", "pub", "publ", "publi", "publis", "publish"])
+const npmStageCommands = new Set(["stag", "stage"])
+const npmOptionsWithValues = new Set([
+  "--access",
+  "--cache",
+  "--globalconfig",
+  "--loglevel",
+  "--otp",
+  "--prefix",
+  "--registry",
+  "--tag",
+  "--userconfig",
+  "--workspace",
+  "-w"
+])
 const npmFixtureCall = [
   "env -i PATH=\"$PATH\" HOME=\"$work/home\"",
   "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
@@ -111,10 +122,13 @@ const optionValues = (words, names) =>
     return [word === option ? words[index + 1] ?? "" : word.slice(option.length + 1)]
   })
 
-const asksForDraft = (line) => {
-  const words = [...line.matchAll(shellArgument)].map(([word]) =>
+const shellWords = (line) =>
+  [...line.matchAll(shellArgument)].map(([word]) =>
     word.replace(/"(?:\\.|[^"\\])*"|'[^']*'/gu, (quoted) => quoted.slice(1, -1))
   )
+
+const asksForDraft = (line) => {
+  const words = shellWords(line)
   const fields = optionValues(words, ["-F", "--field"])
   const rawFields = optionValues(words, ["-f", "--raw-field"])
   const draftFields = fields.filter((field) => field.startsWith("draft="))
@@ -129,6 +143,19 @@ const asksForDraft = (line) => {
   } catch {
     return false
   }
+}
+
+// Match literal shell arguments, including npm's unambiguous abbreviations.
+// The registry's interactive approval is the only way a stage goes public.
+const publishesNpm = (command, gated) => {
+  const words = shellWords(command)
+  const npm = words.findIndex((word) => /(?:^|\/)npm$/u.test(word))
+  if (npm < 0) return false
+  const [verb, subcommand] = words.slice(npm + 1).filter((word, index, args) =>
+    !word.startsWith("-") && !npmOptionsWithValues.has(args[index - 1])
+  )
+  return npmPublishCommands.has(verb)
+    || (npmStageCommands.has(verb) && (subcommand === "approve" || (!gated && subcommand === "publish")))
 }
 
 const publishesRelease = (line, previous, path) => {
@@ -171,8 +198,7 @@ const publishingLine = (run, directory, read, gated) => {
     if (!isTestData(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
-        || directNpmPublish.test(line)
-        || npmStageApproval.test(line)
+        || [...line.matchAll(shellCommands)].some(([command]) => publishesNpm(command, gated))
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
       )
       if (match !== undefined) return `${path || "the run"}: ${match.trim()}`
@@ -300,6 +326,24 @@ const edits = [
     `${workflows}/${manualPackages}`,
     "          uv --no-config publish",
     "          npm publish release.tgz\n          uv --no-config publish"
+  ],
+  [
+    "the npm helper uses npm's direct publish alias",
+    "infra/release/publish-npm.sh",
+    "set -euo pipefail\n",
+    "set -euo pipefail\nnpm pub release.tgz\n"
+  ],
+  [
+    "the npm helper approves a stage with a quoted command word",
+    "infra/release/publish-npm.sh",
+    "set -euo pipefail\n",
+    "set -euo pipefail\nnpm 'stage' approve staged-id\n"
+  ],
+  [
+    "the npm helper approves using an abbreviated stage command and a separate registry value",
+    "infra/release/publish-npm.sh",
+    "set -euo pipefail\n",
+    "set -euo pipefail\nnpm --registry https://registry.npmjs.org/ stag approve staged-id\n"
   ],
   [
     "the workflow test executes the publisher it usually reads",
