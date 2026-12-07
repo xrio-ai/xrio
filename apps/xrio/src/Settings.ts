@@ -1161,8 +1161,8 @@ const flaggedSettings = {
     metavar: "integer",
     schema: Politeness.SiteLimits.fields.maxRetryAfterMs.schema,
     description: "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the "
-      + "Site this long. Refused unless honorRetryAfter is true, wherever that is set; once it is, every Retry-After "
-      + "is honored in full without this cap"
+      + "Site this long. Refused when honorRetryAfter is false; with it true and no cap, a 429's or a 503's "
+      + "Retry-After holds the Site as long as it asks, up to the latest time a date can hold"
   }),
   playbookForgetAfterMs: withDefault({
     key: ["playbooks", "forgetAfterMs"],
