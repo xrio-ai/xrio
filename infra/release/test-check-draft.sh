@@ -206,7 +206,7 @@ signed_list() { # <at> [<on>] [<signing>] [<change>]
 
 # The releases as GitHub lists them: <earlier>, published, with its list,
 # unless R_PUBLISHED is "none", its list last changed at R_EARLIER_CHANGED;
-# and, unless R_DRAFT is "none", this tag's draft, with the credit in its
+# and, unless R_DRAFT is "none", this tag's draft, or R_DRAFT_TAG's, with the credit in its
 # text, or R_BODY, holding each file of $work/draft, uploaded by the
 # workflow's token during the run, by its SHA-256. R_REPLACED names a file
 # whose SHA-256 is R_DIGEST instead; R_BY a file uploaded by someone else;
@@ -222,7 +222,7 @@ releases() {
     if (env.R_DRAFT !== "none") {
       const names = fs.readdirSync(folder).sort()
       releases.push({
-        id: Number(env.R_RELEASE_ID ?? 7), tag_name: tag, draft: true, published_at: null,
+        id: Number(env.R_RELEASE_ID ?? 7), tag_name: env.R_DRAFT_TAG ?? tag, draft: true, published_at: null,
         body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
           id: i + Number(env.R_FIRST_ASSET ?? 1), name, updated_at: "2026-12-05T01:00:00Z",
@@ -258,7 +258,10 @@ assets() {
     i=$((i + 1))
     cp "$work/draft/$name" "$work/assets/$i"
   done < <(find "$work/draft" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
-  if [[ -f $work/earlier-list.json ]]; then cp "$work/earlier-list.json" "$work/assets/500"; fi
+  if [[ -f $work/earlier-list.json ]]; then
+    cp "$work/earlier-list.json" "$work/assets/500"
+    if [[ ${TAMPER_EARLIER:-} == yes ]]; then printf ' \n' >>"$work/assets/500"; fi
+  fi
 }
 
 run_json() { # <conclusion> [<head branch>] [<path>] [<event>]
@@ -325,6 +328,11 @@ R_PUBLISHED=none save || fail "The save of no release was refused"
 if FAKE_RELEASES=$(releases) save; then fail "The save went on while a browser tag's draft waits"; fi
 grep -qF "$tag has a draft release not yet published or removed" "$work/stderr" || fail "The save's refusal of a draft is not said"
 [[ ! -e $work/saved ]] || fail "The save refused a draft and wrote its file all the same"
+if FAKE_RELEASES=$(R_DRAFT_TAG="$tag-2a" releases) save; then
+  fail "The save went on while a mistyped browser draft waited"
+fi
+grep -qF "$tag-2a has a draft release not yet published or removed" "$work/stderr" ||
+  fail "The mistyped draft was not named"
 # A page that cannot be read, after a full first page, leaves no file.
 hundred=$(node -e 'console.log(JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ tag_name: "notes-" + i, draft: false }))))')
 if FAKE_RELEASES=$hundred FAKE_PAGE_FAILS=2 save; then fail "The save went on without its second page"; fi
@@ -532,6 +540,8 @@ draft_refused "It is not the earlier list with one build added first" "a list of
 FAKE_TOOL_FAILS=awk FAKE_TOOL_FAILS_ON='*/saved' draft_refused "the newest published release in $work/saved cannot be read" \
   "a list of its build alone, with the lookup of the release published before failing"
 signed_list "$tag"
+TAMPER_EARLIER=yes draft_refused "release-list.json of the release, as downloaded, is not the file GitHub keeps" \
+  "a predecessor download with different bytes"
 rm "$work/earlier-list.json"
 draft_refused "the release-list.json of $earlier could not be verified and downloaded" "an earlier list that cannot be downloaded"
 earlier_list

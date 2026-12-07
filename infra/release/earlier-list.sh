@@ -6,8 +6,8 @@
 #
 #   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>
 #
-# The newest is browser_releases' in github-api.sh: by when it was
-# published, of the browser tags' releases, drafts never among them. It
+# browser_releases in github-api.sh orders published browser releases by
+# publication time, with the greater release id first for ties. This script
 # writes the list to <out>, a file that must not exist, and prints that
 # release's tag and the list's id as GitHub keeps the file, which
 # upload-draft.sh checks are still the newest's before it makes a draft and

@@ -135,12 +135,14 @@ create_draft() { # <owner/name> <tag> <notes>
 }
 
 # The two browser tag forms that can write a release list. This pattern
-# is used by both Bash and JavaScript.
-browser_tag='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$'
+# is used by both Bash and JavaScript. A malformed draft on a browser tag
+# still holds a new browser draft back until a maintainer resolves it.
+browser_draft_pattern='^browser-[0-9]'
+browser_release_pattern='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$'
 
 # The version of four numbers a browser release's tag names.
 browser_release_version() { # <tag>
-  [[ $1 =~ $browser_tag ]] || return 1
+  [[ $1 =~ $browser_release_pattern ]] || return 1
   echo "${BASH_REMATCH[1]}"
 }
 
@@ -150,12 +152,14 @@ browser_release_version() { # <tag>
 # a list replaced under the same tag. With tags given, consider only those.
 browser_lines() { # <releases> [<tag>...]
   json '
-    const [pattern, ...tags] = args
-    const browser = new RegExp(pattern, "u")
+    const [releasePattern, draftPattern, ...tags] = args
+    const releaseTag = new RegExp(releasePattern, "u")
+    const draftTag = new RegExp(draftPattern, "u")
     const lines = []
     for (const release of value) {
-      if (!browser.test(release.tag_name ?? "") || (tags.length > 0 && !tags.includes(release.tag_name))) continue
       const draft = release.draft === true
+      if (!(draft ? draftTag : releaseTag).test(release.tag_name ?? "")) continue
+      if (tags.length > 0 && !tags.includes(release.tag_name)) continue
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
@@ -169,7 +173,7 @@ browser_lines() { # <releases> [<tag>...]
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$browser_tag" "${@:2}" <"$1"
+  ' "$browser_release_pattern" "$browser_draft_pattern" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or
@@ -333,7 +337,7 @@ assets_digest() {
 # it, which must be <sha256> where given, checked as downloaded. It prints
 # that SHA-256, and otherwise says why on standard error and fails.
 release_asset() { # <owner/name> <release> <name> <out> [<sha256>]
-  local found id sha256
+  local found id sha256 actual
   if ! found=$(json '
     const [name, wanted] = args
     const found = (value.assets ?? []).filter((asset) => asset.name === name)
@@ -351,7 +355,7 @@ release_asset() { # <owner/name> <release> <name> <out> [<sha256>]
     echo "$3 of the release cannot be downloaded" >&2
     return 1
   fi
-  if ! echo "$sha256  $4" | sha256sum --check --strict --status; then
+  if ! actual=$(sha256sum <"$4") || [[ ${actual%% *} != "$sha256" ]]; then
     echo "$3 of the release, as downloaded, is not the file GitHub keeps, by its SHA-256" >&2
     return 1
   fi

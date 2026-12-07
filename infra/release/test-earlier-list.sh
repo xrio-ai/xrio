@@ -37,7 +37,7 @@ run() {
   rm -rf "$work/log" "$work/earlier.json"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSET=$work/served.json GITHUB_TOKEN=$token \
-    GITHUB_API_URL=https://api.example bash "$here/earlier-list.sh" o/r "$work/earlier.json" \
+    GITHUB_API_URL=https://api.example bash "$here/earlier-list.sh" o/r "${OUT:-$work/earlier.json}" \
     >"$work/stdout" 2>"$work/stderr"
 }
 
@@ -77,6 +77,48 @@ tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.
 non_browser=$(release browser-149.0.7700.3-other false 2026-12-01T10:00:00Z 200 release-list.json)
 FAKE_RELEASES="[$newer, $non_browser, $tied]" run || fail "The earlier list in a tie was refused"
 [[ $(<"$work/stdout") == "browser-149.0.7700.1 100" ]] || fail "The newest browser release was not chosen by id"
+
+# Vary the ids, the order of tied releases and the number of list assets on
+# the winning release. A newer date always outranks a greater id.
+node -e '
+  const assetDigest = process.argv[1]
+  for (let rotation = 0; rotation < 5; rotation++) {
+    for (let assetCount = 0; assetCount < 3; assetCount++) {
+      const id = 50 + rotation * 11 + assetCount
+      const winnerTag = "browser-149.0.7700." + rotation
+      const make = (id, tag_name, published_at, count = 1) => ({
+        id, tag_name, published_at, draft: false,
+        assets: Array.from({ length: count }, (_, index) => ({
+          id: 1000 + id + index, name: "release-list.json", digest: assetDigest
+        }))
+      })
+      const date = "2026-11-08T10:00:00Z"
+      const releases = [
+        make(id, winnerTag, date, assetCount),
+        make(id - 1, "browser-149.0.7700.20", date),
+        make(id - 2, "browser-149.0.7700.21-5", date),
+        make(id + 7, "browser-149.0.7700.30", "2026-11-01T10:00:00Z"),
+        make(id + 9, "browser-149.0.7700.31-typo", "2026-11-12T10:00:00Z")
+      ]
+      const permuted = releases.map((_, index) => releases[(index * (assetCount + 1) + rotation) % releases.length])
+      console.log([winnerTag, assetCount === 1 ? 1000 + id : "none", JSON.stringify(permuted)].join("\t"))
+    }
+  }
+' "sha256:$(sha256sum <"$work/served.json" | cut -d " " -f 1)" >"$work/listings"
+while IFS=$'\t' read -r expected_tag expected_id listing; do
+  if [[ $expected_id == none ]]; then
+    FAKE_RELEASES=$listing list_refused "$expected_tag, has no release-list.json" "a generated listing without one winning list"
+  else
+    FAKE_RELEASES=$listing passes "a generated listing with one winning list"
+    [[ $(<"$work/stdout") == "$expected_tag $expected_id" ]] || fail "The generated listing picked another release"
+    cmp -s "$work/served.json" "$work/earlier.json" || fail "The generated listing fetched different bytes"
+  fi
+done <"$work/listings"
+
+newline_out=$work/$'earlier\nlist.json'
+FAKE_RELEASES="[$newer]" OUT=$newline_out passes "an output file with a newline"
+cmp -s "$work/served.json" "$newline_out" || fail "The list at the newline path has different bytes"
+rm -- "$newline_out"
 
 bad_digest=${newer//sha256:/sha256:0}
 FAKE_RELEASES="[$bad_digest]" list_refused "of the SHA-256 GitHub keeps for it" "a list with an invalid digest"

@@ -181,7 +181,7 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ $browser_tag && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
+[[ $tag =~ $browser_draft_pattern && $tag =~ ^[A-Za-z0-9_.-]+$ ]] || die "$tag is not a browser release's tag"
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
