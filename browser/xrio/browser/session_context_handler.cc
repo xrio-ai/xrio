@@ -678,12 +678,14 @@ void SessionContextHandler::CreateSessionContext(
   // Only a build for Linux applies a Persona. Elsewhere a Session presents the
   // machine itself, so a Persona given there is refused rather than accepted
   // and left unapplied, which would tell the caller a device is presented.
-  if (persona && !(BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS))) {
+#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+  if (persona) {
     callback->sendFailure(Response::InvalidParams(
         "persona: this build applies no Persona; a Session on this system "
         "presents the machine itself, so make it without one"));
     return;
   }
+#endif
   // Without a Persona, the Session presents the machine itself, and only its
   // own settings are checked.
   std::optional<AdmittedPersona> admitted;
