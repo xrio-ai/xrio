@@ -324,10 +324,12 @@ const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
  *   proxy file as it starts and again later, by DHCP and by a lookup of
  *   `wpad`: a request of the browser's own, and a host that answers it could
  *   name a proxy for the browser's own requests. A context given its own proxy
- *   over DevTools keeps it, and a Session given none connects directly with
- *   or without the switch, so no Session's page sees a change. A page in a
- *   context the switch takes off the system's proxy can tell, where the two
- *   routes answer differently.
+ *   over DevTools keeps it. One that Xrio Browser's Session command,
+ *   `Xrio.createSessionContext`, makes without a proxy connects directly with
+ *   or without the switch, and the Engine makes every Session with that
+ *   command, so no page of the Engine's sees a change. A page in a context
+ *   the switch takes off the system's proxy can tell, where the two routes
+ *   answer differently.
  * - `--password-store=basic`, `--use-mock-keychain`: never ask the operating
  *   system's keyring for access, which would stop a headed browser with a
  *   dialog. Pages cannot observe either.
