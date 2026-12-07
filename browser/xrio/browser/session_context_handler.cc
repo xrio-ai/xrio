@@ -666,6 +666,20 @@ void SessionContextHandler::CreateSessionContext(
     std::unique_ptr<content::protocol::Array<std::string>> languages,
     std::optional<bool> proxy_carries_udp,
     std::unique_ptr<CreateSessionContextCallback> callback) {
+  // Only a build for Linux or ChromeOS applies a Persona. Elsewhere a Session
+  // presents the machine itself, so a Persona given there is refused rather
+  // than accepted and left unapplied, which would tell the caller a device is
+  // presented. It is refused before the command's other checks, so that a
+  // request with one hears why whatever its other settings ask; only
+  // DevTools' decoding of the parameters' types comes before it.
+#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+  if (persona) {
+    callback->sendFailure(Response::InvalidParams(
+        "persona: this build applies no Persona; a Session on this system "
+        "presents the machine itself, so make it without one"));
+    return;
+  }
+#endif
   // Only a proxy can carry the context's UDP, the machine never does, and
   // only one its pages' UDP sockets can use.
   if (proxy_carries_udp.value_or(false) &&

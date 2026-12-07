@@ -57,23 +57,8 @@
 #include "xrio/common/session_locale.h"
 #include "xrio/common/session_timezone.h"
 
-// Native Session locale delivery is currently available on these platforms.
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 namespace content {
 namespace {
-
-// The refusal of proxyCarriesUdp for a proxy a Session's UDP cannot use.
-constexpr char kNoUdpProxy[] =
-    "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one HTTP "
-    "proxy given by its IP address, with no fallback after it";
-
-// A headless launch, on the WebGL headless Chrome chooses for itself, which it
-// names on its command line, as the driver's launch is.
-void AppendHeadlessLaunch(base::test::ScopedCommandLine& command_line) {
-  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
-  command_line.GetProcessCommandLine()->AppendSwitchASCII(
-      switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
-}
 
 // What decode history is asked about: a 1080p VP9 video at 30 frames a
 // second.
@@ -109,40 +94,6 @@ SeededBrowserContext::CreateVideoDecodePerfHistory() {
                                  /*player_id=*/1, saved.QuitClosure());
   saved.Run();
   return history;
-}
-
-// Whether the context's decode history finds the video smooth, and power
-// efficient.
-std::pair<bool, bool> DecodePerfInfo(BrowserContext& context) {
-  base::test::TestFuture<bool, bool> info;
-  context.GetVideoDecodePerfHistory()->GetPerfInfo(DecodedVideo().Clone(),
-                                                   info.GetCallback());
-  return info.Get();
-}
-
-// Records the defaults a network context is given.
-class RecordingNetworkContext final : public network::TestNetworkContext {
- public:
-  RecordingNetworkContext();
-  ~RecordingNetworkContext() override;
-
-  void SetUserAgent(const std::string& user_agent) override;
-  void SetAcceptLanguage(const std::string& accept_language) override;
-
-  std::vector<std::string> user_agents;
-  std::vector<std::string> accept_languages;
-};
-
-RecordingNetworkContext::RecordingNetworkContext() = default;
-RecordingNetworkContext::~RecordingNetworkContext() = default;
-
-void RecordingNetworkContext::SetUserAgent(const std::string& user_agent) {
-  user_agents.push_back(user_agent);
-}
-
-void RecordingNetworkContext::SetAcceptLanguage(
-    const std::string& accept_language) {
-  accept_languages.push_back(accept_language);
 }
 
 class SessionContextProtocolClient final : public TestDevToolsProtocolClient {
@@ -383,6 +334,57 @@ constexpr char kSessionPersona[] = R"json({
     "videoEncoders": []
   }
 })json";
+
+// Only a build for these systems applies a Persona, and native Session
+// locale delivery is available on them alone.
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+
+// The refusal of proxyCarriesUdp for a proxy a Session's UDP cannot use.
+constexpr char kNoUdpProxy[] =
+    "proxyCarriesUdp: requires a proxyServer whose proxy for UDP is one HTTP "
+    "proxy given by its IP address, with no fallback after it";
+
+// A headless launch, on the WebGL headless Chrome chooses for itself, which it
+// names on its command line, as the driver's launch is.
+void AppendHeadlessLaunch(base::test::ScopedCommandLine& command_line) {
+  command_line.GetProcessCommandLine()->AppendSwitch(switches::kHeadless);
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
+}
+
+// Whether the context's decode history finds the video smooth, and power
+// efficient.
+std::pair<bool, bool> DecodePerfInfo(BrowserContext& context) {
+  base::test::TestFuture<bool, bool> info;
+  context.GetVideoDecodePerfHistory()->GetPerfInfo(DecodedVideo().Clone(),
+                                                   info.GetCallback());
+  return info.Get();
+}
+
+// Records the defaults a network context is given.
+class RecordingNetworkContext final : public network::TestNetworkContext {
+ public:
+  RecordingNetworkContext();
+  ~RecordingNetworkContext() override;
+
+  void SetUserAgent(const std::string& user_agent) override;
+  void SetAcceptLanguage(const std::string& accept_language) override;
+
+  std::vector<std::string> user_agents;
+  std::vector<std::string> accept_languages;
+};
+
+RecordingNetworkContext::RecordingNetworkContext() = default;
+RecordingNetworkContext::~RecordingNetworkContext() = default;
+
+void RecordingNetworkContext::SetUserAgent(const std::string& user_agent) {
+  user_agents.push_back(user_agent);
+}
+
+void RecordingNetworkContext::SetAcceptLanguage(
+    const std::string& accept_language) {
+  accept_languages.push_back(accept_language);
+}
 
 TEST_F(SessionContextTest, SettingsAttachedBeforeCommandReturns) {
   base::test::ScopedCommandLine command_line;
@@ -976,7 +978,64 @@ TEST(SessionFieldTrialsTest, RendererDecidesUnloadByItsSessionsBucket) {
   EXPECT_TRUE(network::UnloadDeprecationAllowedForOrigin(host));
 }
 
-}  // namespace
-}  // namespace content
+#else
+
+// The refusal of a Persona by a build that applies none.
+constexpr char kNoPersonaApplied[] =
+    "persona: this build applies no Persona; a Session on this system "
+    "presents the machine itself, so make it without one";
+
+// A build for any other system applies no Persona: a Session there presents
+// the machine itself. It refuses every Persona it is given, a valid Windows
+// one among them, and makes no context for it, rather than accept it and
+// apply nothing, while a Session without a Persona is made. The Persona is
+// refused before the command's other checks, so that a request with one
+// hears why whatever its other settings ask, as one whose proxyCarriesUdp no
+// proxy could carry.
+TEST_F(SessionContextTest, RefusesEveryPersonaWhereNoneIsApplied) {
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+  const base::DictValue requests[] = {
+      base::DictValue().Set("persona", persona->Clone()),
+      base::DictValue()
+          .Set("persona", persona->Clone())
+          .Set("proxyCarriesUdp", true),
+  };
+  for (const auto& request : requests) {
+    SCOPED_TRACE(request.DebugString());
+    EXPECT_FALSE(
+        client.SendCommandSync("Xrio.createSessionContext", request.Clone()));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, kNoPersonaApplied);
+    EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+  }
+
+  const auto* result =
+      client.SendCommandSync("Xrio.createSessionContext", base::DictValue());
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                         : "Missing protocol response");
+  const std::string id = *result->FindString("browserContextId");
+  auto* context = delegate->GetBrowserContext(id);
+  ASSERT_TRUE(context);
+  const auto* settings = xrio::SessionSettings::Get(*context);
+  ASSERT_TRUE(settings);
+  EXPECT_FALSE(xrio::SessionSettings::GetPresentedPersona(*context));
+  EXPECT_TRUE(client.SendCommandSync(
+      "Target.disposeBrowserContext",
+      base::DictValue().Set("browserContextId", id)));
+}
 
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+
+}  // namespace
+}  // namespace content
