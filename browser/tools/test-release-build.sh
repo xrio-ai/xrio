@@ -283,6 +283,12 @@ check_record "$folder" "$run"
 # stand-ins do the compilation. Its no-profile rebuild still writes both
 # the SPDX document and the build record that the packer requires.
 bash "$repo/infra/release/stage-source.sh" "$folder" "$work" "$src" "$src/$output"
+# An interrupted stage can leave a work directory and a whole part before
+# it publishes the checksum. Retrying the same build must finish the stage.
+mkdir "$folder.source.interrupted"
+mv "$folder/xrio-browser-$version.source.sha256" "$work/original-source.sha256"
+bash "$repo/infra/release/stage-source.sh" "$folder" "$work" "$src" "$src/$output"
+cmp "$work/original-source.sha256" "$folder/xrio-browser-$version.source.sha256"
 cp "$folder/xrio-browser-$version.source.tar.xz.part1" "$work/source.tar.xz"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"

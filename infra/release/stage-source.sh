@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Verify the source against the release builds, then stage its release parts.
+# On the Linux build host, verify the source against the builds and stage its release parts.
 # Use the same repository snapshot that the builds recorded.
 set -euo pipefail
 
@@ -22,13 +22,15 @@ source "$here/release-names.sh"
 version=$(<"$repository/browser/chromium_version.txt")
 [[ $version =~ ^${version_number}$ ]] || die "$version is not a version of four numbers"
 prefix=xrio-browser-$version.source
+checksum_path=$folder/$prefix.sha256
+exec {release_lock}<"$folder"
+flock -xn "$release_lock" || die "another source stage holds $folder"
+[[ ! -e $checksum_path && ! -L $checksum_path ]] || die "$checksum_path exists already"
 shopt -s nullglob
-existing=("$folder/$prefix.tar.xz.part"* "$folder/$prefix.sha256")
-for file in "${existing[@]}"; do
-  [[ ! -e $file && ! -L $file ]] || die "$file exists already"
-done
 
-scratch=$(mktemp -d "$folder/.source.XXXXXX")
+# A forced stop can leave scratch files. Keep them outside the folder
+# gathering checks, on the same filesystem as the parts published below.
+scratch=$(mktemp -d "$folder.source.XXXXXX")
 published=()
 cleanup() {
   local status=$?
@@ -50,10 +52,20 @@ number=0
 for part in "$scratch"/part*; do
   number=$((number + 1))
   target=$folder/$prefix.tar.xz.part$number
-  ln -T -- "$part" "$target"
-  published+=("$target")
+  if [[ -e $target || -L $target ]]; then
+    # A previous attempt may have installed this whole part before it stopped.
+    [[ -f $target && ! -L $target ]] || die "$target is not a regular file"
+    cmp -s -- "$part" "$target" ||
+      die "$target differs from the verified source part"
+  else
+    ln -T -- "$part" "$target"
+    published+=("$target")
+  fi
 done
+staged_part_lines=$(release_source_parts "$folder" "$version") || exit 1
+mapfile -t staged_parts <<<"$staged_part_lines"
+((${#staged_parts[@]} == number)) || die "$folder holds unexpected source parts"
 # Gather takes the checksum as a build record. It stays off the draft.
-ln -T -- "$scratch/sha256" "$folder/$prefix.sha256"
-published+=("$folder/$prefix.sha256")
+ln -T -- "$scratch/sha256" "$checksum_path"
+published+=("$checksum_path")
 printf 'Staged %s Corresponding Source part(s) for %s\n' "$number" "$version"
