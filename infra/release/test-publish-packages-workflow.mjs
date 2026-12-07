@@ -82,7 +82,7 @@ assert.equal(job["continue-on-error"], undefined)
 // Read both the source and decoded YAML. Reusable workflow jobs must
 // neither name a registry secret nor forward the whole secrets context.
 const registrySecret = /\b(?:NPM_TOKEN|PYPI_TOKEN)\b/iu
-const allSecrets = /\btoJSON\s*\(\s*(?:\(\s*)*secrets\s*\)|\bsecrets\s*:\s*inherit/iu
+const allSecrets = /\btoJSON\s*\(\s*(?:\(\s*)*secrets\s*\)|\bsecrets\s*(?::\s*inherit|(?:\)\s*)*\.\s*\*)/iu
 // GitHub expression strings use single quotes, doubled to escape a quote.
 // Requiring a literal key keeps each referenced secret visible to this check.
 const computedSecret = /\bsecrets\s*(?:\)\s*)*\[(?!\s*'(?:[^']|'')*'\s*\])/iu
@@ -117,6 +117,8 @@ const elsewhere = [
   [other, "env:\n  TOKEN: ${{ (SeCrEtS) [ format('PREFIX_{0}', vars.X) ] }}"],
   [other, "env:\n  TOKEN: \"${{ secrets\\u005bvars.X] }}\""],
   [other, "env:\n  TOKENS: ${{ ToJson ( ( secrets ) ) }}"],
+  [other, "env:\n  TOKENS: ${{ join(secrets.*, ',') }}"],
+  [other, "env:\n  TOKENS: \"${{ join((SeCrEtS)\\u002e *, ',') }}\""],
   [manual, source + "\nenv:\n  TOKEN: " + pypi],
   [manual, source.replace("    runs-on:", "    env:\n      TOKEN: " + npm + "\n    runs-on:")]
 ]
