@@ -980,6 +980,42 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "keeps a Session that presents the machine as Xrio Browser makes one when it refuses its timezone, on the browser's own timezone",
+    () =>
+      Effect.gen(function*() {
+        const { origin } = yield* site
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` })
+        const { connection } = (yield* pool.fresh()).browserContext
+        if (!(yield* isXrioBrowser(connection))) return
+        // The connection, recording each Session command it sends.
+        const sent: Array<unknown> = []
+        const recording: Connection.Connection = {
+          ...connection,
+          send: (method, ...args) => {
+            if (method === "Xrio.createSessionContext") sent.push(args[0])
+            return connection.send(method, ...args)
+          }
+        }
+        const warnings: Array<string> = []
+        const settings = { timezone: "Mars/Olympus" }
+        const browserContext = yield* SessionPool.makeSessionContext(
+          recording,
+          undefined,
+          settings,
+          (message, reason) => Effect.sync(() => warnings.push(`${message}: ${reason}`))
+        )
+        assert.lengthOf(warnings, 1)
+        assert.include(warnings[0], "timezone")
+        // Retried by the Session's own command, still with no Persona, without the refused timezone.
+        assert.deepStrictEqual(sent, [settings, {}])
+        const shown = yield* Effect.flatMap(Page.open(browserContext), (page) => timezoneIn(page, origin))
+        const plain = yield* BrowserContext.make(connection)
+        const own = yield* Effect.flatMap(Page.open(plain), (page) => timezoneIn(page, origin))
+        assert.strictEqual(shown, own)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "follows every target of a Session, and hands them out: the document of a frame from another site is read there",
     () =>
       Effect.gen(function*() {
