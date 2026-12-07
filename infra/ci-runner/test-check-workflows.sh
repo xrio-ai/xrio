@@ -75,9 +75,7 @@ path=PATH=$work/bin:$PATH
 with=("$path")
 # Runs the script; its status is the function's, its output in $work/output.
 check() {
-  local status=0
-  env "${with[@]}" "$bash" "$repo/infra/ci-runner/check-workflows.sh" >"$work/output" 2>&1 || status=$?
-  return "$status"
+  env "${with[@]}" "$bash" "$repo/infra/ci-runner/check-workflows.sh" >"$work/output" 2>&1
 }
 # The script exits with <status>, and its output holds <text>.
 expect() { # <case> <status> <text>
