@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -14,19 +15,31 @@ import subprocess
 import tarfile
 import tempfile
 
+from pack import PROFILE_HEADS
 from source_inputs import BUILD_RECORD, MANIFEST, REPOSITORY, SOURCE_FILES
-from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles, record_source_manifest
+from source_inputs import SourceArchiveError, digest_file, git, pinned_profiles, prepare_source_manifest, record_source_manifest
 
 
 PROFILE_DIRECTORIES = ("/chrome/build/pgo_profiles/", "/v8/tools/builtins-pgo/profiles/")
+# These Git-tracked DXC inputs test llvm-cov, independently of browser PGO.
+PROFILE_FIXTURES = {
+    "highlightedRanges.profdata": "c4f8ce109e157eb6ce974de97cb42db2e299e948b0358c5617008d1daa87b807",
+    "report.profdata": "a0ae80ff4f4c67ac385734a69ad181f7a7ec0c66f7a46680b4ced6bd611e1a86",
+    "showExpansions.profdata": "6b29dfab9b021d2ee85e81b6bab4d8709d459cff537dfad13e5ea6a5bc071e7e",
+    "templateInstantiations.profdata": "9393761e0c0a4b309e9d0eb5e99226f6b53e977e257b3f9d76434e083b256c9e",
+}
+PROFILE_FIXTURE_DIRECTORY = "src/third_party/dawn/third_party/directx-shader-compiler/src/test/tools/llvm-cov/Inputs/"
 REBUILDING = """# Rebuilding Xrio Browser
 
 The archive contains the patched Chromium source and the Xrio build scripts.
 Each platform's manifest under `platforms/` identifies the source trees,
 toolchain versions and download recipes used by its binary. Set up the
 toolchains for your platform using those versions and Chromium's build
-guide for Linux, macOS or cross-compiling for Windows. Use the recipes in `DEPS` for Chromium's downloaded
-build tools. Keep this archive's source files when setting up the tools.
+guide for Linux, macOS or cross-compiling for Windows. Use the recipes in
+`DEPS` for Chromium's downloaded build tools. Keep this archive's source
+files when setting up the tools. From the archive root, run
+`gclient config --name src https://chromium.googlesource.com/chromium/src.git`
+so depot_tools finds the source tree.
 
 Choose a platform directory: `linux`, `mac` or `win`. Copy its `src/`
 over the archive's `src/` to supply the generated files and downloaded
@@ -37,6 +50,11 @@ source used by that build. Copy its `args.gn` to `src/out/rebuild/args.gn`.
 Set `chrome_pgo_phase = 0` and `v8_enable_builtins_optimization = false`
 in that copy of `args.gn`. From `src`, run
 `gn gen --fail-on-unused-args out/rebuild` and `autoninja -C out/rebuild chrome`.
+On macOS add `chrome/installer/mac:copies` to the autoninja targets to build
+the packaging folder used to sign the app. This applies to the final build
+below as well. On Linux and macOS prepare the browser fonts with
+`bash ../browser/tools/fetch-fonts.sh "$PWD/out/rebuild"`, using the output
+directory of the build you are packaging.
 
 ## With a profile you make
 
@@ -45,18 +63,24 @@ Copy the platform's `args.gn` into `out/pgoinstr` under `src`. Set
 `enable_resource_allowlist_generation = false` and `symbol_level = 0`.
 Run `gn gen --fail-on-unused-args out/pgoinstr` and
 `autoninja -C out/pgoinstr chrome`. From `src`, run
-`python3 tools/pgo/generate_profile.py -C out/pgoinstr --run-public-benchmarks-only`.
+`vpython3 tools/pgo/generate_profile.py -C out/pgoinstr --run-public-benchmarks-only`.
 That runs Speedometer and JetStream and writes `out/pgoinstr/profile.profdata`.
 See Chromium's profile-guided optimization guide for platform prerequisites.
+For a Windows cross-build, copy the unpacked instrumented browser output
+to `src/out/pgoinstr` on a Windows machine with the same source and tools
+for profile training. Run the profile generator on Windows from that
+`src` directory. Copy `out/pgoinstr/profile.profdata` back to the Linux
+cross-build checkout at the same relative path before the final build.
 
 Copy the platform's `args.gn` into `out/pgofinal`. Set `chrome_pgo_phase = 2`,
 `pgo_data_path = "//out/pgoinstr/profile.profdata"` and
 `v8_enable_builtins_optimization = false`. Run
 `gn gen --fail-on-unused-args out/pgofinal` and `autoninja -C out/pgofinal chrome`.
 
-GN's and Siso's records cover declared inputs, dependency logs, filegroups
-and files named in action commands. An action's other source reads are
-covered when the files are tracked in one of the compiled repositories.
+GN's and Siso's records cover declared inputs, dependency logs and
+filegroups. The manifest also checks existing absolute and output-relative
+paths explicitly named as command arguments or option values. Other action
+reads are covered when the files are tracked in a compiled repository.
 """
 
 
@@ -76,11 +100,12 @@ def refuse_excluded(name, profile_names):
         raise SourceArchiveError(f"archive holds an optimization profile: {name}")
 
 
-def check_archive(path, expected=None):
+def check_archive(path, expected=None, tracked=None):
     """Check restrictions and, when supplied, compare the build input digests."""
     profile_names, profile_digests = pinned_profiles()
     missing = dict(expected or {})
-    with tarfile.open(path, "r|xz") as archive:
+    tree_files = dict(tracked or {})
+    with lzma.open(path, "rb") as uncompressed, tarfile.open(fileobj=uncompressed, mode="r|") as archive:
         members = set()
         links = set()
         has_file = False
@@ -92,33 +117,71 @@ def check_archive(path, expected=None):
             refuse_excluded(name, profile_names)
             if member.isdir():
                 continue
+            git_file = tree_files.pop(name, None)
+            if tracked is not None and git_file is None and name not in missing:
+                raise SourceArchiveError(f"archive holds a file outside the recorded trees: {name}")
             if member.issym():
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
                 if not safe_name(target):
                     raise SourceArchiveError(f"link leaves the source archive: {name}")
                 refuse_excluded(target, profile_names)
                 links.add(name)
+                if tracked is not None:
+                    link = os.fsencode(member.linkname)
+                    checksum = hashlib.sha1(f"blob {len(link)}\0".encode("ascii") + link).hexdigest()
+                    if git_file != ("120000", checksum) or name in missing:
+                        raise SourceArchiveError(f"archive link differs from Git: {name}")
                 continue
             if not member.isfile():
                 raise SourceArchiveError(f"archive holds an unsupported member: {name}")
-            has_file = True
-            if member.size in profile_digests or name in missing:
-                with archive.extractfile(member) as contents:
-                    digest = hashlib.sha256()
-                    for block in iter(lambda: contents.read(1 << 20), b""):
-                        digest.update(block)
-                checksum = digest.hexdigest()
-                if checksum in profile_digests.get(member.size, ()):
-                    raise SourceArchiveError(f"archive holds an optimization profile: {name}")
-                if name in missing and missing.pop(name) != checksum:
-                    raise SourceArchiveError(f"archive input differs from the build: {name}")
+            has_file |= bool(member.size and name.startswith("src/"))
+            with archive.extractfile(member) as contents:
+                head = contents.read(max(map(len, PROFILE_HEADS)))
+                verify_contents(name, member, head, contents, profile_digests, missing, git_file)
+        # Tar ends before the XZ footer. Read through it so the decompressor
+        # also checks the stream footer, even when all tar members were valid.
+        while padding := uncompressed.read(1 << 20):
+            if any(padding):
+                raise SourceArchiveError("archive has data after the tar stream")
     if not has_file:
-        raise SourceArchiveError("archive contains no files")
-    if missing:
-        raise SourceArchiveError("archive is missing build inputs:\n" + "\n".join(sorted(missing)))
+        raise SourceArchiveError("archive contains no nonempty source file")
+    if missing or tree_files:
+        raise SourceArchiveError("archive is missing source files:\n" + "\n".join(sorted(missing.keys() | tree_files.keys())))
     for name in members:
         if any(str(parent) in links for parent in PurePosixPath(name).parents):
             raise SourceArchiveError(f"archive holds a member below a link: {name}")
+
+
+def verify_contents(name, member, head, contents, profiles, missing, git_file):
+    """Check the file's Git blob, type and any build-time SHA-256."""
+    profile_header = head.startswith(PROFILE_HEADS)
+    if profile_header and not name.startswith(PROFILE_FIXTURE_DIRECTORY):
+        raise SourceArchiveError(f"archive holds an optimization profile: {name}")
+    check_sha256 = profile_header or name in missing or member.size in profiles
+    if git_file is None and not check_sha256:
+        return
+    sha1 = hashlib.sha1(f"blob {member.size}\0".encode("ascii")) if git_file else None
+    sha256 = hashlib.sha256() if check_sha256 else None
+    if sha1:
+        sha1.update(head)
+    if sha256:
+        sha256.update(head)
+    for block in iter(lambda: contents.read(1 << 20), b""):
+        if sha1:
+            sha1.update(block)
+        if sha256:
+            sha256.update(block)
+    if sha256:
+        checksum = sha256.hexdigest()
+        unexpected_profile = profile_header and PROFILE_FIXTURES.get(PurePosixPath(name).name) != checksum
+        if unexpected_profile or checksum in profiles.get(member.size, ()):
+            raise SourceArchiveError(f"archive holds an optimization profile: {name}")
+        if name in missing and missing.pop(name) != checksum:
+            raise SourceArchiveError(f"archive input differs from the build: {name}")
+    if sha1:
+        mode = f"{0o100000 | member.mode:06o}"
+        if git_file != (mode, sha1.hexdigest()):
+            raise SourceArchiveError(f"archive source file differs from Git: {name}")
 
 
 def archive_member(tar, name, size, mode, contents):
@@ -136,22 +199,33 @@ def add_file(tar, name, path):
         archive_member(tar, name, stat.st_size, 0o755 if stat.st_mode & 0o111 else 0o644, contents)
 
 
-def write_git_tree(tar, root, prefix, tree, names):
-    """Write the full Git tree, keeping exact blob bytes, modes and symlinks."""
-    entries = git(root, "ls-tree", "-r", "-z", tree).split("\0")
-    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
-        for entry in filter(None, entries):
+def git_entries(src, trees):
+    """List every admissible Git blob in each recorded tree."""
+    repositories = {}
+    names = set()
+    for prefix, tree in sorted(trees.items()):
+        root = src / prefix
+        if not (root / ".git").exists():
+            raise SourceArchiveError(f"checkout is missing the source repository {prefix}")
+        members = {}
+        for entry in filter(None, git(root, "ls-tree", "-r", "-z", tree).split("\0")):
             metadata, path = entry.split("\t", 1)
             mode, kind, object_id = metadata.split()
-            if kind != "blob":
-                continue
             name = (PurePosixPath("src") / prefix / path).as_posix()
-            # The tree may track these sources even when GN never reads them.
-            if "/third_party/unrar/" in f"/{name}/":
+            if kind != "blob" or "/third_party/unrar/" in f"/{name}/":
                 continue
             if not safe_name(name) or name in names:
                 raise SourceArchiveError(f"repeated or invalid tracked path: {name}")
             names.add(name)
+            members[name] = mode, object_id
+        repositories[root] = members
+    return repositories
+
+
+def write_git_tree(tar, root, entries):
+    """Write the full Git tree, keeping exact blob bytes, modes and symlinks."""
+    with subprocess.Popen(["git", "cat-file", "--batch"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
+        for name, (mode, object_id) in entries.items():
             blobs.stdin.write(f"{object_id}\n".encode("ascii"))
             blobs.stdin.flush()
             header = blobs.stdout.readline().split()
@@ -215,7 +289,9 @@ def archive_plan(folders):
                 entry = f"src/{name}"
             require_digest(expected, entry, digest)
         for name, digest in manifest["buildTools"].items():
-            if not safe_name(name) or not name.startswith("browser/"):
+            if not safe_name(name) or not (
+                name.startswith(("browser/", "packages/engine/personas/")) or name == "infra/ci-runner/browser-inputs.sh"
+            ):
                 raise SourceArchiveError(f"invalid build tool path: {name}")
             additions[name] = REPOSITORY / name
             require_digest(expected, name, digest)
@@ -224,6 +300,7 @@ def archive_plan(folders):
             additions[entry] = folder / name
             digest = hashlib.sha256(manifest["args"].encode("utf-8")).hexdigest() if name == "args.gn" else digest_file(folder / name)
             require_digest(expected, entry, digest)
+    expected["REBUILDING.md"] = hashlib.sha256(REBUILDING.encode("utf-8")).hexdigest()
     return trees, additions, expected
 
 
@@ -232,17 +309,15 @@ def pack_archive(path, src, folders):
     if path.exists() or path.is_symlink():
         raise SourceArchiveError(f"archive already exists: {path}")
     trees, additions, expected = archive_plan(folders)
+    repositories = git_entries(src, trees)
+    tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory) / "source.tar.xz"
         with staged.open("xb") as destination:
             with subprocess.Popen(["xz", "-T8", "-9", "-c"], stdin=subprocess.PIPE, stdout=destination) as compressor:
                 with tarfile.open(fileobj=compressor.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-                    names = set()
-                    for prefix, tree in sorted(trees.items()):
-                        root = src / prefix
-                        if not (root / ".git").exists():
-                            raise SourceArchiveError(f"checkout is missing the source repository {prefix}")
-                        write_git_tree(tar, root, prefix, tree, names)
+                    for root, entries in repositories.items():
+                        write_git_tree(tar, root, entries)
                     for name, file in sorted(additions.items()):
                         add_file(tar, name, file)
                     guide = REBUILDING.encode("utf-8")
@@ -250,7 +325,7 @@ def pack_archive(path, src, folders):
                 compressor.stdin.close()
                 if compressor.wait():
                     raise SourceArchiveError("xz could not compress the source archive")
-        check_archive(staged, expected)
+        check_archive(staged, expected, tracked)
         os.link(staged, path)
 
 
@@ -259,11 +334,15 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="check one source archive")
     check.add_argument("archive", type=Path)
+    check.add_argument("--src", type=Path)
     check.add_argument("--build", type=Path, action="append")
     pack = commands.add_parser("pack", help="pack the source of recorded builds")
     pack.add_argument("archive", type=Path)
     pack.add_argument("src", type=Path)
     pack.add_argument("--build", type=Path, action="append", required=True)
+    prepare = commands.add_parser("prepare", help="snapshot generated source before compiling")
+    prepare.add_argument("src", type=Path)
+    prepare.add_argument("out", type=Path)
     record = commands.add_parser("record", help="record a completed build's source inputs")
     record.add_argument("src", type=Path)
     record.add_argument("out", type=Path)
@@ -273,13 +352,22 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "check":
-            expected = archive_plan(args.build)[2] if args.build else None
-            check_archive(args.archive, expected)
+            if bool(args.build) != bool(args.src):
+                raise SourceArchiveError("--src and --build are required together")
+            if args.build:
+                trees, _, expected = archive_plan(args.build)
+                repositories = git_entries(args.src, trees)
+                tracked = {name: entry for entries in repositories.values() for name, entry in entries.items()}
+                check_archive(args.archive, expected, tracked)
+            else:
+                check_archive(args.archive)
         elif args.command == "pack":
             pack_archive(args.archive, args.src, args.build)
+        elif args.command == "prepare":
+            prepare_source_manifest(args.src, args.out)
         else:
             record_source_manifest(args.src, args.out, args.chrome_build, args.system, args.targets)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, EOFError, lzma.LZMAError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"source-archive: {error}\n")
 
 

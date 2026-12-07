@@ -21,6 +21,7 @@ import tempfile
 
 MANIFEST = "xrio-source-manifest.json"
 SOURCE_FILES = "xrio-source-files"
+SOURCE_BEFORE = "xrio-source-before.json"
 BUILD_RECORD = "XRIO_CHROME_BUILD.txt"
 REPOSITORY = Path(__file__).resolve().parents[2]
 PROFILE_LIST = REPOSITORY / "browser" / "optimization_profiles.txt"
@@ -80,7 +81,7 @@ def git(src, *arguments):
 
 COMMAND_PATH = re.compile(
     r"""(?:(?<=^)|(?<=[\s=,@])|(?<=-I)|(?<=-L))"""
-    r"""(?:"((?:\.\./|/)[^"\n]+)"|'((?:\.\./|/)[^'\n]+)'|((?:\.\./|/)[^\s"'$`;,|<>]+))"""
+    r"""(?:"((?:\.\./|/)[^"\n]+)"|'((?:\.\./|/)[^'\n]+)'|((?:\.\./|/)(?:\\.|[^\s\\"'$`;,|<>])+))"""
 )
 
 
@@ -89,7 +90,13 @@ def explicit_paths(command):
     # Scanning only path arguments avoids tokenizing long response contents
     # full of generated object paths, which are already in the graph.
     for match in COMMAND_PATH.finditer(command):
-        yield next(value for value in match.groups() if value is not None)
+        double_quoted, single_quoted, unquoted = match.groups()
+        if single_quoted is not None:
+            yield single_quoted
+        elif double_quoted is not None:
+            yield shlex.split(f'"{double_quoted}"')[0] if "\\" in double_quoted else double_quoted
+        else:
+            yield shlex.split(unquoted)[0] if "\\" in unquoted else unquoted
 
 
 def build_paths(src, out, siso, targets):
@@ -184,8 +191,13 @@ def tool_origin(path):
     """Return the named class and fetch recipe for an untracked tool input."""
     if match := re.match(r"build/linux/(debian_[^/]+-sysroot)/", path):
         return match[1], "build/linux/sysroot_scripts/sysroots.json"
-    if path == "build/win_toolchain.json":
-        return "Windows toolchain", "Chromium's Windows cross-compilation guide"
+    windows = {
+        "build/win_toolchain.json": ("Windows toolchain", "Chromium's Windows cross-compilation guide"),
+        "build/ciopfs": ("ciopfs", "DEPS: ciopfs_linux hook and build/ciopfs.sha1"),
+        "build/toolchain/win/rc/linux64/rc": ("Windows resource compiler", "DEPS: Windows rc hook"),
+    }
+    if path in windows:
+        return windows[path]
     return next((origin for prefix, origin in TOOL_ORIGINS.items() if path.startswith(prefix)), None)
 
 
@@ -210,18 +222,48 @@ def tool_version(name, src, siso, name_paths):
         package = next((path for path in sorted(name_paths) if path.endswith("/src/package.json")), None)
         if package:
             return json.loads((src / package).read_text(encoding="utf-8"))["version"]
+    if name in ("ciopfs", "Windows resource compiler"):
+        return {"pinnedSha1": (src / (next(iter(name_paths)) + ".sha1")).read_text(encoding="utf-8").strip()}
     return {"chromiumDepsSha256": digest_file(src / "DEPS")}
 
 
 def build_tool_files():
     """The Xrio inputs and scripts used to rebuild, relative to the repository."""
-    browser = REPOSITORY / "browser"
-    files = [PROFILE_LIST, *(browser / name for name in (
-        "chromium_version.txt", "fonts/sources.txt", "unit_tests.txt", "required-credits.json", "NOTICE"
-    ))]
-    for directory in ("args", "patches", "tools", "xrio"):
-        files.extend(path for path in (browser / directory).rglob("*") if path.is_file() and "__pycache__" not in path.parts)
-    return {path.relative_to(REPOSITORY).as_posix(): digest_file(path) for path in files}
+    inventory = "browser/source-archive-files.txt"
+    paths = (REPOSITORY / inventory).read_text(encoding="utf-8").splitlines()
+    files = [inventory, *(name for name in paths if name and not name.startswith("#"))]
+    return {name: digest_file(REPOSITORY / name) for name in files}
+
+
+def prepare_source_manifest(src, out):
+    """Snapshot source outside Git before any compile action can read it."""
+    files = {path for name in COPIED_INPUTS if (path := src / name).is_file()}
+    for directory in COPIED_DIRECTORIES:
+        files.update(path for path in (src / directory).rglob("*") if path.is_file())
+    digests = {path.relative_to(src).as_posix(): digest_file(path) for path in sorted(files)}
+    (out / SOURCE_BEFORE).write_text(json.dumps(digests, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def require_build_revisions(record, revisions):
+    """Match the root and every named patched dependency to the binary record."""
+    expected = {}
+    for line in record.read_text(encoding="utf-8").splitlines():
+        if line.startswith("source "):
+            expected["."] = line.split()[1]
+        elif line.startswith("dependency "):
+            _, prefix, revision = line.split()
+            expected[prefix] = revision
+    if "." not in expected:
+        raise SourceArchiveError("the Chrome build record has no source revision")
+    for prefix, revision in expected.items():
+        if revisions.get(prefix) != revision:
+            raise SourceArchiveError(f"the Chrome build record names another source revision for {prefix}")
+
+
+def siso_source_digests(src, out, siso):
+    """Read the content digests Siso calculated while evaluating its build."""
+    state = json.loads(command_output([str(siso), "fs", "export", "-C", str(out.relative_to(src))], src))
+    return {Path(entry["name"]): digest for entry in state["entries"] if (digest := entry.get("digest", {}).get("hash"))}
 
 
 def external_tools(src, system):
@@ -257,7 +299,10 @@ def external_tools(src, system):
 def source_manifest(src, out, record, system, targets):
     """Record the known inputs from a finished build against its binary record."""
     siso = src / "third_party/siso/cipd/siso"
+    before = json.loads((out / SOURCE_BEFORE).read_text(encoding="utf-8"))
     paths = build_paths(src, out, siso, targets)
+    if system == "win":
+        paths.update(src / name for name in ("build/ciopfs", "build/toolchain/win/rc/linux64/rc"))
     files, external = set(), defaultdict(dict)
     platform_tools = external_tools(src, system)
     for path in paths:
@@ -275,8 +320,8 @@ def source_manifest(src, out, record, system, targets):
         else:
             raise SourceArchiveError(f"build input is outside the source tree: {path}")
     revisions, tracked = tracked_repositories(src, files)
-    if f"source {revisions['.']}" not in record.read_text(encoding="utf-8").splitlines():
-        raise SourceArchiveError("the Chrome build record names another source revision")
+    require_build_revisions(record, revisions)
+    build_digests = siso_source_digests(src, out, siso)
     profile_names, profile_digests = pinned_profiles()
     archived, copied, profiles = {}, {}, {}
     tools, origins, unknown = defaultdict(dict), {}, []
@@ -285,6 +330,8 @@ def source_manifest(src, out, record, system, targets):
         if name == "third_party/unrar" or name.startswith("third_party/unrar/"):
             raise SourceArchiveError(f"Chrome has an UnRAR input: {name}")
         digest = digest_file(path)
+        if path in build_digests and digest != build_digests[path]:
+            raise SourceArchiveError(f"source input differs from Siso's build digest: {name}")
         if path.name.lower() in profile_names:
             if digest not in profile_digests.get(path.stat().st_size, ()):
                 raise SourceArchiveError(f"optimization profile has different bytes: {name}")
@@ -292,6 +339,8 @@ def source_manifest(src, out, record, system, targets):
         elif name in tracked:
             archived[name] = digest
         elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:
+            if before.get(name) != digest:
+                raise SourceArchiveError(f"source input changed since the build started: {name}")
             archived[name] = digest
             copied[name] = digest
         elif origin := tool_origin(name):

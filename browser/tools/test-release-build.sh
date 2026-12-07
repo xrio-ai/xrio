@@ -55,6 +55,9 @@ cp -R "$repo/packages/engine/personas" "$work/packages/engine/personas"
 cp "$repo/packages/engine/tools/fetch-location-database.sh" "$work/packages/engine/tools/"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/apps/xrio/"
 tools=$work/browser/tools
+while IFS= read -r name; do
+  if [[ -f $work/$name ]]; then printf '%s\n' "$name"; fi
+done <"$repo/browser/source-archive-files.txt" >"$work/browser/source-archive-files.txt"
 version=$(<"$repo/browser/chromium_version.txt")
 name=xrio-browser-$version-$platform
 
@@ -86,6 +89,7 @@ case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
   'query inputs') printf '%s\n' chrome ../../chrome/VERSION ;;
   'query deps' | 'query commands') ;;
+  'fs export') echo '{"entries":[]}' ;;
   *) exit 1 ;;
 esac
 EOF

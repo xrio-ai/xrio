@@ -269,7 +269,7 @@ case $series_status in
     ;;
   *) die "the checkout's xrio branches cannot be compared with browser/patches (check-series.sh)" ;;
 esac
-rm -f "$src/$out/XRIO_CHROME_BUILD.txt" "$src/$out/xrio-source-manifest.json"
+rm -f "$src/$out/XRIO_CHROME_BUILD.txt" "$src/$out/xrio-source-manifest.json" "$src/$out/xrio-source-before.json"
 rm -rf "$src/$out/xrio-source-files"
 if $source_manifest && ! $recording; then
   die "cannot write a source manifest for an unrecorded build"
@@ -294,6 +294,9 @@ if [[ -n ${XRIO_BUILD_JOBS:-} ]]; then
 fi
 started=$(date +%s)
 echo "== $(date -u +%FT%TZ) building ${targets[*]} in $out"
+if $source_manifest; then
+  python3 -B "$browser_dir/tools/source-archive.py" prepare "$src" "$src/$out"
+fi
 (cd "$src" && autoninja ${jobs[@]+"${jobs[@]}"} -C "$out" "${targets[@]}")
 if $chrome_requested; then
   python3 -B "$browser_dir/tools/write-browser-spdx.py" "$src" "$src/$out" "$target_os" "$variant" "$inputs_before"

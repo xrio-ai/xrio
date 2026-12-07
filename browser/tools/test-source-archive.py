@@ -3,13 +3,18 @@
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
+from random import Random
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+
+from source_inputs import explicit_paths
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -38,6 +43,20 @@ class SourceArchiveTests(unittest.TestCase):
         result = self.check("src/android_webview/tools/captured_sites_tests/test/data/us.profile", b'{"profile": []}')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_refuses_an_archive_with_only_empty_files(self):
+        with tarfile.open(self.archive, "w:xz") as archive:
+            archive.addfile(tarfile.TarInfo("src/BUILD.gn"), io.BytesIO())
+        result = self.run_source_tool("check", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no nonempty source file", result.stderr)
+
+    def test_refuses_a_truncated_xz_stream(self):
+        self.assertEqual(self.check("src/input.cc", b"int main() {}\n").returncode, 0)
+        self.archive.write_bytes(self.archive.read_bytes()[:-12])
+        result = self.run_source_tool("check", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("end-of-stream", result.stderr)
+
     def test_refuses_unrar_and_profiles_by_name(self):
         for name, diagnosis in (
             ("src/third_party/unrar/src/unrar.cpp", "UnRAR"),
@@ -50,10 +69,22 @@ class SourceArchiveTests(unittest.TestCase):
                 self.assertIn(diagnosis, result.stderr)
                 self.assertIn(name, result.stderr)
 
+    def test_refuses_a_renamed_profile_with_an_unrecognized_digest(self):
+        result = self.check("src/third_party/dependency/data.bin", b"\xfflprofi\x81" + b"not the current pin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("optimization profile", result.stderr)
+
+    def test_resolves_equivalent_shell_path_spellings(self):
+        random = Random(183)
+        for _ in range(50):
+            path = f"../../generated/input {random.randrange(123456)}.js"
+            for spelling in (shlex.quote(path), f'"{path}"', path.replace(" ", "\\ ")):
+                self.assertEqual(list(explicit_paths(f"tool --data={spelling}")), [path])
+
     def test_refuses_the_bytes_of_a_pinned_profile_under_another_name(self):
         tools = self.root / "browser" / "tools"
         tools.mkdir(parents=True)
-        for script in ("source-archive.py", "source_inputs.py"):
+        for script in ("pack.py", "source-archive.py", "source_inputs.py"):
             shutil.copyfile(TOOLS / script, tools / script)
         profile = b"example pinned profile content"
         (tools.parent / "optimization_profiles.txt").write_text(
@@ -104,6 +135,7 @@ class SourceArchiveTests(unittest.TestCase):
             "  'query inputs') printf '%s\\n' chrome ../../input.cc;;\n"
             "  'query deps') echo '{\"target\":\"chrome\",\"deps\":[\"../../input.h\"]}';;\n"
             "  'query commands') echo '../../compile.py ../../input.cc --data=\"../../script data.js\"';;\n"
+            "  'fs export') echo '{\"entries\":[]}';;\n"
             "  *) exit 1;;\n"
             "esac\n",
             encoding="utf-8",
@@ -118,9 +150,14 @@ class SourceArchiveTests(unittest.TestCase):
             text=True,
         )
 
+    def capture(self, src, out, record, system="linux"):
+        prepared = self.run_source_tool("prepare", src, out)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        return self.run_source_tool("record", src, out, record, system)
+
     def test_records_command_and_dependency_inputs_against_the_chrome_build(self):
         src, out, record, revision = self.build_fixture()
-        result = self.run_source_tool("record", src, out, record, "linux")
+        result = self.capture(src, out, record)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads((out / "xrio-source-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(data["chromeBuild"], sha256(record.read_bytes()).hexdigest())
@@ -135,7 +172,7 @@ class SourceArchiveTests(unittest.TestCase):
         (out / ".siso_filegroups").write_text(
             '{"filegroups": {"fixture": ["hook-output.dat"]}}\n', encoding="utf-8"
         )
-        result = self.run_source_tool("record", src, out, record, "linux")
+        result = self.capture(src, out, record)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unclassified build inputs:\nhook-output.dat", result.stderr)
         self.assertFalse((out / "xrio-source-manifest.json").exists())
@@ -148,7 +185,7 @@ class SourceArchiveTests(unittest.TestCase):
         (out / "build.ninja.d").write_text(
             "build.ninja.stamp: ../../BUILD.gn ../../build/util/LASTCHANGE\n", encoding="utf-8"
         )
-        captured = self.run_source_tool("record", src, out, record, "linux")
+        captured = self.capture(src, out, record)
         self.assertEqual(captured.returncode, 0, captured.stderr)
 
         # Git supplies the tracked bytes. The sidecar supplies the generated
@@ -165,19 +202,125 @@ class SourceArchiveTests(unittest.TestCase):
             )
             self.assertNotIn("src/third_party/unrar/src/library.cpp", archive.getnames())
             self.assertIn("browser/patches/series", archive.getnames())
+            self.assertIn("browser/fonts/debian-13-gnome.fonts.conf", archive.getnames())
+            self.assertIn("infra/ci-runner/browser-inputs.sh", archive.getnames())
             guide = archive.extractfile("REBUILDING.md").read()
             self.assertIn(b"chrome_pgo_phase = 0", guide)
             self.assertIn(b"generate_profile.py", guide)
+            shortened = self.root / "shortened.tar.xz"
+            with tarfile.open(shortened, "w:xz") as incomplete:
+                for member in archive:
+                    if member.name != "src/DEPS":
+                        incomplete.addfile(member, archive.extractfile(member) if member.isfile() else None)
+        checked = self.run_source_tool("check", shortened, "--src", src, "--build", out)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("src/DEPS", checked.stderr)
 
     def test_refuses_to_publish_when_the_tracked_bytes_differ_from_the_build(self):
         src, out, record, _ = self.build_fixture()
         (src / "input.cc").write_text("edited before building\n", encoding="utf-8")
-        captured = self.run_source_tool("record", src, out, record, "linux")
+        captured = self.capture(src, out, record)
         self.assertEqual(captured.returncode, 0, captured.stderr)
         packed = self.run_source_tool("pack", self.archive, src, "--build", out)
         self.assertNotEqual(packed.returncode, 0)
         self.assertIn("archive input differs from the build: src/input.cc", packed.stderr)
         self.assertFalse(self.archive.exists())
+
+    def test_refuses_a_generated_input_changed_after_compilation(self):
+        src, out, record, _ = self.build_fixture()
+        path = src / "build/util/LASTCHANGE"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"first build revision\n")
+        (out / "build.ninja.d").write_text(
+            "build.ninja.stamp: ../../BUILD.gn ../../build/util/LASTCHANGE\n", encoding="utf-8"
+        )
+        prepared = self.run_source_tool("prepare", src, out)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        path.write_bytes(b"a later revision\n")
+        result = self.run_source_tool("record", src, out, record, "linux")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source input changed since the build started: build/util/LASTCHANGE", result.stderr)
+
+    def test_refuses_a_patched_dependency_revision_changed_after_the_binary(self):
+        src, out, record, _ = self.build_fixture()
+        dependency = src / "third_party/angle"
+        dependency.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(dependency)], check=True)
+        (dependency / "api.h").write_bytes(b"// captured dependency\n")
+        subprocess.run(["git", "-C", str(dependency), "add", "api.h"], check=True)
+        subprocess.run(
+            ["git", "-C", str(dependency), "-c", "user.email=test@example.invalid", "-c", "user.name=Fixture",
+             "commit", "-qm", "Dependency"],
+            check=True,
+        )
+        (out / "build.ninja.d").write_text(
+            "build.ninja.stamp: ../../BUILD.gn ../../third_party/angle/api.h\n", encoding="utf-8"
+        )
+        with record.open("a", encoding="utf-8") as build:
+            build.write(f"dependency third_party/angle {'b' * 40}\n")
+        result = self.capture(src, out, record)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another source revision for third_party/angle", result.stderr)
+
+    def test_records_the_windows_mount_tool_and_sdk_without_copying_them(self):
+        src, out, record, _ = self.build_fixture()
+        for name in ("build/ciopfs", "build/toolchain/win/rc/linux64/rc"):
+            tool = src / name
+            tool.parent.mkdir(parents=True, exist_ok=True)
+            tool.write_bytes(b"tool fixture")
+            tool.with_suffix(".sha1").write_text("e" * 40 + "\n", encoding="utf-8")
+        toolchain = self.root / "windows-toolchain" / "1234567890"
+        sdk = toolchain / "win_sdk"
+        (toolchain / "VC/Tools/MSVC/14.51").mkdir(parents=True)
+        (sdk / "Include/10.0.28000.0").mkdir(parents=True)
+        (src / "build/win_toolchain.json").write_text(
+            json.dumps({"path": str(toolchain), "win_sdk": str(sdk), "version": "2022"}), encoding="utf-8"
+        )
+        result = self.capture(src, out, record, "win")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = (out / "xrio-source-manifest.json").read_text(encoding="utf-8")
+        tools = json.loads(manifest)["tools"]
+        self.assertEqual(tools["ciopfs"]["version"]["pinnedSha1"], "e" * 40)
+        self.assertEqual(tools["ciopfs"]["files"]["build/ciopfs"], sha256(b"tool fixture").hexdigest())
+        self.assertEqual(tools["Windows toolchain"]["version"]["Windows SDK"], ["10.0.28000.0"])
+        self.assertNotIn(str(toolchain), manifest)
+        self.assertFalse((out / "xrio-source-files/build/ciopfs").exists())
+
+    def test_extracted_font_tool_can_use_the_local_sources_and_ignored_files_stay_out(self):
+        src, out, record, _ = self.build_fixture()
+        repo = self.root / "tools-checkout"
+        for path in ("browser", "infra/ci-runner", "packages/engine/personas"):
+            shutil.copytree(TOOLS.parents[1] / path, repo / path, ignore=shutil.ignore_patterns("__pycache__"))
+        (repo / "browser/xrio/ignored.py").write_text("# must not enter the archive\n", encoding="utf-8")
+        font_list = repo / "browser/fonts/sources.txt"
+        font_list.write_text(
+            "".join(line + "\n" for line in font_list.read_text(encoding="utf-8").splitlines()
+                    if not line.startswith("#") and " file:" in line),
+            encoding="utf-8",
+        )
+        script = repo / "browser/tools/source-archive.py"
+        for arguments in (("prepare", src, out), ("record", src, out, record, "linux"),
+                          ("pack", self.archive, src, "--build", out)):
+            subprocess.run([sys.executable, "-B", str(script), *map(str, arguments)], check=True)
+        extracted = self.root / "extracted"
+        with tarfile.open(self.archive, "r:xz") as archive:
+            self.assertNotIn("browser/xrio/ignored.py", archive.getnames())
+            # This fixture's archives consist only of known regular files.
+            for member in archive.getmembers():
+                if member.name.startswith("browser/fonts/") or member.name in (
+                    "browser/tools/fetch-fonts.sh", "browser/tools/common.sh", "browser/tools/linux-font-set.py"
+                ):
+                    archive.extract(member, path=extracted)
+        # The real fetcher copies the local font configurations and verifies
+        # their hashes. There are no remote URLs in this fixture's list.
+        output = self.root / "font-output"
+        output.mkdir()
+        subprocess.run(
+            ["bash", str(extracted / "browser/tools/fetch-fonts.sh"), str(output)],
+            env={**os.environ, "XRIO_FONT_CACHE": str(self.root / "empty-font-cache")},
+            check=True,
+        )
+        self.assertTrue(list((output / "xrio_fonts").rglob("fonts.conf")))
 
 
 if __name__ == "__main__":
