@@ -1001,7 +1001,14 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       : pathname === "/next-document"
       ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
       : pathname === "/searched"
-      ? [201, page(`<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`)]
+      // With a sign-in form in its header, as many sites' pages have.
+      ? [
+        201,
+        page(
+          `<header><form action="/signed-in"><input name="user"><input name="password" type="password"></form></header>` +
+            `<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`
+        )
+      ]
       : pathname === "/refused"
       ? [403, page("<h1>Access denied</h1>")]
       : pathname === "/refused-moving"

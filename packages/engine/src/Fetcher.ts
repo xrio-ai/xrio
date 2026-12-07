@@ -2795,6 +2795,13 @@ interface OpenedPage {
   readonly page: Page.Page
   readonly snapshot: Page.CurrentDocument
   readonly bodies: Page.DocumentBodies
+  /**
+   * Whether the request's own input on the page has begun, as its actions'
+   * typing and clicks: a document judged from then on was led to by the
+   * caller, not by the site alone (`Verdict.Attempt`'s `askedFor`). None for
+   * a page that runs no actions.
+   */
+  readonly inputBegan?: () => boolean
 }
 
 /** What `pauseBeforeJudging` reads of the page's document. */
@@ -3369,8 +3376,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const recordings = yield* makeRecordings
 
   /**
-   * Judges a page read in `mode`, at `source.url`, which the Fetch reached
-   * from `askedFor`, the address it asked for, from its HTML and, where a
+   * Judges a page read in `mode`, at `source.url`, which the site led the
+   * Fetch to from `askedFor`, the address it asked for, or none once the
+   * caller's own input has begun, from its HTML and, where a
    * browser laid it out, the sizes at which it draws the elements named for
    * a CAPTCHA, of those drawn at least as large as the Verdict reads
    * (`captchasDrawn`), and gives it as inspected, to render from the same
@@ -3378,7 +3386,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
-    askedFor: string,
+    askedFor: string | undefined,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>
@@ -3401,7 +3409,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /** The Verdict of a page read in `mode`, whose parse is let go at once. */
   const judge = (
     source: Content.Source,
-    askedFor: string,
+    askedFor: string | undefined,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>
@@ -3417,7 +3425,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * that used up its time.
    */
   const judged = Effect.fn("Fetcher.judged")(
-    function*(request: FetchRequest, { bodies, page, snapshot }: OpenedPage, keep: KeepRead) {
+    function*(request: FetchRequest, { bodies, inputBegan, page, snapshot }: OpenedPage, keep: KeepRead) {
       const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
         readJudged(page, snapshot, maxHtmlAnswerBytes)
       )
@@ -3442,7 +3450,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         response,
         pdf,
         drawnSizes,
-        ...yield* keep(inspect(source, request.url, response, "headless", drawnSizes))
+        ...yield* keep(
+          inspect(source, inputBegan?.() === true ? undefined : request.url, response, "headless", drawnSizes)
+        )
       }
     }
   )
@@ -4446,7 +4456,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    */
   const attempt = Effect.fn("Fetcher.attempt")(function*(
     request: FetchRequest,
-    opened: OpenedPage & {
+    openedPage: OpenedPage & {
       readonly navigation: Page.Navigation | Page.NavigationError | Page.PageCrashed | NoAnswer
       readonly ready: WaitCondition.Watched | undefined
       readonly actions: Action.Prepared | undefined
@@ -4459,7 +4469,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
     pageFailed: PageFailed
   ) {
     const { url } = request
-    const { actions, navigation, ready } = opened
+    const { actions, navigation, ready } = openedPage
+    // The request's actions, at most once an attempt, on the first document
+    // that is no block: the one the rules' wait left, or one that replaced a
+    // block during its capture. Each document judged once they have begun was
+    // led to by the caller's input (`OpenedPage`'s `inputBegan`).
+    let acted = false
+    const opened = { ...openedPage, inputBegan: () => acted }
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer
@@ -4473,10 +4489,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : yield* noAnswerOf(url, opened.responded())
     }
 
-    // The request's actions, at most once an attempt, on the first document
-    // that is no block: the one the rules' wait left, or one that replaced a
-    // block during its capture.
-    let acted = false
     let scripts: ReadonlyArray<ScriptResult> = []
     // The document judged right after the pause before the first action, when it was taken then (`pauseFirst`) and
     // that judgement lets the actions run (`pauseCreditedTo`): the one document whose first action takes no pause of

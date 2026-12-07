@@ -242,6 +242,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               `${origin}/searched?q=lakes`,
               201,
               "Searched for lakes"
+            ],
+            // The caller's own search, whose words name robots, leads to a page with a sign-in form: the site's own
+            // results, not a sign-in page the site sent a bot to.
+            [
+              [{ type: "type", selector: "#search", text: "robot vacuum\n" }],
+              `${origin}/searched?q=robot+vacuum`,
+              201,
+              "Searched for robot vacuum"
             ]
           ] as const
           for (const [actions, url, status, holds] of cases) {

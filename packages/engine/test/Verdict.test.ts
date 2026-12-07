@@ -66,7 +66,12 @@ const loaded = (
 
 // A site's own page with a sign-in form, with its password field, that a
 // page asked for at `askedFor` went on to at `url`, served with `status`.
-const signInAt = (url: string, askedFor: string, status = 200, signals: Partial<Content.PageSignals> = {}) =>
+const signInAt = (
+  url: string,
+  askedFor: string | undefined,
+  status = 200,
+  signals: Partial<Content.PageSignals> = {}
+) =>
   judge({
     _tag: "Loaded",
     url,
@@ -242,6 +247,11 @@ describe("judge", () => {
       signInAt("https://site.test/accounts/sign-in?from=bot-detection", "https://site.test/jobs?q=bot"),
       "blocked"
     )
+    // A new reason a parameter of the same letters, split at another `=`, holds.
+    assert.strictEqual(
+      signInAt("https://site.test/login?reason=bot%3Ddetected", "https://site.test/jobs?reason%3Dbot=detected"),
+      "blocked"
+    )
   })
 
   it("keeps an ordinary sign-in redirect, a sign-in page asked for, and a page whose address names bots for itself the site's own page", () => {
@@ -270,6 +280,18 @@ describe("judge", () => {
     }
     // A search for bots that the site sends on with its terms, to a page with a sign-in form in its header.
     assert.strictEqual(signInAt("https://site.test/search?q=bot&page=1", "https://site.test/search?q=bot"), "ok")
+    // A page to return to named relative to the sign-in page, as a page about bots beside it.
+    assert.strictEqual(signInAt("https://forum.test/forums/login?next=bots", "https://forum.test/forums/bots"), "ok")
+    // A document the caller's own input led the page to, as its own search for robots, whose query holds the
+    // caller's words, however a sign-in page it might be.
+    for (
+      const address of [
+        "https://forum.example/search?q=robot+vacuum",
+        "https://accounts.site.test/sign-in?from=bot-detection"
+      ]
+    ) {
+      assert.strictEqual(signInAt(address, undefined), "ok", address)
+    }
     // The sign-in page itself asked for, whatever its address, and with only another fragment.
     const botDetection = "https://accounts.site.test/auth?from=bot-detection"
     assert.strictEqual(signInAt(botDetection, botDetection), "ok")

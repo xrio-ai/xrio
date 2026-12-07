@@ -15,11 +15,13 @@ export type Attempt =
     /** The address of the document judged, where the page went to. */
     readonly url: string
     /**
-     * The address the Fetch asked for. A document at another address came
-     * from it by a redirect, by a page that replaced itself, as a refused page
-     * does once its check has run, or by the request's own actions, as a click.
+     * The address the Fetch asked for, from which the site led the page to
+     * this document: by a redirect, or by a page that replaced itself, as a
+     * refused page does once its check has run. Absent once the caller's own
+     * input has begun, as its actions' typing and clicks: a document the
+     * caller led the page to says nothing of why the site sent it there.
      */
-    readonly askedFor: string
+    readonly askedFor: string | undefined
     readonly status: number
     readonly signals: Content.PageSignals
     /** The delay of the response's `Refresh` header, when it has one (see `Content.refreshDelayOf`). */
@@ -82,28 +84,38 @@ const botCheckWords: ReadonlySet<string> = new Set(["bot", "bots", "robot", "rob
 /** Whether `word`, in lower case, names a check for bots. */
 const namesABotCheck = (word: string): boolean => botCheckWords.has(word) || word.endsWith("captcha")
 
-/** An address's query parameters, decoded, as `name=value`; none for an address that does not parse. */
+/** An address's query parameters, decoded, each its name and value; none for an address that does not parse. */
 const parametersOf = (address: string): ReadonlyArray<readonly [string, string]> => [
   ...(URL.parse(address)?.searchParams ?? [])
 ]
 
 /**
+ * Whether `value`, a parameter of the page at `address`, names a place: it
+ * holds a slash, as `next=/account` and `continue=https://...` do, or, read as
+ * an address relative to that page, as a return to a page beside it is, it
+ * names the path of the page asked for, as `next=bots` from `/forums/bots` to
+ * `/forums/login` does.
+ */
+const namesAPlace = (value: string, address: string, askedFor: string): boolean =>
+  value.includes("/") || (value !== "" && URL.parse(value, address)?.pathname === URL.parse(askedFor)?.pathname)
+
+/**
  * The words of `address`'s query, in lower case, with which a site says why it
- * sent its visitor there from `askedFor`: each name, and each value that holds
- * no slash, of each parameter `askedFor` did not already have with that value,
- * split at every character that is not an ASCII letter or digit, and where a
- * lowercase letter meets a capital. A parameter the address asked for had is
- * carried over, as a search's own terms are, and not a reason. A value with a
- * slash names a place, as the page to return to after signing in does
- * (`next=/account`, `continue=https://...`), which may hold the words of the
- * page asked for, and not a reason. The host and the path are not read: a
- * page's own title lives there, as an article's slug.
+ * sent its visitor there from `askedFor`: each name, and each value that names
+ * no place, of each parameter `askedFor` did not already have with that same
+ * name and value, split at every character that is not an ASCII letter or
+ * digit, and where a lowercase letter meets a capital. A parameter the address
+ * asked for had is carried over, as a search's own terms are, and not a
+ * reason. A value that names a place, as the page to return to after signing
+ * in (`namesAPlace`), may hold the words of the page asked for, and is not a
+ * reason. The host and the path are not read: a page's own title lives there,
+ * as an article's slug.
  */
 const reasonWordsOf = (address: string, askedFor: string): ReadonlyArray<string> => {
-  const asked = new Set(parametersOf(askedFor).map(([name, value]) => `${name}=${value}`))
+  const asked = parametersOf(askedFor)
   const parts = parametersOf(address)
-    .filter(([name, value]) => !asked.has(`${name}=${value}`))
-    .flatMap(([name, value]) => value.includes("/") ? [name] : [name, value])
+    .filter(([name, value]) => !asked.some(([askedName, askedValue]) => askedName === name && askedValue === value))
+    .flatMap(([name, value]) => namesAPlace(value, address, askedFor) ? [name] : [name, value])
   return parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) =>
     word !== ""
   )
@@ -120,12 +132,14 @@ const sameDocument = (one: string, other: string): boolean => {
 
 /**
  * Whether the page is a sign-in page a site sent its visitor to as a bot: it
- * has a password field, as a sign-in form has; the page asked for led to it,
- * so that it is at another address; and that address's query says it was
- * sent there for a check for bots (`reasonWordsOf`, `namesABotCheck`).
+ * has a password field, as a sign-in form has; the site led the page asked
+ * for to it, with no input of the caller's, so that it is at another
+ * address; and that address's query says it was sent there for a check for
+ * bots (`reasonWordsOf`, `namesABotCheck`).
  */
 const sentToSignInAsABot = ({ askedFor, signals, url }: Loaded): boolean =>
-  signals.passwordField && !sameDocument(url, askedFor) && reasonWordsOf(url, askedFor).some(namesABotCheck)
+  askedFor !== undefined && signals.passwordField && !sameDocument(url, askedFor) &&
+  reasonWordsOf(url, askedFor).some(namesABotCheck)
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -217,25 +231,29 @@ const blockOf = (attempt: Loaded): Verdict => {
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,
  * whatever its status: a page with a password field, at an address other
- * than the one asked for, which the page asked for led to by a redirect, by
- * replacing itself, as a refused page does once its check has run, or by the
- * request's own actions, and whose query says why, as `?from=bot-detection`
- * does: a parameter the address asked for did not have, by its name or by a
- * value with no slash, holds "bot", "bots", "robot", "robots", "antibot" or a
- * word that ends in "captcha", as a word of its own, split at every character
- * that is not an ASCII letter or digit and where a lowercase letter meets a
- * capital. The site then serves its page only to a visitor who signs in. An
- * ordinary sign-in redirect gives no such reason, and is a sign-in page as
- * before. A parameter the address asked for had, as a search's terms, is
- * carried over and not read; a value with a slash names a place, as the page
- * to return to after signing in, which may hold such a word of the page asked
- * for, and is not read; nor are the address's host and path, where a page's
- * own title lives, so an article whose slug names robots, with a sign-in form
- * in its sidebar, stays the site's own page. Its limits: a parameter a site
- * adds that names such a word for another reason, on a page with a sign-in
- * form reached by a redirect, is read as a block too; and a sign-in page that
- * asks for its password on a later step, with no password field in the
- * document read, is not.
+ * than the one asked for, which the site led the page asked for to, by a
+ * redirect or by replacing itself, as a refused page does once its check has
+ * run, before any input of the caller's, and whose query says why, as
+ * `?from=bot-detection` does: a parameter the address asked for did not have
+ * with that name and value, by its name or by a value that names no place,
+ * holds "bot", "bots", "robot", "robots", "antibot" or a word that ends in
+ * "captcha", as a word of its own, split at every character that is not an
+ * ASCII letter or digit and where a lowercase letter meets a capital. The
+ * site then serves its page only to a visitor who signs in. An ordinary
+ * sign-in redirect gives no such reason, and is a sign-in page as before. A
+ * parameter the address asked for had, as a search's terms, is carried over
+ * and not read; a value that names a place, the page to return to after
+ * signing in, by holding a slash or by naming the page asked for as an
+ * address relative to the sign-in page, may hold such a word of the page
+ * asked for, and is not read; nor are the address's host and path, where a
+ * page's own title lives, so an article whose slug names robots, with a
+ * sign-in form in its sidebar, stays the site's own page. A document the
+ * caller's own input led the page to, as a search its actions typed, is
+ * never read so, since its query holds the caller's words. Its limits: a
+ * parameter a site adds that names such a word for another reason, on a page
+ * with a sign-in form reached by a redirect, is read as a block too; and a
+ * sign-in page that asks for its password on a later step, with no password
+ * field in the document read, is not.
  *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
