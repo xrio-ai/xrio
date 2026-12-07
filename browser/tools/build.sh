@@ -22,7 +22,10 @@
 # and Microsoft's toolchain
 # in the folder XRIO_WIN_TOOLCHAIN names (win-toolchain.sh).
 # The checkout must be on the xrio branch (import.sh), and each dependency
-# with patches on its own xrio branch. Our own code, browser/xrio, is copied
+# with patches on its own xrio branch. A build writes its records only where
+# those branches hold exactly the series of browser/patches (check-series.sh);
+# a build of other commits writes none, removes the ones before it, and says
+# so before it compiles and at its end. Our own code, browser/xrio, is copied
 # into the checkout first, so a build always compiles the code next to these
 # tools. A build of chrome or of the native tests also installs the fonts
 # Sessions present (fetch-fonts.sh), but for Windows. A variant optimized with
@@ -82,10 +85,7 @@ else
   targets=(chrome xrio/common:xrio_persona_validator_fixture content_unittests)
 fi
 
-# args/common.gn and the target systems' files are added to every variant,
-# and are none themselves.
-[[ $variant =~ ^[a-z]+$ && $variant != common && $variant != win && -f $browser_dir/args/$variant.gn ]] ||
-  die "no build variant '$variant': see browser/args"
+require_variant "$variant"
 version=$(pinned_version)
 actual=$(source_version "$src")
 [[ $actual == "$version" ]] || die "the checkout's source is $actual, not the pinned $version: run sync.sh"
@@ -244,6 +244,25 @@ echo "Settings that differ from Chromium's defaults:"
 if $gen_only; then
   exit 0
 fi
+# A record names the input hash, which covers the patch files, but the build
+# compiles the checkout's commits, so a build records only where those are
+# the series' patches. A build of other commits, as a trial of changes not
+# yet exported, still builds, and leaves no record of its own or of a build
+# before it for staging, an ASan run or pack.py to take.
+series_status=0
+# Its error output, which says what differs or what could not be read, goes
+# to the build's log.
+series=$(bash "$(dirname "$0")/check-series.sh" "$src") || series_status=$?
+case $series_status in
+  0) recording=true ;;
+  3)
+    recording=false
+    unrecorded="not recorded: the xrio branches are not the series of browser/patches ($series); export the commits and build again for a build staging and an ASan run take"
+    echo "== $(date -u +%FT%TZ) $unrecorded"
+    rm -f "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
+    ;;
+  *) die "the checkout's xrio branches cannot be compared with browser/patches (check-series.sh)" ;;
+esac
 rm -f "$src/$out/XRIO_CHROME_BUILD.txt"
 # Ninja copies the packaging folder's files in again, but leaves a file an
 # earlier build copied there, which the signing would then read.
@@ -282,19 +301,22 @@ if $chrome_requested; then
   if $packaging_requested; then
     [[ -d $(mac_packaging_folder "$src/$out") ]] || die "the build produced no Chromium Packaging folder"
   fi
-  chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
-  mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
+  if $recording; then
+    chrome_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_CHROME_BUILD.txt.new"
+    mv "$src/$out/XRIO_CHROME_BUILD.txt.new" "$src/$out/XRIO_CHROME_BUILD.txt"
+  fi
 fi
-if $persona_requested; then
+if $persona_requested && $recording; then
   persona_validator_build_record "$src" "$src/$out" "$variant" "$target_os" >"$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new"
   mv "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt.new" "$src/$out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
 fi
-if $native_requested; then
+if $native_requested && $recording; then
   browser_native_tests_record "$src" "$src/$out" "$variant" "$target_os" "${win_toolchain_root:-}" >"$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new"
   mv "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt.new" "$src/$out/XRIO_NATIVE_TESTS_BUILD.txt"
 fi
 minutes=$(( ($(date +%s) - started + 59) / 60 ))
 echo "== $(date -u +%FT%TZ) built ${targets[*]} in $out in $minutes minutes"
+if ! $recording; then echo "== $(date -u +%FT%TZ) $unrecorded"; fi
 # A Windows build cannot run here.
 if [[ $target_os != win && -x $chrome ]]; then
   "$chrome" --version

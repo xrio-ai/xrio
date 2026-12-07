@@ -195,7 +195,8 @@ require_release_gitlinks() {
 # dependency.
 moved_dependencies() {
   local src=$1 status line
-  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no) || die "git cannot read the status of $src"
+  status=$(git -C "$src" status --porcelain=v2 --untracked-files=no --ignore-submodules=none) ||
+    die "git cannot read the status of $src"
   while IFS= read -r line; do
     if [[ $line == "1 "??" SC"* ]]; then status_path "$line"; fi
   done <<<"$status"
@@ -398,6 +399,14 @@ copy_xrio() {
   (( status == 0 )) || die "rsync could not copy browser/xrio into $src (exit status $status)"
 }
 
+# Fails unless a name is a build variant: a file in browser/args whose
+# settings are added to args/common.gn. common.gn and the target systems'
+# files are added to every variant, and are none themselves.
+require_variant() {
+  [[ $1 =~ ^[a-z]+$ && $1 != common && $1 != win && -f $browser_dir/args/$1.gn ]] ||
+    die "no build variant '$1': see browser/args"
+}
+
 # The browser/args files a build of a variant for a target system takes, in
 # the order build.sh writes them: common.gn, the variant's, then win.gn for a
 # Windows build.
@@ -546,7 +555,7 @@ build_record_head() {
 # bundle's files with that toolchain and no other folder a caller names.
 browser_native_tests_record() {
   local src=$1 out=$2 variant=$3 target_os=${4:-} toolchain=${5:-} binary
-  local filter extra exe
+  local filter extra exe sum
   exe=$(executable_suffix "$target_os")
   build_record_head "$src" "$variant" "$target_os" || return
   if [[ $target_os == win ]]; then
@@ -559,7 +568,9 @@ browser_native_tests_record() {
     echo "$binary"
   done <"$browser_dir/unit_tests.txt" | LC_ALL=C sort -u | while read -r binary; do
     built_executable "$out/$binary$exe" "$target_os" || die "$out has no executable $binary$exe"
-    echo "$binary $(sha256sum <"$out/$binary$exe" | cut -d' ' -f1)"
+    # Apart from the echo, whose status would hide a read that failed.
+    sum=$(sha256sum <"$out/$binary$exe") || exit 1
+    echo "$binary ${sum%% *}"
   done
 }
 
@@ -653,10 +664,12 @@ chrome_build_record() {
 # Identifies the completed generated codec fixture. Only build.sh writes this
 # record, after the explicit target finishes with unchanged source inputs.
 persona_validator_build_record() {
-  local src=$1 out=$2 variant=$3 target_os=${4:-} exe
+  local src=$1 out=$2 variant=$3 target_os=${4:-} exe sum
   exe=$(executable_suffix "$target_os")
   build_record_head "$src" "$variant" "$target_os" || return
-  echo "unstripped_validator_sha256 $(sha256sum <"$out/xrio_persona_validator_fixture$exe" | cut -d' ' -f1)"
+  # Apart from the echo, whose status would hide a read that failed.
+  sum=$(sha256sum <"$out/xrio_persona_validator_fixture$exe") || return
+  echo "unstripped_validator_sha256 ${sum%% *}"
 }
 
 # Runs `docker run --name <name> <argument>...` with this shell's input and

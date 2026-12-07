@@ -50,6 +50,12 @@ done
 # dependencies do, so that every case below patches carriage returns.
 printf 'The first line of dep.\r\nIts second line.\r\n' >"$src/third_party/dep/README.md"
 printf 'The first line of other.\nIts second line.\n' >"$src/third_party/other/README.md"
+# dep has a revision before the release's, with the same README.md, so that a
+# branch can start from it and still take the series' patches.
+git -C "$src/third_party/dep" add README.md
+git -C "$src/third_party/dep" commit -q -m "An earlier revision of dep"
+echo "A file of the release's own." >"$src/third_party/dep/RELEASE.md"
+git -C "$src/third_party/dep" add RELEASE.md
 for name in dep other; do
   git -C "$src/third_party/$name" add README.md
   git -C "$src/third_party/$name" commit -q -m "The release's $name"
@@ -328,6 +334,291 @@ check "export.sh refuses it, naming no import to continue" bash -c "
   ! output=\$('$tools/export.sh' '$src' 2>&1) &&
   [[ \$output == *'git am --continue there,'* && \$output != *'import.sh --continue'* ]]"
 git -C "$src" am --abort
+
+echo "== The series check"
+# series_says STATUS LINE: check-series.sh exits with STATUS, printing LINE
+# alone; what it says of the difference is left in series.err.
+series_says() {
+  local status=0 output
+  output=$("$tools/check-series.sh" "$src" 2>"$work/series.err") || status=$?
+  [[ $status == "$1" && $output == "$2" ]] || { echo "status $status, output '$output'"; cat "$work/series.err"; return 1; }
+}
+cp -R "$copy/patches" "$work/series-patches"
+src_xrio=$(git -C "$src" rev-parse xrio)
+dependency_xrio=$(git -C "$dependency" rev-parse xrio)
+check "check-series.sh reads the imported checkout as its series" series_says 0 same
+commit_change "$src" "An unexported change" "A line no patch holds."
+check "it names src for a commit its series does not hold" series_says 3 "patches src"
+check "and says which branch and series differ" grep -qF \
+  "the xrio branch of $src does not hold exactly the patches of $copy/patches" "$work/series.err"
+
+# run-asan.sh holds the checkout to the series before it reads the build's
+# records. Everything else it checks is in place, records of an ASan build of
+# the checkout's commits among them, so that without that check it would
+# start its container: a stand-in docker writes down that it was called.
+asan_built() {
+  local out=$src/out/xrio-asan binary
+  rm -rf "$out"
+  mkdir -p "$out"
+  echo "An ASan browser." >"$out/chrome"
+  echo "An ASan Persona fixture." >"$out/xrio_persona_validator_fixture"
+  while read -r binary _ || [[ -n ${binary:-} ]]; do
+    [[ -z $binary || $binary == \#* ]] || echo "A native test binary." >"$out/$binary"
+  done <"$copy/unit_tests.txt"
+  chmod +x "$out"/*
+  bash -c 'set -e; source "$1/tools/common.sh"
+    chrome_build_record "$2" "$3" asan >"$3/XRIO_CHROME_BUILD.txt"
+    persona_validator_build_record "$2" "$3" asan >"$3/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+    browser_native_tests_record "$2" "$3" asan >"$3/XRIO_NATIVE_TESTS_BUILD.txt"' bash "$copy" "$src" "$out"
+}
+run_asan() {
+  rm -f "$work/docker-calls"
+  XRIO_LOCATION_DATABASE=$work/location.mmdb "$tools/run-asan.sh" "$src" "$work/asan-results"
+}
+docker_not_called() { [[ ! -s $work/docker-calls ]]; }
+# The control: run-asan.sh reaches the stand-in, which fails it.
+asan_reaches_docker() {
+  if run_asan >"$work/asan.log" 2>&1; then return 1; fi
+  [[ -s $work/docker-calls ]] || { cat "$work/asan.log"; return 1; }
+}
+if [[ $(uname -s) == Linux ]]; then
+  # run-asan.sh takes the runners' limits from the repository's infra/.
+  mkdir -p "$work/infra/ci-runner"
+  cp "$browser_dir/../infra/ci-runner/limits.sh" "$work/infra/ci-runner/"
+  echo "A location database." >"$work/location.mmdb"
+  printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\necho "$*" >>%q\nexit 1\n' \
+    "$work/docker-calls" >"$work/bin/docker"
+  chmod +x "$work/bin/docker"
+  asan_built
+  check "run-asan.sh refuses a build of commits the series does not hold" \
+    refuses "the checkout does not hold exactly the patches of $copy/patches" run_asan
+  check "before it starts anything" docker_not_called
+fi
+
+git -C "$src" reset -q --hard "$src_xrio"
+check "check-series.sh reads it as its series again" series_says 0 same
+if [[ $(uname -s) == Linux ]]; then
+  asan_built
+  check "run-asan.sh goes on to its container for a build of the series" asan_reaches_docker
+fi
+
+git -C "$dependency" reset -q --hard xrio~1
+check "it names a dependency whose branch lacks one of its series' patches" series_says 3 "patches third_party/dep"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+commit_change "$src" "An unexported change" "A line no patch holds."
+git -C "$dependency" commit -q --allow-empty -m "A commit that changes no file" -m "$trailers"
+commit_change "$dependency" "Another unexported change" "A line no patch of the dependency holds."
+check "it names each repository that differs, src first" series_says 3 "patches src third_party/dep"
+git -C "$src" reset -q --hard "$src_xrio"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+dependency_series=$copy/patches/third_party/dep/series
+{ grep '^#' "$dependency_series"; grep -v '^#' "$dependency_series" | tail -n 1; grep -v '^#' "$dependency_series" | head -n 1; } \
+  >"$work/reordered-series"
+cp "$work/reordered-series" "$dependency_series"
+check "it names a dependency whose series holds the patches in another order" series_says 3 "patches third_party/dep"
+cp "$work/series-patches/third_party/dep/series" "$dependency_series"
+git -C "$dependency" commit -q --allow-empty -m "A commit that changes no file" -m "$trailers"
+check "a commit that changes no file has no patch to hold" series_says 0 same
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+
+git -C "$other" commit -q --allow-empty -m "A commit on no branch" -m "$trailers"
+check "it names a dependency off its pinned revision that no series patches" series_says 3 "patches third_party/other"
+check "and says so" grep -qF "the dependency third_party/other is not at the revision $version pins" "$work/series.err"
+git -C "$src" config diff.ignoreSubmodules all
+check "it names a moved dependency even with diff.ignoreSubmodules=all" series_says 3 "patches third_party/other"
+git -C "$src" config diff.ignoreSubmodules dirty
+git -C "$other" switch -q --detach "$other_pinned"
+mkdir -p "$copy/patches/third_party/other"
+cp "$copy/patches/third_party/dep/A-change-to-the-dependency.patch" "$copy/patches/third_party/other/"
+printf 'A-change-to-the-dependency.patch\n' >"$copy/patches/third_party/other/series"
+check "it names a dependency the series patches that has no xrio branch" series_says 3 "patches third_party/other"
+check "and says so" grep -qF "$other has no xrio branch" "$work/series.err"
+rm -r "$copy/patches/third_party/other"
+
+sed -i.bak 's/^MAJOR=.*/MAJOR=1/' "$src/chrome/VERSION" && rm "$src/chrome/VERSION.bak"
+check "it names another Chromium version than the pinned one" series_says 3 "version 1.$minor.$build.$patch $version"
+git -C "$src" checkout -q chrome/VERSION
+echo "Missing.patch" >>"$dependency_series"
+check "it fails, neither 0 nor 3, where a series names a patch that is not there" bash -c "
+  '$tools/check-series.sh' '$src' >/dev/null 2>&1; status=\$?; (( status != 0 && status != 3 ))"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the checkout and the series are as they were" series_says 0 same
+
+# series_fails TEXT: check-series.sh exits with neither 0 nor 3, saying TEXT.
+series_fails() {
+  local status=0
+  "$tools/check-series.sh" "$src" >/dev/null 2>"$work/series.err" || status=$?
+  if (( status == 0 || status == 3 )) || ! grep -qF "$1" "$work/series.err"; then
+    echo "status $status"
+    cat "$work/series.err"
+    return 1
+  fi
+}
+# The check can read and apply this series. Fail Git only when it would write
+# the applied patch to its scratch store.
+mkdir "$work/unwritable-store"
+cat >"$work/unwritable-store/git" <<'SH'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+if [[ -n ${GIT_OBJECT_DIRECTORY:-} && ${3:-} == apply ]]; then
+  case " $* " in
+    *" --check "*|*" --numstat "*) ;;
+    *) echo 'error: unable to write a new object file' >&2; exit 128 ;;
+  esac
+fi
+exec "$XRIO_TEST_REAL_GIT" "$@"
+SH
+chmod +x "$work/unwritable-store/git"
+real_git=$(command -v git)
+PATH="$work/unwritable-store:$PATH" XRIO_TEST_REAL_GIT="$real_git" \
+  check "a write failure while replaying a valid patch is an error" series_fails "unable to write a new object file"
+# A syntactically valid patch can apply without changing the tree. An entry
+# like this could not have come from exporting a commit.
+cat >"$copy/patches/An-unchanged-line.patch" <<'PATCH'
+diff --git a/chrome/VERSION b/chrome/VERSION
+--- a/chrome/VERSION
++++ b/chrome/VERSION
+@@ -1,4 +1,4 @@
+PATCH
+line=$(head -n 1 "$src/chrome/VERSION")
+printf '%s\n' "-$line" "+$line" >>"$copy/patches/An-unchanged-line.patch"
+tail -n +2 "$src/chrome/VERSION" | sed 's/^/ /' >>"$copy/patches/An-unchanged-line.patch"
+check "Git accepts the hunk that leaves the tree unchanged" \
+  git -C "$src" apply --check "$copy/patches/An-unchanged-line.patch"
+echo An-unchanged-line.patch >>"$copy/patches/series"
+check "it refuses a valid hunk that leaves the tree unchanged" series_fails "An-unchanged-line.patch changes nothing"
+cp "$work/series-patches/series" "$copy/patches/series"
+rm "$copy/patches/An-unchanged-line.patch"
+# A commit amended inside a line's spaces alone, as a string's "two words" to
+# "twowords", builds another browser, though git patch-id --stable reads the
+# two as one patch.
+git -C "$dependency" reset -q --hard xrio~1
+commit_change "$dependency" "Another change to it" "A line of its  second patch."
+check "it names a dependency whose commit differs from its patch in spaces alone" \
+  series_says 3 "patches third_party/dep"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+# A series entry cut short to its message changes nothing, as git patch-id
+# reads it: no patch, rather than one the comparison leaves out.
+dependency_patch=$copy/patches/third_party/dep/A-change-to-the-dependency.patch
+sed '/^---$/,$d' "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" >"$dependency_patch"
+check "it fails where a series entry changes nothing" series_fails "changes nothing"
+# The same entry as a plain format-patch writes it, with a signature and
+# short blob ids, still holds the same change.
+git -C "$dependency" format-patch --stdout -1 "$dependency_xrio~1" >"$dependency_patch"
+check "a series entry with format-patch's signature reads as the same patch" series_says 0 same
+cp "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" "$dependency_patch"
+# A merge that takes back a patch's change, from a side branch of the
+# release with a commit that changes nothing: no patch holds what it builds.
+git -C "$src" switch -q -c side "refs/tags/$version"
+git -C "$src" commit -q --allow-empty -m "A side commit" -m "$trailers"
+git -C "$src" switch -q xrio
+git -C "$src" merge -q --no-ff --no-commit side
+git -C "$src" checkout -q side -- .
+git -C "$src" rm -q --cached README.md
+rm "$src/README.md"
+git -C "$src" commit -q -m "A merge that takes back src's patch" -m "$trailers"
+check "it names src for a branch with a merge that takes a patch back" series_says 3 "patches src"
+check "and says so" grep -qF "the xrio branch of $src does not hold exactly the patches of $copy/patches" "$work/series.err"
+git -C "$src" reset -q --hard "$src_xrio"
+git -C "$src" branch -q -D side
+# The dependency's patches on a revision before the one the release pins,
+# which holds other files under the same patches.
+git -C "$dependency" switch -q -c xrio-earlier "$dependency_pinned~1"
+git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
+git -C "$dependency" branch -q -f xrio xrio-earlier
+check "it names a dependency whose branch starts from another revision" series_says 3 "patches third_party/dep"
+git -C "$dependency" reset -q --hard "$dependency_pinned"
+git -C "$dependency" commit -q --amend -m "The release's files on a different commit"
+git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
+git -C "$dependency" branch -q -f xrio xrio-earlier
+check "the branch on a different base has the expected tree" \
+  test "$(git -C "$dependency" rev-parse 'xrio^{tree}')" = "$(git -C "$dependency" rev-parse "$dependency_xrio^{tree}")"
+check "it refuses the identical tree on a branch missing the pin" series_says 3 "patches third_party/dep"
+git -C "$dependency" branch -q -f xrio "$dependency_xrio"
+git -C "$dependency" switch -q xrio
+git -C "$dependency" branch -q -D xrio-earlier
+check "the branches hold the series again" series_says 0 same
+# The same change at another of two places that read alike, each with the
+# same three lines around it, so that the two patches differ only in where
+# their hunk is: a patch's place is part of what it changes.
+block='One line around.\nTwo lines around.\nThree lines around.\nThe line to change.\nFour lines around.\nFive lines around.\nSix lines around.\n'
+printf "The first block.\n$block%s\n%s\n%s\n%s\n$block" "Between one." "Between two." "Between three." "Between four." \
+  >"$src/twice.txt"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "A file with a repeated block" -m "$trailers"
+sed -i.bak '16s/The line to change/The line changed/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "A change to the second block" -m "$trailers"
+check "export.sh writes the change to the second block" "$tools/export.sh" "$src"
+check "the series holds it" series_says 0 same
+second_xrio=$(git -C "$src" rev-parse xrio)
+git -C "$src" reset -q --hard HEAD~1
+sed -i.bak '5s/The line to change/The line changed/' "$src/twice.txt" && rm "$src/twice.txt.bak"
+git -C "$src" add twice.txt
+git -C "$src" commit -q -m "A change to the second block" -m "$trailers"
+check "it names src for the same change in the first block" series_says 3 "patches src"
+# A series entry whose hunk counts no longer fit its lines is damaged, and
+# gives no tree: git apply refuses it.
+git -C "$src" reset -q --hard "$second_xrio"
+second=$(grep -l 'The line changed' "$copy"/patches/*.patch)
+sed -i.bak 's/^@@ -13,7 +13,7 @@/@@ -13,7 +13,8 @@/' "$second" && rm "$second.bak"
+check "the damaged count is in the entry" grep -q '^@@ -13,7 +13,8 @@' "$second"
+check "it names src where a series entry's hunk counts are damaged" series_says 3 "patches src"
+check "and says it does not apply" grep -qF "does not apply" "$work/series.err"
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the branches hold the series again" series_says 0 same
+# Without the release tag, the base cannot be read: that is no difference.
+release=$(git -C "$src" rev-parse "refs/tags/$version")
+git -C "$src" tag -d "$version" >/dev/null
+check "it fails, neither 0 nor 3, without the release tag" series_fails "the xrio branch of src cannot be compared"
+git -C "$src" tag "$version" "$release"
+# A binary file, which export.sh writes with its whole blob ids and import.sh
+# applies: the series still holds the branch it was exported from.
+printf 'A binary file\000\001\002\n' >"$src/fixture.bin"
+git -C "$src" add fixture.bin
+git -C "$src" commit -q -m "A binary file" -m "A change made by browser/tools/test-dependency-patches.sh." -m "$trailers"
+check "export.sh writes the binary change" "$tools/export.sh" "$src"
+check "check-series.sh reads the branch as its series" series_says 0 same
+check "import.sh applies it again" "$tools/import.sh" "$src"
+check "check-series.sh reads the imported branch as its series" series_says 0 same
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the checkout and the series are as they were again" series_says 0 same
+# The second patch was made before the first edit to the file. That edit
+# changes the second patch's context, so both edits need a three-way merge.
+printf '%s\n' One Two Three Four Five Six Seven >"$src/separate-edits.txt"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The file to edit" -m "$trailers"
+git -C "$src" switch -q -c second-edit
+sed -i.bak '4s/Four/Four edited/' "$src/separate-edits.txt" && rm "$src/separate-edits.txt.bak"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The second edit" -m "$trailers"
+git -C "$src" format-patch --stdout -1 >"$work/The-second-edit.patch"
+git -C "$src" switch -q xrio
+sed -i.bak '2s/Two/Two edited/' "$src/separate-edits.txt" && rm "$src/separate-edits.txt.bak"
+git -C "$src" add separate-edits.txt
+git -C "$src" commit -q -m "The first edit" -m "$trailers"
+check "export.sh writes the first edit" "$tools/export.sh" "$src"
+check "the second edit does not apply directly" refuses "patch does not apply" \
+  git -C "$src" apply --check "$work/The-second-edit.patch"
+cp "$work/The-second-edit.patch" "$copy/patches/"
+echo The-second-edit.patch >>"$copy/patches/series"
+check "import.sh can apply both edits" "$tools/import.sh" "$src"
+check "the first edit is in the imported tree" grep -Fxq 'Two edited' "$src/separate-edits.txt"
+check "the second edit is in the imported tree" grep -Fxq 'Four edited' "$src/separate-edits.txt"
+check "it matches the series that imports by three-way merge" series_says 0 same
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+# Personal git settings change how a diff is shown, never what a commit
+# holds: with them, the branches still read as their series.
+printf '[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n\talgorithm = histogram\n' >"$work/personal.gitconfig"
+check "personal git settings leave the comparison as it was" \
+  env GIT_CONFIG_GLOBAL="$work/personal.gitconfig" "$tools/check-series.sh" "$src"
 
 echo "== sync.sh"
 dependency_xrio=$(git -C "$dependency" rev-parse xrio)
