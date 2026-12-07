@@ -40,11 +40,27 @@ export const SiteLimits = Schema.Struct({
   /** The longest hold for errors in a row: 60,000 ms by default. */
   maxBackoffMs: Milliseconds.pipe(Schema.withDecodingDefault(defaultMaxBackoffMs)),
   /**
-   * The longest `Retry-After` of a 429 or 503 that is honored; a longer one
-   * holds the Site this long. Without it, every one is honored in full.
+   * Whether a 429's or a 503's `Retry-After` holds the Site for as long as it
+   * asks: false by default, when the Site's errors hold it by the backoff
+   * alone. Whether to wait as a site asks is the user's to choose, since a
+   * site that refuses one visit may serve the next, sent well before the
+   * time it names.
+   */
+  honorRetryAfter: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * The longest `Retry-After` that is honored, given only with
+   * `honorRetryAfter`; a longer one holds the Site this long. Without it,
+   * every one is honored in full.
    */
   maxRetryAfterMs: Schema.optionalKey(Milliseconds)
-})
+}).check(
+  // A cap given without honoring would be read as a choice to honor and then never apply.
+  Schema.makeFilter((limits) =>
+    limits.maxRetryAfterMs === undefined || limits.honorRetryAfter
+      ? undefined
+      : "maxRetryAfterMs applies only with honorRetryAfter: true"
+  )
+)
 export type SiteLimits = typeof SiteLimits.Type
 
 /** The Site limits as settings give them, each one left out taking its default. */
@@ -118,9 +134,9 @@ export interface Turn {
    * Tells the Site's limits how the Site answered the request, once for each
    * response it gave, as when a page replaces itself. An answer of 429 or
    * 5xx, or none, is an error, which holds the Site's next request
-   * (`backoffMs`); another answer ends the errors in a row. A 429 or 503
-   * holds it at least as long as its `Retry-After` asks, up to
-   * `maxRetryAfterMs` if the settings give one.
+   * (`backoffMs`); another answer ends the errors in a row. With
+   * `honorRetryAfter`, a 429 or 503 holds it at least as long as its
+   * `Retry-After` asks, up to `maxRetryAfterMs` if the settings give one.
    */
   readonly answered: (answer: Answer) => Effect.Effect<void>
 }
@@ -176,8 +192,8 @@ export interface DocumentAnswers {
 }
 
 /**
- * Whether a response is told as its headers arrive: an error page, whose
- * `Retry-After` holds its Site at once, though the page may get its body,
+ * Whether a response is told as its headers arrive: an error page, which,
+ * with its `Retry-After` when honored, holds its Site at once, though the page may get its body,
  * and so the response, much later, or never.
  */
 const toldFromHeaders = (answer: Responded) => answer.status >= 400
@@ -221,8 +237,8 @@ export const documentAnswers = (turn: Pick<Turn, "answered">): DocumentAnswers =
 /**
  * The politeness limits: each Site's requests, across all Sessions, start
  * one at a time, `intervalMs` apart, at most `maxInFlight` at once beside the
- * reads that take no place (`Place`), and wait while the Site's errors or its
- * `Retry-After` hold it. Requests take their
+ * reads that take no place (`Place`), and wait while the Site's errors, or
+ * its `Retry-After` when honored, hold it. Requests take their
  * places in flight in the order they ask, and each starts as soon as the
  * interval and the Site's holds allow. The interval and the holds are counted
  * on the monotonic clock, so that a step of the wall clock, as from a time
@@ -448,8 +464,8 @@ export const make = Effect.fn("Politeness.make")(function*(settings: SiteLimitsS
     // and 0 * Infinity is NaN: a backoff of 0 stays 0 however many errors
     // come in a row.
     const backoff = Math.min(limits.maxBackoffMs, limits.backoffMs * 2 ** Math.min(state.errors - 1, 1_000))
-    const asked = answer._tag === "Responded" && (answer.status === 429 || answer.status === 503)
-        && answer.retryAfter !== undefined
+    const asked = limits.honorRetryAfter && answer._tag === "Responded"
+        && (answer.status === 429 || answer.status === 503) && answer.retryAfter !== undefined
       ? retryAfterOf(answer.retryAfter, wallNow)
       : undefined
     const retryAfter = Math.min(limits.maxRetryAfterMs ?? Infinity, asked ?? 0)

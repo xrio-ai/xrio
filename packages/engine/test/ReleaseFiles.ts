@@ -79,6 +79,8 @@ export interface Contents {
   readonly personaSchema?: number
   /** The text of its `xrio-build.json`, in place of one that names its build, or none. */
   readonly buildFile?: string | null
+  /** Include the four license files the packer puts in a release archive. */
+  readonly licenses?: boolean
   /** Its `xrio-build.json` as a folder holding one of that name, in place of the file. */
   readonly buildFileInFolder?: boolean
   /** The ELF machine its `chrome` is built for: x86-64 by default. */
@@ -110,6 +112,12 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
   mkdirSync(tree, { recursive: true })
   const entries = ["resources.pak"]
   writeFileSync(`${tree}/resources.pak`, `resources of ${name}`)
+  if (contents.licenses) {
+    for (const license of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"]) {
+      writeFileSync(`${tree}/${license}`, `Fixture for ${license} in ${name}\n`)
+      entries.push(license)
+    }
+  }
   const buildFile = contents.buildFile === undefined
     ? JSON.stringify({
       version: contents.version ?? archiveVersion,

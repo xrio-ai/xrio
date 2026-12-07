@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+from base64 import urlsafe_b64encode
 from hashlib import sha256
 import io
 import json
@@ -14,8 +15,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from zipfile import ZipFile
 
-from source_inputs import explicit_paths
+from source_inputs import SourceArchiveError, angle_metal_dependency, explicit_paths
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -43,6 +45,11 @@ class SourceArchiveTests(unittest.TestCase):
     def test_accepts_an_unrelated_profile_fixture_tracked_by_chromium(self):
         result = self.check("src/android_webview/tools/captured_sites_tests/test/data/us.profile", b'{"profile": []}')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refuses_the_downloaded_mac_angle_shader_cache(self):
+        result = self.check("src/ui/gl/resources/angle-metal/gpu_shader_cache.bin", b"precompiled shader")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("archive holds the downloaded macOS ANGLE shader cache", result.stderr)
 
     def test_refuses_an_archive_with_only_empty_files(self):
         with tarfile.open(self.archive, "w:xz") as archive:
@@ -189,17 +196,18 @@ class SourceArchiveTests(unittest.TestCase):
         siso.chmod(0o755)
         return src, out, record, revision
 
-    def run_source_tool(self, *arguments):
+    def run_source_tool(self, *arguments, environment=None):
         return subprocess.run(
             [sys.executable, "-B", str(TOOLS / "source-archive.py"), *map(str, arguments)],
             capture_output=True,
             text=True,
+            env=environment,
         )
 
-    def capture(self, src, out, record, system="linux"):
-        prepared = self.run_source_tool("prepare", src, out)
+    def capture(self, src, out, record, system="linux", environment=None):
+        prepared = self.run_source_tool("prepare", src, out, environment=environment)
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
-        return self.run_source_tool("record", src, out, record, system)
+        return self.run_source_tool("record", src, out, record, system, environment=environment)
 
     def test_records_command_and_dependency_inputs_against_the_chrome_build(self):
         src, out, record, revision = self.build_fixture()
@@ -223,6 +231,166 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unclassified build inputs:\nhook-output.dat", result.stderr)
         self.assertFalse((out / "xrio-source-manifest.json").exists())
+
+    def test_records_nonempty_filegroups_when_siso_serializes_an_empty_group_as_null(self):
+        src, out, record, _ = self.build_fixture()
+        (out / ".siso_filegroups").write_text(
+            '{"filegroups": {"third_party/rust-toolchain:toolchain": null, "fixture": ["input.cc"]}}\n',
+            encoding="utf-8",
+        )
+        result = self.capture(src, out, record)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((out / "xrio-source-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("input.cc", manifest["files"])
+
+    def test_ignores_a_dangling_toolchain_alias_only_in_a_filegroup(self):
+        src, out, record, _ = self.build_fixture()
+        alias = "third_party/llvm-build/Release+Asserts/lib/clang/lib/other-platform"
+        (src / alias).parent.mkdir(parents=True)
+        (src / alias).symlink_to("other-platform-library")
+        (out / ".siso_filegroups").write_text(json.dumps({"filegroups": {"libraries": [alias, "DEPS"]}}))
+
+        recorded = self.capture(src, out, record)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        manifest = json.loads((out / "xrio-source-manifest.json").read_text())
+        self.assertIn("DEPS", manifest["files"])
+
+        # The path is still an error once the graph declares it as a build input.
+        (out / "build.ninja.d").write_text(f"build.ninja.stamp: ../../BUILD.gn ../../{alias}\n")
+        refused = self.capture(src, out, record)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("other-platform-library", refused.stderr)
+
+    def mac_build_fixture(self):
+        src, out, record, _ = self.build_fixture()
+        developer = self.root / "xcode" / "Contents" / "Developer"
+        sdk = developer / "SDK"
+        sdk.mkdir(parents=True)
+        commands = self.root / "host-bin"
+        commands.mkdir()
+        for name, script in {
+            "xcode-select": f"printf '%s\\n' {shlex.quote(str(developer))}",
+            "xcrun": f"case $3 in --show-sdk-path) echo {shlex.quote(str(sdk))};; *) echo 26.5;; esac",
+            "xcodebuild": "echo 'Xcode 26.5'",
+            "sw_vers": "case $1 in -productVersion) echo 27.2.1;; -buildVersion) echo 26B131;; *) exit 1;; esac",
+        }.items():
+            tool = commands / name
+            tool.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+            tool.chmod(0o755)
+        dsymutil = "tools/clang/dsymutil/bin/dsymutil"
+        cache = "ui/gl/resources/angle-metal/gpu_shader_cache.bin"
+        for name, data in {dsymutil: b"#!/bin/sh\necho 'LLVM version 23'\n", cache: b"precompiled shader"}.items():
+            (src / name).parent.mkdir(parents=True)
+            (src / name).write_bytes(data)
+        (src / dsymutil).chmod(0o755)
+        pin = "S0FPOVKrgaiqyuR20SSHiPorLgYez29bfwEdKBobUMMC"
+        package = self.root / "pinned.cipd"
+        with ZipFile(package, "w") as archive:
+            archive.writestr("gpu_shader_cache.bin", b"precompiled shader")
+        cipd = commands / "cipd"
+        cipd.write_text(
+            "#!/bin/sh\n"
+            "[ \"$#\" = 6 ] && [ \"$1\" = pkg-fetch ] &&\n"
+            "[ \"$2\" = chromium/gpu/angle-metal-shader-libraries ] &&\n"
+            f"[ \"$3\" = -version ] && [ \"$4\" = {pin} ] && [ \"$5\" = -out ] || exit 1\n"
+            f"cp {shlex.quote(str(package))} \"$6\"\n",
+            encoding="utf-8",
+        )
+        cipd.chmod(0o755)
+        (src / "DEPS").write_text(
+            f"deps = {{'src/ui/gl/resources/angle-metal': {{'packages': ["
+            f"{{'package': 'chromium/gpu/angle-metal-shader-libraries', 'version': '{pin}'}}]}}}}\n",
+            encoding="utf-8",
+        )
+        (out / "build.ninja.d").write_text(f"build.ninja.stamp: ../../BUILD.gn /bin/cp ../../{dsymutil} ../../{cache}\n")
+        environment = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "DEVELOPER_DIR": str(developer)}
+        return src, out, record, cache, pin, package, environment
+
+    def test_records_the_mac_toolchain_and_pinned_angle_shader_cache_without_copying_them(self):
+        src, out, record, cache, pin, _, environment = self.mac_build_fixture()
+        recorded = self.capture(src, out, record, "mac", environment)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        manifest = json.loads((out / "xrio-source-manifest.json").read_text())
+        self.assertEqual(manifest["tools"]["macOS cp"]["version"], {"macOS": "27.2.1", "build": "26B131"})
+        cp = Path("/bin/cp").resolve()
+        self.assertEqual(manifest["tools"]["macOS cp"]["files"][cp.name], sha256(cp.read_bytes()).hexdigest())
+        self.assertEqual(manifest["tools"]["dsymutil"]["version"], "LLVM version 23")
+        self.assertEqual(manifest["fetched"][cache], {
+            "package": "chromium/gpu/angle-metal-shader-libraries",
+            "pin": pin,
+            "sha256": sha256(b"precompiled shader").hexdigest(),
+        })
+        self.assertNotIn(cache, manifest["files"])
+
+    def test_refuses_a_stale_installed_shader_even_when_siso_used_it(self):
+        src, out, record, cache, _, _, environment = self.mac_build_fixture()
+        shader = src / cache
+        shader.write_bytes(b"shader from an earlier instance")
+        (out / "siso-export.json").write_text(json.dumps({"entries": [{
+            "name": str(shader),
+            "digest": {"hash": sha256(shader.read_bytes()).hexdigest()},
+        }]}), encoding="utf-8")
+        recorded = self.capture(src, out, record, "mac", environment)
+        self.assertNotEqual(recorded.returncode, 0)
+        self.assertIn("macOS ANGLE shader cache differs from the pinned CIPD instance", recorded.stderr)
+        self.assertFalse((out / "xrio-source-manifest.json").exists())
+
+    def test_refuses_a_failed_shader_package_fetch(self):
+        src, out, record, _, _, package, environment = self.mac_build_fixture()
+        package.unlink()
+        recorded = self.capture(src, out, record, "mac", environment)
+        self.assertNotEqual(recorded.returncode, 0)
+        self.assertIn("could not fetch the pinned macOS ANGLE shader package", recorded.stderr)
+        self.assertFalse((out / "xrio-source-manifest.json").exists())
+
+    def test_refuses_a_shader_package_without_the_cache(self):
+        src, out, record, _, _, package, environment = self.mac_build_fixture()
+        with ZipFile(package, "w") as archive:
+            archive.writestr("other.bin", b"another member")
+        recorded = self.capture(src, out, record, "mac", environment)
+        self.assertNotEqual(recorded.returncode, 0)
+        self.assertIn("pinned CIPD instance does not contain gpu_shader_cache.bin", recorded.stderr)
+        self.assertFalse((out / "xrio-source-manifest.json").exists())
+
+    def test_selects_only_an_immutable_shader_pin_across_deps_layouts(self):
+        random = Random(720)
+        deps = self.root / "DEPS"
+        name = "chromium/gpu/angle-metal-shader-libraries"
+        digest = sha256(b"precompiled shader").hexdigest()
+        for _ in range(32):
+            hash_bytes = random.randbytes(32)
+            pin = random.choice((hash_bytes[:20].hex(), urlsafe_b64encode(hash_bytes + b"\x02").decode()))
+            indent = random.choice((" ", "   ", "\t"))
+            separator = random.choice((" ", f"\n{indent}", f"  # deps entry\n{indent}"))
+            unrelated = random.randrange(100000)
+            delimiter = random.choice(("'", '"'))
+            quoted_name = f"{delimiter}{name}{delimiter}"
+            for version in (pin, None, "latest", f"build-{unrelated}", "a" * 44, f"git_revision:{pin}"):
+                selected = [f"'package': {quoted_name}"]
+                if version is not None:
+                    selected.append(f"'version': {version!r}")
+                random.shuffle(selected)
+                packages = [
+                    "{" + ("," + separator).join(selected) + "}",
+                    f"{{'package': 'other/gpu/{unrelated}', 'version': {pin!r}}}",
+                ]
+                random.shuffle(packages)
+                entries = [
+                    "'src/ui/gl/resources/angle-metal': {'packages': [" + ("," + separator).join(packages) + "]}",
+                    f"'src/elsewhere/{unrelated}': {{'packages': [{{'package': {name!r}, 'version': 'latest'}}]}}",
+                    "'src/unrelated': Var('some_revision')",
+                ]
+                random.shuffle(entries)
+                layout = "deps = {" + separator + ("," + separator).join(entries) + "}\n"
+                deps.write_text(layout, encoding="utf-8")
+                with self.subTest(version=version, deps=layout):
+                    if version == pin:
+                        self.assertEqual(angle_metal_dependency(self.root, digest), {
+                            "package": name, "pin": pin, "sha256": digest,
+                        })
+                    else:
+                        with self.assertRaisesRegex(SourceArchiveError, "DEPS does not pin"):
+                            angle_metal_dependency(self.root, digest)
 
     def test_packs_the_built_sources_and_checks_them_against_the_manifest(self):
         src, out, record, _ = self.build_fixture()

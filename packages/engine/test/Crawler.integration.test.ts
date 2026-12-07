@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Fiber, FileSystem, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, FileSystem, Schema, Stream } from "effect"
 import { type CrawlPage, CrawlRequest, FetchRequest, type HttpUrl, JobId } from "xrio-contract"
 import { Crawler } from "../src/Crawler.ts"
 import { Fetcher } from "../src/Fetcher.ts"
@@ -110,8 +110,38 @@ describe.skipIf(executablePath === undefined)("Crawler with a browser", () => {
       }))
   })
 
+  // One page of a Site in flight at a time, with Retry-After not honored, as by default.
+  layer(engineLayer({ concurrency: 4, siteLimits: { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 } }), {
+    excludeTestServices: true,
+    timeout: 120_000
+  })("and a Site that asks with Retry-After for a wait that is not honored", (it) => {
+    it.effect("fetches the Crawl's pages of the Site without waiting for the time its 429 asks for", () =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher
+        const site = yield* ArticleSite
+        const retryAfterMs = 10_000 * timeScale
+        const limited = site.url("127.0.0.1", `/limited?s=${retryAfterMs / 1_000}`)
+        const refusal = yield* Effect.exit(
+          fetcher.fetch(Schema.decodeUnknownSync(FetchRequest)({ url: limited, timeoutMs: 4_000 * timeScale }))
+        )
+        assert.isTrue(Exit.isFailure(refusal))
+        const { pages, summary } = yield* crawled(
+          crawlFrom(site.url("127.0.0.1", "/links?to=/article/near"), {
+            ignoreRobotsTxt: true,
+            timeoutMs: 5_000 * timeScale
+          })
+        )
+
+        assert.deepStrictEqual(brief(pages), [["/links", 0, "succeeded"], ["/article/near", 1, "succeeded"]])
+        assert.deepStrictEqual([summary.status, summary.pages.succeeded, summary.pages.failed], ["completed", 2, 0])
+        const refused = site.visits.find((visit) => visit.path === "/limited")
+        const startPage = site.visits.find((visit) => visit.path === "/links")
+        assert.isBelow((startPage?.arrivedAt ?? Infinity) - (refused?.answeredAt ?? 0), retryAfterMs / 2)
+      }))
+  })
+
   // One page of a Site in flight at a time, with Retry-After honored in full, as a Batch's case of a held Site has it.
-  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+  const honoringRetryAfter = { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
   layer(engineLayer({ concurrency: 4, siteLimits: honoringRetryAfter }), {
     excludeTestServices: true,
     timeout: 120_000
