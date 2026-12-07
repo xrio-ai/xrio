@@ -287,9 +287,10 @@ def verify_contents(name, member, head, contents, profiles, missing, git_file, c
             sha256.update(block)
     if sha256:
         checksum = sha256.hexdigest()
-        unexpected_profile = fixture_digest is not None and fixture_digest != checksum
-        if unexpected_profile or checksum in profiles.get(member.size, ()):
+        if checksum in profiles.get(member.size, ()):
             raise SourceArchiveError(f"archive holds an optimization profile: {name}")
+        if fixture_digest is not None and fixture_digest != checksum:
+            raise SourceArchiveError(f"DXC fixture differs from its recorded SHA-256: {name}")
         if build_digest is not None and build_digest != checksum:
             raise SourceArchiveError(f"archive input differs from the build: {name}")
     if sha1:

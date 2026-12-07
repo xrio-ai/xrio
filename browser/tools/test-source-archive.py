@@ -61,15 +61,16 @@ class SourceArchiveTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
             sibling = f"{root}/test/tools/llvm-cov/Inputs/{Path(path).name}"
-            for case, archive_path, payload in (
-                ("changed header", name, bytes([contents[0] ^ 1]) + contents[1:]),
-                ("changed contents", name, contents[:-1] + bytes([contents[-1] ^ 1])),
-                ("relocated", sibling, contents),
+            fixture_error = "DXC fixture differs from its recorded SHA-256"
+            for archive_path, payload, diagnosis in (
+                (name, bytes([contents[0] ^ 1]) + contents[1:], fixture_error),
+                (name, contents[:-1] + bytes([contents[-1] ^ 1]), fixture_error),
+                (sibling, contents, "archive holds an optimization profile"),
             ):
-                with self.subTest(name=archive_path, case=case):
+                with self.subTest(name=archive_path, changed_header=payload[0] != contents[0]):
                     result = self.check(archive_path, payload)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(f"archive holds an optimization profile: {archive_path}", result.stderr)
+                    self.assertIn(f"{diagnosis}: {archive_path}", result.stderr)
 
     def test_refuses_the_downloaded_mac_angle_shader_cache(self):
         result = self.check("src/ui/gl/resources/angle-metal/gpu_shader_cache.bin", b"precompiled shader")
@@ -165,9 +166,14 @@ class SourceArchiveTests(unittest.TestCase):
             f"version 100.0.0.0\nv8 x64.profile {len(profile)} {sha256(profile).hexdigest()}\n",
             encoding="utf-8",
         )
-        result = self.check("src/third_party/dependency/data.bin", profile, tools)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("optimization profile", result.stderr)
+        for name in (
+            "src/third_party/dependency/data.bin",
+            "src/third_party/dawn/third_party/directx-shader-compiler/src/test/tools/llvm-profdata/Inputs/compat.profdata.v1",
+        ):
+            with self.subTest(name=name):
+                result = self.check(name, profile, tools)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"archive holds an optimization profile: {name}", result.stderr)
         other = self.check("src/third_party/dependency/data.bin", profile.upper(), tools)
         self.assertEqual(other.returncode, 0, other.stderr)
 
