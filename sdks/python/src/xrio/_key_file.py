@@ -690,20 +690,27 @@ def _real_path(name: str, platform: str) -> str:
     Linux whose C library it is, the two are one function, so they read one
     name alike: a folder in it that is not one, as a name that goes up from a
     file, too many links, or a name longer than the C library takes, is
-    refused as the Engine refuses it. On another C library, as musl or
-    macOS's, the same call is made, and its agreement with the Engine is not
-    checked here; macOS's may give a program built there another symbol than
-    the one ``ctypes`` finds. The name goes as the file system's bytes, and
-    the answer comes back the same way, stand-ins for bytes included. On
-    Windows by ``os.path.realpath``, given the name anchored as the Engine
-    anchors it; its agreement with the Engine's resolver there is not checked
-    here.
+    refused as the Engine refuses it. On macOS, ``ctypes`` finds the symbol
+    ``realpath``, where Node's libuv imports ``realpath$DARWIN_EXTSN``, as
+    the arm64 builds of Node 26.14.0 from nodejs.org and from Homebrew do; on
+    an arm64 Mac the two read alike every name the tests hold the client to
+    Node on, and there a name that goes up from a file is taken as the file's
+    own folder, by the Engine as by the client. On another C library, as
+    musl, the same call is made, and its agreement with the Engine is not
+    checked here. The name goes as the file system's bytes, and the answer
+    comes back the same way, stand-ins for bytes included. On Windows by
+    ``os.path.realpath``, given the name anchored as the Engine anchors it;
+    its agreement with the Engine's resolver there is not checked here.
 
     A stated limit: where Python cannot call the C library (``_c_library``),
     the client reads the name with ``os.path.realpath``, which takes, where
-    the Engine refuses, a name that goes up from a file on Python 3.10, more
-    passes through links than the C library takes, and a name longer than it
-    takes.
+    the Engine refuses, more passes through links than the C library takes,
+    a name that goes up from a file on Python 3.10 to 3.12 where the C
+    library is glibc's, and, on macOS, a name longer than its C library
+    takes; and which on macOS refuses, where the Engine takes it, a name that
+    goes up from a file on Python 3.13 and later, and gives a folder named in
+    another case than its own as written, where the Engine gives the folder's
+    own.
 
     Raises:
         OSError: The name is refused, with the system's own error, as
