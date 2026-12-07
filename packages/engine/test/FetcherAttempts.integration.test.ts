@@ -222,7 +222,48 @@ const fetchRetried = (url: string, maxAttempts: number, fields: Readonly<Record<
 /** Google's results page, as a Fetch that names no referer sends it in Xrio Browser. */
 const fromGoogle = "https://www.google.com/"
 
+/**
+ * A site that refuses the first request for its page with 429 and a
+ * `Retry-After` of five minutes, and serves the article to every request
+ * after it; with how many requests for the page it received.
+ */
+const askingToWait = Effect.gen(function*() {
+  let received = 0
+  const server = createServer((incoming, response) => {
+    // The browser's own requests, such as for a favicon, are not the page's.
+    if (incoming.url !== "/") {
+      response.writeHead(404).end()
+      return
+    }
+    received++
+    const refused = received === 1
+    response.writeHead(refused ? 429 : 200, {
+      "content-type": "text/html; charset=utf-8",
+      ...(refused ? { "retry-after": "300" } : {})
+    })
+    response.end(
+      refused
+        ? page("<h1>Too many requests</h1>")
+        : page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`)
+    )
+  })
+  return { origin: `http://127.0.0.1:${yield* listen(server, new Set())}`, received: () => received }
+})
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
+  // The Engine's own Site limits, as a user who sets none has them.
+  layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`), { siteLimits: {} }), {
+    excludeTestServices: true
+  })("and the default Site limits", (it) => {
+    it.effect("tries a page again within its Fetch after a 429 whose Retry-After asks for minutes", () =>
+      Effect.gen(function*() {
+        const site = yield* askingToWait
+        const fetched = yield* fetchRetried(`${site.origin}/`, 2)
+        assert.include(fetched.data.text, "Rivers of Europe")
+        assert.strictEqual(site.received(), 2)
+      }))
+  })
+
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {

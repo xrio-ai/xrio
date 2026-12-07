@@ -1258,6 +1258,31 @@ describe("xrio's settings", () => {
       }
     }))
 
+  it.effect("reads siteLimits.honorRetryAfter as true or false by flag, variable or xrio.yaml, off by default, and refuses a longest Retry-After without it", () =>
+    Effect.gen(function*() {
+      const key = "siteLimits.honorRetryAfter"
+      const shown = yield* xrio(["config", "show"])
+      assert.strictEqual(shown.code, 0, shown.stderr)
+      assert.deepStrictEqual(shownRow(shown.stdout, key), { source: "default", value: "false" })
+      const byVariable = yield* xrio(["config", "show"], { env: { XRIO_SITE_HONOR_RETRY_AFTER: "true" } })
+      assert.deepStrictEqual(shownRow(byVariable.stdout, key), { source: "XRIO_SITE_HONOR_RETRY_AFTER", value: "true" })
+      const byFlag = yield* xrio(["config", "show", "--site-honor-retry-after", "true"])
+      assert.deepStrictEqual(shownRow(byFlag.stdout, key), { source: "--site-honor-retry-after", value: "true" })
+      const file = yield* configFile("siteLimits:\n  honorRetryAfter: true\n  maxRetryAfterMs: 30000\n")
+      const byFile = yield* xrio(["config", "show", "--config", file])
+      assert.strictEqual(byFile.code, 0, byFile.stderr)
+      assert.strictEqual(shownRow(byFile.stdout, key)?.value, "true")
+      for (const args of [["config", "show"], ["fetch", "https://example.com/", ...noBrowser]]) {
+        const ran = yield* xrio([...args, "--site-max-retry-after-ms", "30000"])
+        assert.strictEqual(ran.code, usageError)
+        assert.include(
+          ran.stderr,
+          "--site-max-retry-after-ms caps the Retry-After honored, and Retry-After is not honored: turn it on with "
+            + "--site-honor-retry-after true, XRIO_SITE_HONOR_RETRY_AFTER or siteLimits.honorRetryAfter in xrio.yaml"
+        )
+      }
+    }))
+
   it.effect("refuses a release list in plain http but on this machine's loopback address, or with credentials", () =>
     Effect.gen(function*() {
       for (

@@ -193,11 +193,15 @@
           "maximum": 9007199254740991,
           "description": "The longest hold, in milliseconds, for a Site's errors in a row: 60000 by default"
         },
+        "honorRetryAfter": {
+          "type": "boolean",
+          "description": "Whether a 429's or a 503's Retry-After holds the Site for as long as it asks: true or false, false by default, when the Site's errors hold it by the backoff alone"
+        },
         "maxRetryAfterMs": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991,
-          "description": "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the Site this long. By default every one is honored in full"
+          "description": "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the Site this long. Given only with --site-honor-retry-after true; without it, every one is honored in full"
         }
       },
       "additionalProperties": false
