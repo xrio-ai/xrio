@@ -39,8 +39,8 @@ export const allowed: ReadonlyArray<Allowed> = [
     xrio: "NotSupportedError",
     reference: widevineGranted,
     category: "tell",
-    reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser has none: " +
-      "a page that asks for Widevine is refused until Xrio Browser can load a CDM its user supplies"
+    reason: "Chrome for Testing ships Widevine's CDM, as Google Chrome installs it, and Xrio Browser loads only " +
+      "one its user supplies, which the harness does not: a page that asks for Widevine is refused"
   })),
   // Every launch the harness makes names no update server of the user's own.
   ...["main", "sameSiteFrame"].flatMap((scope) =>

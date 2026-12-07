@@ -22,6 +22,8 @@ const manifestIdentifier = "ceofaddefefcbblgcgnibnonglccbfja"
 const screenAiIdentifier = "mfhmdacoffpmifoibamicehhklffanao"
 /** Widevine's component, whose module only a user supplies. */
 const widevineIdentifier = "oimompecagnajdejgnnjijobebaeigek"
+/** The subresource filter's rules, a component every browser registers at startup. */
+const subresourceFilterIdentifier = "gcmjkmgdlgnkkcocmoeiminaijmmjnii"
 const UpdateRequest = Schema.fromJsonString(Schema.Struct({
   request: Schema.Struct({ apps: Schema.Array(Schema.Struct({ appid: Schema.String, version: Schema.String })) })
 }))
@@ -219,34 +221,36 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
   pageServer.on("tlsClientError", () => failedPageHandshakes++)
   const port = yield* listen(updateServer)
   const pagePort = yield* listen(pageServer)
+  // Every updater request must match the pinned protocol. Unexpected bodies
+  // intentionally fail instead of becoming false silence.
+  const readUpdateRequests = () =>
+    Effect.forEach(requests, (request) =>
+      Schema.decodeEffect(UpdateRequest)(request.body).pipe(
+        Effect.map((payload) => ({ elapsedMs: request.elapsedMs, apps: payload.request.apps }))
+      ))
   const readRequestsFor = Effect.fn("ComponentUpdate.requestsFor")(function*(identifier: string) {
-    const received: Array<{ elapsedMs: number; version: string }> = []
-    for (const request of requests) {
-      // Every updater request must match the pinned protocol. Unexpected
-      // bodies intentionally fail instead of becoming false silence.
-      const payload = yield* Schema.decodeEffect(UpdateRequest)(request.body)
-      for (const app of payload.request.apps) {
-        if (app.appid === identifier) {
-          received.push({ elapsedMs: request.elapsedMs, version: app.version })
-        }
-      }
-    }
-    return received
+    return (yield* readUpdateRequests()).flatMap((request) =>
+      request.apps
+        .filter((app) => app.appid === identifier)
+        .map((app) => ({ elapsedMs: request.elapsedMs, version: app.version }))
+    )
   })
   const readManifestRequests = () => readRequestsFor(manifestIdentifier)
   const readAskedComponents = Effect.fn("ComponentUpdate.askedComponents")(function*() {
-    const asked = new Set<string>()
-    for (const request of requests) {
-      const payload = yield* Schema.decodeEffect(UpdateRequest)(request.body)
-      for (const app of payload.request.apps) asked.add(app.appid)
-    }
-    return asked
+    return new Set((yield* readUpdateRequests()).flatMap((request) => request.apps.map((app) => app.appid)))
   })
   const trust = `--ignore-certificate-errors-spki-list=${fixturePublicKeyHash}`
   const googleAsOwnServer = (...options: ReadonlyArray<string>) => [
     `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`,
     trust,
     `--component-updater=${[`url-source=https://${googleUpdateHost}${googleUpdatePath}`, ...options].join(",")}`
+  ]
+  // Google's update server's name reaches the fixture and every other name
+  // nothing: the first rule that matches a name applies.
+  const googleAlone = (...componentOptions: ReadonlyArray<string>) => [
+    `--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}, MAP * ~NOTFOUND`,
+    trust,
+    `--component-updater=${componentOptions.join(",")}`
   ]
   const updaterContacts = () => ({ requests: requests.length, googleConnections, failedHandshakes })
   const ownServer = (...options: ReadonlyArray<string>) => [
@@ -267,10 +271,15 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     /** Puts the fixture in the place of Google's update server, by its name, and names it as the user's own. */
     googleAsOwnServer: googleAsOwnServer(),
     /**
-     * As `googleAsOwnServer`, with the first scheduled check 10 seconds after
-     * the first component registers instead of a minute.
+     * Puts the fixture in the place of Google's update server, by its name,
+     * and no other name reaches anything, for a browser started without the
+     * driver's settings against background requests; its first scheduled
+     * check comes 10 seconds after the first component registers instead of
+     * a minute.
      */
-    fastGoogleAsOwnServer: googleAsOwnServer("fast-update"),
+    googleAloneFast: googleAlone("fast-update"),
+    /** As `googleAloneFast`, with the fixture named as the user's own update server. */
+    googleAloneAsOwnServerFast: googleAlone(`url-source=https://${googleUpdateHost}${googleUpdatePath}`, "fast-update"),
     /** Puts the fixture in the place of Google's update server, by its name. */
     googleSwitches: [`--host-resolver-rules=MAP ${googleUpdateHost} 127.0.0.1:${port}`, trust],
     /**
@@ -295,6 +304,27 @@ const serve = Effect.fn("ComponentUpdate.serve")(function*() {
     /** The handshakes with the pages' server that failed, none of them the updater's. */
     failedPageHandshakes: () => failedPageHandshakes
   }
+})
+
+/**
+ * Starts the browser as a user starts it, with `switches` for the fixture and
+ * the browser's control alone: on a user data directory of its own that the
+ * driver has not prepared, with none of the driver's request settings, and
+ * without its switches against background requests.
+ */
+const launchAsUser = Effect.fn("ComponentUpdate.launchAsUser")(function*(switches: ReadonlyArray<string>) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-as-user-" })
+  return yield* launch(
+    switches,
+    userDataDir,
+    {},
+    { disabledFeatures: [], enabledFeatures: [], sync: true },
+    undefined,
+    true,
+    undefined,
+    ["--disable-background-networking", "--disable-component-update"]
+  )
 })
 
 /**
@@ -571,25 +601,27 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
   )
   it.effect("a server the user named is never asked for Widevine", () =>
     Effect.gen(function*() {
-      // As a user starts it, with Google's update server named as the user's
-      // own: the scheduled check asks for every component registered at
-      // startup, which Widevine's was, from which its answer could have the
-      // module downloaded. Its module comes only from the user.
+      // With no server of the user's own, the browser started as a user
+      // starts it asks Google's update server nothing, Widevine's module
+      // included, by the fast schedule's first check, 10 seconds after the
+      // first component registers.
+      const silent = yield* serve()
+      const unnamed = yield* launchAsUser(silent.googleAloneFast)
+      yield* Effect.sleep("20 seconds")
+      assert.deepEqual(silent.updaterContacts(), noContact)
+      yield* closeBrowser(unnamed)
+      // With Google's update server named as the user's own, that check asks
+      // for every component registered at startup, the subresource filter's
+      // rules among them, and Widevine's without the patch that leaves it
+      // unregistered, whose answer could have the module downloaded.
       const fixture = yield* serve()
-      const browser = yield* launch(
-        fixture.fastGoogleAsOwnServer,
-        undefined,
-        {},
-        Browser.requestSettings,
-        undefined,
-        true,
-        undefined,
-        ["--disable-component-update"]
+      const named = yield* launchAsUser(fixture.googleAloneAsOwnServerFast)
+      const asked = yield* until(
+        fixture.askedComponents().pipe(Effect.map((ids) => ids.has(subresourceFilterIdentifier) ? ids : undefined))
       )
-      const asked = yield* until(fixture.askedComponents().pipe(Effect.map((ids) => ids.size > 0 ? ids : undefined)))
       assert.notInclude([...asked], widevineIdentifier, `the components the check asked for: ${[...asked].join(", ")}`)
-      yield* closeBrowser(browser)
-    }), { timeout: 120_000 })
+      yield* closeBrowser(named)
+    }), { timeout: 180_000 })
   it.effect("an installed manifest still resolves page AI availability", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

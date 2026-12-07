@@ -14,6 +14,7 @@ and pages see it as unavailable.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/ComponentUpdate.test.ts, "a server the user named is never asked for Widevine"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  chrome/browser/component_updater/registration.cc | 9 ++-------
  1 file changed, 2 insertions(+), 7 deletions(-)
