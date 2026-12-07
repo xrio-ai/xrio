@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 07:13:57 +0000
+Subject: Start no cast discovery as the router starts
+
+On Windows, MediaRouterDesktop::Initialize asked the firewall whether the
+browser may use local ports, and started mDNS discovery of cast devices
+when the answer was yes. The router is made with each profile, so that
+happened as the browser started, whatever a page did. The answer is yes
+when the firewall is off for the current profile, or when any rule, of
+any action, names the browser's program. Discovery then sends mDNS
+queries from the machine's own addresses, outside any Session's proxy,
+and listens on the mDNS port.
+
+Initialize no longer asks. EnsureMdnsDiscoveryEnabled and
+OnFirewallCheckComplete, which only that answer reached, go with it, and
+so does kLoggerComponent, which only they logged with. The firewall
+check's own file stays in the build, unused, to keep the patch to the
+router. Other systems never ran this code. With the patch that starts
+no cast device discovery for pages, nothing starts discovery on Windows,
+where the cast sink service always waits for a user's interaction. The
+Media Router stays, so pages read the Presentation API and Remote
+Playback as before.
+
+License: AGPL-3.0-only
+Verified-By: none in CI, which builds no Windows browser; infra/ci-runner/watch-listeners.ps1 on Windows
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../media/router/mojo/media_router_desktop.cc | 41 +++----------------
+ .../media/router/mojo/media_router_desktop.h  | 12 ------
+ 2 files changed, 5 insertions(+), 48 deletions(-)
+
+diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
+index 7b327cecb6959d60aecf3fa444352372f4e72d3d..7c5805abd104171423b8d784b532bd5d29941b1c 100644
+--- a/chrome/browser/media/router/mojo/media_router_desktop.cc
++++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
+@@ -54,10 +54,6 @@
+ #include "services/network/public/mojom/socket_factory.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
+ 
+-#if BUILDFLAG(IS_WIN)
+-#include "chrome/browser/media/router/mojo/media_route_provider_util_win.h"
+-#endif  // BUILDFLAG(IS_WIN)
+-
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ #include "extensions/common/constants.h"
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+@@ -71,10 +67,6 @@ namespace {
+ 
+ const int kDefaultFrameTreeNodeId = -1;
+ 
+-// Only Windows' firewall check logs with it, now that no page starts
+-// discovery.
+-[[maybe_unused]] constexpr char kLoggerComponent[] = "MediaRouterDesktop";
+-
+ DesktopMediaPickerController::Params MakeDesktopPickerParams(
+     content::WebContents* web_contents) {
+ #if !BUILDFLAG(IS_CHROMEOS)
+@@ -154,11 +146,11 @@ void MediaRouterDesktop::Initialize() {
+             &MediaRouterDesktop::OnLocalDiscoveryPermissionRejected,
+             weak_factory_.GetWeakPtr()));
+     InitializeMediaRouteProviders();
+-#if BUILDFLAG(IS_WIN)
+-    CanFirewallUseLocalPorts(
+-        base::BindOnce(&MediaRouterDesktop::OnFirewallCheckComplete,
+-                       weak_factory_.GetWeakPtr()));
+-#endif
++    // Starts no discovery. Chrome on Windows starts mDNS discovery here, as
++    // the profile is made, when its firewall would let the browser use
++    // local ports, whatever a page does, and discovery would send mDNS
++    // queries from the machine's own addresses, outside any Session's
++    // proxy, and listen there.
+   }
+ }
+ 
+@@ -842,29 +834,6 @@ void MediaRouterDesktop::InitializeRedirectionMediaRouteProvider() {
+ #endif  // BUILDFLAG(ENABLE_MEDIA_REMOTING_REDIRECTION)
+ }
+ 
+-#if BUILDFLAG(IS_WIN)
+-void MediaRouterDesktop::EnsureMdnsDiscoveryEnabled() {
+-  DCHECK(media_sink_service_);
+-  media_sink_service_->StartMdnsDiscovery();
+-}
+-
+-void MediaRouterDesktop::OnFirewallCheckComplete(
+-    bool firewall_can_use_local_ports) {
+-  if (firewall_can_use_local_ports) {
+-    GetLogger()->LogInfo(
+-        mojom::LogCategory::kDiscovery, kLoggerComponent,
+-        "Windows firewall allows mDNS. Ensuring mDNS discovery is enabled.", "",
+-        "", "");
+-    EnsureMdnsDiscoveryEnabled();
+-  } else {
+-    GetLogger()->LogInfo(mojom::LogCategory::kDiscovery, kLoggerComponent,
+-                         "Windows firewall does not allows mDNS. mDNS "
+-                         "discovery can be enabled by user gesture.",
+-                         "", "", "");
+-  }
+-}
+-#endif
+-
+ std::string MediaRouterDesktop::GetHashToken() {
+   return GetReceiverIdHashToken(
+       Profile::FromBrowserContext(context())->GetPrefs());
+diff --git a/chrome/browser/media/router/mojo/media_router_desktop.h b/chrome/browser/media/router/mojo/media_router_desktop.h
+index 61046bb65575fa778d69f441d445111dbdc906ac..ed1e7f9e30431f1ddb1f9f0753e2e947284797b6 100644
+--- a/chrome/browser/media/router/mojo/media_router_desktop.h
++++ b/chrome/browser/media/router/mojo/media_router_desktop.h
+@@ -197,18 +197,6 @@ class MediaRouterDesktop : public MediaRouterBase, public mojom::MediaRouter {
+   void InitializeDialMediaRouteProvider();
+   void InitializeRedirectionMediaRouteProvider();
+ 
+-#if BUILDFLAG(IS_WIN)
+-  // Ensures that mDNS discovery is enabled in the Cast MRP. This can be
+-  // called many times but the MRPM will only be called once per registration
+-  // period.
+-  void EnsureMdnsDiscoveryEnabled();
+-
+-  // Callback used to enable mDNS in the MRPM if a firewall prompt will not be
+-  // triggered. If a firewall prompt would be triggered, enabling mDNS won't
+-  // happen until the user is clearly interacting with MR.
+-  void OnFirewallCheckComplete(bool firewall_can_use_local_ports);
+-#endif
+-
+   // Gets the per-profile Cast SDK hash token used by Cast and DIAL MRPs.
+   std::string GetHashToken();
+ 
