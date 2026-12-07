@@ -23,6 +23,7 @@ const notWritten = (message: string) => new PinNotWritten({ message })
  */
 const PinnableBuild = Schema.Struct({
   version: ReleaseList.BuildVersion,
+  channel: ReleaseList.Build.fields.channel,
   downloads: Schema.Record(Schema.String, ReleaseList.Download),
   locationDatabase: Schema.optionalKey(ReleaseList.LocationDatabaseDownload)
 })
@@ -43,8 +44,8 @@ const decodeBuild = Schema.decodeUnknownResult(PinnableBuild)
  * Persona schema of each download's library, which `pinOfListFile` holds to
  * the one this release reads. Or why there
  * is none: the text is no list the Engine reads, it names no build, or its
- * first build has no download, a download `xrio browser install` cannot
- * read, a location database that cannot be read, or a URL of either that
+ * first build is nightly, has no download, has a download `xrio browser install` cannot
+ * read, has a location database that cannot be read, or has a URL of either that
  * cannot be pinned, one that is not whole (`ReleaseList.wholeUrlProblem`), so
  * that `xrio browser install` reads it alike, and takes it, whatever address
  * the list is served from.
@@ -64,7 +65,8 @@ const pinOf = (
   if (first === undefined) return Result.fail("it names no build")
   const pinnable = decodeBuild(first)
   if (Result.isFailure(pinnable)) return Result.fail(`its first build cannot be pinned: ${pinnable.failure.message}`)
-  const { downloads, locationDatabase, version } = pinnable.success
+  const { channel, downloads, locationDatabase, version } = pinnable.success
+  if (channel === "next") return Result.fail("its first build is for the next channel")
   if (Object.keys(downloads).length === 0) return Result.fail(`its first build, ${version}, has no download`)
   const urls = [
     ...Object.entries(downloads).map(([platform, { url }]) => [`its download for ${platform}`, url] as const),

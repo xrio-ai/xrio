@@ -42,8 +42,8 @@ const json = { "content-type": "application/json" }
 /**
  * A list with a newer security build of 156 for `linux-x64`, 156.0.8078.95,
  * beside builds the check must pass over for it: a newer one that fixes no
- * security issue, and one for another platform alone; and a security build
- * of 157, which needs another release of xrio.
+ * security issue, one for another platform alone, and a nightly next build;
+ * and a security build of 157, which needs another release of xrio.
  */
 const list = signedList({
   issuedAt: 1,
@@ -52,6 +52,7 @@ const list = signedList({
     { version: "156.0.8078.95", security: true, downloads: { "linux-x64": {} } },
     { version: "156.0.8078.99", security: false, downloads: { "linux-x64": {} } },
     { version: "156.0.8078.120", security: true, downloads: { "darwin-arm64": {} } },
+    { version: "156.0.8078.121", channel: "next", security: true, downloads: { "linux-x64": {} } },
     { version: "157.0.8100.10", security: true, downloads: { "linux-x64": {} } }
   ]
 })
@@ -317,7 +318,7 @@ const yesterdays = "A newer security build of Xrio Browser, 156.0.8078.90, is av
 const newer = "A newer security build of Xrio Browser, 156.0.8078.95, is available: this Engine runs 156.0.8078.80"
 
 describe("ReleaseCheck", () => {
-  it.effect("reports what it has found as it warns of it: the newer build, or none to warn of", () =>
+  it.effect("reports stable security builds, passing over a newer next build", () =>
     Effect.gen(function*() {
       for (
         const [browser, found] of [
