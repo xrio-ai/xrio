@@ -89,6 +89,14 @@ FAKE_RELEASES="[$newer, $nightly_as_stable]" passes "a nightly release retagged 
 [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "A retagged nightly list became the stable predecessor"
 FAKE_RELEASES="[$newer, $nightly_as_stable]" list_refused "is not a valid browser release tag" \
   "a nightly release retagged as stable" next
+damaged_nightly=$(release "${nightly_tag%?}" false 2026-12-02T10:00:00Z 42 SHA256SUMS)
+damaged_nightly=${damaged_nightly/\"draft\":false/\"draft\":false,\"prerelease\":true}
+damaged_listing="[$newer, $nightly, $damaged_nightly]"
+FAKE_RELEASES=$damaged_listing passes "stable history with a damaged nightly prerelease"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the damaged nightly release"
+FAKE_RELEASES=$damaged_listing list_refused "is not a valid browser release tag" \
+  "nightly history with a damaged prerelease" next
+[[ ! -e $work/log/downloaded ]] || fail "Nightly history fell back to an older release"
 
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.

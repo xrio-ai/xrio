@@ -7,8 +7,8 @@
 #   GITHUB_TOKEN=... bash infra/release/check-draft.sh check <owner/name> <tag> <run> <saved> <folder>
 #
 # save, run before the tag is pushed, writes to <saved>, a new file, the
-# repository's browser releases in the channel being checked, a line each
-# (release_lines). It refuses while that channel has a draft waiting.
+# channel and the repository's browser releases in that channel, a line
+# each (release_lines). It refuses while that channel has a draft waiting.
 #
 # check reads the release run <run> of <tag> and the tag's draft, and
 # downloads the draft's files into <folder>, a new folder. In order, each of
@@ -22,8 +22,8 @@
 # 3. <tag>'s release is a draft whose every file was uploaded by the
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
-#    run's; it holds only the files a release run uploads and the signed
-#    list, release-list.json. Each file is downloaded once and checked
+#    run's; it holds only the files a release run uploads and the channel's
+#    signed list. Each file is downloaded once and checked
 #    against GitHub's SHA-256. The draft holds the location database's
 #    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
@@ -34,9 +34,9 @@
 # 5. GitHub's attestation of each browser archive and source part verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
-# 6. release-list.json passes the draft list's check (check-draft-list.ts in
+# 6. The signed list passes the draft list's check (check-draft-list.ts in
 #    this repository's packages/engine/scripts): read as an Engine of this
-#    repository reads it, signing release-list.unsigned.json, the text the
+#    repository reads it, signing the channel's unsigned list, the text the
 #    list's writer wrote in the run, byte for byte, so that every field the
 #    writer wrote is the one signed; its newest build the one the list's
 #    writer writes from the archives and the location database; and the rest
@@ -54,8 +54,8 @@
 #    the same files by their ids, so that a draft made again with the same
 #    bytes during the check is seen; its files, by the SHA-256 GitHub keeps
 #    for each, are exactly the files checked; and its text is unchanged. Then
-#    <tag> still names the run's commit, and the release-list branch still
-#    serves the list checked in step 6.
+#    <tag> still names the run's commit, and for a stable release the
+#    release-list branch still serves the list checked in step 6.
 # A change made after its last read and before the publishing is not seen.
 #
 # It runs from a checkout of the repository with its packages installed
@@ -175,7 +175,7 @@ if [[ ${1-} == save ]]; then
   pending=$(pending_draft "$work/lines") || die "the releases of $repository cannot be read"
   [[ -z $pending ]] || die "$pending has a draft release not yet published or removed: the release run refuses while it waits"
   release_predecessor "$work/lines" "$channel" >/dev/null || die "the previous browser release cannot be used"
-  cp -- "$work/lines" "$saved" || die "$saved cannot be written"
+  { printf 'channel %s\n' "$channel" && cat "$work/lines"; } >"$saved" || die "$saved cannot be written"
   echo "Saved the browser releases of $repository to $saved: push the tag next"
   exit 0
 fi
@@ -193,10 +193,13 @@ version=$(browser_release_version "$tag" "$channel") || die "$tag is not a brows
 list_name=$(browser_list_name "$channel")
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
+IFS= read -r saved_channel <"$saved" && [[ $saved_channel == "channel $channel" ]] ||
+  die "the snapshot was saved for another release channel or has no channel: save the $channel channel before pushing the tag"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+tail -n +2 "$saved" >"$work/saved" || die "the snapshot $saved cannot be read"
 needs_push "$repository" "$work"
 
 # 1 and 8: the releases of one answer, <releases>, are those saved, with
@@ -205,7 +208,7 @@ as_saved() { # <releases> <when>
   release_lines "$1" "$work/lines" || die "the releases of $repository cannot be read $2"
   awk -F '\t' -v tag="$tag" '$2 == tag && $1 == "draft" { found = 1; next } { print } END { exit !found }' \
     "$work/lines" >"$work/others" || die "$tag has no draft among the browser releases $2"
-  cmp -s "$saved" "$work/others" ||
+  cmp -s "$work/saved" "$work/others" ||
     die "the browser releases $2 are not those of $saved with this draft: one was published, removed or had its list replaced since the save. Remove the draft and its tag, and start again from the save"
 }
 tag_on_run() { # <when>
@@ -277,10 +280,8 @@ mkdir -m 700 -- "$folder"
 json '
   const builds = value.builds
   if (!Array.isArray(builds) || builds.length === 0) return undefined
-  const matches = args[0] === "next"
-    ? builds.every((build) => build?.channel === "next")
-    : builds[0]?.channel === undefined
-  return matches ? "" : undefined
+  const channel = args[0] === "next" ? "next" : undefined
+  return builds.every((build) => build?.channel === channel) ? "" : undefined
 ' "$channel" <"$folder/$list_name.unsigned.json" >/dev/null || die "the draft list does not match the $channel channel"
 notice=$folder/$notice_name
 [[ -f $notice ]] || die "the draft holds no $notice_name, the location database's credit"
@@ -320,7 +321,7 @@ for file in "$folder"/*; do
 done
 
 # 6: the signed list, based on the predecessor and keeping what the branch serves.
-newest=$(release_predecessor "$saved" "$channel") || die "the newest published release in $saved cannot be read"
+newest=$(release_predecessor "$work/saved" "$channel") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
   read -r _ earlier earlier_id lists <<<"$newest"

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Fetches the release list a new release's list is written on top of: the
-# file release-list.json of the repository's newest published browser
-# release, as it is served, signed:
+# signed list of the repository's newest published browser release in the
+# requested channel. The stable asset is release-list.json and the nightly
+# asset is release-list.next.json.
 #
 #   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out> [stable|next]
 #
@@ -12,9 +13,9 @@
 # release's tag and the list's id as GitHub keeps the file, which
 # upload-draft.sh checks are still the newest's before it makes a draft and
 # again after the upload; with no release published, as before the first,
-# it writes and prints nothing. A newest release without release-list.json
-# fails, so that no list is written without the builds of the lists before
-# it. Where the release-list branch exists, the predecessor also has to
+# it writes and prints nothing. A newest release without its list fails,
+# so that no list is written without the builds of the lists before it.
+# If the release-list branch exists, a stable predecessor also has to
 # keep every build that branch serves. A failed check or download leaves
 # nothing at <out>.
 set -euo pipefail

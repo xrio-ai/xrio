@@ -341,13 +341,13 @@ with_release() { # <release>
     "$(releases)" "$1"
 }
 
-# The save: the browser releases, a line each, sorted; none for none.
+# The save names the channel and lists its releases in order.
 draft_files
 save || fail "The save was refused: $(<"$work/stderr")"
-printf '2026-11-30T00:00:00Z\t%s\t6\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
+printf 'channel stable\n2026-11-30T00:00:00Z\t%s\t6\t500 2026-11-30T00:00:00Z\n' "$earlier" | cmp -s - "$work/saved" ||
   fail "The save did not write the published browser release alone, with its list's id and last change"
 R_PUBLISHED=none save || fail "The save of no release was refused"
-[[ ! -s $work/saved ]] || fail "The save of no release wrote a line"
+[[ $(<"$work/saved") == "channel stable" ]] || fail "The save of no release wrote a release row"
 if FAKE_RELEASES=$(releases) save; then fail "The save went on while a browser tag's draft waits"; fi
 grep -qF "$tag has a draft release not yet published or removed" "$work/stderr" || fail "The save's refusal of a draft is not said"
 [[ ! -e $work/saved ]] || fail "The save refused a draft and wrote its file all the same"
@@ -432,11 +432,15 @@ node -e '
 # list history and check. Its printed command keeps the draft a prerelease.
 nightly_draft() {
   local tag=$tag-next.20261207
-  save next || fail "The nightly history could not be saved"
-  [[ ! -s $work/saved ]] || fail "The nightly save included the stable release"
   signed_list "$tag" none signed 'list.builds[0].channel = "next"'
   mv "$work/draft/release-list.unsigned.json" "$work/draft/release-list.next.unsigned.json"
   mv "$work/draft/release-list.json" "$work/draft/release-list.next.json"
+  R_PUBLISHED=none FAKE_RELEASES=$(R_PUBLISHED=none R_PRERELEASE=true releases) save ||
+    fail "The stable save was held by a nightly draft"
+  R_PUBLISHED=none R_PRERELEASE=true draft_refused "snapshot was saved for another release channel" \
+    "a nightly draft checked with a stable save"
+  save next || fail "The nightly history could not be saved"
+  [[ $(<"$work/saved") == "channel next" ]] || fail "The nightly save included the stable release"
   R_PRERELEASE=true draft_passes "the first nightly draft"
   grep -qF -- "--draft=false --prerelease --latest=false" "$work/stdout" || fail "The command would publish as a stable release"
   [[ -f $work/folder/release-list.next.json ]] || fail "The nightly list was not downloaded"

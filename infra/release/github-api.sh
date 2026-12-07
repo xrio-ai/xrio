@@ -194,16 +194,20 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       const tag = release.tag_name ?? ""
       const draft = release.draft === true
       if (tags.length > 0 && !tags.includes(tag)) continue
-      if (draft && !browserPrefix.test(tag)) continue
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
       const assets = release.assets ?? []
       const hasList = (base) => assets.some((asset) => asset.name === base + ".json" || asset.name === base + ".unsigned.json")
-      // The assets identify the channel after a tag or prerelease flag changes.
-      const nightly = !hasList("release-list") && (hasList("release-list.next") || nightlyTag.test(tag))
+      // Stable list assets retain their standing even if the release was
+      // retagged. The prerelease flag and nightly tag or name also keep a
+      // damaged nightly release in its history when its assets are missing.
+      const nightlyHint = release.prerelease === true
+        && ((browserPrefix.test(tag) && tag.includes("-next")) || nightlyTag.test(release.name ?? ""))
+      const nightly = !hasList("release-list") && (hasList("release-list.next") || nightlyTag.test(tag) || nightlyHint)
       if (nightly !== (channel === "next")) continue
-      if (published && !tag.startsWith("browser-") && !hasList(list)) continue
+      if (draft && !browserPrefix.test(tag) && !nightly) continue
+      if (published && !tag.startsWith("browser-") && !hasList(list) && !nightly) continue
       const lists = assets.filter((asset) => asset.name === list + ".json")
       if (published && !Number.isSafeInteger(release.id)) return undefined
       lines.push([

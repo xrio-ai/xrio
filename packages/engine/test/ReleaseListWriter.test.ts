@@ -6,7 +6,18 @@ import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  utimesSync,
+  writeFileSync
+} from "node:fs"
 import type { IncomingMessage } from "node:http"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -382,29 +393,75 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         return error.message
       })
 
-    it.effect("accepts a stable release of an identifier already used by a nightly draft", () =>
-      Effect.gen(function*() {
-        const at = yield* folder
-        const stable = linuxList(one(at, "linux-x64", "a.tar.xz").path)
-        const nightly = decodeList(
-          yield* releaseList({
-            ...stable,
-            channel: "next",
-            downloadsAt: "https://releases.example/nightly/",
-            security: false
+    it.effect.skipIf(process.platform === "win32")(
+      "accepts a stable release of an identifier used by a nightly draft",
+      () =>
+        Effect.gen(function*() {
+          const at = yield* folder
+          const stable = linuxList(one(at, "linux-x64", "a.tar.xz").path)
+          const nightly = decodeList(
+            yield* releaseList({
+              ...stable,
+              channel: "next",
+              downloadsAt: "https://releases.example/nightly/",
+              security: false
+            })
+          )
+          assert.strictEqual(nightly.builds[0]?.channel, "next")
+          const earlierStable = signedList({ issuedAt: 1, builds: [noted("the stable predecessor")] })
+          const earlierNightly = signedList({ ...nightly, issuedAt: 2 })
+          const stableTag = `browser-${version}`
+          const releases = [
+            {
+              id: 1,
+              tag_name: stableTag,
+              draft: false,
+              published_at: "2026-12-06T00:00:00Z",
+              assets: [{ id: 10, name: "release-list.json", digest: `sha256:${sha256(Buffer.from(earlierStable))}` }]
+            },
+            {
+              id: 2,
+              tag_name: `${stableTag}-next.20261207`,
+              draft: false,
+              prerelease: true,
+              published_at: "2026-12-07T00:00:00Z",
+              assets: [{
+                id: 20,
+                name: "release-list.next.json",
+                digest: `sha256:${sha256(Buffer.from(earlierNightly))}`
+              }]
+            }
+          ]
+          const scripts = new URL("../../../infra/release/", import.meta.url)
+          mkdirSync(`${at}/bin`)
+          mkdirSync(`${at}/assets`)
+          mkdirSync(`${at}/log`)
+          copyFileSync(new URL("fixtures/curl.sh", scripts), `${at}/bin/curl`)
+          chmodSync(`${at}/bin/curl`, 0o700)
+          writeFileSync(`${at}/assets/10`, earlierStable)
+          writeFileSync(`${at}/assets/20`, earlierNightly)
+          const previous = `${at}/previous.json`
+          const selected = spawnSync("bash", [fileURLToPath(new URL("earlier-list.sh", scripts)), "o/r", previous], {
+            encoding: "utf8",
+            env: {
+              PATH: `${at}/bin:${process.env.PATH ?? ""}`,
+              GITHUB_TOKEN: "fixture",
+              GITHUB_API_URL: "https://api.example",
+              FAKE_LOG: `${at}/log`,
+              FAKE_ASSETS_DIR: `${at}/assets`,
+              FAKE_RELEASES: JSON.stringify(releases)
+            }
           })
-        )
-        assert.strictEqual(nightly.builds[0]?.channel, "next")
-        const written = yield* releaseList({
-          ...stable,
-          previous: Buffer.from(signedList({ ...nightly, issuedAt: 1 }))
+          assert.strictEqual(selected.status, 0, selected.stderr)
+          assert.strictEqual(selected.stdout.trim(), `${stableTag} 10`)
+          const written = yield* releaseList({ ...stable, previous: readFileSync(previous) })
+          const { builds } = decodeList(written)
+          assert.lengthOf(builds, 2)
+          assert.isTrue(builds.every(({ channel }) => channel === undefined))
+          assert.deepInclude(builds[0]?.downloads["linux-x64"], { build: first })
+          assert.strictEqual(builds[1]?.version, noted("the stable predecessor").version)
         })
-        const { builds } = decodeList(written)
-        assert.lengthOf(builds, 2)
-        assert.isUndefined(builds[0]?.channel)
-        assert.deepInclude(builds[0]?.downloads["linux-x64"], { build: first })
-        assert.deepStrictEqual(builds[1], nightly.builds[0])
-      }))
+    )
 
     it.effect("refuses a repeated build identifier within the nightly channel", () =>
       Effect.gen(function*() {
@@ -416,6 +473,21 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           })
         })
         assert.include(message, `The earlier list names the build ${first} already`)
+      }))
+
+    it.effect.each([
+      { writing: undefined, earlier: "next" as const },
+      { writing: "next" as const, earlier: undefined }
+    ])("refuses a predecessor from the other channel (%j)", ({ writing, earlier }) =>
+      Effect.gen(function*() {
+        const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], {
+          channel: writing,
+          previous: signedList({
+            issuedAt: 1,
+            builds: [{ version, channel: earlier, security: false, downloads: {} }]
+          })
+        })
+        assert.include(message, "The earlier list contains builds from another channel")
       }))
 
     it.effect.each(

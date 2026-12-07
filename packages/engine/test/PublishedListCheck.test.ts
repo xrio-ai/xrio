@@ -171,8 +171,13 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
     }))
 
   it.effect("refuses a nightly build as the newest build in a stable release", () =>
-    refuses("The stable release's list starts with a nightly build", {
+    refuses("The stable release's list contains a nightly build", {
       served: signed(releaseList({ builds: [{ ...newest, channel: "next" }, ...branchList.builds] }))
+    }))
+
+  it.effect("refuses a nightly predecessor in a stable release", () =>
+    refuses("The stable release's list contains a nightly build", {
+      served: signed(releaseList({ builds: [newest, { ...newest, channel: "next" }, ...branchList.builds] }))
     }))
 
   it.effect("refuses a list whose newest build names a file outside the release's own folder", () =>

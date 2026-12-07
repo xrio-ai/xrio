@@ -412,7 +412,7 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
 
 /**
  * Why `archives` and `database` cannot be added to `list`, or none: one of
- * the archives' identifiers is listed already in this channel, or one of their URLs is
+ * the archives' identifiers is listed already, or one of their URLs is
  * requested as a download listed already is (`requestOf`), since a request
  * can serve one file, and each archive has an identifier of its own. The
  * database's URL may be listed already for an earlier build's database of
@@ -425,12 +425,10 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
 const listedProblem = (
   list: ReleaseList.ReleaseList,
   archives: ReadonlyArray<ArchiveRead>,
-  database: ReleaseList.LocationDatabaseDownload,
-  channel: "next" | undefined
+  database: ReleaseList.LocationDatabaseDownload
 ): string | undefined => {
   const databaseRequest = requestOf(new URL(database.url))
   for (const build of list.builds) {
-    const sameChannel = build.channel === channel
     const listedDatabase = build.locationDatabase
     const records = [
       ...Object.values(build.downloads).map((record) => ({ record, isDatabase: false })),
@@ -452,10 +450,10 @@ const listedProblem = (
           + "name the location database otherwise"
       }
       const same = archives.find(({ download: { build: identifier, url } }) =>
-        (sameChannel && listed.build === identifier) || request === requestOf(new URL(url))
+        listed.build === identifier || request === requestOf(new URL(url))
       )
       if (same === undefined) continue
-      return sameChannel && listed.build === same.download.build
+      return listed.build === same.download.build
         ? `The earlier list names the build ${same.download.build} already, of ${build.version}`
         : `The earlier list names ${same.download.url} already, for ${build.version}: name the archive otherwise`
     }
@@ -474,7 +472,7 @@ const listedProblem = (
  *   download `xrio browser update` takes.
  * - Every earlier build is kept as it was, with every field of it and of the
  *   list, those the Engine does not read yet among them; the list must be
- *   one the Engine reads, and name none of these archives' identifiers or
+ *   one the Engine reads, contain only builds of this channel and name none of these archives' identifiers or
  *   URLs, nor the database's URL for another file (`listedProblem`).
  * - The build gives `database`, the location database its release is tested
  *   with, as its `locationDatabase`, at a URL none of its archives has.
@@ -514,7 +512,10 @@ const withBuild = (
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
-  const listed = listedProblem(list.success, archives, database, channel)
+  if (list.success.builds.some((build) => build.channel !== channel)) {
+    return Result.fail("The earlier list contains builds from another channel")
+  }
+  const listed = listedProblem(list.success, archives, database)
   if (listed !== undefined) return Result.fail(listed)
   if (now <= list.success.issuedAt) {
     return Result.fail(
