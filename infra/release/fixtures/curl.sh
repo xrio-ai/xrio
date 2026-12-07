@@ -150,7 +150,7 @@ case "$method $url" in
     echo "${url##*/}" >>"$FAKE_LOG/downloaded"
     if [[ -n ${FAKE_ASSETS_DIR:-} ]]; then answer <"$FAKE_ASSETS_DIR/${url##*/}"; else answer <"$FAKE_ASSET"; fi
     ;;
-  "GET https://api.example/repos/o/r/releases/"[0-9]*)
+  "GET https://api.example/repos/o/r/releases/"[0-9]* | "GET https://api.example/repos/o/r/releases/tags/"*)
     echo read >>"$FAKE_LOG/release-reads"
     if [[ -n ${FAKE_RELEASE_LATER:-} ]] && (($(wc -l <"$FAKE_LOG/release-reads") >= ${FAKE_RELEASE_FROM:-2})); then
       if [[ $FAKE_RELEASE_LATER == gone ]]; then

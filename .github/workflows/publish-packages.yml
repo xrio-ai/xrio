@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Publish packages
+
+# The maintainer starts this run after publishing the stable GitHub release.
+# test-publish-packages-workflow.mjs holds the runner and credential boundary.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions: {}
+
+# Serialize uploads across versions because npm updates a shared dist-tag.
+concurrency:
+  group: publish-packages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: the checked release archives, published to npm and PyPI
+    # The maintainer's numeric account ID survives a rename. On a rerun the
+    # account starting that attempt must also be the original dispatcher.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && github.repository == 'xrio-dev/xrio'
+      && github.event.repository.visibility == 'public'
+      && github.ref == 'refs/heads/main'
+      && github.actor_id == '107770894'
+      && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      attestations: read
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Expression comparisons fold case. Check before loading any code.
+      - name: Require the exact main ref
+        run: '[[ $GITHUB_REF == refs/heads/main ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the pinned Node runtime
+        run: |
+          bash infra/release/install-node-runtime.sh "$RUNNER_TEMP/node"
+          echo "$RUNNER_TEMP/node/bin" >>"$GITHUB_PATH"
+      - name: Check the published release's package archives
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: bash infra/release/prepare-package-publish.sh "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/packages"
+      - run: bash infra/release/install-python.sh
+      - name: Publish the npm archives
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: bash infra/release/publish-npm.sh "$TAG" "$RUNNER_TEMP/packages"
+      - name: Publish the Python wheel and source archive
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ -n $UV_PUBLISH_TOKEN ]] || { echo "The PyPI publishing token is not set." >&2; exit 1; }
+          version=${TAG#v}
+          cd "$RUNNER_TEMP/packages"
+          uv --no-config publish --trusted-publishing never --no-attestations \
+            --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/simple/ \
+            "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"

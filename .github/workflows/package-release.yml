@@ -223,6 +223,8 @@ jobs:
     permissions:
       # To make the draft release and upload its files.
       contents: write
+    outputs:
+      manifest: ${{ steps.draft.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -239,6 +241,7 @@ jobs:
           printf '%s\n' "$SUMS" >"$RUNNER_TEMP/release.sums"
           bash infra/release/check-sums.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/release.sums"
       - name: Upload the packages to a draft release
+        id: draft
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -246,5 +249,32 @@ jobs:
         run: |
           [[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 1
           printf '%s\n' "$IMAGE_SHA256" >"$RUNNER_TEMP/release/xrio-image.sha256"
-          bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
-            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256"
+          release=$(bash infra/release/upload-package-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files"/* "$RUNNER_TEMP/release/xrio-image.sha256")
+          [[ $release =~ ^[0-9]+$ ]]
+          {
+            echo "manifest<<MANIFEST"
+            printf 'release %s\n' "$release"
+            cat "$RUNNER_TEMP/release/files/SHA256SUMS"
+            echo MANIFEST
+          } >>"$GITHUB_OUTPUT"
+
+  # Bind the checked package bytes to this draft's release ID so the
+  # publishing job can verify them even after workflow artifacts expire.
+  attest:
+    name: an attestation of the checked package manifest
+    needs: draft
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the checked package manifest
+        env:
+          MANIFEST: ${{ needs.draft.outputs.manifest }}
+        run: printf '%s\n' "$MANIFEST" >"$RUNNER_TEMP/package-manifest"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/package-manifest

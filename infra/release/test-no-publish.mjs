@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Holds every workflow of the repository to publishing only on a person's
-// action: a step that publishes runs only in a job that nothing but a
-// release's publishing starts, `release: published`, which a person does,
-// since no workflow publishes a release.
+// action: a step that publishes runs only after release publication or in
+// the dedicated manual package publishing workflow. No workflow publishes
+// a GitHub release.
 //
 // An unlisted action may create a release. Local reusable workflows are
 // checked in the caller's event context. For a shell step,
 // check the run and repository scripts it names for registry uploads,
 // release commands and release API writes without an explicit draft flag.
-// The scan uses patterns. It skips comments, quoted message text and test
-// bodies, and follows literal script names and working directories.
+// The scan uses patterns. It skips comments, quoted message text and
+// JavaScript and Python test bodies, and follows literal script names in
+// literal working directories. It does not resolve computed paths or
+// subprocess commands in those tests. The package publishing workflow's
+// test checks that they cannot receive either registry secret.
 //
 // A publishing job may run in a workflow triggered only by release
 // publication, when its own condition begins with the release event and
@@ -25,7 +28,9 @@ import { parse } from "yaml"
 import { commandLines } from "../ci-runner/shell-commands.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
+const guard = relative(root, fileURLToPath(import.meta.url))
 const workflows = ".github/workflows"
+const manualPackages = "publish-packages.yml"
 
 // These actions do not publish a release, package or image. Attestation
 // writes a transparency record when the repository is public.
@@ -55,11 +60,18 @@ const sharedDraftBody =
   /^\s*console\.log\(JSON\.stringify\(\{ tag_name: tag, name: tag, body, draft: true, prerelease: false \}\)\)\s*$/u
 const shellCommands = /(?:[^"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
 const shellArgument = /(?:[^\s"';&|]+|"(?:\\.|[^"\\])*"|'[^']*')+/gu
+const npmFixtureCall = [
+  "env -i PATH=\"$PATH\" HOME=\"$work/home\" NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null",
+  "NPM_CONFIG_REGISTRY=https://registry.invalid/ NPM_CONFIG_OFFLINE=true HTTPS_PROXY=http://127.0.0.1:1",
+  "NODE_AUTH_TOKEN=\"${TOKEN-fixture-npm-token}\" NPM_CALLS=\"$work/calls\" NPM_INTEGRITY=\"$1\"",
+  "NPM_STATE=\"${2:-older}\" NPM_LATEST=\"$work/latest\" NPM_OLDER_UPLOADS=\"$work/older-uploads\"",
+  "bash \"$here/publish-npm.sh\" v0.1.0 \"$work/packages\" >\"$work/stdout\" 2>\"$work/stderr\""
+].join(" ")
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
 // Whether <path> is a test's, whose text holds what it checks as data.
-const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
+const isTestData = (path) => /(?:^|\/)(?:test[-_][^/]*\.(?:mjs|py|ts)|fixtures\/.*)$/u.test(path)
 
 // Resolve literal working directories conservatively across shell branches.
 const inside = (path) => path !== ".." && !path.startsWith("../")
@@ -133,9 +145,21 @@ const publishingLine = (run, directory, read, gated) => {
   const pending = [{ path: "", directory }]
   while (pending.length > 0) {
     const { path, directory: workingDirectory } = pending.shift()
+    // The guard reads its examples as text and never executes them.
+    if (path === guard) continue
     const lines = commandLines(path ? read(path) : run, path)
+      // The fixture calls the publisher with its stand-in and a dummy token.
+      .filter((line) =>
+        path !== "infra/release/test-publish-npm.sh" || line.trim().replace(/\s+/gu, " ") !== npmFixtureCall
+      )
+      // Ignore the asserted message, keeping any commands after grep.
+      .map((line) =>
+        path === "infra/release/test-check-draft.sh"
+          ? line.replace(/^(\s*grep -qF )"Every check passed\. Publish the draft now,[^"`$]*\$tag[^"`$]*"/u, "$1\"\"")
+          : line
+      )
     const script = lines.join("\n")
-    if (!isTest(path)) {
+    if (!isTestData(path)) {
       const match = lines.find((line, index) =>
         publishesRelease(line, lines[index - 1] ?? "", path)
         || (!gated && registryPublishers.some((publisher) => publisher.test(line)))
@@ -166,8 +190,8 @@ const publishing = (step, directory, read, gated) => {
     : undefined
 }
 
-// The publishing steps of every workflow that run on more than a release's
-// publishing, as "<file>: <job>, step <n>", with the files <edited> gives.
+// The publishing steps of every workflow that run on more than a person's
+// action, as "<file>: <job>, step <n>", with the files <edited> gives.
 const problems = (edited = {}) => {
   const read = reader(edited)
   const found = []
@@ -188,6 +212,8 @@ const problems = (edited = {}) => {
     const on = workflow.on ?? workflow[true]
     const direct = ancestors.length === 0
     const onlyPublished = direct && JSON.stringify(on) === JSON.stringify({ release: { types: ["published"] } })
+    const onlyDispatched = direct && file === manualPackages && Object.keys(on ?? {}).length === 1
+      && Object.hasOwn(on, "workflow_dispatch")
     const releaseTypes = on?.release?.types
     const publishedAlone = direct
       && Array.isArray(releaseTypes) && releaseTypes.length === 1 && releaseTypes[0] === "published"
@@ -199,7 +225,7 @@ const problems = (edited = {}) => {
       const job = jobs[name] ?? {}
       const condition = typeof job.if === "string" ? job.if : ""
       const needs = [job.needs ?? []].flat()
-      const result = inheritedGate || onlyPublished
+      const result = inheritedGate || onlyPublished || onlyDispatched
         || (publishedAlone && releaseEvent.test(condition) && !condition.includes("||"))
         || (!statusFunction.test(condition) && needs.some((need) => isGated(need)))
       gates.set(name, result)
@@ -234,6 +260,18 @@ const problems = (edited = {}) => {
 const text = (path) => readFileSync(join(root, path), "utf8")
 // Each edit: what it does, the file, the text it replaces and its replacement.
 const edits = [
+  [
+    "npm and PyPI publication also started by a tag push",
+    `${workflows}/${manualPackages}`,
+    "on:\n",
+    "on:\n  push:\n    tags: ['v*']\n"
+  ],
+  [
+    "npm and PyPI publication also callable by another workflow",
+    `${workflows}/${manualPackages}`,
+    "on:\n",
+    "on:\n  workflow_call:\n"
+  ],
   [
     "npm publish in the package release's draft job",
     `${workflows}/package-release.yml`,
@@ -381,11 +419,34 @@ const apiCases = [
   ],
   ["a publishing command after a message", withBeforeUpload("echo \"Publishing package\" && npm publish packed.tgz")],
   [
+    "a test wrapper calls the real publishing script",
+    {
+      ...withBeforeUpload("bash infra/release/test-prepare-package-publish.sh"),
+      "infra/release/test-prepare-package-publish.sh": "bash infra/release/publish-npm.sh v0.1.0 packages"
+    }
+  ],
+  [
     "a release event that publishes another release",
     {
       [publicationWorkflow]: text(publicationWorkflow).replace(
         publicationAnchor,
         "      - run: gh release edit v0.1.0 --draft=false\n      - name: Write the list to the release-list branch"
+      )
+    }
+  ],
+  [
+    "a test wrapper runs a registry command",
+    {
+      ...withBeforeUpload("bash infra/release/test-prepare-package-publish.sh"),
+      "infra/release/test-prepare-package-publish.sh": "npm publish packed.tgz"
+    }
+  ],
+  [
+    "the npm fixture runs with the live command on PATH",
+    {
+      "infra/release/test-publish-npm.sh": text("infra/release/test-publish-npm.sh").replace(
+        "PATH=\"$PATH\" ",
+        ""
       )
     }
   ],

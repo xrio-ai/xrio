@@ -65,10 +65,10 @@ const root = fileURLToPath(new URL("../..", import.meta.url))
 const workflows = ".github/workflows"
 
 const installers = [
-  /\b(?:pnpm|npm|yarn)\s+(?:[^\s|;&]+\s+)*?(?:install|i|add|ci)\b/u,
+  /\b(?:pnpm|npm|yarn)["']?\s+(?:[^\s|;&]+\s+)*?(?:install|i|add|ci)\b/u,
   /\b(?:npx|pnpx|uvx|pipx|bunx)\b/u,
   /\b(?:pnpm|yarn)\s+dlx\b/u,
-  /\bnpm\s+(?:[^\s|;&]+\s+)*?(?:exec|x)\b/u,
+  /\bnpm["']?\s+(?:[^\s|;&]+\s+)*?(?:exec|x)\b/u,
   /\bbun\s+(?:install|i|add|x)\b/u,
   /\bpip3?\s+install\b/u,
   /\bpython3?\s+(?:-\S+\s+)*-m\s+pip\s+install\b/u,
@@ -212,6 +212,13 @@ const draftCheck = "      - name: Check the release's files against the manifest
 // Each edit: the rule it breaks, what it does, and its changes, each a file,
 // the text it replaces and its replacement.
 const edits = [
+  [
+    "1",
+    "draft installs a dependency through a quoted npm path",
+    release,
+    draftCheck,
+    "      - run: |\n          \"$RUNNER_TEMP/node/bin/npm\" install --global pnpm\n" + draftCheck
+  ],
   [
     "1",
     "draft installs the workspace, as it did before its writing of the list moved to list",
