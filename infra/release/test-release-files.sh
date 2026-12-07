@@ -23,13 +23,21 @@ fail() {
 }
 # An archive as pack.py makes one: a build file and a chrome at its top. The
 # build file's text is the one given, or one of the version and inputs given.
-archive() { # <file> <version> <inputs> [<build file text>]
+archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty>]]]
   local tree text
   tree=$(mktemp -d "$work/tree.XXXXXX")
   text=$(printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}' "$2" "$3")
   printf '%s\n' "${4:-$text}" >"$tree/xrio-build.json"
   printf 'chrome of %s\n' "$1" >"$tree/chrome"
-  tar -cJf "$1" -C "$tree" xrio-build.json chrome
+  local license
+  local licenses=()
+  for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+    [[ $license == "${5:-}" ]] && continue
+    : >"$tree/$license"
+    if [[ $license != "${6:-}" ]]; then printf 'Fixture for %s\n' "$license" >"$tree/$license"; fi
+    licenses+=("$license")
+  done
+  tar -cJf "$1" -C "$tree" xrio-build.json chrome "${licenses[@]}"
   rm -r "$tree"
 }
 # The record release-build.sh writes beside an archive it packed, as
@@ -211,6 +219,8 @@ chromeBuild:source|-|gives no whole record of a release build
 chromeBuild:dependency|-|gives no whole record of a release build
 chromeBuild:notices|-|gives no whole record of a release build
 chromeBuild:spdx|-|gives no whole record of a release build
+chromeBuild:notices|"notices 0000000000000000000000000000000000000000000000000000000000000000"|gives different notices or SPDX checksums
+chromeBuild:spdx|"spdx 0000000000000000000000000000000000000000000000000000000000000000"|gives different notices or SPDX checksums
 chromeBuild:chrome|"dependency third_party/unpatched eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nchrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"|gives no whole record of a release build
 chromeBuild:chrome|-|gives no whole record of a release build
 chromeBuild:chrome|"chrome_app cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\nchrome_packaging dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"|gives no whole record of a release build
@@ -253,3 +263,14 @@ cp "$database" "$work/packed/dbip-city-lite-2026-11.mmdb.gz"
 refused "holds 2 location databases" "two databases"
 
 echo "release-files.sh: every case passed"
+
+for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+  packed
+  archive "$linux" "$version" "$inputs" "{\"version\":\"$version\",\"inputs\":\"$inputs\"}" "$license"
+  record "$linux" "$inputs" "$database"
+  refused "has no $license at its top" "an archive missing $license"
+  packed
+  archive "$linux" "$version" "$inputs" "" "" "$license"
+  record "$linux" "$inputs" "$database"
+  refused "does not hold a nonempty $license file" "an archive with an empty $license"
+done

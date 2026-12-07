@@ -154,6 +154,7 @@ fixture_built() {
   chrome_record >"$fixture_out/XRIO_CHROME_BUILD.txt"
 }
 python3 "$repo/browser/tools/fixtures/licenses.py" "$fixture_out" both
+python3 "$repo/browser/tools/fixtures/licenses.py" "$work/repo/browser/required-credits.json" checksums
 fixture_built
 # An uncommitted change to the checkout's installer module, which listing
 # runs: the checkout is refused before anything of it runs.

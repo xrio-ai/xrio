@@ -456,7 +456,7 @@ browser_input_hash() (
   local variant=${1:-release} target_os=${2:-} patch file checksum checksums='' inventory series dependencies dependency taken
   local args=()
   cd "$browser_dir" || exit
-  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt NOTICE tools/write-browser-spdx.py)
+  local files=(chromium_version.txt args/common.gn "args/$variant.gn" unit_tests.txt fonts/sources.txt NOTICE required-credits.json tools/write-browser-spdx.py)
   while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
   taken=$(profiles_taken "${args[@]}") || exit
   if [[ -n $taken ]]; then files+=(optimization_profiles.txt); fi

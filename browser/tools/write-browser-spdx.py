@@ -2,12 +2,51 @@
 """Build the browser's SPDX document with the same scan as its credits."""
 
 from datetime import datetime, timezone
-from hashlib import sha256
+from hashlib import sha1, sha256
 import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+
+def add_fonts(document, out):
+    """Records the fonts and their notice files installed beside Linux chrome."""
+    root = out / "xrio_fonts"
+    package_id = "SPDXRef-Xrio-Archive-Fonts"
+    files = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        contents = path.read_bytes()
+        files.append({
+            "SPDXID": f"SPDXRef-Xrio-Font-File-{len(files)}",
+            "fileName": f"./{path.relative_to(out).as_posix()}",
+            "checksums": [
+                {"algorithm": "SHA1", "checksumValue": sha1(contents).hexdigest()},
+                {"algorithm": "SHA256", "checksumValue": sha256(contents).hexdigest()},
+            ],
+            "licenseConcluded": "NOASSERTION",
+            "licenseInfoInFiles": ["NOASSERTION"],
+            "copyrightText": "NOASSERTION",
+        })
+    if not files:
+        sys.exit("the Linux build has no bundled fonts for the SPDX document")
+    verification = sha1("".join(sorted(file["checksums"][0]["checksumValue"] for file in files)).encode()).hexdigest()
+    document["packages"].append({
+        "SPDXID": package_id, "name": "Xrio Browser bundled fonts",
+        "downloadLocation": "NOASSERTION", "filesAnalyzed": True,
+        "packageVerificationCode": {"packageVerificationCodeValue": verification},
+        "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION",
+        "licenseInfoFromFiles": ["NOASSERTION"], "copyrightText": "NOASSERTION",
+    })
+    document["files"] = files
+    product = next(package["SPDXID"] for package in document["packages"] if package["name"] == "Xrio Browser")
+    document["relationships"].extend([
+        {"spdxElementId": product, "relationshipType": "CONTAINS", "relatedSpdxElement": package_id},
+        *({"spdxElementId": package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": file["SPDXID"]}
+          for file in files),
+    ])
 
 
 def write(src, out, system, variant, inputs):
@@ -38,6 +77,8 @@ def write(src, out, system, variant, inputs):
             # Chromium's links point into upstream main, which does not hold
             # Xrio's entries or licenses from the installed toolchains.
             license_info.pop("crossRefs", None)
+        if system == "linux":
+            add_fonts(document, out)
         del document["documentNamespace"]
         identity = sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
         document["documentNamespace"] = (

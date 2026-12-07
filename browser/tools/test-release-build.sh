@@ -66,6 +66,7 @@ cp "$here/fixtures/installer.py" "$src/chrome/installer/linux/common/installer.p
 git -C "$src" init -q
 mkdir -p "$src/tools/licenses"
 cp "$here/fixtures/licenses.py" "$src/tools/licenses/licenses.py"
+python3 "$here/fixtures/licenses.py" "$work/browser/required-credits.json" checksums
 git -C "$src" config user.name "Release build test"
 git -C "$src" config user.email "test@example.invalid"
 git -C "$src" add chrome
@@ -238,6 +239,28 @@ grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it
 grep -qxF "folder $work/./releases/browser-$version" "$src/$output/XRIO_RELEASE_BUILD.txt" ||
   die "the folder it made does not name the release's folder"
 check_record "$folder" "$run"
+# The actual SPDX generator's output carries the font as packed, and gives
+# the document and packages the required SPDX fields missing from the fixture's
+# upstream license scan.
+python3 -B - "$folder/$name.tar.xz" <<'PYTHON'
+import hashlib
+import json
+import tarfile
+import sys
+
+with tarfile.open(sys.argv[1]) as tar:
+    spdx = json.load(tar.extractfile("xrio-browser.spdx.json"))
+    font = tar.extractfile("xrio_fonts/Fixture.ttf").read()
+assert spdx["dataLicense"] == "CC0-1.0" and spdx["creationInfo"]["created"].endswith("Z")
+assert spdx["creationInfo"]["creators"]
+required = {"SPDXID", "name", "downloadLocation", "filesAnalyzed", "licenseDeclared", "licenseConcluded", "copyrightText"}
+assert all(required <= package.keys() for package in spdx["packages"])
+entry, = (entry for entry in spdx["files"] if entry["fileName"] == "./xrio_fonts/Fixture.ttf")
+assert {"algorithm": "SHA256", "checksumValue": hashlib.sha256(font).hexdigest()} in entry["checksums"]
+package, = (package for package in spdx["packages"] if package["name"] == "Xrio Browser bundled fonts")
+assert package["filesAnalyzed"] and package["packageVerificationCode"]["packageVerificationCodeValue"]
+assert {"spdxElementId": package["SPDXID"], "relatedSpdxElement": entry["SPDXID"], "relationshipType": "CONTAINS"} in spdx["relationships"]
+PYTHON
 cmp -s "$work/served" "$folder/dbip-city-lite.mmdb.gz" || die "DB-IP's file was not kept in the release's folder"
 [[ $(<"$folder.mmdb") == database ]] || die "the database was not written beside the release's folder"
 # The record's archive is the one release-files.sh takes into a release, and

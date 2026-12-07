@@ -27,6 +27,7 @@ class BrowserInputsTest(unittest.TestCase):
             "unit_tests.txt": "content_unittests Fixture.*\n",
             "fonts/sources.txt": "# No fixture fonts\n",
             "NOTICE": "browser notice\n",
+            "required-credits.json": "{}\n",
             "tools/write-browser-spdx.py": "SPDX generator fixture\n",
             "patches/series": "# Fixture patches\nfirst.patch\nlast.patch\n",
             "patches/first.patch": "first patch\n",
@@ -135,7 +136,7 @@ class BrowserInputsTest(unittest.TestCase):
 
     def test_complete_input_hashes_keep_their_bytes(self):
         # The complete fixture includes the notice and its SPDX generator.
-        for variant, expected in (("release", "a18d93d2e2170a97\n"), ("dcheck", "d8af5e6fa21c3ffb\n")):
+        for variant, expected in (("release", "a81bc7b3b5d8481e\n"), ("dcheck", "df1d4952a48ab3ac\n")):
             with self.subTest(variant=variant):
                 result = self.hash(variant)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -215,7 +216,7 @@ class BrowserInputsTest(unittest.TestCase):
         """The identity, computed apart from the shell: every input's checksum
         and path, in the order the inputs apply."""
         files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt",
-                 "NOTICE", "tools/write-browser-spdx.py"]
+                 "NOTICE", "required-credits.json", "tools/write-browser-spdx.py"]
         settings = "".join((self.browser / "args" / name).read_text() for name in ("common.gn", f"{variant}.gn"))
         if "chrome_pgo_phase = 2\n" in settings.split("chrome_pgo_phase = 0\n")[-1]:
             files.append("optimization_profiles.txt")
@@ -332,7 +333,7 @@ class BrowserInputsTest(unittest.TestCase):
                     complete = subprocess.run(command, capture_output=True, text=True, check=False,
                                               env=environment)
                     self.assertEqual(complete.returncode, 0, complete.stderr)
-                    self.assertTrue(complete.stdout.startswith("inputs a18d93d2e2170a97\nvariant release\n"))
+                    self.assertTrue(complete.stdout.startswith("inputs a81bc7b3b5d8481e\nvariant release\n"))
                     version.unlink()
                     result = subprocess.run(command, capture_output=True, text=True, check=False,
                                             env=environment)

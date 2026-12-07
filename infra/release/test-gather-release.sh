@@ -41,7 +41,10 @@ mkdir "$work/packed" "$work/tree"
 printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$version" "$inputs" \
   >"$work/tree/xrio-build.json"
 printf 'chrome\n' >"$work/tree/chrome"
-tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome
+for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+  printf 'Fixture for %s\n' "$license" >"$work/tree/$license"
+done
+tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json
 printf 'database' | gzip >"$work/packed/$database"
 python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$work/repo" "$inputs" "$work/packed/$database"
 echo no >"$work/packed/security"

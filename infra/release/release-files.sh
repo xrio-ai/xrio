@@ -127,16 +127,8 @@ for archive in "${archives[@]}"; do
   name=${archive%=*}
   platform=${archive#*=}
   [[ -n ${records[$platform]+set} ]] || die "$name has no record beside it, ${name%.tar.xz}.record.json: build and pack it with browser/tools/release-build.sh"
-  build_file=$(tar -xJOf "$out/$name" xrio-build.json 2>/dev/null) || die "$name has no xrio-build.json at its top"
-  # The build file is JSON that pack.py writes; node reads it strictly, and
-  # prints its two fields on two lines, or fails on any other shape.
-  fields=$(node -e '
-    const file = JSON.parse(process.argv[1])
-    if (typeof file.version !== "string" || typeof file.inputs !== "string") process.exit(1)
-    console.log(file.version)
-    console.log(file.inputs)
-  ' "$build_file") || die "$name's xrio-build.json does not give a version and inputs"
-  { read -r built_version && read -r built_inputs; } <<<"$fields"
+  fields=$(python3 -I "$here/read-browser-archive.py" "$out/$name") || exit 1
+  { read -r built_version && read -r built_inputs && read -r notices_hash && read -r spdx_hash; } <<<"$fields"
   [[ $built_version == "$version" ]] || die "$name holds a build of version $built_version, not $version as named"
   [[ $built_inputs == "$inputs" ]] ||
     die "$name was built from the inputs $built_inputs, not $repository's browser/, $inputs: pack the build of this commit"
@@ -146,7 +138,7 @@ for archive in "${archives[@]}"; do
   # location database, yes or no.
   # shellcheck disable=SC2016 # JavaScript's own template strings.
   read_record=$(node -e '
-    const [text, name, platform, sha256, inputs, database, dependencies] = process.argv.slice(1)
+    const [text, name, platform, sha256, inputs, database, dependencies, noticesHash, spdxHash] = process.argv.slice(1)
     const times = ["outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"]
     const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
     const hex = (length) => `[0-9a-f]{${length}}`
@@ -179,13 +171,16 @@ for archive in "${archives[@]}"; do
       if (!times.every((time) => exists(record[time]))) return "gives a time that is not one, as YYYY-MM-DDThh:mm:ssZ"
       if (times.some((time, i) => i > 0 && record[times[i - 1]] > record[time])) return `gives the times ${times.map((time) => record[time]).join(", ")}, not in the order ${times.join(", ")}`
       if (!chromeBuild.test(record.chromeBuild)) return `gives no whole record of a release build of the inputs the archive gives for ${platform}`
+      const licensesMatch = record.chromeBuild.split("\n").includes(`notices ${noticesHash}`) &&
+        record.chromeBuild.split("\n").includes(`spdx ${spdxHash}`)
+      if (!licensesMatch) return "gives different notices or SPDX checksums than the archive"
       if (record.locationDatabase !== "" && record.locationDatabase !== database) return `names another location database than the one in the folder, ${record.locationDatabase}`
       return ""
     })()
     console.log(why)
     console.log(why === "" && record.locationDatabase !== "" ? "yes" : "no")
   ' "${records[$platform]}" "$name" "$platform" "${sha256%% *}" "$built_inputs" "${database_sha256%% *}" \
-    "$dependencies") ||
+    "$dependencies" "$notices_hash" "$spdx_hash") ||
     die "the record of $name cannot be read"
   { read -r why && read -r names_database; } <<<"$read_record"
   [[ -z $why ]] || die "the record of $name $why: build and pack it with browser/tools/release-build.sh"

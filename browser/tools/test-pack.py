@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import errno
 import hashlib
+import html
 import importlib.util
 import io
 import json
@@ -102,13 +103,14 @@ class Fixture:
         self.tools = root / "gn-tools"
         self.write(self.tools / "gn", b"#!/bin/sh\necho 'gn runs for this build' >&2\nexit 1\n")
         (self.tools / "gn").chmod(0o755)
+        licenses.write_checksums(self.repo / "browser/required-credits.json")
         self.license_outputs()
         self.build()
 
     def license_outputs(self):
         """The output of Chromium's credits action and the build's license scan."""
         licenses.write_credits(self.out)
-        licenses.write_spdx(self.out / "xrio-browser.spdx.json")
+        licenses.write_spdx(self.out / "xrio-browser.spdx.json", complete=True)
 
     def license_record(self):
         """The lines of the build's record that identify its license outputs."""
@@ -472,8 +474,39 @@ class PackTest(unittest.TestCase):
         document["hasExtractedLicensingInfos"] = []
         spdx.write_text(json.dumps(document))
         self.fixture.record()
-        with self.assertRaisesRegex(pack.PackError, "xrio-browser.spdx.json lacks the required license text"):
+        with self.assertRaisesRegex(pack.PackError, "xrio-browser.spdx.json gives Xrio Browser an unmatched license reference"):
             self.fixture.pack()
+
+    def test_refuses_older_fft2d_or_truncated_aom_and_ffmpeg_even_when_recorded(self):
+        alterations = {
+            "2-dim fixture": "You may distribute this ORIGINAL package",
+            "Alliance for Open Media Patent License 1.0": "Alliance for Open Media Patent License",
+            "GNU Lesser General Public License": "GNU Lesser",
+        }
+        for source in sorted(BUILT_LICENSES):
+            for original, replacement in alterations.items():
+                with self.subTest(source=source, original=original):
+                    artifact = self.fixture.out / source
+                    artifact.write_text(artifact.read_text().replace(original, replacement))
+                    self.fixture.record()
+                    with self.assertRaisesRegex(pack.PackError, "lacks the required license text"):
+                        self.fixture.pack()
+                    self.fixture.license_outputs()
+
+    def test_refuses_an_spdx_document_missing_required_fields_even_when_recorded(self):
+        spdx = self.fixture.out / "xrio-browser.spdx.json"
+        original = spdx.read_text()
+        for field in ("dataLicense", "creationInfo", "created", "copyrightText"):
+            with self.subTest(field=field):
+                document = json.loads(original)
+                owner = document["creationInfo"] if field == "created" else (
+                    document["packages"][0] if field == "copyrightText" else document
+                )
+                owner.pop(field)
+                spdx.write_text(json.dumps(document))
+                self.fixture.record()
+                with self.assertRaisesRegex(pack.PackError, r"SPDX 2.2 bill of materials|package missing required fields"):
+                    self.fixture.pack()
 
     def test_leaves_out_the_setuid_sandbox_the_build_has(self):
         self.assertTrue((self.fixture.out / "chrome_sandbox").exists())
@@ -2580,7 +2613,7 @@ class MacSignedTest(SignedApp, unittest.TestCase):
 
     def pack_signed(self, name="signed.tar.xz"):
         archive = self.root / name
-        return archive, pack.pack_signed(self.unsigned, self.signed_tar(), archive)
+        return archive, pack.pack_signed(self.unsigned, self.signed_tar(), archive, self.fixture.repo)
 
     def test_holds_the_signed_app_with_the_library_and_a_build_file_and_not_the_packaging_folder(self):
         archive, _ = self.pack_signed()
@@ -2701,7 +2734,7 @@ class MacSignedTest(SignedApp, unittest.TestCase):
                 (self.root / "signed.tar.xz").unlink(missing_ok=True)
                 before = set(self.root.iterdir())
                 with self.assertRaisesRegex(pack.PackError, f"the signed app is not the build's, signed: .*{refusal}"):
-                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz")
+                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz", self.fixture.repo)
                 self.assertEqual(set(self.root.iterdir()), before)
 
     def test_refuses_a_tar_file_that_holds_more_than_the_app_or_what_it_cannot_unpack_safely(self):
@@ -2738,7 +2771,7 @@ class MacSignedTest(SignedApp, unittest.TestCase):
                         made.addfile(info, data)
                 before = set(self.root.iterdir())
                 with self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
-                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz")
+                    pack.pack_signed(self.unsigned, tar, self.root / "signed.tar.xz", self.fixture.repo)
                 self.assertEqual(set(self.root.iterdir()), before)
                 self.assertFalse(outside.exists())
 
@@ -2762,18 +2795,17 @@ class MacSignedTest(SignedApp, unittest.TestCase):
         archive = self.root / "signed.tar.xz"
         archive.write_bytes(b"there")
         with self.assertRaisesRegex(pack.PackError, "exists already"):
-            pack.pack_signed(self.unsigned, self.signed_tar(), archive)
+            pack.pack_signed(self.unsigned, self.signed_tar(), archive, self.fixture.repo)
         self.assertEqual(archive.read_bytes(), b"there")
 
     def test_says_what_it_wrote_and_why_it_refused(self):
-        printed, error = io.StringIO(), io.StringIO()
-        archive = self.root / "signed.tar.xz"
-        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
-            status = pack.main(["--signed", str(self.unsigned), str(self.signed_tar()), str(archive)])
-            refused = pack.main(["--signed", str(self.unsigned), str(self.signed_tar()), str(archive)])
-        self.assertEqual((status, refused), (0, 1))
-        self.assertIn(f"archive {archive}: build {self.fixture.said(archive)['build']}, ", printed.getvalue())
-        self.assertEqual(error.getvalue(), f"pack.py: {archive} exists already\n")
+        command = [sys.executable, "-I", str(self.fixture.repo / "browser/tools/pack.py"),
+                   "--signed", str(self.unsigned), str(self.signed_tar()), str(archive)]
+        packed = subprocess.run(command, capture_output=True, text=True)
+        existing = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual((packed.returncode, existing.returncode), (0, 1))
+        self.assertIn(f"archive {archive}: build {self.fixture.said(archive)['build']}, ", packed.stdout)
+        self.assertEqual(existing.stderr, f"pack.py: {archive} exists already\n")
 
 
 PLACE = REPOSITORY / "infra/release/place-signed-mac.sh"
@@ -2788,6 +2820,11 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        release_tools = self.fixture.repo / "infra/release"
+        release_tools.mkdir(parents=True)
+        for script in ("release-names.sh", "place-signed-mac.sh"):
+            shutil.copy(PLACE.parent / script, release_tools / script)
+        self.place_signed = release_tools / PLACE.name
         self.release = self.root / "release"
         self.release.mkdir()
         shutil.copy(self.unsigned, self.release / MAC_ARCHIVE)
@@ -2800,7 +2837,7 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
             subprocess.run(["sha256sum", "--binary", "--", *names], cwd=self.release, stdout=sums, check=True)
 
     def place(self, tar, name=MAC_ARCHIVE):
-        return subprocess.run(["bash", str(PLACE), str(self.release), name, str(tar)], capture_output=True, text=True)
+        return subprocess.run(["bash", str(self.place_signed), str(self.release), name, str(tar)], capture_output=True, text=True)
 
     def files(self):
         """Every file of the release folder, by name, and what else the
@@ -2811,7 +2848,7 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
     def test_puts_the_signed_archive_in_place_and_writes_its_sums_again_in_their_order(self):
         tar = self.signed_tar()
         expected = self.root / "expected.tar.xz"
-        pack.pack_signed(self.unsigned, tar, expected)
+        pack.pack_signed(self.unsigned, tar, expected, self.fixture.repo)
         _, beside = self.files()
         placed = self.place(tar)
         self.assertEqual(placed.returncode, 0, placed.stderr)
@@ -2856,6 +2893,40 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
                 self.assertNotEqual(placed.returncode, 0)
                 self.assertIn(refusal, placed.stderr)
                 self.assertEqual(self.files(), before)
+
+
+class LicenseParsingTest(unittest.TestCase):
+    def test_collects_escaped_texts_under_repeated_titles_in_any_order(self):
+        generator = random.Random(137)
+        alphabet = "abc<>&\"'123é"
+        for _ in range(100):
+            name, first, second = ("".join(generator.choices(alphabet, k=24)) for _ in range(3))
+            products = [
+                f'<div class="product"><span class="title">{html.escape(name)}</span>'
+                f"<pre>{html.escape(text)}</pre></div>" for text in (first, second, first)
+            ]
+            generator.shuffle(products)
+            credits = "<!-- Generated by licenses.py; do not edit. -->" + "".join(products)
+            self.assertEqual(pack.credit_digests(credits), {name: {sha256(first.encode()), sha256(second.encode())}})
+
+    def test_resolves_repeated_package_titles_by_license_id_and_refuses_unmatched_ids(self):
+        generator = random.Random(277)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.spdx.json"
+            licenses.write_spdx(path, complete=True)
+            original = path.read_text()
+        for _ in range(100):
+            document = json.loads(original)
+            packages, texts = document["packages"], document["hasExtractedLicensingInfos"]
+            first, second = generator.sample(range(len(packages)), 2)
+            packages[second]["name"] = packages[first]["name"]
+            name = packages[first]["name"]
+            expected = {sha256(texts[index]["extractedText"].encode()) for index in (first, second)}
+            generator.shuffle(texts)
+            self.assertEqual(pack.spdx_digests(document)[name], expected)
+            del texts[next(i for i, entry in enumerate(texts) if entry["licenseId"] == packages[second]["licenseConcluded"])]
+            with self.assertRaisesRegex(pack.PackError, "unmatched license reference"):
+                pack.spdx_digests(document)
 
 
 class SamePlistTest(unittest.TestCase):

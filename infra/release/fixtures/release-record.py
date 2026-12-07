@@ -21,6 +21,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tarfile
 
 archive, repository, inputs, database, *changes = sys.argv[1:]
 path = pathlib.Path(archive)
@@ -34,7 +35,15 @@ if path.name.split("-")[-2] == "darwin":
     identity = f"chrome_app {'c' * 64}\nchrome_packaging {'d' * 64}\n"
 else:
     identity = f"chrome {'b' * 64}\n"
-license_hashes = f"notices {'f' * 64}\nspdx {'0' * 64}\n"
+with tarfile.open(path) as tar:
+    license_hashes = ""
+    for key, name in (("notices", "THIRD_PARTY_NOTICES.html"), ("spdx", "xrio-browser.spdx.json")):
+        try:
+            with tar.extractfile(name) as file:
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+        except KeyError:
+            digest = "0" * 64
+        license_hashes += f"{key} {digest}\n"
 revisions = "".join(f"dependency {dependency} {'e' * 40}\n" for dependency in dependencies if dependency)
 fields = {
     "archive": path.name,
