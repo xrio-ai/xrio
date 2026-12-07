@@ -5,8 +5,9 @@
 # of a build this release runs: it writes the five packages, each at that
 # version, and SHA256SUMS naming them, xrio-dev pinning the list's first
 # build, and the draft's text, the browser release pinned and then the
-# changelog's section for the version alone. It refuses, saying why and
-# before it builds anything: a tag that is not v<version>; a version the
+# changelog's section for the version alone, from its heading to the next.
+# It refuses, saying why and before it builds anything: a tag that is not
+# v<version>; a version the
 # changelog has no section for; one the manifests do not give; a published
 # browser release whose list is not signed by a key the Engine trusts; and
 # an <out> that exists.
@@ -36,8 +37,8 @@ fi
 trap 'rm -rf "$work"; rm -f "$changelog" "$root/apps/xrio/pinned-build.json"' EXIT
 version=$(node -p 'require(process.argv[1]).version' "$root/apps/xrio/package.json")
 next=$(node -p 'const [a, b, c] = process.argv[1].split("."); [a, b, Number(c) + 1].join(".")' "$version")
-printf '# xrio-dev\n\n## %s\n\n### Patch Changes\n\n- Later.\n\n## %s\n\n### Minor Changes\n\n- "The" first.\n' \
-  "$next" "$version" >"$changelog"
+printf '# xrio-dev\n\n## %s\n\n### Patch Changes\n\n- Later.\n\n## %s\n\n### Minor Changes\n\n- "The" first.\n\n## %s\n\n- Earlier.\n' \
+  "$next" "$version" "$version-next.20261201" >"$changelog"
 # A draft of the browser release of the Persona library's version, as
 # pin-release.sh writes it, and the same release published, with a list
 # signed by nothing.
