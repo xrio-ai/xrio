@@ -124,9 +124,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     )
   })
 
-  // Retry-After honored in full, as by default; each case in an Engine of
-  // its own, since each holds the Site 127.0.0.1.
-  const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 }
+  // Retry-After honored in full, as the settings may ask; each case in an
+  // Engine of its own, since each holds the Site 127.0.0.1.
+  const honoringRetryAfter = { maxInFlight: 1_000, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, honorRetryAfter: true }
 
   // The first bytes of a text 429 whose body never ends: past the 1,024
   // bytes the browser sniffs before the page, or a hold, gets the response,
