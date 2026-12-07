@@ -412,7 +412,7 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
 
 /**
  * Why `archives` and `database` cannot be added to `list`, or none: one of
- * the archives' identifiers is listed already, or one of their URLs is
+ * the archives' identifiers is listed already in this channel, or one of their URLs is
  * requested as a download listed already is (`requestOf`), since a request
  * can serve one file, and each archive has an identifier of its own. The
  * database's URL may be listed already for an earlier build's database of
@@ -425,10 +425,12 @@ const requestOf = (url: URL) => `${url.protocol}//${url.host}${url.pathname}${ur
 const listedProblem = (
   list: ReleaseList.ReleaseList,
   archives: ReadonlyArray<ArchiveRead>,
-  database: ReleaseList.LocationDatabaseDownload
+  database: ReleaseList.LocationDatabaseDownload,
+  channel: "next" | undefined
 ): string | undefined => {
   const databaseRequest = requestOf(new URL(database.url))
   for (const build of list.builds) {
+    const sameChannel = build.channel === channel
     const listedDatabase = build.locationDatabase
     const records = [
       ...Object.values(build.downloads).map((record) => ({ record, isDatabase: false })),
@@ -450,10 +452,10 @@ const listedProblem = (
           + "name the location database otherwise"
       }
       const same = archives.find(({ download: { build: identifier, url } }) =>
-        listed.build === identifier || request === requestOf(new URL(url))
+        (sameChannel && listed.build === identifier) || request === requestOf(new URL(url))
       )
       if (same === undefined) continue
-      return listed.build === same.download.build
+      return sameChannel && listed.build === same.download.build
         ? `The earlier list names the build ${same.download.build} already, of ${build.version}`
         : `The earlier list names ${same.download.url} already, for ${build.version}: name the archive otherwise`
     }
@@ -487,6 +489,7 @@ const withBuild = (
   archives: ReadonlyArray<ArchiveRead>,
   database: ReleaseList.LocationDatabaseDownload,
   security: boolean,
+  channel: "next" | undefined,
   now: number
 ): Result.Result<string, string> => {
   const [first] = archives
@@ -511,7 +514,7 @@ const withBuild = (
   if (Result.isFailure(earlier)) return Result.fail(`The earlier list is no release list: ${earlier.failure.message}`)
   const list = decodeList(earlier.success)
   if (Result.isFailure(list)) return Result.fail(`The earlier list is no release list: ${list.failure.message}`)
-  const listed = listedProblem(list.success, archives, database)
+  const listed = listedProblem(list.success, archives, database, channel)
   if (listed !== undefined) return Result.fail(listed)
   if (now <= list.success.issuedAt) {
     return Result.fail(
@@ -521,6 +524,7 @@ const withBuild = (
   }
   const build = {
     version: first.version,
+    channel,
     security,
     downloads: Object.fromEntries(archives.map(({ download, platform }) => [platform, download])),
     locationDatabase: database
@@ -548,6 +552,8 @@ export interface WriteOptions {
   readonly downloadsAt: string
   /** Whether the build fixes a security issue, as each weekly Chromium update does. */
   readonly security: boolean
+  /** The nightly channel. Omit it for a stable build. */
+  readonly channel?: "next" | undefined
   /** The bytes of the list it is added to, as it is served, signed (`ReleaseList.verifiedText`), if any. */
   readonly previous?: Uint8Array | undefined
   /**
@@ -580,6 +586,13 @@ export const releaseList = Effect.fn("ReleaseListWriter.releaseList")(function*(
     (archive) => readArchive(archive, options.downloadsAt, options.copiesIn)
   )
   const database = yield* readDatabase(options.locationDatabase, options.downloadsAt, options.copiesIn)
-  const text = withBuild(previous.success, archives, database, options.security, yield* Clock.currentTimeMillis)
+  const text = withBuild(
+    previous.success,
+    archives,
+    database,
+    options.security,
+    options.channel,
+    yield* Clock.currentTimeMillis
+  )
   return Result.isSuccess(text) ? text.success : yield* problem(text.failure)
 })

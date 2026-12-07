@@ -140,6 +140,7 @@ export const checkedPublished = Effect.fn("PublishedListCheck.checkedPublished")
         + "the version of the release's tag"
     )
   }
+  if (newest.channel === "next") return yield* refused("The stable release's list starts with a nightly build")
   const assets = decodeAssets(Buffer.from(options.assets).toString("utf8"))
   if (Result.isFailure(assets)) return yield* refused("The release's files cannot be read as GitHub gives them")
   const listed = listedOf(newest)

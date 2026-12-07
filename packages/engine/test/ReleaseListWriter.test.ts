@@ -382,6 +382,42 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         return error.message
       })
 
+    it.effect("accepts a stable release of an identifier already used by a nightly draft", () =>
+      Effect.gen(function*() {
+        const at = yield* folder
+        const stable = linuxList(one(at, "linux-x64", "a.tar.xz").path)
+        const nightly = decodeList(
+          yield* releaseList({
+            ...stable,
+            channel: "next",
+            downloadsAt: "https://releases.example/nightly/",
+            security: false
+          })
+        )
+        assert.strictEqual(nightly.builds[0]?.channel, "next")
+        const written = yield* releaseList({
+          ...stable,
+          previous: Buffer.from(signedList({ ...nightly, issuedAt: 1 }))
+        })
+        const { builds } = decodeList(written)
+        assert.lengthOf(builds, 2)
+        assert.isUndefined(builds[0]?.channel)
+        assert.deepInclude(builds[0]?.downloads["linux-x64"], { build: first })
+        assert.deepStrictEqual(builds[1], nightly.builds[0])
+      }))
+
+    it.effect("refuses a repeated build identifier within the nightly channel", () =>
+      Effect.gen(function*() {
+        const message = yield* refusal((at) => [one(at, "linux-x64", "a.tar.xz")], {
+          channel: "next",
+          previous: signedList({
+            issuedAt: 1,
+            builds: [{ version, channel: "next", security: false, downloads: { "linux-x64": { build: first } } }]
+          })
+        })
+        assert.include(message, `The earlier list names the build ${first} already`)
+      }))
+
     it.effect.each(
       [
         [

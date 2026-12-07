@@ -4,7 +4,7 @@
 # file release-list.json of the repository's newest published browser
 # release, as it is served, signed:
 #
-#   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>
+#   GITHUB_TOKEN=... earlier-list.sh <owner/name> <out> [stable|next]
 #
 # browser_releases in github-api.sh orders published browser releases by
 # publication time, with the greater release id first for ties. This script
@@ -24,29 +24,35 @@ die() {
   exit 1
 }
 
-(($# == 2)) || die "usage: GITHUB_TOKEN=... earlier-list.sh <owner/name> <out>"
+(($# == 2 || $# == 3)) || die "usage: GITHUB_TOKEN=... earlier-list.sh <owner/name> <out> [stable|next]"
 repository=$1
 out=$2
+channel=${3:-stable}
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=github-api.sh
 source "$here/github-api.sh"
 github_needs "$repository"
+browser_pattern "$channel" >/dev/null || die "unknown release channel: $channel"
 [[ ! -e $out && ! -L $out ]] || die "$out exists already: name a new file"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-releases=$(browser_releases "$repository" "" "$work/release.json") || die "the releases of $repository cannot be read"
+releases=$(browser_releases "$repository" "" "$work/release.json" "$channel") || die "the releases of $repository cannot be read"
 newest=$(sed -n 2p <<<"$releases")
-branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+branch=none
+if [[ $channel == stable ]]; then
+  branch=$(list_branch "$repository") || die "the release-list branch cannot be read"
+fi
 if [[ -z $newest ]]; then
   [[ $branch == none ]] || die "the release-list branch already serves a list: restore its published browser release"
   exit 0
 fi
 read -r tag list <<<"$newest"
-[[ $list != none ]] || die "the newest release of $repository, $tag, has no release-list.json: write no list without its builds"
-release_asset "$repository" "$work/release.json" release-list.json "$work/earlier.json" >/dev/null ||
-  die "could not verify and download the release-list.json of $tag"
+name=$(browser_list_name "$channel").json
+[[ $list != none ]] || die "the newest release of $repository, $tag, has no $name: write no list without its builds"
+release_asset "$repository" "$work/release.json" "$name" "$work/earlier.json" >/dev/null ||
+  die "could not verify and download the $name of $tag"
 if [[ $branch != none ]]; then
   branch_list_at "$repository" "$branch" "$work/branch.json" ||
     die "the list the release-list branch serves at $branch cannot be read"

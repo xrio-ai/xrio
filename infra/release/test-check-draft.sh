@@ -238,6 +238,7 @@ releases() {
       const names = fs.readdirSync(folder).sort()
       releases.push({
         id: Number(env.R_RELEASE_ID ?? 7), tag_name: env.R_DRAFT_TAG ?? tag, draft: true, published_at: null,
+        prerelease: env.R_PRERELEASE === "true",
         body: env.R_BODY ?? "The notes.\n" + credit + ".",
         assets: names.map((name, i) => ({
           id: i + Number(env.R_FIRST_ASSET ?? 1), name, updated_at: "2026-12-05T01:00:00Z",
@@ -300,7 +301,7 @@ save() {
   rm -rf "$work/log"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
-    FAKE_RELEASES=${FAKE_RELEASES:-$(R_DRAFT=none releases)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" \
+    FAKE_RELEASES=${FAKE_RELEASES:-$(R_DRAFT=none releases)} bash "$work/repo/infra/release/check-draft.sh" save o/r "$work/saved" "$@" \
     >"$work/stdout" 2>"$work/stderr"
 }
 # The check, with the draft as $work/draft holds it, unless FAKE_RELEASES is set.
@@ -426,6 +427,27 @@ node -e '
   if (JSON.stringify(request) !== JSON.stringify({ tag_name: "check-draft-push-probe", target_commitish: "main" })) process.exit(1)
 ' "$work/log/notes-request.json" || fail "The notes were not asked for the probe's tag on the default branch"
 [[ ! -e $work/folder/personas && ! -e $work/folder/xrio-build.json ]] || fail "The archive's library was unpacked into the folder"
+
+# A stable predecessor exists, but the first nightly release has its own
+# list history and check. Its printed command keeps the draft a prerelease.
+nightly_draft() {
+  local tag=$tag-next.20261207
+  save next || fail "The nightly history could not be saved"
+  [[ ! -s $work/saved ]] || fail "The nightly save included the stable release"
+  signed_list "$tag" none signed 'list.builds[0].channel = "next"'
+  mv "$work/draft/release-list.unsigned.json" "$work/draft/release-list.next.unsigned.json"
+  mv "$work/draft/release-list.json" "$work/draft/release-list.next.json"
+  R_PRERELEASE=true draft_passes "the first nightly draft"
+  grep -qF -- "--draft=false --prerelease --latest=false" "$work/stdout" || fail "The command would publish as a stable release"
+  [[ -f $work/folder/release-list.next.json ]] || fail "The nightly list was not downloaded"
+  if grep -qF "releases/assets/500" "$work/log/calls"; then fail "The stable predecessor was downloaded"; fi
+  draft_refused "has no draft release" "a nightly draft whose prerelease flag was removed"
+  rm -- "$work/draft/release-list.next.unsigned.json" "$work/draft/release-list.next.json"
+}
+nightly_draft
+save || fail "The stable history could not be saved again"
+signed_list "$tag"
+
 # The served list remains evidence when GitHub's release listing no longer is.
 branch_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 branch_refs='[{"ref":"refs/heads/release-list","object":{"type":"commit","sha":"'$branch_commit'"}}]'

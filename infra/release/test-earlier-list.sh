@@ -37,7 +37,7 @@ run() {
   rm -rf "$work/log" "$work/earlier.json"
   mkdir "$work/log"
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSET=$work/served.json GITHUB_TOKEN=$token \
-    GITHUB_API_URL=https://api.example bash "$here/earlier-list.sh" o/r "${OUT:-$work/earlier.json}" \
+    GITHUB_API_URL=https://api.example bash "$here/earlier-list.sh" o/r "${OUT:-$work/earlier.json}" "$@" \
     >"$work/stdout" 2>"$work/stderr"
 }
 
@@ -70,6 +70,25 @@ cmp -s "$work/served.json" "$work/earlier.json" || fail "The list written is not
 grep -qxF "https://api.example/repos/o/r/releases/assets/21" "$work/log/calls" || fail "Another file than the newest list was downloaded"
 grep -qxF "Accept: application/octet-stream" "$work/log/calls" || fail "The list was not asked for as a file"
 token_kept "a list fetched"
+
+# A nightly release published later never becomes the stable predecessor.
+nightly_tag=browser-149.0.7700.2-next.20261201
+nightly=$(release "$nightly_tag" false 2026-12-01T10:00:00Z 41 release-list.next.json)
+nightly_listing="[$newer, $nightly]"
+FAKE_RELEASES=$nightly_listing passes "the stable predecessor with a newer nightly release"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the nightly list"
+FAKE_RELEASES=$nightly_listing passes "the nightly predecessor" next
+[[ $(<"$work/stdout") == "$nightly_tag 41" ]] || fail "Nightly history selected the stable list"
+
+# Either channel can be retagged, but its list must stay in its own history.
+stable_as_nightly=${newer/browser-149.0.7700.2/$nightly_tag}
+FAKE_RELEASES="[$older, $stable_as_nightly]" list_refused \
+  "is not a valid browser release tag" "a stable release retagged as nightly"
+nightly_as_stable=${nightly/$nightly_tag/browser-149.0.7700.3}
+FAKE_RELEASES="[$newer, $nightly_as_stable]" passes "a nightly release retagged as stable stays out of stable history"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "A retagged nightly list became the stable predecessor"
+FAKE_RELEASES="[$newer, $nightly_as_stable]" list_refused "is not a valid browser release tag" \
+  "a nightly release retagged as stable" next
 
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
