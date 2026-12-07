@@ -7,11 +7,15 @@
 // likewise what another run wrote, and a runner that lives on between jobs
 // holds what an install in an earlier job wrote. So, in such a job:
 // 1. no step installs dependencies: a run, or a script of the repository it
-//    names, or one a shell script names in turn, holds no command below
-//    that installs packages (pnpm, npm or yarn install, npm ci, npx, pip,
-//    uv's sync and pip, pipx, uvx, poetry install);
-// 2. no action is given a cache (an input named cache, or starting with
-//    cache-), so that a setup action installs a toolchain alone, as
+//    names, read from the step's working directory, or one a shell script
+//    names in turn, holds no command below that installs packages (pnpm,
+//    npm or yarn install, i, add or ci; npx, pnpx and pnpm dlx; pip install
+//    and python -m pip install; uv sync, add, pip install and tool install;
+//    pipx and uvx; poetry install);
+// 2. no action is given an input that installs dependencies or restores a
+//    cache, one whose name holds "install" or "cache", as pnpm/action-setup's
+//    run_install or actions/setup-node's cache, but set to false or empty,
+//    so that a setup action installs a toolchain alone, as
 //    actions/setup-python given a version does for release.yml's macos;
 // 3. no step uses actions/cache, or its restore or save, which restores
 //    what another run wrote;
@@ -22,18 +26,23 @@
 //    any pull request's dependencies among it.
 // A job holds a permission it names, or else what its workflow names; one
 // with neither is taken to hold the repository's default, which can write.
-// Comment lines are not read, nor lines that start with echo or printf,
-// which print a message; nor the text of a test, a file whose name starts
-// with test- or test_ or one under a fixtures/ folder, which holds such
-// commands as data. A stated limit: a file a Node or Python script names
-// is not followed, since such a script names others in its prose far more
-// often than it runs them, so a Node or Python script that starts an
-// install through another file is not seen.
+// It names a secret in its own text or in its workflow's env, which every
+// job takes. Comment lines are not read, by the file's language: # in a
+// step's run, a shell or a Python script, and //, /* or * in a Node or
+// TypeScript one; nor the quoted text of a line that starts with echo or
+// printf, a message, though the rest of the line is read, as a pipe after
+// it; nor the text of a test, a file whose name starts with test- or test_
+// or one under a fixtures/ folder, which holds such commands as data. A
+// stated limit: a file a Node or Python script names is not followed,
+// since such a script names others in its prose far more often than it
+// runs them, so a Node or Python script that starts an install through
+// another file is not seen.
 //
 // It also holds that release.yml's macos, which names the signing secrets,
-// and draft, which writes contents, are among the jobs it reads, so that it
-// cannot pass by reading none. Each edit below breaks one rule in one job
-// and must fail it.
+// and draft and upload-list, which write contents, are among the jobs it
+// reads, so that it cannot pass by reading none. Each edit below breaks one
+// rule in one job and must fail it, and each of the edits after them,
+// which keep to the rules, must pass.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -55,9 +64,14 @@ const secretNamed = /\bsecrets\s*[.[]|\bsecrets\s*:\s*inherit\b|\btoJSON\s*\(\s*
 
 // A file's text as it is, or as an edit gives it.
 const reader = (edited) => (path) => edited[path] ?? readFileSync(join(root, path), "utf8")
-// Its lines but comments, a shell's, a script's or a document comment's, and messages.
-const commands = (text) =>
-  text.split("\n").filter((line) => !/^\s*(?:#|\/\/|\*|\/\*|(?:echo|printf)\b)/u.test(line)).join("\n")
+// The text of <path>'s lines, or a step's run with no path, but its comments,
+// by the file's language, and the quoted text of a message.
+const commands = (text, path = "") => {
+  const comment = /\.(?:mjs|ts)$/u.test(path) ? /^\s*(?:\/\/|\/\*|\*)/u : /^\s*#/u
+  return text.split("\n").filter((line) => !comment.test(line)).map((line) =>
+    /^\s*(?:echo|printf)\b/u.test(line) ? line.replaceAll(/'[^']*'|"(?:\\.|[^"\\])*"/gu, "''") : line
+  ).join("\n")
+}
 // Whether <path> is a test's, whose text holds what it checks as data.
 const isTest = (path) => /(?:^|\/)(?:test[-_][^/]*|fixtures\/.*)$/u.test(path)
 
@@ -69,7 +83,7 @@ const namedFiles = (text, from) =>
     const parts = written.split("/")
     const candidates = parts.flatMap((_, index) => {
       const tail = parts.slice(index).join("/")
-      return [tail, join(dirname(from), tail)]
+      return [join(dirname(from), tail), tail]
     })
     const found = candidates.map((path) => relative(root, resolve(root, path))).find((path) =>
       !path.startsWith("..") && existsSync(join(root, path)) && statSync(join(root, path)).isFile()
@@ -77,17 +91,18 @@ const namedFiles = (text, from) =>
     return found === undefined ? [] : [found]
   })
 
-// Where <run>, or a script it names, or one a shell script names in turn,
-// installs, as "<file>: <line>", or undefined where none does.
-const installingLine = (run, read) => {
+// Where <run>, run in the folder <directory> of the repository, or a script
+// it names, or one a shell script names in turn, installs, as
+// "<file>: <line>", or undefined where none does.
+const installingLine = (run, directory, read) => {
   const seen = new Set()
-  const pending = namedFiles(run, "")
+  const pending = namedFiles(run, join(directory, "the run"))
   const texts = [["the run", commands(run)]]
   while (pending.length > 0) {
     const path = pending.shift()
     if (seen.has(path)) continue
     seen.add(path)
-    const text = commands(read(path))
+    const text = commands(read(path), path)
     if (!isTest(path)) texts.push([path, text])
     if (path.endsWith(".sh")) pending.push(...namedFiles(text, path))
   }
@@ -116,23 +131,26 @@ const problems = (edited = {}) => {
     for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
       const permissions = "permissions" in job ? job.permissions : workflow.permissions
       const canWrite = permissions === undefined || writes(permissions)
-      if (!canWrite && !secretNamed.test(JSON.stringify(job))) continue
+      if (!canWrite && !secretNamed.test(JSON.stringify([job, workflow.env ?? null]))) continue
       held.push(`${file}: ${name}`)
       const runner = job["runs-on"]
-      if (typeof runner !== "string" || !/^(?:ubuntu|macos|windows)-(?:[0-9.]+|latest)$/u.test(runner)) {
+      if (typeof runner !== "string" || !/^(?:ubuntu|macos|windows)-[0-9.]+$/u.test(runner)) {
         found.push(`5: ${file}: ${name} runs on ${JSON.stringify(runner)}, not a runner GitHub hosts`)
       }
+      const directory = job.defaults?.run?.["working-directory"] ?? workflow.defaults?.run?.["working-directory"] ?? ""
       for (const [index, step] of (job.steps ?? []).entries()) {
         const where = `${file}: ${name}, step ${index + 1}`
         if (typeof step.run === "string") {
-          const line = installingLine(step.run, read)
+          const line = installingLine(step.run, String(step["working-directory"] ?? directory), read)
           if (line !== undefined) found.push(`1: ${where}: it installs, ${line}`)
         }
         if (typeof step.uses !== "string") continue
         const action = step.uses.split("@")[0]
-        const inputs = Object.keys(step.with ?? {})
-        const cache = inputs.find((input) => input === "cache" || input.startsWith("cache-"))
-        if (cache !== undefined) found.push(`2: ${where}: ${action} is given ${cache}`)
+        const given = step.with ?? {}
+        const input = Object.keys(given).find((key) =>
+          /install|cache/iu.test(key) && given[key] !== false && given[key] !== "false" && given[key] !== ""
+        )
+        if (input !== undefined) found.push(`2: ${where}: ${action} is given ${input}`)
         if (/^actions\/cache(?:\/|$)/u.test(action)) found.push(`3: ${where}: it uses ${action}`)
         if (action === "actions/checkout" && step.with?.["persist-credentials"] !== false) {
           found.push(`4: ${where}: its checkout does not say persist-credentials: false`)
@@ -235,6 +253,49 @@ const edits = [
     "    concurrency:\n      group: registry-docker-hub\n      cancel-in-progress: false\n    runs-on: ${{ vars.RUNNER }}\n"
   ],
   [
+    "1",
+    "a script upload-list runs installs in a case arm",
+    "infra/release/upload-signed-list.sh",
+    "set -euo pipefail\n",
+    "set -euo pipefail\ncase ${XRIO_DEBUG-} in\n  *) npm ci ;;\nesac\n"
+  ],
+  [
+    "1",
+    "the release list's write job pipes a message into an install",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: echo \"$packages\" | xargs npm install\n      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "1",
+    "the release list's write job runs a script that installs, from that script's folder",
+    `${workflows}/release-list.yml`,
+    "      - name: Write the list to the release-list branch\n",
+    "      - run: bash build.sh\n        working-directory: infra/image\n      - name: Write the list to the release-list branch\n"
+  ],
+  [
+    "2",
+    "draft sets pnpm up and has it install the workspace",
+    release,
+    draftCheck,
+    "      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda\n        with:\n          run_install: true\n" +
+    draftCheck
+  ],
+  [
+    "5",
+    "a secret in image.yml's own env, which its job on our runner takes",
+    `${workflows}/image.yml`,
+    "\njobs:\n",
+    "\nenv:\n  KEY: ${{ secrets.DOCKERHUB_TOKEN }}\n\njobs:\n"
+  ],
+  [
+    "5",
+    "upload-list on a runner that moves with each new image",
+    release,
+    "    needs: [draft, sign]\n    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.sign.result == 'success' }}\n    runs-on: ubuntu-24.04\n",
+    "    needs: [draft, sign]\n    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.sign.result == 'success' }}\n    runs-on: ubuntu-latest\n"
+  ],
+  [
     "4",
     "upload-list's checkout keeps the token in Git's settings",
     release,
@@ -243,10 +304,34 @@ const edits = [
   ]
 ]
 
+// Each edit that keeps to the rules, which must pass: what it does, the
+// file, the text it replaces and its replacement.
+const fine = [
+  [
+    "draft prints a message that names an install",
+    release,
+    draftCheck,
+    "      - run: echo \"Run npm install --frozen-lockfile before the list's writer.\"\n" + draftCheck
+  ],
+  [
+    "draft sets pnpm up without its install",
+    release,
+    draftCheck,
+    "      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda\n        with:\n          run_install: false\n" +
+    draftCheck
+  ],
+  [
+    "a shell script upload-list runs holds a comment that names an install",
+    "infra/release/upload-signed-list.sh",
+    "set -euo pipefail\n",
+    "set -euo pipefail\n# Not npm ci: nothing here needs a dependency.\n"
+  ]
+]
+
 const failures = []
 const { held, found } = problems()
 failures.push(...found.map((problem) => `rule ${problem}`))
-for (const job of [`release.yml: macos`, `release.yml: draft`, `release.yml: upload-list`]) {
+for (const job of ["release.yml: macos", "release.yml: draft", "release.yml: upload-list"]) {
   if (!held.includes(job)) failures.push(`${job} is not among the jobs read, though it can write or names a secret`)
 }
 for (const [rule, what, path, from, to] of edits) {
@@ -259,6 +344,15 @@ for (const [rule, what, path, from, to] of edits) {
     failures.push(`the edit "${what}" passes, though it breaks rule ${rule}`)
   }
 }
+for (const [what, path, from, to] of fine) {
+  const original = text(path)
+  if (!original.includes(from)) {
+    failures.push(`the edit "${what}": its text is no longer in ${path}`)
+    continue
+  }
+  const after = problems({ [path]: original.replace(from, to) }).found
+  if (after.length > 0) failures.push(`the edit "${what}" fails, though it keeps to the rules: ${after.join("; ")}`)
+}
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)
   process.exit(1)
@@ -266,5 +360,5 @@ if (failures.length > 0) {
 process.stdout.write(
   `${held.length} jobs can write or name a secret, each runs on a runner GitHub hosts, none installs or ` +
     `restores a cache, each checks out without keeping the token, and each of ${edits.length} edits that ` +
-    `breaks a rule is refused\n`
+    `breaks a rule is refused, and each of ${fine.length} that keeps to them passes\n`
 )

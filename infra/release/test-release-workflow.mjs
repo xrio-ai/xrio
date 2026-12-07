@@ -109,13 +109,18 @@
 //    a runner GitHub hosts after list, once list has passed, uses no action
 //    but checkout, of upload-draft.sh and github-api.sh alone, and the two
 //    that move artifacts, and checks what it took before anything else
-//    reads it. Run here, list's step writes a manifest that names each file
-//    it hands on, and draft's step passes what list made and refuses a
-//    changed file, a file the manifest does not name, a file it names that
-//    is missing, and a SHA-256 of another manifest, or none.
+//    reads it; and, when the artifact cannot be taken, as when only the
+//    failed jobs are run again after remove-artifacts deleted it, says to
+//    run the release again whole. Run here, list's step writes a manifest
+//    that names each file it hands on, and draft's step passes what list
+//    made and refuses a changed file, a file the manifest does not name, a
+//    file it names that is missing, and a SHA-256 of another manifest, or
+//    none; and refuses a manifest that names a path outside the artifact
+//    before sha256sum reads any path the manifest names.
 // Rules 1 to 9 and 11 to 14 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   chmodSync,
@@ -337,6 +342,16 @@ const gathered = (temp) => {
   }
   writeFileSync(join(temp, "notes.md"), "notes\n")
 }
+// A stand-in for sha256sum, first on PATH, which records each call's
+// arguments in FAKE_SHA_CALLS and then runs the real one.
+const realSha256sum = spawnSync("bash", ["-c", "command -v sha256sum"], { encoding: "utf8" }).stdout.trim()
+const shaStandIns = join(standIns, "sha256sum-stand-in")
+mkdirSync(shaStandIns)
+writeFileSync(
+  join(shaStandIns, "sha256sum"),
+  `#!/usr/bin/env bash\necho "$*" >>"$FAKE_SHA_CALLS"\nexec ${JSON.stringify(realSha256sum)} "$@"\n`
+)
+chmodSync(join(shaStandIns, "sha256sum"), 0o755)
 // Rule 14's cases of draft's check, each a change to what list made: what it
 // does, the change, and the SHA-256 it is given in place of list's, if any.
 const handOffs = [
@@ -390,6 +405,29 @@ const freshHandOffProblems = (write, check) => {
   if (checked(() => {}) !== 0) found.push("14: draft's check refuses what list made")
   for (const { what, change, given } of handOffs) {
     if (checked(change, given) === 0) found.push(`14: draft's check passes ${what}`)
+  }
+  // A manifest that also names a file outside the artifact, with the SHA-256
+  // of that manifest given, as a job list that wrote both could give them.
+  const draftTemp = mkdtempSync(join(standIns, "draft-"))
+  cpSync(handed, join(draftTemp, "handed"), { recursive: true })
+  writeFileSync(join(draftTemp, "outside"), "outside\n")
+  const outsideSum = createHash("sha256").update("outside\n").digest("hex")
+  appendFileSync(join(draftTemp, "handed", "manifest"), `${outsideSum}  ../outside\n`)
+  const outsideManifest = createHash("sha256").update(readFileSync(join(draftTemp, "handed", "manifest"))).digest("hex")
+  const calls = join(draftTemp, "sha256sum-calls")
+  const outside = stepRun(check, draftTemp, {
+    SHA256: outsideManifest,
+    PATH: `${shaStandIns}:${process.env.PATH}`,
+    FAKE_SHA_CALLS: calls
+  })
+  let called = ""
+  try {
+    called = readFileSync(calls, "utf8")
+  } catch {
+    called = ""
+  }
+  if (outside.status === 0 || called.split("\n").includes("--check --strict manifest")) {
+    found.push("14: draft's check reads the paths a manifest names before it holds them to the artifact's files")
   }
   return found
 }
@@ -867,6 +905,12 @@ const problems = (text) => {
   ) {
     found.push("14: draft does not take release-files and check it, against list's SHA-256, before anything else")
   }
+  const retried = draftSteps.filter((step) =>
+    step.if === "failure() && steps.take.outcome == 'failure'" && /Re-run all jobs/u.test(step.run ?? "")
+  )
+  if (handedTaken[0]?.id !== "take" || retried.length !== 1) {
+    found.push("14: draft does not say, when release-files cannot be taken, to run the release again whole")
+  }
   found.push(...handOffProblems(manifestStep.run ?? "", handOffCheck.run ?? ""))
   return found
 }
@@ -1206,8 +1250,8 @@ const edits = [
   ],
   [
     "14",
-    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      - name: Check",
-    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      - run: pnpm install --frozen-lockfile\n      - name: Check"
+    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      # The manifest's",
+    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      - run: pnpm install --frozen-lockfile\n      # The manifest's"
   ],
   [
     "2",
@@ -1222,7 +1266,19 @@ const edits = [
   ["13", "                failed=1\n              fi", "                exit 1\n              fi"],
   ["13", "              failed=1\n              continue", "              exit 1"],
   ["13", "          exit \"$failed\"", "          exit 0"],
-  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name", "/actions/artifacts?name=$name"],
+  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1", "/actions/artifacts?name=$1"],
+  ["13", "if ids=$(ids_of \"$name\") && [[ -z $ids ]]; then", "if ids=$(ids_of \"$name\"); then"],
+  [
+    "14",
+    "        if: failure() && steps.take.outcome == 'failure'\n",
+    "        if: failure()\n"
+  ],
+  ["14", "      - id: take\n        uses: actions/download-artifact", "      - uses: actions/download-artifact"],
+  [
+    "14",
+    "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n",
+    "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n          sha256sum --check --strict manifest\n"
+  ],
   [
     "13",
     "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",

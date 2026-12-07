@@ -41,9 +41,9 @@ name: Release
 # between each one's upload and that job.
 #
 # No job that can write the repository, or holds a secret, installs
-# anything or runs on our own runners, which keep what a job leaves for the
-# next one and on which every pull request's install runs: what an install
-# wrote there could run later with that job's token. So the release's files
+# dependencies, restores a cache or runs on our own runners, which keep what
+# a job leaves for the next one and on which every pull request's install
+# runs: what an install wrote there could run later with that job's token. So the release's files
 # and its list are made on our own runner, which mounts the folder the
 # build was packed into, by the job list, which installs the workspace for
 # the list's writer and can only read; it hands every file to the job draft
@@ -55,8 +55,14 @@ name: Release
 # the run's artifacts again until none of them is listed. A stated limit,
 # the same as the macOS artifacts': while the repository is public, the
 # release's archives can be downloaded from the run's artifacts by any
-# signed-in GitHub user for the minutes between list and remove-artifacts,
-# before a person publishes the draft.
+# signed-in GitHub user from list's upload until remove-artifacts deletes
+# them, minutes when it does, and until the artifact's one day of retention
+# ends when a deletion fails, which fails the run.
+#
+# Since remove-artifacts deletes release-files however draft ended, a
+# failed run is run again whole, with "Re-run all jobs", which makes the
+# files again: "Re-run failed jobs" runs draft without the artifact, and
+# draft then fails, saying so.
 # test-release-workflow.mjs holds the workflow to these rules, and
 # infra/ci-runner/test-writing-jobs.mjs every workflow to the first.
 on:
@@ -368,10 +374,14 @@ jobs:
             infra/release/upload-draft.sh
             infra/release/github-api.sh
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - id: take
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
           path: ${{ runner.temp }}/handed
+      # The manifest's names are held to the files the artifact holds before
+      # sha256sum reads any path it names, so that no path outside the
+      # artifact is read.
       - name: Check the release's files against the manifest list gave
         env:
           SHA256: ${{ needs.list.outputs.manifest }}
@@ -382,13 +392,13 @@ jobs:
           }
           cd "$RUNNER_TEMP/handed"
           echo "$SHA256  manifest" | sha256sum --check --strict
-          sha256sum --check --strict manifest
           named=$(sed -E 's/^[0-9a-f]{64}  //' manifest | LC_ALL=C sort)
           held=$(find . -type f ! -path ./manifest | LC_ALL=C sort)
           [[ $held == "$named" ]] || {
             echo "::error::The artifact holds files its manifest does not name, or lacks some it names."
             exit 1
           }
+          sha256sum --check --strict manifest
       # The SHA-256s of the archives this job uploads, which attest attests.
       - name: Give the SHA-256s of the archives uploaded
         id: sums
@@ -426,6 +436,9 @@ jobs:
           bash infra/release/upload-draft.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$EARLIER" \
             "$RUNNER_TEMP/handed/notes.md" "$RUNNER_TEMP/handed/release"/* >"$RUNNER_TEMP/draft"
           echo "draft=$(<"$RUNNER_TEMP/draft")" >>"$GITHUB_OUTPUT"
+      - name: Say how a run whose artifact is gone is run again
+        if: failure() && steps.take.outcome == 'failure'
+        run: echo "::error::The artifact release-files could not be taken, as when only the failed jobs are run again after remove-artifacts deleted it. Run the release again with Re-run all jobs."
       # GitHub makes artifact attestations for a private repository only on a
       # plan this organization is not on, so while the repository is private
       # the job attest does not run, and this says so, with the visibility it
@@ -577,14 +590,17 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         # Each listing and deletion is tried, whatever the one before it did,
         # so that a failure to delete the first leaves the others deleted;
-        # any failure fails the job. GitHub can still list a deleted artifact
-        # for some seconds, so each name is then listed again, every 10
-        # seconds for a minute, until none of it is listed.
+        # any failure fails the job. GitHub served an artifact deleted seconds
+        # before, by its id, on 2026-12-07, and no longer did 20 seconds
+        # later; so, against a listing that lags the same way, each name is
+        # then listed again, every 10 seconds for a minute, until none of it
+        # is listed.
         run: |
           failed=0
           names=(macos-unsigned macos-signed release-files)
+          ids_of() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1" --jq '.artifacts[].id'; }
           for name in "${names[@]}"; do
-            if ! ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id'); then
+            if ! ids=$(ids_of "$name"); then
               echo "::error::The run's artifacts named $name could not be listed."
               failed=1
               continue
@@ -600,8 +616,7 @@ jobs:
           done
           for name in "${names[@]}"; do
             for try in 1 2 3 4 5 6 7; do
-              if ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[].id') &&
-                [[ -z $ids ]]; then
+              if ids=$(ids_of "$name") && [[ -z $ids ]]; then
                 echo "No artifact named $name is listed."
                 continue 2
               fi
