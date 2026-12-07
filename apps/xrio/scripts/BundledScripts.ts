@@ -9,4 +9,4 @@
  * the Engine's own files and of the folders Storage judges, and the making of
  * a private folder; an entry point of the bundle.
  */
-export const fileReaderWorkerScript: URL = new URL("./FileReaderWorker.js", import.meta.url)
+export const entryCallsWorkerScript: URL = new URL("./EntryCallsWorker.js", import.meta.url)

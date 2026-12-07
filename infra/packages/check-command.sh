@@ -67,7 +67,7 @@ allowed=(
   'package/package\.json'
   'package/LICENSE'
   'package/NOTICE'
-  'package/dist/(main|Worker|MemoryWatch|FileReaderWorker)\.js'
+  'package/dist/(main|Worker|MemoryWatch|EntryCallsWorker)\.js'
   'package/dist/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js'
   'package/cmaps/LICENSE'
   'package/cmaps/[A-Za-z0-9_-]+\.bcmap'
@@ -81,7 +81,7 @@ required=(
   package/dist/main.js
   package/dist/Worker.js
   package/dist/MemoryWatch.js
-  package/dist/FileReaderWorker.js
+  package/dist/EntryCallsWorker.js
   package/cmaps/LICENSE
   package/skill/SKILL.md
 )

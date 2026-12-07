@@ -387,7 +387,7 @@ export const readEntry = Effect.fn("AccessList.readEntry")(function*(path: strin
  * A read of what the entry at a path is, as `readEntry` gives it: that
  * function, or the same read made elsewhere, as on a worker thread, where a
  * file system that stalls holds that thread and not the caller's
- * (`WindowsFileReads`).
+ * (`WindowsEntryCalls`).
  */
 export type EntryRead = (path: string) => Effect.Effect<Read | undefined, AccessListUnavailable>
 

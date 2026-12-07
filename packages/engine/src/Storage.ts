@@ -31,7 +31,7 @@ import * as AccessList from "./AccessList.ts"
 import * as Monotonic from "./Monotonic.ts"
 import { maxSiteBytes } from "./Site.ts"
 import * as SystemErrors from "./SystemErrors.ts"
-import * as WindowsFileReads from "./WindowsFileReads.ts"
+import * as WindowsEntryCalls from "./WindowsEntryCalls.ts"
 import * as WindowsPaths from "./WindowsPaths.ts"
 import * as WindowsSecurity from "./WindowsSecurity.ts"
 
@@ -2130,13 +2130,13 @@ const fromAccessList = (error: AccessList.AccessListUnavailable) =>
 /**
  * On Windows, what the entry at `path` is, read from one handle on it as
  * `AccessList.readEntry` reads it, on this process's worker thread
- * (`WindowsFileReads.Calls`): those are synchronous calls through
+ * (`WindowsEntryCalls.Calls`): those are synchronous calls through
  * `node:ffi`, and a file system that stalls at an open, as a share can,
  * then holds the worker and not this thread, so that a caller's deadline,
  * as `xrio status`'s look or a client's wait for an Engine sets, still ends
  * the call.
  */
-const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsFileReads.Calls, ({ read }) => read(path))
+const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsEntryCalls.Calls, ({ read }) => read(path))
 
 /**
  * On Windows, makes the folder `folder`, missing, private in the call that
@@ -2145,7 +2145,7 @@ const readEntry: AccessList.EntryRead = (path) => Effect.flatMap(WindowsFileRead
  * made, `false` where an entry of that name appeared meanwhile.
  */
 const makePrivateFolder = (folder: string) =>
-  Effect.flatMap(WindowsFileReads.Calls, (calls) => calls.makePrivateFolder(folder))
+  Effect.flatMap(WindowsEntryCalls.Calls, (calls) => calls.makePrivateFolder(folder))
 
 /**
  * Refuses `folder`, a state directory or a browser directory, or a part of

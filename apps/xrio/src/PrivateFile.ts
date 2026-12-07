@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { AccessList, SystemErrors, WindowsFileReads } from "@xrio-dev/engine"
+import { AccessList, SystemErrors, WindowsEntryCalls } from "@xrio-dev/engine"
 import { Effect, FileSystem, Option, PlatformError } from "effect"
 import { constants } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
@@ -200,12 +200,12 @@ export const read = Effect.fn("PrivateFile.read")(function*(file: string, max: n
  * read once, no entry put there between two reads of it can be. A link or a
  * junction is `SymbolicLink`, as Node's `lstat` gives either; nothing, only
  * where the system says no such entry is there. The read is made on a
- * worker thread (`WindowsFileReads.Calls`), so that a file system that
+ * worker thread (`WindowsEntryCalls.Calls`), so that a file system that
  * stalls holds that thread, and a caller's time limit still ends the read.
  */
 const readOnWindows = Effect.fn("PrivateFile.readOnWindows")(function*(file: string, max: number) {
   const asPlatformError = Effect.mapError(AccessList.asPlatformError("PrivateFile", "read"))
-  const calls = yield* WindowsFileReads.Calls
+  const calls = yield* WindowsEntryCalls.Calls
   const entry = yield* calls.read(file, max).pipe(asPlatformError)
   if (entry === undefined) return undefined
   if (entry.reparsePoint) return { kind: "SymbolicLink" } satisfies Found

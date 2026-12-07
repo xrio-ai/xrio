@@ -2,7 +2,7 @@
 /**
  * The worker thread that reads files of the Engine's own, and the folders
  * Storage judges, on Windows, and makes the folders Storage makes private
- * there (`WindowsFileReads.throughWorker`): for each request,
+ * there (`WindowsEntryCalls.throughWorker`): for each request,
  * `AccessList.readFile`, `AccessList.readEntry` where it asks for no bytes,
  * or `AccessList.makePrivateFolder`, whose calls through `node:ffi` hold
  * this thread, and not the one that asked, for as long as the file system
@@ -15,7 +15,7 @@
 import { Effect } from "effect"
 import { parentPort } from "node:worker_threads"
 import * as AccessList from "./AccessList.ts"
-import type { Answer, Request } from "./WindowsFileReads.ts"
+import type { Answer, Request } from "./WindowsEntryCalls.ts"
 
 /** What `request` asks of Windows, made here, as its answer. */
 const answerTo = (request: Request): Effect.Effect<Answer, AccessList.AccessListUnavailable> => {

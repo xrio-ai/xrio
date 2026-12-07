@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Run by WindowsFileReads.test.ts as a Node process of its own: four reads,
+// Run by WindowsEntryCalls.test.ts as a Node process of its own: four reads,
 // each held by its stand-in worker for a second and given up on after 100 ms,
 // so that four workers are alive and none takes a read; then a fifth read with
 // no deadline, which waits for one of them to end. Nothing else keeps the
 // event loop running meanwhile, so the process prints the fifth read's answer
 // only if a read that waits for a worker keeps it running.
 import { Effect } from "effect"
-import * as WindowsFileReads from "../src/WindowsFileReads.ts"
+import * as WindowsEntryCalls from "../src/WindowsEntryCalls.ts"
 
-const read = WindowsFileReads.throughWorker(new URL("./FileReaderStandIn.ts", import.meta.url)).read
+const read = WindowsEntryCalls.throughWorker(new URL("./EntryCallsStandIn.ts", import.meta.url)).read
 // One after another, so that each starts the worker the one before it left held.
 await Effect.runPromise(Effect.forEach(
   [1, 2, 3, 4],

@@ -23,8 +23,8 @@ describe("BundledScripts", () => {
 
   it("names the worker script as an entry point of the bundle, beside it", () => {
     assert.strictEqual(
-      BundledScripts.fileReaderWorkerScript.href,
-      new URL("../scripts/FileReaderWorker.js", import.meta.url).href
+      BundledScripts.entryCallsWorkerScript.href,
+      new URL("../scripts/EntryCallsWorker.js", import.meta.url).href
     )
   })
 })
