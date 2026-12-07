@@ -443,14 +443,18 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * Without one, the Fetch arrives from Google's results as a click on one
    * of them does: under the results page's policy, its `Referer` is
    * `https://www.google.com/`, for an http `url` too. Each Fetch runs in a
-   * Fresh Session, so its page is the Session's first visit to the Site. In
-   * any browser other than Xrio Browser it sends no referer. With `null`, it
-   * arrives from no page and sends no referer, in any browser.
+   * Fresh Session, so its page is the Session's first visit to the Site.
+   * Some sites refuse such a visit that they serve when it comes as an
+   * address typed in, so when the site refuses the first attempt
+   * (`blocked`), the second attempt the Retry Rules take arrives from no
+   * page, as with `null`, and any attempt after it from Google's results
+   * again. In any browser other than Xrio Browser it sends no referer. With
+   * `null`, it arrives from no page and sends no referer, in any browser.
    */
   referer: Schema.optionalKey(
     described(
       Schema.NullOr(HttpUrl),
-      `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here is refused with invalid_request: a Fetch of several URLs as a whole, before any page starts; a Fetch of one URL, or each page of a Batch, the Batch being accepted first, once the Guard lets the page through. Without one, the Fetch arrives from Google's results in Xrio Browser, and with no referer in another; with null, from no page`
+      `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here is refused with invalid_request: a Fetch of several URLs as a whole, before any page starts; a Fetch of one URL, or each page of a Batch, the Batch being accepted first, once the Guard lets the page through. Without one, the Fetch arrives from Google's results in Xrio Browser, but for a second attempt after a first the site refused as blocked, which arrives from no page, and with no referer in another; with null, from no page`
     )
   ),
   /**
@@ -723,9 +727,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * `http://example.com/` are one; the same `formats`, in any order; and the
    * same `fullPage`, `mode`, `httpInAuto`, `waitFor`, `actions`, in their
    * order, `humanize`, `country`, `persona` and `referer`, where leaving
-   * `referer` out, which arrives from the default page, and `null`, which
-   * arrives from none, differ, and a named one counts as the URL Standard
-   * parses it; and the same Screenshot `area`, or no Screenshot. `timeoutMs`,
+   * `referer` out and `null` are two different requests, whose arrivals
+   * `referer` describes, and a named one counts as the URL Standard parses
+   * it; and the same Screenshot `area`, or no Screenshot. `timeoutMs`,
    * `maxAgeMs`, `retryRules` and `blockedPage` do not count. Results are also
    * kept apart by the Engine's own settings that change them: its browser and
    * screen; where Sessions learn their location; how they leave; the private

@@ -65,7 +65,7 @@ const refererPlaces = ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchR
  * no backend's name to say so, fails the test.
  */
 const refererDescription =
-  `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here is refused with invalid_request: a Fetch of several URLs as a whole, before any page starts; a Fetch of one URL, or each page of a Batch, the Batch being accepted first, once the Guard lets the page through. Without one, the Fetch arrives from Google's results in Xrio Browser, and with no referer in another; with null, from no page`
+  `The page the Fetch arrives from, as a link on it opened, ${httpUrlRule}. Only Xrio Browser arrives that way, so with another browser a referer named here is refused with invalid_request: a Fetch of several URLs as a whole, before any page starts; a Fetch of one URL, or each page of a Batch, the Batch being accepted first, once the Guard lets the page through. Without one, the Fetch arrives from Google's results in Xrio Browser, but for a second attempt after a first the site refused as blocked, which arrives from no page, and with no referer in another; with null, from no page`
 
 /**
  * Every text of the JSON value `value`, each property's name and each
