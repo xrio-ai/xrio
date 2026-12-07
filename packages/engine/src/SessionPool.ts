@@ -2,8 +2,8 @@
 import { Content } from "@xrio-dev/content"
 import {
   Browser,
-  BrowserMemory,
   BrowserContext,
+  BrowserMemory,
   CdpConnectionClosed,
   type CdpError,
   type Connection,
@@ -25,7 +25,6 @@ import * as ExitIp from "./ExitIp.ts"
 import { besideBuild, buildFileName, buildLibraryName, personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
-import * as ProcessMemory from "./ProcessMemory.ts"
 import {
   drawDevice,
   type DrawnDevice,
@@ -34,6 +33,7 @@ import {
   personaOf,
   type PersonaUnavailable
 } from "./PersonaSelection.ts"
+import * as ProcessMemory from "./ProcessMemory.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
 import type { Runnable } from "./ReleaseList.ts"
 import { sessionLanguages, windowsLocale } from "./SessionLanguages.ts"

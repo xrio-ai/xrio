@@ -37,11 +37,15 @@ const libproc = (usage: { readonly footprint: number; readonly fill: number } | 
 })
 
 describe("libprocReader", () => {
-  it.effect.prop("reads the physical footprint wherever the other counts are", [Bytes, Byte], ([footprint, fill]) =>
-    Effect.gen(function*() {
-      const reader = ProcessMemory.libprocReader(libproc({ footprint, fill }))
-      assert.strictEqual(yield* reader.bytesOf(7), footprint)
-    }))
+  it.effect.prop(
+    "reads the physical footprint wherever the other counts are",
+    [Bytes, Byte],
+    ([footprint, fill]) =>
+      Effect.gen(function*() {
+        const reader = ProcessMemory.libprocReader(libproc({ footprint, fill }))
+        assert.strictEqual(yield* reader.bytesOf(7), footprint)
+      })
+  )
 
   it.effect("takes a process the system does not answer for to have ended once it is gone or exited", () =>
     Effect.gen(function*() {
@@ -136,7 +140,7 @@ const holding = (mebibytes: number) =>
         spawn(process.execPath, [
           "-e",
           `globalThis.held = Buffer.alloc(${mebibytes} * 1024 * 1024, 1); process.stdout.write("ready");`
-            + " setInterval(() => {}, 60000)"
+          + " setInterval(() => {}, 60000)"
         ], { stdio: ["ignore", "pipe", "ignore"] })
       ),
       (started) => Effect.sync(() => started.kill())
@@ -160,16 +164,19 @@ const readable = process.platform === "linux" || (
 )
 
 layer(NodeServices.layer, { excludeTestServices: true })("reader on this system", (it) => {
-  it.effect.runIf(readable)("reads what a process holds, and nothing of one that has ended", () =>
-    Effect.gen(function*() {
-      const reader = yield* ProcessMemory.reader()
-      const own = yield* reader.bytesOf(process.pid)
-      assert.isAbove(own ?? 0, 0)
-      const empty = yield* reader.bytesOf(yield* holding(0))
-      const full = yield* reader.bytesOf(yield* holding(256))
-      // The 256 MiB written, less any of it Linux has swapped out, which its measure leaves out.
-      assert.isAbove((full ?? 0) - (empty ?? 0), 200 * MiB, `${empty} and ${full}`)
-      assert.isUndefined(yield* reader.bytesOf(yield* endedProcess))
-    }).pipe(Effect.scoped), { timeout: 30_000 })
-
+  it.effect.runIf(readable)(
+    "reads what a process holds, and nothing of one that has ended",
+    () =>
+      Effect.gen(function*() {
+        const reader = yield* ProcessMemory.reader()
+        const own = yield* reader.bytesOf(process.pid)
+        assert.isAbove(own ?? 0, 0)
+        const empty = yield* reader.bytesOf(yield* holding(0))
+        const full = yield* reader.bytesOf(yield* holding(256))
+        // The 256 MiB written, less any of it Linux has swapped out, which its measure leaves out.
+        assert.isAbove((full ?? 0) - (empty ?? 0), 200 * MiB, `${empty} and ${full}`)
+        assert.isUndefined(yield* reader.bytesOf(yield* endedProcess))
+      }).pipe(Effect.scoped),
+    { timeout: 30_000 }
+  )
 })

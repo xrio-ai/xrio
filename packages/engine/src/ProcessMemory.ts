@@ -221,6 +221,8 @@ export const reader = Effect.fn("ProcessMemory.reader")(function*(libprocPath: s
     case "win32":
       return windowsReader(yield* opened("kernel32.dll", (ffi) => ffi.dlopen("kernel32.dll", kernelSignatures)))
     default:
-      return yield* new MemoryUnreadable({ reason: `no way to read a process's memory is known on ${process.platform}` })
+      return yield* new MemoryUnreadable({
+        reason: `no way to read a process's memory is known on ${process.platform}`
+      })
   }
 })

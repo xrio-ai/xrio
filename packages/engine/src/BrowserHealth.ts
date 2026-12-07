@@ -190,7 +190,11 @@ export const check = Effect.fn("BrowserHealth.check")(function*(
   // The browser lists its processes as it answers any other command, so a
   // list that does not come in time is a hang too, found within the same
   // interval and timeout as one before the first command.
-  return yield* pastLongMessages(connection, timeout, (within) => BrowserMemory.processes(connection, within, counts, memory))
+  return yield* pastLongMessages(
+    connection,
+    timeout,
+    (within) => BrowserMemory.processes(connection, within, counts, memory)
+  )
     .pipe(
       Effect.map((processes): Health => {
         const bytes = processes.reduce((total, process) => total + process.bytes, 0)
