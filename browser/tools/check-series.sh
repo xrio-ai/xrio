@@ -54,13 +54,26 @@ fi
 # checksum read bytes, so that no locale changes what they see.
 patch_digest() {
   local changes sum
+  # A signature, "-- " and the git version, which format-patch adds unless
+  # told not to, is the last "-- " line when lines follow it and none of them
+  # is a diff's: a removed line "- " reads "-- " too, but diff lines or
+  # nothing follow it.
   changes=$(LC_ALL=C awk '
     !body && $0 == "---" { message_ended = 1; next }
     message_ended && !body && /^diff --git / { body = 1 }
     !body { next }
-    /^@@ / { print "@@"; next }
+    /^@@ / { line[++n] = "@@"; next }
     /^index / { next }
-    { print }') || return 1
+    { line[++n] = $0; if ($0 == "-- ") last_dashes = n }
+    END {
+      end = n
+      if (last_dashes && last_dashes < n) {
+        end = last_dashes - 1
+        for (i = last_dashes + 1; i <= n; i++)
+          if (line[i] ~ /^([-+ \\]|@@|diff |GIT binary patch|literal |delta |old mode|new mode|new file|deleted file|similarity|rename |copy )/) end = n
+      }
+      for (i = 1; i <= end; i++) print line[i]
+    }') || return 1
   [[ -n $changes ]] || return 0
   sum=$(printf '%s\n' "$changes" | sha256sum) || return 1
   echo "${sum%% *}"
