@@ -14,24 +14,34 @@ and listens on the mDNS port.
 
 Initialize no longer asks. EnsureMdnsDiscoveryEnabled and
 OnFirewallCheckComplete, which only that answer reached, go with it, and
-so does kLoggerComponent, which only they logged with. The firewall
-check's own file stays in the build, unused, to keep the patch to the
-router. Other systems never ran this code. With the patch that starts
-no cast device discovery for pages, nothing starts discovery on Windows,
-where the cast sink service always waits for a user's interaction. The
-Media Router stays, so pages read the Presentation API and Remote
-Playback as before.
+so does kLoggerComponent, which only they logged with; other systems
+compiled that constant and used it nowhere. The firewall check's own
+file stays in the build, unused, to keep the patch to the router.
+
+With the patch that starts no cast device discovery for pages, nothing
+starts discovery on Windows. DualMediaSinkService's StartDiscovery and
+StartMdnsDiscovery are called only by MediaRouterDesktop, in the places
+the two patches remove. The cast sink service always waits for a user's
+interaction on Windows, and the DIAL sink service waits while
+kDelayMediaSinkDiscovery is on, as it is by default.
+
+The Media Router stays, so pages read the Presentation API and Remote
+Playback as Chrome answers them on a network with no cast device. On a
+network with one, on a machine whose firewall check said yes, a page no
+longer finds the device that discovery at the start had found, and the
+browser cannot cast to it. That is the intended cost, as it is for the
+patch for pages.
 
 License: AGPL-3.0-only
 Verified-By: none in CI, which builds no Windows browser; infra/ci-runner/watch-listeners.ps1 on Windows
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../media/router/mojo/media_router_desktop.cc | 41 +++----------------
+ .../media/router/mojo/media_router_desktop.cc | 42 +++----------------
  .../media/router/mojo/media_router_desktop.h  | 12 ------
- 2 files changed, 5 insertions(+), 48 deletions(-)
+ 2 files changed, 6 insertions(+), 48 deletions(-)
 
 diff --git a/chrome/browser/media/router/mojo/media_router_desktop.cc b/chrome/browser/media/router/mojo/media_router_desktop.cc
-index 7b327cecb6959d60aecf3fa444352372f4e72d3d..7c5805abd104171423b8d784b532bd5d29941b1c 100644
+index 7b327cecb6959d60aecf3fa444352372f4e72d3d..5cb20abd05b6aebec6880e3e68e9114ac901eefc 100644
 --- a/chrome/browser/media/router/mojo/media_router_desktop.cc
 +++ b/chrome/browser/media/router/mojo/media_router_desktop.cc
 @@ -54,10 +54,6 @@
@@ -56,7 +66,7 @@ index 7b327cecb6959d60aecf3fa444352372f4e72d3d..7c5805abd104171423b8d784b532bd5d
  DesktopMediaPickerController::Params MakeDesktopPickerParams(
      content::WebContents* web_contents) {
  #if !BUILDFLAG(IS_CHROMEOS)
-@@ -154,11 +146,11 @@ void MediaRouterDesktop::Initialize() {
+@@ -154,11 +146,12 @@ void MediaRouterDesktop::Initialize() {
              &MediaRouterDesktop::OnLocalDiscoveryPermissionRejected,
              weak_factory_.GetWeakPtr()));
      InitializeMediaRouteProviders();
@@ -66,14 +76,15 @@ index 7b327cecb6959d60aecf3fa444352372f4e72d3d..7c5805abd104171423b8d784b532bd5d
 -                       weak_factory_.GetWeakPtr()));
 -#endif
 +    // Starts no discovery. Chrome on Windows starts mDNS discovery here, as
-+    // the profile is made, when its firewall would let the browser use
-+    // local ports, whatever a page does, and discovery would send mDNS
-+    // queries from the machine's own addresses, outside any Session's
-+    // proxy, and listen there.
++    // the profile is made, when its firewall check says the browser may use
++    // local ports: the firewall is off, or any rule, of any action, names
++    // the browser's program. That is whatever a page does, and discovery
++    // would send mDNS queries from the machine's own addresses, outside any
++    // Session's proxy, and listen there.
    }
  }
  
-@@ -842,29 +834,6 @@ void MediaRouterDesktop::InitializeRedirectionMediaRouteProvider() {
+@@ -842,29 +835,6 @@ void MediaRouterDesktop::InitializeRedirectionMediaRouteProvider() {
  #endif  // BUILDFLAG(ENABLE_MEDIA_REMOTING_REDIRECTION)
  }
  
