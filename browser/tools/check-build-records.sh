@@ -17,59 +17,98 @@
 #   Persona validator   XRIO_PERSONA_VALIDATOR_BUILD.txt
 #   src/xrio            the checkout's copy of browser/xrio
 #
-# A record differs where it is missing, where the file it names is, or where
-# any line differs: the inputs, the revisions compiled or a checksum. It exits
-# 0 when none differs, 3 when one does, and with any other status when it
-# could not read this directory or the checkout. It does not compare the
+# A part differs where its record is missing, where a file it names is
+# missing, or where any line differs: the inputs, the revisions compiled or a
+# checksum. It exits 0 when none differs, 3 when one does, and with any other
+# status when it could not read this directory, the checkout or a file that
+# is there, which never reads as a difference. It does not compare the
 # checkout's commits with the series, which check-series.sh does.
 set -euo pipefail
-# So that a command that fails inside $(...) fails the whole check.
-shopt -s inherit_errexit
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
 (( $# == 2 )) || die "usage: check-build-records.sh CHROMIUM_SRC VARIANT"
 src=$(chromium_src "$1")
 variant=$2
-[[ $variant =~ ^[a-z]+$ && $variant != common && $variant != win && -f $browser_dir/args/$variant.gn ]] ||
-  die "no build variant '$variant': see browser/args"
+require_variant "$variant"
 out=$src/out/xrio-$variant
 
-# Read first, with their status, so that a failure to read this directory or
-# the checkout is not taken for a record that differs.
-inputs=$(browser_input_hash "$variant")
-source_revisions "$src" >/dev/null
+# Read first, each with its status, so that a failure to read this directory
+# or the checkout is not taken for a record that differs.
+inputs=$(browser_input_hash "$variant") || die "this directory's inputs cannot be read"
+source_revisions "$src" >/dev/null || die "the checkout's revisions cannot be read"
 built=unrecorded
-if [[ -f $out/XRIO_CHROME_BUILD.txt ]]; then
-  built=$(sed -n 's/^inputs //p' "$out/XRIO_CHROME_BUILD.txt")
+if [[ -e $out/XRIO_CHROME_BUILD.txt ]]; then
+  built=$(sed -n 's/^inputs //p' "$out/XRIO_CHROME_BUILD.txt") || die "$out/XRIO_CHROME_BUILD.txt cannot be read"
   built=${built:-unrecorded}
 fi
 echo "inputs $inputs $built"
 
-# Whether a record holds what the function after it writes now. Writing it
-# fails where the file it names is missing, which differs too.
+# The native test binaries the list names, as build.sh records them.
+native_binaries() {
+  local list binary
+  list=$(<"$browser_dir/unit_tests.txt") || return 1
+  while read -r binary _; do
+    [[ -z $binary || $binary == \#* ]] && continue
+    echo "$binary"
+  done <<<"$list"
+}
+
+# Whether a record holds what the function after it would write now. A
+# record or a file it names that is missing differs; one that is there and
+# cannot be read, or a record that cannot be written for another reason,
+# stops the command.
 same_record() {
-  local record=$1 expected
-  shift
-  [[ -f $record ]] || return 1
-  expected=$("$@" 2>/dev/null) || return 1
+  local record=$1 named=$2 file expected
+  shift 2
+  [[ -e $record ]] || return 1
+  [[ -r $record ]] || die "$record cannot be read"
+  for file in $named; do
+    [[ -e $file ]] || return 1
+    [[ -r $file ]] || die "$file cannot be read"
+  done
+  expected=$("$@") || die "the record $record cannot be written again to compare it"
   [[ $(<"$record") == "$expected" ]]
 }
+
+binaries=$(native_binaries) || die "$browser_dir/unit_tests.txt cannot be read"
+native_files=
+while IFS= read -r binary; do
+  if [[ -n $binary ]]; then native_files+=" $out/$binary"; fi
+done <<<"$binaries"
+chrome_file=$(chrome_executable "$out")
+# The app bundle as a whole, which its record names on macOS.
+if building_for_mac; then chrome_file=$out/Chromium.app; fi
+
 differing=0
-if ! same_record "$out/XRIO_CHROME_BUILD.txt" chrome_build_record "$src" "$out" "$variant"; then
+# Paths in out/ are single words: the variant's name and the binaries'.
+if ! same_record "$out/XRIO_CHROME_BUILD.txt" "$chrome_file" chrome_build_record "$src" "$out" "$variant"; then
   echo chrome
   differing=1
 fi
-if ! same_record "$out/XRIO_NATIVE_TESTS_BUILD.txt" browser_native_tests_record "$src" "$out" "$variant"; then
+if ! same_record "$out/XRIO_NATIVE_TESTS_BUILD.txt" "$native_files" browser_native_tests_record "$src" "$out" "$variant"; then
   echo 'native tests'
   differing=1
 fi
-if ! same_record "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" persona_validator_build_record "$src" "$out" "$variant"; then
+if ! same_record "$out/XRIO_PERSONA_VALIDATOR_BUILD.txt" "$out/xrio_persona_validator_fixture" \
+  persona_validator_build_record "$src" "$out" "$variant"; then
   echo 'Persona validator'
   differing=1
 fi
-if ! diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null 2>&1; then
-  echo src/xrio
-  differing=1
-fi
+copy_status=0
+diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null 2>&1 || copy_status=$?
+# diff exits 1 for a difference and 2 for trouble, which a missing copy is
+# too: that one differs, any other is a read that failed.
+case $copy_status in
+  0) ;;
+  1) echo src/xrio; differing=1 ;;
+  *)
+    if [[ ! -e $src/xrio ]]; then
+      echo src/xrio
+      differing=1
+    else
+      die "the checkout's copy of browser/xrio, $src/xrio, cannot be read"
+    fi
+    ;;
+esac
 (( differing == 0 )) || exit 3

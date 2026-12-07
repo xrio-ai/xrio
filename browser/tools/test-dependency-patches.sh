@@ -50,6 +50,12 @@ done
 # dependencies do, so that every case below patches carriage returns.
 printf 'The first line of dep.\r\nIts second line.\r\n' >"$src/third_party/dep/README.md"
 printf 'The first line of other.\nIts second line.\n' >"$src/third_party/other/README.md"
+# dep has a revision before the release's, with the same README.md, so that a
+# branch can start from it and still take the series' patches.
+git -C "$src/third_party/dep" add README.md
+git -C "$src/third_party/dep" commit -q -m "An earlier revision of dep"
+echo "A file of the release's own." >"$src/third_party/dep/RELEASE.md"
+git -C "$src/third_party/dep" add RELEASE.md
 for name in dep other; do
   git -C "$src/third_party/$name" add README.md
   git -C "$src/third_party/$name" commit -q -m "The release's $name"
@@ -435,6 +441,74 @@ check "it fails, neither 0 nor 3, where a series names a patch that is not there
 rm -r "$copy/patches"
 cp -R "$work/series-patches" "$copy/patches"
 check "the checkout and the series are as they were" series_says 0 same
+
+# series_fails TEXT: check-series.sh exits with neither 0 nor 3, saying TEXT.
+series_fails() {
+  local status=0
+  "$tools/check-series.sh" "$src" >/dev/null 2>"$work/series.err" || status=$?
+  if (( status == 0 || status == 3 )) || ! grep -qF "$1" "$work/series.err"; then
+    echo "status $status"
+    cat "$work/series.err"
+    return 1
+  fi
+}
+# A commit amended inside a line's spaces alone, as a string's "two words" to
+# "twowords", builds another browser, though git patch-id --stable reads the
+# two as one patch.
+git -C "$dependency" reset -q --hard xrio~1
+commit_change "$dependency" "Another change to it" "A line of its  second patch."
+check "it names a dependency whose commit differs from its patch in spaces alone" \
+  series_says 3 "patches third_party/dep"
+git -C "$dependency" reset -q --hard "$dependency_xrio"
+# A series entry cut short to its message changes nothing, as git patch-id
+# reads it: no patch, rather than one the comparison leaves out.
+dependency_patch=$copy/patches/third_party/dep/A-change-to-the-dependency.patch
+sed '/^---$/,$d' "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" >"$dependency_patch"
+check "it fails where a series entry changes nothing" series_fails "changes nothing"
+cp "$work/series-patches/third_party/dep/A-change-to-the-dependency.patch" "$dependency_patch"
+# A merge that takes back a patch's change, from a side branch of the
+# release with a commit that changes nothing: no patch holds what it builds.
+git -C "$src" switch -q -c side "refs/tags/$version"
+git -C "$src" commit -q --allow-empty -m "A side commit" -m "$trailers"
+git -C "$src" switch -q xrio
+git -C "$src" merge -q --no-ff --no-commit side
+git -C "$src" checkout -q side -- .
+git -C "$src" rm -q --cached README.md
+rm "$src/README.md"
+git -C "$src" commit -q -m "A merge that takes back src's patch" -m "$trailers"
+check "it names src for a branch that holds a merge" series_says 3 "patches src"
+check "and says so" grep -qF "the xrio branch of $src holds a merge" "$work/series.err"
+git -C "$src" reset -q --hard "$src_xrio"
+git -C "$src" branch -q -D side
+# The dependency's patches on a revision before the one the release pins,
+# which holds other files under the same patches.
+git -C "$dependency" switch -q -c xrio-earlier "$dependency_pinned~1"
+git -C "$dependency" cherry-pick "$dependency_pinned..$dependency_xrio" >/dev/null
+git -C "$dependency" branch -q -f xrio xrio-earlier
+check "it names a dependency whose branch starts from another revision" series_says 3 "patches third_party/dep"
+check "and says so" grep -qF "the xrio branch of $dependency does not start from $dependency_pinned" "$work/series.err"
+git -C "$dependency" branch -q -f xrio "$dependency_xrio"
+git -C "$dependency" switch -q xrio
+git -C "$dependency" branch -q -D xrio-earlier
+check "the branches hold the series again" series_says 0 same
+# A binary file, which export.sh writes with its whole blob ids and import.sh
+# applies: the series still holds the branch it was exported from.
+printf 'A binary file\000\001\002\n' >"$src/fixture.bin"
+git -C "$src" add fixture.bin
+git -C "$src" commit -q -m "A binary file" -m "A change made by browser/tools/test-dependency-patches.sh." -m "$trailers"
+check "export.sh writes the binary change" "$tools/export.sh" "$src"
+check "check-series.sh reads the branch as its series" series_says 0 same
+check "import.sh applies it again" "$tools/import.sh" "$src"
+check "check-series.sh reads the imported branch as its series" series_says 0 same
+git -C "$src" reset -q --hard "$src_xrio"
+rm -r "$copy/patches"
+cp -R "$work/series-patches" "$copy/patches"
+check "the checkout and the series are as they were again" series_says 0 same
+# Personal git settings change how a diff is shown, never what a commit
+# holds: with them, the branches still read as their series.
+printf '[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n\talgorithm = histogram\n' >"$work/personal.gitconfig"
+check "personal git settings leave the comparison as it was" \
+  env GIT_CONFIG_GLOBAL="$work/personal.gitconfig" "$tools/check-series.sh" "$src"
 
 echo "== sync.sh"
 dependency_xrio=$(git -C "$dependency" rev-parse xrio)

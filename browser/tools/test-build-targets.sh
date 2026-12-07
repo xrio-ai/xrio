@@ -296,6 +296,35 @@ if "$work/browser/tools/check-build-records.sh" "$src" common >"$work/records.lo
   die "check-build-records.sh took a variant that is none"
 fi
 grep -qF "no build variant 'common'" "$work/records.log" || { cat "$work/records.log" >&2; die "the variant that is none was refused for another reason"; }
+# A missing file of the copy of our code differs; one that is there but
+# cannot be read is a failure to read, never a difference that would send a
+# caller to build again. So is a record that cannot be read.
+records_fail() {
+  local status=0
+  "$work/browser/tools/check-build-records.sh" "$src" release >"$work/records.log" 2>&1 || status=$?
+  if (( status == 0 || status == 3 )) || ! grep -qF "$1" "$work/records.log"; then
+    cat "$work/records.log" >&2
+    die "check-build-records.sh exited $status where it could not read: $1"
+  fi
+}
+copied_header=$src/xrio/common/persona.h
+rm "$copied_header"
+records_say 3 src/xrio
+cp -p "$work/browser/xrio/common/persona.h" "$copied_header"
+records_say 0
+chmod 000 "$copied_header"
+if [[ -r $copied_header ]]; then
+  echo "skipped: an unreadable file, which this user reads all the same"
+else
+  records_fail "cannot be read"
+  chmod 000 "$release_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+  chmod u+r "$copied_header"
+  records_fail "XRIO_PERSONA_VALIDATOR_BUILD.txt cannot be read"
+  chmod u+r "$release_out/XRIO_PERSONA_VALIDATOR_BUILD.txt"
+fi
+rm -f "$copied_header"
+cp -p "$work/browser/xrio/common/persona.h" "$copied_header"
+records_say 0
 
 # --out names the output folder in out/, by its name alone: a path, a name
 # that starts with a dot or a dash, or none, is refused before anything is

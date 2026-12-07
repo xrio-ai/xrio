@@ -398,6 +398,14 @@ copy_xrio() {
   (( status == 0 )) || die "rsync could not copy browser/xrio into $src (exit status $status)"
 }
 
+# Fails unless a name is a build variant: a file in browser/args whose
+# settings are added to args/common.gn. common.gn and the target systems'
+# files are added to every variant, and are none themselves.
+require_variant() {
+  [[ $1 =~ ^[a-z]+$ && $1 != common && $1 != win && -f $browser_dir/args/$1.gn ]] ||
+    die "no build variant '$1': see browser/args"
+}
+
 # The browser/args files a build of a variant for a target system takes, in
 # the order build.sh writes them: common.gn, the variant's, then win.gn for a
 # Windows build.

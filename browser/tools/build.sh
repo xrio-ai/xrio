@@ -85,10 +85,7 @@ else
   targets=(chrome xrio/common:xrio_persona_validator_fixture content_unittests)
 fi
 
-# args/common.gn and the target systems' files are added to every variant,
-# and are none themselves.
-[[ $variant =~ ^[a-z]+$ && $variant != common && $variant != win && -f $browser_dir/args/$variant.gn ]] ||
-  die "no build variant '$variant': see browser/args"
+require_variant "$variant"
 version=$(pinned_version)
 actual=$(source_version "$src")
 [[ $actual == "$version" ]] || die "the checkout's source is $actual, not the pinned $version: run sync.sh"
@@ -253,7 +250,9 @@ fi
 # yet exported, still builds, and leaves no record of its own or of a build
 # before it for staging, an ASan run or pack.py to take.
 series_status=0
-series=$(bash "$(dirname "$0")/check-series.sh" "$src" 2>/dev/null) || series_status=$?
+# Its error output, which says what differs or what could not be read, goes
+# to the build's log.
+series=$(bash "$(dirname "$0")/check-series.sh" "$src") || series_status=$?
 case $series_status in
   0) recording=true ;;
   3)
