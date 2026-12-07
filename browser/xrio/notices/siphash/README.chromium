@@ -1,0 +1,12 @@
+Name: SipHash
+URL: https://github.com/veorq/SipHash
+Version: N/A
+License: CC0-1.0
+License File: /v8/third_party/siphash/LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+V8 compiles HalfSipHash from v8/third_party/siphash. Chromium's license
+tool does not look inside V8's third_party folder, and that folder has no
+README.chromium, so this entry adds it with V8's copy of its license.

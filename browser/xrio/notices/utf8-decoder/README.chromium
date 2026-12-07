@@ -1,0 +1,13 @@
+Name: DFA UTF-8 Decoder
+URL: http://bjoern.hoehrmann.de/utf-8/decoder/dfa/
+Version: N/A
+License: MIT
+License File: /v8/third_party/utf8-decoder/LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+V8 compiles this decoder from v8/third_party/utf8-decoder. Chromium's
+license tool does not look inside V8's third_party folder, so this entry
+adds it with V8's copy of its license, and the name and URL V8's
+README.v8 gives it.

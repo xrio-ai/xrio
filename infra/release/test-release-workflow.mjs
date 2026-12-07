@@ -6,7 +6,7 @@
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
 // 2. the workflow gives no permission, and each job names its own: files,
-//    sign and macos read contents alone; draft writes contents alone, to
+//    list, sign and macos read contents alone; draft writes contents alone, to
 //    make the draft and upload to it; attest holds id-token and attestations
 //    alone, and no other job holds either; upload-list writes contents
 //    alone; remove-artifacts writes actions alone, and no other job holds
@@ -33,17 +33,18 @@
 //    actions get it through their own inputs, which default to it: no test
 //    of this file can see that, and actions/checkout's
 //    persist-credentials: false keeps it out of Git's settings;
-// 6. files and draft each gather the files by one step that runs
+// 6. files and list each gather the files by one step that runs
 //    gather-release.sh alone, which checks the tag and runs
 //    release-files.sh; files gives that step's output sums as its own, and
 //    draft gives as its output sums the SHA256SUMS it uploads, by a step
-//    that runs whatever the release holds, after the signed macOS archive
-//    is put in place and before the upload; no step runs
-//    release-files.sh itself; draft
-//    writes the list with write-release-list.ts, and uploads it as the
-//    list's unsigned text with the files it gathered, the location
-//    database's credit among them, by a step that gives the upload the run's
-//    commit and the release the list was written on;
+//    that runs whatever the release holds, after it has checked the files
+//    list handed on and before the upload; no step runs release-files.sh
+//    itself; list writes the list with write-release-list.ts, as the list's
+//    unsigned text among the files it gathered, the location database's
+//    credit among them, once the signed macOS archive is in place, and
+//    draft uploads every file list handed on, by a step that gives the
+//    upload the run's commit and the release the list was written on, as
+//    list's output earlier;
 // 7. one release run at a time, whatever its tag, and none in progress
 //    cancelled. GitHub keeps one run waiting in a group: a newer one replaces
 //    it, which then made no draft, so its tag is pushed again;
@@ -83,23 +84,56 @@
 //    answer, unless the run was cancelled, while the repository is public;
 // 12. the macOS archive goes from files to macos as the artifact
 //    macos-unsigned, with its name and SHA-256 as files' outputs macos and
-//    macos-sha256, and the signed app from macos to draft as macos-signed,
-//    with its SHA-256 as macos's output sha256; draft runs after both, once
+//    macos-sha256, and the signed app from macos to list as macos-signed,
+//    with its SHA-256 as macos's output sha256; list runs after both, once
 //    files has passed and macos has passed or been skipped, gathers the
 //    files again and refuses archives other than those files gathered, by
 //    their SHA256SUMS, takes the signed app only when files names a macOS
 //    archive, checks it against macos's SHA-256, and puts a macOS archive in
 //    place only from it, by place-signed-mac.sh, given the gathered files,
 //    the name files gave and the checked app.
-// 13. remove-artifacts runs on a runner GitHub hosts, after files, macos
-//    and draft, whatever they did, and runs one step, no action and so no
-//    checkout, which deletes the run's two macOS artifacts: run here against
-//    a stand-in for gh, it deletes both, and when listing or deleting the
-//    first fails, still deletes the second, and ends in failure.
-// Rules 1 to 9 and 11 to 13 each fail here when an edit below breaks them,
+// 13. remove-artifacts runs on a runner GitHub hosts, after files, macos,
+//    list and draft, whatever they did, and runs one step, no action and so
+//    no checkout, which deletes the run's three artifacts that hold the
+//    release's archives, the two macOS ones and release-files, then lists
+//    each name again until none is listed: run here against a stand-in for
+//    gh, it deletes all three; when listing or deleting one fails, still
+//    deletes the others, and ends in failure; passes when a deleted artifact
+//    is still listed for a while; and fails when one is listed after every
+//    read;
+// 14. the job that can write the repository's contents takes the release
+//    from the job that installs as data alone: list, on our own runner,
+//    reads contents alone and hands draft every file draft uploads, with
+//    the release's notes, as the artifact release-files, with a manifest of
+//    their SHA-256s whose own SHA-256 is its output manifest; draft runs on
+//    a runner GitHub hosts after list, once list has passed, uses no action
+//    but checkout, of upload-draft.sh and github-api.sh alone, and the two
+//    that move artifacts, and checks what it took before anything else
+//    reads it; and, when the artifact cannot be taken, as when only the
+//    failed jobs are run again after remove-artifacts deleted it, says to
+//    run the release again whole, and every job uploads each artifact with
+//    overwrite, so that running it again whole replaces one an earlier
+//    attempt left. Run here, list's step writes a manifest
+//    that names each file it hands on, and draft's step passes what list
+//    made and refuses a changed file, a file the manifest does not name, a
+//    file it names that is missing, and a SHA-256 of another manifest, or
+//    none; and refuses a manifest that names a path outside the artifact
+//    before sha256sum reads any path the manifest names.
+// Rules 1 to 9 and 11 to 14 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -138,8 +172,9 @@ const afterDraft = "!cancelled() && needs.draft.result == 'success'"
 const attestCondition = `\${{ ${afterDraft} && ${isPublic} }}`
 const signCondition = `\${{ ${afterDraft} }}`
 const uploadListCondition = `\${{ ${afterDraft} && needs.sign.result == 'success' }}`
-const draftCondition =
+const listCondition =
   "${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}"
+const draftCondition = "${{ !cancelled() && needs.list.result == 'success' }}"
 
 // A tag filter pattern as GitHub reads one, matched against the whole tag,
 // for the part of its syntax the workflow uses: a class in brackets, + for
@@ -189,6 +224,10 @@ const stringsOf = (value) => {
 const secretsEnv = (names) => Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`]))
 // How many times <read> names the secrets context, in any letter case.
 const secretsNamed = (read) => (read.match(/\bsecrets\b/giu) ?? []).length
+// Our own runner, which mounts the folders builds are packed into.
+const ourRunner = ["self-hosted", "linux", "x64", "xrio-bench"]
+// The name of draft's step that checks what list handed on.
+const handOffCheckName = "Check the release's files against the manifest list gave"
 // Whether <job> runs on a runner GitHub hosts, used for one job and discarded:
 // a Linux one, or with <system> macos, a macOS one.
 const hosted = (job, system = "ubuntu") =>
@@ -199,9 +238,12 @@ const artifact = (job, action, name) =>
 
 // A stand-in for gh, for the step of remove-artifacts, which answers the
 // exact calls alone, of the run o/r's run 7, and fails any other: each
-// artifact's name lists one id of this run's, 1 for macos-unsigned and 2
-// for macos-signed; a deletion records its id; and a call whose arguments
-// match FAKE_FAILS fails.
+// artifact's name lists one id of this run's, 1 for macos-unsigned, 2 for
+// macos-signed and 3 for release-files, until it is deleted; a deletion
+// records its id, but for an id matching FAKE_STAYS, which stays listed; a
+// deleted id is still listed the first two times its name is listed again
+// when FAKE_LATE is set; and a call whose arguments match FAKE_FAILS fails.
+// The stand-in for sleep returns at once.
 const standIns = mkdtempSync(join(tmpdir(), "test-release-workflow-"))
 process.on("exit", () => rmSync(standIns, { recursive: true, force: true }))
 writeFileSync(
@@ -209,34 +251,49 @@ writeFileSync(
   [
     "#!/usr/bin/env bash",
     "if [[ -n $FAKE_FAILS && \"$*\" =~ $FAKE_FAILS ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
+    "listed() {",
+    "  if ! grep -qx \"$1\" \"$FAKE_DELETED\" 2>/dev/null; then echo \"$1\"; return; fi",
+    "  [[ -n $FAKE_LATE ]] || return 0",
+    "  echo \"$1\" >>\"$FAKE_DELETED.reads\"",
+    "  (($(grep -cx \"$1\" \"$FAKE_DELETED.reads\") <= 2)) && echo \"$1\" || true",
+    "}",
     "case \"$*\" in",
-    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-unsigned --jq .artifacts[].id\") echo 1 ;;",
-    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-signed --jq .artifacts[].id\") echo 2 ;;",
-    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12]) last=${!#} && echo \"${last##*/}\" >>\"$FAKE_DELETED\" ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-unsigned --jq .artifacts[].id\") listed 1 ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-signed --jq .artifacts[].id\") listed 2 ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=release-files --jq .artifacts[].id\") listed 3 ;;",
+    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[123])",
+    "    last=${!#} && id=${last##*/}",
+    "    if [[ -z $FAKE_STAYS || ! $id =~ $FAKE_STAYS ]]; then echo \"$id\" >>\"$FAKE_DELETED\"; fi",
+    "    ;;",
     "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
     "esac",
     ""
   ].join("\n")
 )
 chmodSync(join(standIns, "gh"), 0o755)
-// The step's script <run>, as GitHub runs it, under bash -e, with the calls
-// matching <fails> failing: the ids it deleted, joined, and its status. Each
-// is run once, since most edits leave the step's text as it is.
+writeFileSync(join(standIns, "sleep"), "#!/usr/bin/env bash\n")
+chmodSync(join(standIns, "sleep"), 0o755)
+// The step's script <run>, as GitHub runs it, under bash -e, with the
+// stand-in's <fake> settings: the ids it deleted, joined, and its status.
+// Each is run once, since most edits leave the step's text as it is.
 const deletionRuns = new Map()
-const deletionRun = (run, fails) => {
-  const key = JSON.stringify([run, fails])
-  if (!deletionRuns.has(key)) deletionRuns.set(key, freshDeletionRun(run, fails))
+const deletionRun = (run, fake) => {
+  const key = JSON.stringify([run, fake])
+  if (!deletionRuns.has(key)) deletionRuns.set(key, freshDeletionRun(run, fake))
   return deletionRuns.get(key)
 }
-const freshDeletionRun = (run, fails) => {
+const freshDeletionRun = (run, fake) => {
   const deleted = join(standIns, "deleted")
   rmSync(deleted, { force: true })
+  rmSync(`${deleted}.reads`, { force: true })
   const result = spawnSync("bash", ["-e", "-c", run], {
     env: {
       PATH: `${standIns}:${process.env.PATH}`,
       GITHUB_REPOSITORY: "o/r",
       GITHUB_RUN_ID: "7",
-      FAKE_FAILS: fails,
+      FAKE_FAILS: fake.fails ?? "",
+      FAKE_STAYS: fake.stays ?? "",
+      FAKE_LATE: fake.late ? "1" : "",
       FAKE_DELETED: deleted
     },
     encoding: "utf8"
@@ -249,13 +306,133 @@ const freshDeletionRun = (run, fails) => {
   }
   return { deleted: ids, status: result.status }
 }
-// Each case of the step: the calls that fail, the ids then deleted, and its status.
+// Each case of the step: the stand-in's settings, the ids then deleted, and its status.
 const deletions = [
-  ["", "1,2", 0],
-  ["artifacts/1$", "2", 1],
-  ["name=macos-unsigned", "2", 1],
-  ["artifacts/2$", "1", 1]
+  { fake: {}, deleted: "1,2,3", status: 0 },
+  { fake: { fails: "artifacts/1$" }, deleted: "2,3", status: 1 },
+  { fake: { fails: "name=macos-unsigned" }, deleted: "2,3", status: 1 },
+  { fake: { fails: "artifacts/2$" }, deleted: "1,3", status: 1 },
+  { fake: { fails: "artifacts/3$" }, deleted: "1,2", status: 1 },
+  { fake: { fails: "name=release-files" }, deleted: "1,2", status: 1 },
+  { fake: { late: true }, deleted: "1,2,3", status: 0 },
+  { fake: { stays: "^3$" }, deleted: "1,2", status: 1 }
 ]
+
+// A run of a step's script <run> under bash -e, as GitHub runs it, with
+// RUNNER_TEMP at <temp> and the env <env>: its status, and what it wrote to
+// GITHUB_OUTPUT.
+const stepRun = (run, temp, env = {}) => {
+  const output = join(temp, "github-output")
+  rmSync(output, { force: true })
+  const result = spawnSync("bash", ["-e", "-c", run], {
+    env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...env },
+    encoding: "utf8"
+  })
+  let written = ""
+  try {
+    written = readFileSync(output, "utf8")
+  } catch {
+    written = ""
+  }
+  return { status: result.status, output: written }
+}
+// The release's files as gather-release.sh leaves them, in <temp>.
+const gathered = (temp) => {
+  mkdirSync(join(temp, "release"))
+  for (const name of ["xrio-browser-1.2.3.4-linux-x64.tar.xz", "SHA256SUMS", "release-list.unsigned.json"]) {
+    writeFileSync(join(temp, "release", name), `${name}\n`)
+  }
+  writeFileSync(join(temp, "notes.md"), "notes\n")
+}
+// A stand-in for sha256sum, first on PATH, which records each call's
+// arguments in FAKE_SHA_CALLS and then runs the real one.
+const realSha256sum = spawnSync("bash", ["-c", "command -v sha256sum"], { encoding: "utf8" }).stdout.trim()
+const shaStandIns = join(standIns, "sha256sum-stand-in")
+mkdirSync(shaStandIns)
+writeFileSync(
+  join(shaStandIns, "sha256sum"),
+  `#!/usr/bin/env bash\necho "$*" >>"$FAKE_SHA_CALLS"\nexec ${JSON.stringify(realSha256sum)} "$@"\n`
+)
+chmodSync(join(shaStandIns, "sha256sum"), 0o755)
+// Rule 14's cases of draft's check, each a change to what list made: what it
+// does, the change, and the SHA-256 it is given in place of list's, if any.
+const handOffs = [
+  { what: "a file changed", change: (handed) => appendFileSync(join(handed, "release", "SHA256SUMS"), "more\n") },
+  {
+    what: "a file the manifest does not name",
+    change: (handed) => writeFileSync(join(handed, "release", "extra.tar.xz"), "")
+  },
+  { what: "a file it names missing", change: (handed) => rmSync(join(handed, "notes.md")) },
+  { what: "another manifest's SHA-256", change: () => {}, given: "0".repeat(64) },
+  { what: "no SHA-256", change: () => {}, given: "" }
+]
+// What rule 14 finds when list's manifest step <write> and draft's check
+// <check> are run: list's on gathered files, draft's on what it made, as
+// made and changed by each case above.
+const handOffRuns = new Map()
+const handOffProblems = (write, check) => {
+  const key = JSON.stringify([write, check])
+  if (!handOffRuns.has(key)) handOffRuns.set(key, freshHandOffProblems(write, check))
+  return handOffRuns.get(key)
+}
+const freshHandOffProblems = (write, check) => {
+  const found = []
+  const listTemp = mkdtempSync(join(standIns, "list-"))
+  gathered(listTemp)
+  const written = stepRun(write, listTemp)
+  const sum = written.output.match(/^sha256=([0-9a-f]{64})$/mu)?.[1]
+  const handed = join(listTemp, "handed")
+  let manifest = ""
+  try {
+    manifest = readFileSync(join(handed, "manifest"), "utf8")
+  } catch {
+    manifest = ""
+  }
+  const names = manifest.trim().split("\n").map((line) => line.replace(/^[0-9a-f]{64} {2}/u, "")).toSorted()
+  const expected = [
+    "./notes.md",
+    "./release/SHA256SUMS",
+    "./release/release-list.unsigned.json",
+    "./release/xrio-browser-1.2.3.4-linux-x64.tar.xz"
+  ]
+  if (written.status !== 0 || sum === undefined || JSON.stringify(names) !== JSON.stringify(expected)) {
+    return ["14: list's manifest step does not name every file it hands on, with its own SHA-256 as output"]
+  }
+  const checked = (change, given) => {
+    const draftTemp = mkdtempSync(join(standIns, "draft-"))
+    cpSync(handed, join(draftTemp, "handed"), { recursive: true })
+    change(join(draftTemp, "handed"))
+    return stepRun(check, draftTemp, { SHA256: given ?? sum }).status
+  }
+  if (checked(() => {}) !== 0) found.push("14: draft's check refuses what list made")
+  for (const { what, change, given } of handOffs) {
+    if (checked(change, given) === 0) found.push(`14: draft's check passes ${what}`)
+  }
+  // A manifest that also names a file outside the artifact, with the SHA-256
+  // of that manifest given, as a job list that wrote both could give them.
+  const draftTemp = mkdtempSync(join(standIns, "draft-"))
+  cpSync(handed, join(draftTemp, "handed"), { recursive: true })
+  writeFileSync(join(draftTemp, "outside"), "outside\n")
+  const outsideSum = createHash("sha256").update("outside\n").digest("hex")
+  appendFileSync(join(draftTemp, "handed", "manifest"), `${outsideSum}  ../outside\n`)
+  const outsideManifest = createHash("sha256").update(readFileSync(join(draftTemp, "handed", "manifest"))).digest("hex")
+  const calls = join(draftTemp, "sha256sum-calls")
+  const outside = stepRun(check, draftTemp, {
+    SHA256: outsideManifest,
+    PATH: `${shaStandIns}:${process.env.PATH}`,
+    FAKE_SHA_CALLS: calls
+  })
+  let called = ""
+  try {
+    called = readFileSync(calls, "utf8")
+  } catch {
+    called = ""
+  }
+  if (outside.status === 0 || called.split("\n").includes("--check --strict manifest")) {
+    found.push("14: draft's check reads the paths a manifest names before it holds them to the artifact's files")
+  }
+  return found
+}
 
 const problems = (text) => {
   const found = []
@@ -291,7 +468,7 @@ const problems = (text) => {
   // 2. Permissions.
   if (JSON.stringify(workflow.permissions) !== "{}") found.push("2: the workflow gives a permission")
   const permissions = (name) => JSON.stringify(jobs[name]?.permissions ?? null)
-  for (const name of ["files", "sign", "macos"]) {
+  for (const name of ["files", "list", "sign", "macos"]) {
     if (permissions(name) !== JSON.stringify({ "contents": "read" })) found.push(`2: ${name} holds other permissions`)
   }
   if (permissions("draft") !== JSON.stringify({ "contents": "write" })) found.push("2: draft holds other permissions")
@@ -401,31 +578,39 @@ const problems = (text) => {
 
   // 6. What is gathered, and what is uploaded.
   const runsOf = (name) => (jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n")
-  const runs = runsOf("draft")
+  const runs = runsOf("list")
   const gatherRun =
     "bash infra/release/gather-release.sh \"$TAG\" \"/opt/xrio/releases/$TAG\" \"$RUNNER_TEMP/release\" \\\n"
     + "  \"$RUNNER_TEMP/notes.md\" \"$GITHUB_OUTPUT\" >"
-  for (const name of ["files", "draft"]) {
+  for (const name of ["files", "list"]) {
     const gathering = (jobs[name]?.steps ?? []).find((step) => step.id === "gather") ?? {}
-    if (
-      !(gathering.run ?? "").startsWith(gatherRun) || gathering.env?.TAG !== "${{ github.ref_name }}"
-      || jobs[name]?.outputs?.sums !== `\${{ steps.${name === "draft" ? "sums" : "gather"}.outputs.sums }}`
-    ) {
-      found.push(`6: ${name} does not gather the files with gather-release.sh, or give its sums`)
+    if (!(gathering.run ?? "").startsWith(gatherRun) || gathering.env?.TAG !== "${{ github.ref_name }}") {
+      found.push(`6: ${name} does not gather the files with gather-release.sh`)
     }
   }
+  if (jobs.files?.outputs?.sums !== "${{ steps.gather.outputs.sums }}") found.push("6: files does not give its sums")
+  if (jobs.draft?.outputs?.sums !== "${{ steps.sums.outputs.sums }}") found.push("6: draft does not give its sums")
   const draftOrder = jobs.draft?.steps ?? []
   const sumsStep = draftOrder.find((step) => step.id === "sums") ?? {}
-  const sumsRun =
-    "{\n  echo \"sums<<SHA256SUMS\"\n  cat \"$RUNNER_TEMP/release/SHA256SUMS\"\n  echo SHA256SUMS\n} >>\"$GITHUB_OUTPUT\""
-  const placedAt = draftOrder.findIndex((step) => step.name === "Put the signed macOS archive in place")
+  const sumsRun = "{\n  echo \"sums<<SHA256SUMS\"\n  cat \"$RUNNER_TEMP/handed/release/SHA256SUMS\"\n"
+    + "  echo SHA256SUMS\n} >>\"$GITHUB_OUTPUT\""
+  const checkedAt = draftOrder.findIndex((step) => step.name === handOffCheckName)
   const sumsAt = draftOrder.indexOf(sumsStep)
   const uploadAt = draftOrder.findIndex((step) => step.id === "upload")
   if (
-    sumsStep.if !== undefined || (sumsStep.run ?? "").trim() !== sumsRun || placedAt === -1 || sumsAt <= placedAt
+    sumsStep.if !== undefined || (sumsStep.run ?? "").trim() !== sumsRun || checkedAt === -1 || sumsAt <= checkedAt
     || uploadAt <= sumsAt
   ) {
-    found.push("6: draft does not give the SHA256SUMS it uploads, once the signed macOS archive is in place")
+    found.push("6: draft does not give the SHA256SUMS it uploads, once it has checked what list gave")
+  }
+  const listOrder = jobs.list?.steps ?? []
+  const listPlacedAt = listOrder.findIndex((step) => step.name === "Put the signed macOS archive in place")
+  const listWrittenAt = listOrder.findIndex((step) =>
+    (step.run ?? "").includes("packages/engine/scripts/write-release-list.ts")
+  )
+  const handedAt = listOrder.findIndex((step) => step.id === "manifest")
+  if (listPlacedAt === -1 || listWrittenAt <= listPlacedAt || handedAt <= listWrittenAt) {
+    found.push("6: list does not write the list once the signed macOS archive is in place, and before the hand-off")
   }
   for (const [name, job] of Object.entries(jobs)) {
     if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
@@ -439,10 +624,24 @@ const problems = (text) => {
     found.push("6: the list is not written among the release's files as its unsigned text")
   }
   const upload = (jobs.draft?.steps ?? []).filter((step) => (step.run ?? "").includes("infra/release/upload-draft.sh"))
-  if (upload.length !== 1 || !upload[0].run.includes(" \"$RUNNER_TEMP/release\"/* >\"$RUNNER_TEMP/draft\"\n")) {
+  if (
+    upload.length !== 1
+    || !upload[0].run.includes(
+      "\"$RUNNER_TEMP/handed/notes.md\" \"$RUNNER_TEMP/handed/release\"/* >\"$RUNNER_TEMP/draft\"\n"
+    )
+  ) {
     found.push("6: not every gathered file is uploaded")
   }
-  if (upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$(<\"$RUNNER_TEMP/earlier\")\"")) {
+  const earlier = (jobs.list?.steps ?? []).find((step) => step.id === "earlier") ?? {}
+  if (
+    upload.length !== 1 || !upload[0].run.includes("\"$TAG\" \"$GITHUB_SHA\" \"$EARLIER\" \\\n")
+    || upload[0].env?.EARLIER !== "${{ needs.list.outputs.earlier }}"
+    || jobs.list?.outputs?.earlier !== "${{ steps.earlier.outputs.earlier }}"
+    || !(earlier.run ?? "").includes(
+      "earlier-list.sh \"$GITHUB_REPOSITORY\" \"$RUNNER_TEMP/earlier-list.json\" >\"$RUNNER_TEMP/earlier\"\n"
+        + "echo \"earlier=$(<\"$RUNNER_TEMP/earlier\")\" >>\"$GITHUB_OUTPUT\""
+    )
+  ) {
     found.push("6: the upload is not given the run's commit and the release the list was written on")
   }
 
@@ -492,10 +691,10 @@ const problems = (text) => {
   const draftSteps = draft.steps ?? []
   const listText = artifact(draft, "upload", "release-list-text")
   if (
-    listText.length !== 1 || listText[0].with.path !== "${{ runner.temp }}/release/release-list.unsigned.json"
+    listText.length !== 1 || listText[0].with.path !== "${{ runner.temp }}/handed/release/release-list.unsigned.json"
     || draft.outputs?.list !== "${{ steps.list.outputs.sha256 }}"
     || !(draftSteps.find((step) => step.id === "list")?.run ?? "").includes(
-      "sha256sum \"$RUNNER_TEMP/release/release-list.unsigned.json\""
+      "sha256sum \"$RUNNER_TEMP/handed/release/release-list.unsigned.json\""
     )
   ) {
     found.push("9: draft does not give the list's text and its SHA-256 to sign")
@@ -613,42 +812,43 @@ const problems = (text) => {
     macos.outputs?.sha256 !== "${{ steps.give.outputs.sha256 }}"
     || give?.id !== "give" || !give.run.includes("\necho \"sha256=${sum%% *}\" >>\"$GITHUB_OUTPUT\"")
   ) {
-    found.push("12: macos does not take the archive files gave, or give draft the signed app and its SHA-256")
+    found.push("12: macos does not take the archive files gave, or give list the signed app and its SHA-256")
   }
-  const gather = draftSteps.find((step) => step.id === "gather") ?? {}
+  const list = jobs.list ?? {}
+  const listSteps = list.steps ?? []
+  const gather = listSteps.find((step) => step.id === "gather") ?? {}
   if (
-    JSON.stringify(draft.needs) !== JSON.stringify(["files", "macos"]) || draft.if !== draftCondition
+    JSON.stringify(list.needs) !== JSON.stringify(["files", "macos"]) || list.if !== listCondition
     || gather.env?.GATHERED !== "${{ needs.files.outputs.sums }}"
     || !(gather.run ?? "").includes("\n[[ $(<\"$RUNNER_TEMP/release/SHA256SUMS\") == \"$GATHERED\" ]] || {\n")
   ) {
-    found.push("12: draft does not wait for files and macos, or uploads archives other than those files gathered")
+    found.push("12: list does not wait for files and macos, or hands on archives other than those files gathered")
   }
-  const taken = artifact(draft, "download", "macos-signed")
-  const checked = draftSteps.find((step) =>
-    (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict")
-  )
-  const placed = draftSteps.find((step) => step.name === "Put the signed macOS archive in place")
+  const taken = artifact(list, "download", "macos-signed")
+  const checked = listSteps.find((step) => (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict"))
+  const placed = listSteps.find((step) => step.name === "Put the signed macOS archive in place")
   const placeRun = "bash infra/release/place-signed-mac.sh \"$RUNNER_TEMP/release\" \"$MACOS\" \\\n"
     + "  \"$RUNNER_TEMP/macos-signed/macos-signed.tar\""
-  const order = [gather, taken[0], checked, placed].map((step) => draftSteps.indexOf(step))
+  const order = [gather, taken[0], checked, placed].map((step) => listSteps.indexOf(step))
   if (
     taken.length !== 1 || [taken[0], checked, placed].some((step) => step?.if !== hasMacos)
     || checked.env?.SHA256 !== "${{ needs.macos.outputs.sha256 }}"
     || (placed?.run ?? "").trim() !== placeRun || placed.env?.MACOS !== "${{ needs.files.outputs.macos }}"
     || order.some((index, at) => index === -1 || (at > 0 && index <= order[at - 1]))
   ) {
-    found.push("12: draft puts a macOS archive in place other than from the signed app macos gave, checked")
+    found.push("12: list puts a macOS archive in place other than from the signed app macos gave, checked")
   }
 
   // 13. The macOS artifacts deleted.
   const remove = jobs["remove-artifacts"] ?? {}
   const removeSteps = remove.steps ?? []
   if (
-    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "draft"])
+    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "list", "draft"])
     || remove.if !== "always()"
   ) {
     found.push(
-      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos and draft, whatever they did"
+      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos, list and draft, "
+        + "whatever they did"
     )
   }
   const deletion = removeSteps[0]?.run ?? ""
@@ -656,17 +856,71 @@ const problems = (text) => {
     found.push("13: remove-artifacts runs more than one step, or an action")
   }
   // What the step does, run as GitHub runs it, against the stand-in gh.
-  for (const [fails, deleted, status] of deletions) {
-    const ran = deletionRun(deletion, fails)
+  for (const { fake, deleted, status } of deletions) {
+    const ran = deletionRun(deletion, fake)
     if (ran.deleted !== deleted || ran.status !== status) {
       found.push(
-        `13: remove-artifacts, with ${fails || "no call"} failing, deleted ${
+        `13: remove-artifacts, with the stand-in's ${JSON.stringify(fake)}, deleted ${
           ran.deleted || "nothing"
         } and ended ${ran.status}, `
           + `not ${deleted} and ${status}`
       )
     }
   }
+
+  // 14. The hand-off from list to draft.
+  if (JSON.stringify(list["runs-on"]) !== JSON.stringify(ourRunner)) {
+    found.push("14: list runs on another runner than our own, which mounts the release's folder")
+  }
+  const manifestStep = listSteps.find((step) => step.id === "manifest") ?? {}
+  const handedFiles = artifact(list, "upload", "release-files")
+  if (
+    list.outputs?.manifest !== "${{ steps.manifest.outputs.sha256 }}" || handedFiles.length !== 1
+    || handedFiles[0].with.path !== "${{ runner.temp }}/handed"
+    || listSteps.indexOf(handedFiles[0]) !== listSteps.indexOf(manifestStep) + 1
+  ) {
+    found.push("14: list does not hand on the folder its manifest names, with the manifest's SHA-256 as output")
+  }
+  if (!hosted(draft) || draft.needs !== "list" || draft.if !== draftCondition) {
+    found.push("14: draft runs other than on a runner GitHub hosts, after list, once list has passed")
+  }
+  const draftUses = draftSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
+  if (
+    JSON.stringify(draftUses)
+      !== JSON.stringify(["actions/checkout", "actions/download-artifact", "actions/upload-artifact"])
+  ) {
+    found.push(`14: draft uses other actions than checkout and the artifacts': ${draftUses.join(", ")}`)
+  }
+  const draftCheckout = draftSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
+  if (
+    draftCheckout["sparse-checkout"] !== "infra/release/upload-draft.sh\ninfra/release/github-api.sh\n"
+    || draftCheckout["sparse-checkout-cone-mode"] !== false || draftCheckout["persist-credentials"] !== false
+  ) {
+    found.push("14: draft checks out more than upload-draft.sh and github-api.sh, or keeps the token in Git's settings")
+  }
+  const handedTaken = artifact(draft, "download", "release-files")
+  const handOffCheck = draftSteps.find((step) => step.name === handOffCheckName) ?? {}
+  if (
+    handedTaken.length !== 1 || handedTaken[0].with.path !== "${{ runner.temp }}/handed"
+    || draftSteps.indexOf(handedTaken[0]) !== 1 || draftSteps.indexOf(handOffCheck) !== 2 || "if" in handOffCheck
+    || handOffCheck.env?.SHA256 !== "${{ needs.list.outputs.manifest }}"
+  ) {
+    found.push("14: draft does not take release-files and check it, against list's SHA-256, before anything else")
+  }
+  const retried = draftSteps.filter((step) =>
+    step.if === "failure() && steps.take.outcome == 'failure'" && /Re-run all jobs/u.test(step.run ?? "")
+  )
+  if (handedTaken[0]?.id !== "take" || retried.length !== 1) {
+    found.push("14: draft does not say, when release-files cannot be taken, to run the release again whole")
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith("actions/upload-artifact@") && step.with?.overwrite !== true) {
+        found.push(`14: ${name} uploads ${step.with?.name} without overwrite, which a run again whole would refuse`)
+      }
+    }
+  }
+  found.push(...handOffProblems(manifestStep.run ?? "", handOffCheck.run ?? ""))
   return found
 }
 
@@ -793,7 +1047,7 @@ const edits = [
   ["5", "  files:\n", "  files:\n    env:\n      GITHUB_TOKEN: ${{ github.token }}\n"],
   ["5", "bash infra/release/upload-draft.sh", "GITHUB_TOKEN=${{ github.token }} bash infra/release/upload-draft.sh"],
   ["6", "--out \"$RUNNER_TEMP/release/release-list.unsigned.json\"", "--out \"$RUNNER_TEMP/release/list.json\""],
-  ["6", "\"$RUNNER_TEMP/release\"/*", "\"$RUNNER_TEMP/release\"/*.tar.xz"],
+  ["6", "\"$RUNNER_TEMP/handed/release\"/*", "\"$RUNNER_TEMP/handed/release\"/*.tar.xz"],
   [
     "6",
     "bash infra/release/gather-release.sh \"$TAG\" \"/opt/xrio/releases/$TAG\" \"$RUNNER_TEMP/release\" \\\n            \"$RUNNER_TEMP/notes.md\" \"$GITHUB_OUTPUT\" >/dev/null",
@@ -806,7 +1060,14 @@ const edits = [
   ],
   ["6", "      sums: ${{ steps.gather.outputs.sums }}\n      macos:", "      macos:"],
   ["6", "\"$TAG\" \"$GITHUB_SHA\"", "\"$TAG\" \"$(git rev-parse HEAD)\""],
-  ["6", "\"$(<\"$RUNNER_TEMP/earlier\")\" \\", "\"\" \\"],
+  ["6", "\"$TAG\" \"$GITHUB_SHA\" \"$EARLIER\" \\", "\"$TAG\" \"$GITHUB_SHA\" \"\" \\"],
+  [
+    "6",
+    "          EARLIER: ${{ needs.list.outputs.earlier }}\n",
+    "          EARLIER: ${{ needs.files.outputs.sums }}\n"
+  ],
+  ["6", "\n          echo \"earlier=$(<\"$RUNNER_TEMP/earlier\")\" >>\"$GITHUB_OUTPUT\"", ""],
+
   [
     "8",
     "    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      # To check out sign-list.mjs",
@@ -847,8 +1108,8 @@ const edits = [
   ["9", "      list: ${{ steps.list.outputs.sha256 }}\n", ""],
   [
     "9",
-    "          name: release-list-text\n          path: ${{ runner.temp }}/release/release-list.unsigned.json",
-    "          name: release-list-text\n          path: ${{ runner.temp }}/release/SHA256SUMS"
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/SHA256SUMS"
   ],
   [
     "9",
@@ -944,21 +1205,99 @@ const edits = [
   ],
   [
     "5",
-    "      - name: Delete the macOS archive's artifacts\n",
-    "      - name: Delete the macOS archive's artifacts\n        if: always()\n      - name: Also\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n        run: echo\n      - name: Delete it\n"
+    "      - name: Delete the artifacts that hold the release's archives\n",
+    "      - name: Delete the artifacts that hold the release's archives\n        if: always()\n      - name: Also\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n        run: echo\n      - name: Delete it\n"
   ],
-  ["13", "    needs: [files, macos, draft]\n    if: always()\n", "    needs: [files, macos, draft]\n"],
-  ["13", "    needs: [files, macos, draft]\n    if: always()\n", "    needs: [files, macos]\n    if: always()\n"],
+  ["13", "    needs: [files, macos, list, draft]\n    if: always()\n", "    needs: [files, macos, list, draft]\n"],
+  [
+    "13",
+    "    needs: [files, macos, list, draft]\n    if: always()\n",
+    "    needs: [files, macos, draft]\n    if: always()\n"
+  ],
+  [
+    "13",
+    "          names=(macos-unsigned macos-signed release-files)",
+    "          names=(macos-unsigned macos-signed)"
+  ],
+  ["13", "              ((try == 7)) || sleep 10\n", "              break\n"],
+  ["13", "                continue 2\n", "                break\n"],
+  [
+    "13",
+    "            echo \"::error::An artifact named $name is still listed",
+    "            continue\n            echo \"::error::An artifact named $name is still listed"
+  ],
+  [
+    "14",
+    "    needs: list\n    if: ${{ !cancelled() && needs.list.result == 'success' }}\n    runs-on: ubuntu-24.04",
+    "    needs: list\n    if: ${{ !cancelled() && needs.list.result == 'success' }}\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
+  ],
+  [
+    "14",
+    "    needs: list\n    if: ${{ !cancelled() && needs.list.result == 'success' }}\n",
+    "    needs: list\n    if: always()\n"
+  ],
+  ["14", "    needs: list\n", "    needs: [files, macos]\n"],
+  ["14", "      manifest: ${{ steps.manifest.outputs.sha256 }}\n", ""],
+  [
+    "14",
+    "          SHA256: ${{ needs.list.outputs.manifest }}\n",
+    "          SHA256: ${{ needs.files.outputs.sums }}\n"
+  ],
+  ["14", "          sha256sum --check --strict manifest\n", ""],
+  ["14", "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n", ""],
+  ["14", "          [[ $held == \"$named\" ]] || {", "          [[ -n $held ]] || {"],
+  ["14", "          cp \"$RUNNER_TEMP/notes.md\" \"$handed/\"\n", ""],
+  [
+    "14",
+    "          path: ${{ runner.temp }}/handed\n          if-no-files-found",
+    "          path: ${{ runner.temp }}/handed/release\n          if-no-files-found"
+  ],
+  [
+    "14",
+    "            infra/release/github-api.sh\n",
+    "            infra/release/github-api.sh\n            infra/release\n"
+  ],
+  [
+    "14",
+    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      # The manifest's",
+    "          name: release-files\n          path: ${{ runner.temp }}/handed\n      - run: pnpm install --frozen-lockfile\n      # The manifest's"
+  ],
+  [
+    "2",
+    "      contents: read\n    outputs:\n      manifest:",
+    "      contents: write\n    outputs:\n      manifest:"
+  ],
   [
     "13",
     "    if: always()\n    runs-on: ubuntu-24.04",
     "    if: always()\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
   ],
-  ["13", "          for name in macos-unsigned macos-signed; do", "          for name in macos-unsigned; do"],
   ["13", "                failed=1\n              fi", "                exit 1\n              fi"],
   ["13", "              failed=1\n              continue", "              exit 1"],
   ["13", "          exit \"$failed\"", "          exit 0"],
-  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name", "/actions/artifacts?name=$name"],
+  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1", "/actions/artifacts?name=$1"],
+  ["13", "if ids=$(ids_of \"$name\") && [[ -z $ids ]]; then", "if ids=$(ids_of \"$name\"); then"],
+  [
+    "14",
+    "        if: failure() && steps.take.outcome == 'failure'\n",
+    "        if: failure()\n"
+  ],
+  ["14", "      - id: take\n        uses: actions/download-artifact", "      - uses: actions/download-artifact"],
+  [
+    "14",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: true\n",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/handed/release/release-list.unsigned.json\n          if-no-files-found: error\n          retention-days: 1\n"
+  ],
+  [
+    "14",
+    "          name: release-list-signed\n          path: ${{ runner.temp }}/release-list.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: true\n",
+    "          name: release-list-signed\n          path: ${{ runner.temp }}/release-list.json\n          if-no-files-found: error\n          retention-days: 1\n          overwrite: false\n"
+  ],
+  [
+    "14",
+    "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n",
+    "          echo \"$SHA256  manifest\" | sha256sum --check --strict\n          sha256sum --check --strict manifest\n"
+  ],
   [
     "13",
     "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",
@@ -967,8 +1306,8 @@ const edits = [
   ["13", " --jq '.artifacts[].id'", ""],
   [
     "13",
-    "      - name: Delete the macOS archive's artifacts\n",
-    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Delete the macOS archive's artifacts\n"
+    "      - name: Delete the artifacts that hold the release's archives\n",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Delete the artifacts that hold the release's archives\n"
   ],
   ["11", "| shasum --algorithm 256 --check --strict\n", "| shasum --algorithm 256 --check --strict || true\n"],
   [
@@ -1058,7 +1397,7 @@ const edits = [
     "      - name: Give the SHA-256s of the archives uploaded\n        id: sums\n",
     "      - name: Give the SHA-256s of the archives uploaded\n        if: needs.files.outputs.macos != ''\n        id: sums\n"
   ],
-  ["6", "            cat \"$RUNNER_TEMP/release/SHA256SUMS\"\n", "            echo \"$GATHERED\"\n"]
+  ["6", "            cat \"$RUNNER_TEMP/handed/release/SHA256SUMS\"\n", "            echo \"$GATHERED\"\n"]
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
@@ -1124,6 +1463,6 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its thirteen rules, and each of ${edits.length} edits breaks the one it is written to; `
+  `release.yml holds its fourteen rules, and each of ${edits.length} edits breaks the one it is written to; `
     + `no other of ${others.length} workflows reaches one of its six secrets, and each of ${slips.length} slips is found\n`
 )

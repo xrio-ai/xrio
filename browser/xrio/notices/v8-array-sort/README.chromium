@@ -1,0 +1,14 @@
+Name: Python's list sort, in V8's array sort
+URL: https://github.com/python/cpython
+Version: N/A
+License: Python-2.0
+License File: /v8/third_party/v8/builtins/LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+V8 compiles v8/third_party/v8/builtins/array-sort.tq, its Torque
+implementation of Array.prototype.sort, which its header says is based on
+CPython's list sort in Objects/listobject.c. Chromium's license tool does
+not look inside V8's third_party folder, and that folder has no
+README.chromium, so this entry adds it with V8's copy of Python's license.

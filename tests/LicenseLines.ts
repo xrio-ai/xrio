@@ -166,10 +166,12 @@ const otherExtensions: ReadonlySet<string> = new Set([
 /**
  * The names of files that are not source and have no extension of the list
  * above: license texts and notices, the browser patches' `series`, which
- * `export.sh` writes and `import.sh` reads as a list, and `.node-version`,
- * which version managers read whole as one value.
+ * `export.sh` writes and `import.sh` reads as a list, `.node-version`,
+ * which version managers read whole as one value, and `README.chromium`,
+ * the fields Chromium's license tool reads for an entry of the browser's
+ * credits, which hold no comment.
  */
-const otherNames: ReadonlySet<string> = new Set([".node-version", "LICENSE", "NOTICE", "series"])
+const otherNames: ReadonlySet<string> = new Set([".node-version", "LICENSE", "NOTICE", "README.chromium", "series"])
 
 /** A markup document's declaration, which may come before its SPDX line: an XML declaration or a document type. */
 const declaration = /^(?:<\?xml\b.*\?>|<!doctype\b[^>]*>)\s*$/i
