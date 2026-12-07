@@ -23,24 +23,36 @@
 # - the files the Docker image takes from infra/image;
 # - Xrio Browser's build, which each release pins by the build's inputs: so
 #   its inputs count as browser-inputs.sh hashes them, for a Linux build and
-#   a Windows one, each commit by its own copy of that script.
+#   a Windows one, each commit by its own copy of that script, compared when
+#   the head changes browser/ or that script.
 # In each folder, tests are not shipped: a folder named test or tests, and a
-# file whose name starts with test- or test_ or holds .test.
+# file whose name starts with test- or test_ or holds .test. Nor is the
+# Engine's tools/, whose scripts fetch the browser the tests run and the
+# location database, and which no package or image takes.
 #
-# The notes are read by Changesets itself, `changeset status`, which reads
-# the notes the head adds or changes as `changeset version` will, refuses one
-# it cannot read or that names a package outside the workspace, and plans
-# the release; its output stays in a file, so that no text of a note reaches
-# the log. A note it was to read and did not is refused. A note the head adds counts when it is Changesets' empty note,
-# `pnpm changeset --empty`, the marker for a change no user sees, or when it
-# moves the release's own packages (release-plan.mjs). A plan that would
-# make the release 1.0.0 is refused, since no note chooses that version.
+# The notes are read by Changesets itself, `changeset status`, when the head
+# adds or changes one. It reads every note pending at the head, as
+# `changeset version` will, so that a note the head leaves as it was still
+# has to be read, as when the head renames a package such a note names; it
+# refuses a note it cannot read or that names a package outside the
+# workspace, and plans the release. Its output stays in a file, so that no
+# text of a note reaches the log. A note the head adds counts when it is
+# Changesets' empty note, `pnpm changeset --empty`, the marker for a change
+# no user sees, or when it moves the release's own packages
+# (release-plan.mjs). A plan that would make the release 1.0.0 is refused,
+# since no note chooses that version. Changesets also lists the packages
+# changed since the branch its configuration names, baseBranch, which must
+# be a commit here, though with a note to read that list changes nothing.
 #
 # The release pull request that `changeset version` writes adds no note: it
 # removes the notes it used and moves the packages' versions and their
-# changelogs. A head that removes a note, as Changesets reads one, adds none, and changes no shipped
-# file but a CHANGELOG.md, or a package.json or pyproject.toml in its version
-# line alone, passes as such a release.
+# changelogs. A head that removes a note, as Changesets reads one, adds
+# none, and changes no shipped file but a CHANGELOG.md, or a package.json or
+# pyproject.toml in its version line alone, passes as such a release when
+# every version it moves goes to one version, and none from below 1.0.0 to
+# 1.0.0 or above. Whether that version is the one the removed notes plan is
+# not checked here: that is for the workflow that writes the release pull
+# request.
 #
 # Exits 0 when the head passes, 1 when it is refused, saying why, and 2 when
 # it cannot check.
@@ -78,6 +90,7 @@ shipped=(
   infra/image/Dockerfile infra/image/start.sh infra/image/seccomp.json infra/image/xrio-image.apparmor
   ':(glob,exclude)**/test/**' ':(glob,exclude)**/tests/**'
   ':(glob,exclude)**/test-*' ':(glob,exclude)**/test_*' ':(glob,exclude)**/*.test.*'
+  ':(exclude)packages/engine/tools'
 )
 
 # Each list git gives is written to a file first, so that a failure of git's
@@ -99,7 +112,7 @@ inputs_of() { # <commit>
   bash "$tree/infra/ci-runner/browser-inputs.sh" "$tree" release win ||
     die "the Windows build's inputs of $1 could not be hashed"
 }
-if ! git diff --quiet "$from" "$head" -- browser; then
+if ! git diff --quiet "$from" "$head" -- browser infra/ci-runner/browser-inputs.sh; then
   before=$(inputs_of "$from")
   after=$(inputs_of "$head")
   [[ $before == "$after" ]] || changed+=("the inputs of Xrio Browser's build (browser-inputs.sh)")
@@ -132,19 +145,29 @@ notes_of A "$work/added"
 notes_of D "$work/removed"
 notes_of d "$work/read"
 count() { tr -cd '\0' <"$1" | wc -c; }
+# Each note of <list> by its file, as JSON writes a string, on a line of its own.
+print_notes() { # <list>
+  # shellcheck disable=SC2016 # JavaScript's template strings, not the shell's
+  node -e 'for (const id of require("node:fs").readFileSync(process.argv[1], "utf8").split("\0").filter(Boolean))
+  console.log(`  ${JSON.stringify(`.changeset/${id}.md`)}`)' "$1"
+}
 
-# The added notes that count, from Changesets' own reading of every note the
-# head adds or changes, which runs only when there is one: so that whatever
+# The added notes that count, from Changesets' own reading of every pending
+# note, which runs only when the head adds or changes one: so that whatever
 # else its words say, it fails only on a note it cannot read or a package
 # outside the workspace, or when it cannot run.
 counted=()
 if (($(count "$work/read") > 0)); then
   changeset=$top/node_modules/.bin/changeset
   [[ -x $changeset ]] || die "Changesets is not installed here: run pnpm install"
-  if "$changeset" status --since="$from" --output="$work/plan.json" >"$work/status.log" 2>&1; then
+  base_branch=$(node -p 'JSON.parse(require("node:fs").readFileSync(".changeset/config.json", "utf8")).baseBranch ?? "main"') ||
+    die "Changesets' configuration could not be read"
+  git rev-parse --verify --quiet "$base_branch^{commit}" >/dev/null ||
+    die "Changesets compares with $base_branch, its configuration's baseBranch, which is no commit here: make a" \
+      "branch $base_branch at $1"
+  if "$changeset" status --output="$work/plan.json" >"$work/status.log" 2>&1; then
     status=0
-    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "$work/read" "$work/added" \
-      >"$work/counted" || status=$?
+    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "$work/added" >"$work/counted" || status=$?
     case $status in
       0) ;;
       1) refused=1 ;;
@@ -154,29 +177,53 @@ if (($(count "$work/read") > 0)); then
   else
     # Its words are not printed: they quote the note, which may hold text that
     # must not reach a public log.
-    refuse "Changesets cannot read a note $2 adds or changes, one names a package outside the workspace, or" \
-      "Changesets could not run; \`pnpm changeset status --since=$from\` says which"
+    refuse "Changesets cannot read a note pending at $2, one names a package outside the workspace, or" \
+      "Changesets could not run; \`pnpm changeset status\` says which. The notes $2 adds or changes:"
+    print_notes "$work/read" >&2 || die "the notes $2 adds or changes could not be named"
   fi
 fi
 
 # Whether the head changes <file> as `changeset version` does and no more:
-# a changelog, or the version line alone of a package's manifest.
+# a changelog, or the version line alone of a package's manifest, whose
+# versions before and after it adds to moved_from and moved_to.
+moved=() moved_from=() moved_to=()
 version_write() { # <file>
-  local pattern lines
+  local pattern lines old new
   case ${1##*/} in
     CHANGELOG.md) return 0 ;;
-    package.json) pattern='^[-+]  "version": "[^"]*",$' ;;
-    pyproject.toml) pattern='^[-+]version = "[^"]*"$' ;;
+    package.json) pattern='^[-+]  "version": "([0-9]+\.[0-9]+\.[0-9]+[^"]*)",$' ;;
+    pyproject.toml) pattern='^[-+]version = "([0-9]+\.[0-9]+\.[0-9]+[^"]*)"$' ;;
     *) return 1 ;;
   esac
   lines=$(git diff -U0 --no-color --no-ext-diff "$from" "$head" -- "$1") || die "the change of $1 could not be read"
   lines=$(grep -v -e '^+++ ' -e '^--- ' <<<"$lines" | grep '^[-+]') || return 1
-  [[ $(grep -c '^-' <<<"$lines") == 1 && $(grep -c '^+' <<<"$lines") == 1 ]] && ! grep -qvE "$pattern" <<<"$lines"
+  [[ $(grep -c '^-' <<<"$lines") == 1 && $(grep -c '^+' <<<"$lines") == 1 ]] || return 1
+  [[ $(grep '^-' <<<"$lines") =~ $pattern ]] || return 1
+  old=${BASH_REMATCH[1]}
+  [[ $(grep '^+' <<<"$lines") =~ $pattern ]] || return 1
+  new=${BASH_REMATCH[1]}
+  moved+=("$1") moved_from+=("$old") moved_to+=("$new")
 }
 release=false
 if ((${#changed[@]} > 0)) && (($(count "$work/added") == 0 && $(count "$work/removed") > 0)); then
   release=true
   for file in "${changed[@]}"; do version_write "$file" || release=false; done
+fi
+# A release moves every version to one, and none to 1.0.0 or above from
+# below it, as the notes cannot.
+if $release; then
+  for i in "${!moved[@]}"; do
+    if [[ ${moved_to[i]} != "${moved_to[0]}" ]]; then
+      refuse "the head moves versions as a release does, but not all to one version:"
+      for j in "${!moved[@]}"; do echo "  ${moved[j]} from ${moved_from[j]} to ${moved_to[j]}" >&2; done
+      break
+    fi
+  done
+  for i in "${!moved[@]}"; do
+    if ((10#${moved_from[i]%%.*} == 0 && 10#${moved_to[i]%%.*} >= 1)); then
+      refuse "the head moves ${moved[i]} from ${moved_from[i]} to ${moved_to[i]}, which no note chooses"
+    fi
+  done
 fi
 
 if ((${#changed[@]} > 0 && ${#counted[@]} == 0)) && ! $release; then

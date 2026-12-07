@@ -16,8 +16,9 @@
 //    started, with the whole history, keeping the token out of Git's
 //    settings;
 // 5. nothing names a secret or the job's token;
-// 6. it runs install-node.sh, the workspace's install and
-//    check-release-note.sh, and nothing else; the check given the pull
+// 6. it runs install-node.sh, the workspace's install, and
+//    check-release-note.sh after making the branch main at the base, which
+//    Changesets compares with, and nothing else; the check given the pull
 //    request's base and the commit the run is of, or the base a person gave
 //    and the branch they started;
 // 7. a newer run of the same pull request or branch replaces the one in
@@ -43,7 +44,7 @@ const dispatch = {
 const head = "${{ github.sha }}"
 const checkout = { "ref": head, "fetch-depth": 0, "persist-credentials": false }
 const installs = ["bash infra/release/install-node.sh", "pnpm install --frozen-lockfile"]
-const checkRun = "bash infra/release/check-release-note.sh \"$BASE\" \"$HEAD\""
+const checkRun = "git branch main \"$BASE\"\nbash infra/release/check-release-note.sh \"$BASE\" \"$HEAD\""
 const checkEnv = { BASE: "${{ github.event.pull_request.base.sha || inputs.base }}", HEAD: head }
 
 const workflowKeys = new Set(["name", "on", "permissions", "concurrency", "jobs"])
@@ -199,9 +200,11 @@ const edits = [
   ],
   [
     "6",
-    "        run: bash infra/release/check-release-note.sh",
-    "        run: true || bash infra/release/check-release-note.sh"
+    "          bash infra/release/check-release-note.sh",
+    "          true || bash infra/release/check-release-note.sh"
   ],
+  ["6", "          git branch main \"$BASE\"\n", ""],
+  ["6", "          git branch main \"$BASE\"\n", "          git branch main \"$HEAD\"\n"],
   ["6", "      - name: Check for a release note\n", "      - run: bash x.sh\n      - name: Check for a release note\n"],
   ["6", "      - run: pnpm install --frozen-lockfile\n", ""],
   [

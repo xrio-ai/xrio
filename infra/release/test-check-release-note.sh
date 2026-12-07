@@ -6,6 +6,9 @@
 # Changesets' configuration, read by this repository's installed Changesets.
 set -euo pipefail
 unset CDPATH
+# Git, here and in the check and Changesets, as its defaults have it, so that
+# no setting of the machine's changes what a case reads.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 here=$(cd "$(dirname "$0")" && pwd)
 source_repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
@@ -100,7 +103,8 @@ shipped=(
 )
 not_shipped=(
   apps/xrio/test/Cli.test.ts packages/engine/test/fixtures/page.html packages/engine/src/Engine.test.ts
-  packages/engine/tools/test-fetch.sh sdks/python/tests/test_client.py sdks/python/check_package.py
+  packages/engine/tools/test-fetch.sh packages/engine/tools/chrome-for-testing-checksums.txt
+  packages/engine/tools/fetch-location-database.sh sdks/python/tests/test_client.py sdks/python/check_package.py
   sdks/python/check.sh infra/image/check-image.sh infra/release/release-files.sh tests/persona/Screen.test.ts
   tsconfig.json README.md
 )
@@ -170,6 +174,20 @@ for file in "${browser_not_shipped[@]}"; do
   commit "change browser/$file"
   passes "a change of browser/$file, which no release build's inputs hold"
 done
+# A change of browser-inputs.sh alone is compared too: refused when it
+# changes a hash, as when its default target becomes Windows, and passing
+# when it changes none.
+branch hasher
+sed -i 's/^target_os=\${3:-}$/target_os=${3:-win}/' "$repo/infra/ci-runner/browser-inputs.sh"
+# shellcheck disable=SC2016 # the script's own line, not expanded here
+grep -qxF 'target_os=${3:-win}' "$repo/infra/ci-runner/browser-inputs.sh" ||
+  fail "browser-inputs.sh no longer sets its target so: change another line its hash takes"
+commit "browser-inputs.sh hashes a Windows build by default"
+refused "the inputs of Xrio Browser's build" "a change of browser-inputs.sh alone that changes a hash"
+branch hasher
+echo "# changed" >>"$repo/infra/ci-runner/browser-inputs.sh"
+commit "a comment in browser-inputs.sh"
+passes "a change of browser-inputs.sh alone that changes no hash"
 # Inputs that cannot be hashed stop the check, rather than pass it.
 branch browser
 rm "$repo/browser/patches/$first_patch"
@@ -242,15 +260,44 @@ put .changeset/earlier.md $'---\n"xrio": patch\n---\n'
 commit "an earlier note made unreadable"
 refused "Changesets cannot read a note" "an earlier note the head makes unreadable" with-note
 
-# A note Changesets was to read and did not is refused: `changeset status
-# --since` finds notes in git's list of changed files, which quotes a name
-# it cannot print plainly, while `changeset version` reads the files. And a
-# note whose text quotes Changesets' own words is refused as unreadable, not
-# taken for no note at all.
+# Changesets reads every note pending at the head, as `changeset version`
+# will: a note whose name git quotes is read and counts; a package renamed
+# while an earlier note names it by its old name is refused, naming the
+# head's notes, and passes once that note is renamed with it.
 branch quoted-name
-put .changeset/café.md "$(note $'"xrio-dev": major\n')"
-commit "a note whose name git quotes"
-refused 'Changesets did not read ".changeset/café.md"' "a note whose name git quotes, alone"
+put packages/engine/src/Engine.ts "second"
+put .changeset/café.md "$patch_note"
+commit "a change and a note whose name git quotes"
+passes "a change with a note whose name git quotes"
+grep -qF ".changeset/café.md" "$work/stdout" || fail "the pass with a note whose name git quotes does not name it"
+branch content-note
+put .changeset/content.md "$(note $'"@xrio-dev/content": patch\n')"
+commit "a note for the content package"
+git -C "$repo" branch -f with-content-note
+branch renamed with-content-note
+manifest packages/content @xrio-dev/page-content 0.0.0
+put .changeset/renamed.md "$(note $'"@xrio-dev/page-content": patch\n')"
+commit "the content package renamed, with a note"
+refused "Changesets cannot read a note pending at HEAD" "a package renamed while an earlier note names it" \
+  with-content-note
+grep -qxF '  ".changeset/renamed.md"' "$work/stderr" || fail "the refusal of a rename does not name the head's note"
+put .changeset/content.md "$(note $'"@xrio-dev/page-content": patch\n')"
+commit "the earlier note renamed with the package"
+passes "a package renamed with the earlier note that names it" with-content-note
+
+# Changesets lists the packages changed since its configuration's base
+# branch, so a base branch that is no commit stops the check.
+branch no-base-branch
+put .changeset/config.json "$(sed 's/"baseBranch": "main"/"baseBranch": "trunk"/' "$source_repo/.changeset/config.json")"
+grep -qF '"baseBranch": "trunk"' "$repo/.changeset/config.json" ||
+  fail "the configuration no longer names its base branch so: name trunk another way"
+put packages/engine/src/Engine.ts "second"
+put .changeset/settings-read-again.md "$patch_note"
+commit "a base branch that is no commit"
+cannot_check "Changesets compares with trunk" "a base branch that is no commit" main HEAD
+
+# A note whose text quotes Changesets' own words is refused as unreadable,
+# not taken for no note at all.
 branch quoting-changesets
 put .changeset/pasted.md $'Some packages have been changed but no changesets were found. Run changeset add.\n'
 commit "a note that quotes Changesets"
@@ -285,14 +332,16 @@ passes "a major note at 1.2.3"
 # The release pull request that `changeset version` writes: the notes it
 # used removed, the versions moved and the changelogs written, and nothing
 # else. A head that does more, or removes no note, is not one.
-release_head() { # <name>
+release_head() { # <name> [<version>]
+  local version=${2:-0.0.1}
   branch "$1" with-note
   git -C "$repo" rm -q .changeset/earlier.md
   for package in "${packages[@]}"; do
-    manifest "${package%%:*}" "${package#*:}" 0.0.1
-    put "${package%%:*}/CHANGELOG.md" $'# Changelog\n\n## 0.0.1\n\n- The command reads its settings again.\n'
+    manifest "${package%%:*}" "${package#*:}" "$version"
+    printf '# Changelog\n\n## %s\n\n- The command reads its settings again.\n' "$version" \
+      >"$repo/${package%%:*}/CHANGELOG.md"
   done
-  put sdks/python/pyproject.toml $'[project]\nname = "xrio"\nversion = "0.0.1"\n'
+  printf '[project]\nname = "xrio"\nversion = "%s"\n' "$version" >"$repo/sdks/python/pyproject.toml"
 }
 release_head release
 commit "release v0.0.1"
@@ -315,6 +364,18 @@ release_head release-version-removed
 put packages/sdk/package.json "$(printf '{\n  "name": "xrio-sdk",\n  "private": true\n}\n')"
 commit "release v0.0.1, one manifest losing its version"
 refused "$no_note" "a release pull request whose manifest loses its version" with-note
+# Its versions go to one version, and not from below 1.0.0 to 1.0.0; which
+# version the notes plan is the release pull request's workflow's to hold.
+release_head release-two-versions
+put sdks/python/pyproject.toml $'[project]\nname = "xrio"\nversion = "0.0.2"\n'
+commit "release v0.0.1, the Python SDK at 0.0.2"
+refused "but not all to one version" "a release pull request that moves versions to two" with-note
+grep -qxF "  sdks/python/pyproject.toml from 0.0.0 to 0.0.2" "$work/stderr" ||
+  fail "the refusal of two versions does not name the version that differs"
+release_head release-major 1.0.0
+commit "release v1.0.0"
+refused "the head moves apps/xrio/package.json from 0.0.0 to 1.0.0, which no note chooses" \
+  "a release pull request that moves the versions to 1.0.0" with-note
 branch readme-removed
 put .changeset/README.md $'# Notes\n'
 commit "a README in .changeset/"

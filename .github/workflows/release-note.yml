@@ -6,12 +6,12 @@ name: Release note
 # pull request writes the changelog and the version from.
 #
 # Off until the first release, before which pull requests add no note: until
-# then it runs only when a person starts it, on a branch, against the base they
-# name, as a rehearsal does. It is turned on by the pull_request line below,
-# in the change that asks every pull request for a note; the job then checks
-# the pull request's merge with its base against that base, and runs as it
-# does now. The
-# same change updates the two tests that hold this file as it is:
+# then it runs only when a person starts it, on a branch, against the base
+# they name, as a rehearsal does. It is turned on by the pull_request line
+# below, in the change that asks every pull request for a note; the job then
+# checks the pull request's merge with its base against that base, and runs
+# as it does now. The same change updates the two tests that hold this file
+# as it is:
 # test-release-note-workflow.mjs, which holds the line commented, and
 # test-public-text-workflow.mjs, which holds every workflow file's blob.
 #
@@ -59,8 +59,12 @@ jobs:
       - name: Install Node and pnpm
         run: bash infra/release/install-node.sh
       - run: pnpm install --frozen-lockfile
+      # Changesets compares with main, its configuration's base branch, which
+      # a checkout of one commit does not make: made here, at the base.
       - name: Check for a release note
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           HEAD: ${{ github.sha }}
-        run: bash infra/release/check-release-note.sh "$BASE" "$HEAD"
+        run: |
+          git branch main "$BASE"
+          bash infra/release/check-release-note.sh "$BASE" "$HEAD"

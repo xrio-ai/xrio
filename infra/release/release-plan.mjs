@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Reads the release plan `changeset status --output` writes, for
-// check-release-note.sh: whether Changesets read every note it was to read,
-// which of the notes a pull request adds count as its release note, and
-// whether the plan would make the release 1.0.0.
+// check-release-note.sh: which of the notes a pull request adds count as its
+// release note, and whether the plan would make the release 1.0.0.
 //
-//   node release-plan.mjs <plan.json> <config.json> <read> <added>
+//   node release-plan.mjs <plan.json> <config.json> <added>
 //
-// <read> and <added> are files of note ids, each ended by a NUL: the notes
-// the head adds or changes, which `changeset version` will read from the
-// files, and the notes it adds. A note to be read that the plan does not
-// hold is refused: `changeset status --since` finds its notes in git's list
-// of changed files, which quotes a name it cannot print plainly, so such a
-// note would go unread here and be read at the release.
+// <added> is a file of the ids of the notes the head adds, each ended by a
+// NUL.
 //
 // A note counts when it is Changesets' empty note, which names no package,
 // or when it moves a package of the release's own fixed group, the one that
@@ -31,29 +26,20 @@ const fail = (why) => {
   process.stderr.write(`release-plan.mjs: ${why}\n`)
   process.exit(2)
 }
-const [planPath, configPath, readPath, addedPath] = process.argv.slice(2)
+const [planPath, configPath, addedPath] = process.argv.slice(2)
 let plan
 let config
-let read
 let added
 try {
   plan = JSON.parse(readFileSync(planPath, "utf8"))
   config = JSON.parse(readFileSync(configPath, "utf8"))
-  read = readFileSync(readPath, "utf8").split("\0").filter(Boolean)
   added = readFileSync(addedPath, "utf8").split("\0").filter(Boolean)
 } catch (error) {
-  fail(`the plan, the configuration or the notes' lists could not be read: ${error.message}`)
+  fail(`the plan, the configuration or the list of notes could not be read: ${error.message}`)
 }
 const refusals = []
-// A note's file, as JSON writes a string, so that no name prints a character that is not plain.
+// A note's file, as JSON writes a string, so that a name prints no control character.
 const named = (id) => JSON.stringify(`.changeset/${id}.md`)
-
-const planned = new Set(plan.changesets.map((changeset) => changeset.id))
-for (const id of read.filter((each) => !planned.has(each))) {
-  refusals.push(
-    `Changesets did not read ${named(id)}, which \`changeset version\` would read: name it as \`pnpm changeset\` does`
-  )
-}
 
 // A fixed group's pattern, as Changesets' configuration writes one: a name, or one with * for any part of a name.
 const matches = (pattern, name) =>
