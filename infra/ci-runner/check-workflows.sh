@@ -22,9 +22,11 @@
 # cannot read, when it cannot check.
 set -euo pipefail
 
-# When the version moves, read whether its release knows concurrency's key
-# queue, which .github/actionlint.yaml passes over in release-pr.yml until one
-# does, and remove that entry if it does.
+# Moved with the tools the runners' image pins in infra/ci-runner/Dockerfile,
+# ShellCheck's among them, though the image does not hold it: the job fetches
+# it here. When the version moves, read whether its release knows
+# concurrency's key queue, which .github/actionlint.yaml passes over in
+# release-pr.yml until one does, and remove that entry if it does.
 version=1.7.12
 sha256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
