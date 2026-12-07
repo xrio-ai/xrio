@@ -31,14 +31,14 @@
 # the notes the head adds or changes as `changeset version` will, refuses one
 # it cannot read or that names a package outside the workspace, and plans
 # the release; its output stays in a file, so that no text of a note reaches
-# the log. A note the head adds counts when it is Changesets' empty note,
+# the log. A note it was to read and did not is refused. A note the head adds counts when it is Changesets' empty note,
 # `pnpm changeset --empty`, the marker for a change no user sees, or when it
 # moves the release's own packages (release-plan.mjs). A plan that would
 # make the release 1.0.0 is refused, since no note chooses that version.
 #
 # The release pull request that `changeset version` writes adds no note: it
 # removes the notes it used and moves the packages' versions and their
-# changelogs. A head that removes a note, adds none, and changes no shipped
+# changelogs. A head that removes a note, as Changesets reads one, adds none, and changes no shipped
 # file but a CHANGELOG.md, or a package.json or pyproject.toml in its version
 # line alone, passes as such a release.
 #
@@ -105,42 +105,57 @@ if ! git diff --quiet "$from" "$head" -- browser; then
   [[ $before == "$after" ]] || changed+=("the inputs of Xrio Browser's build (browser-inputs.sh)")
 fi
 
-# The Markdown files the head adds and removes where Changesets looks for
-# notes, at the top of .changeset/ and in its folder pre/, with its README and
-# the others it skips among them: a note's id is its path there without .md.
-notes=(':(glob).changeset/*.md' ':(glob).changeset/pre/*.md')
-git diff --name-only --no-renames --diff-filter=A -z "$from" "$head" -- "${notes[@]}" >"$work/added" ||
-  die "the notes $2 adds could not be listed"
-git diff --name-only --no-renames --diff-filter=D -z "$from" "$head" -- "${notes[@]}" >"$work/removed" ||
-  die "the notes $2 removes could not be listed"
-added=()
-while IFS= read -r -d '' file; do
-  file=${file#.changeset/}
-  added+=("${file%.md}")
-done <"$work/added"
-removed=$(tr -cd '\0' <"$work/removed" | wc -c)
+# The notes the head adds, removes, and adds or changes, as Changesets'
+# reader takes a file for a note (@changesets/read): at the top of
+# .changeset/ or in its folder pre/, a Markdown file whose name starts with
+# no dot and is not a README, in any letter case, nor AGENTS.md, CLAUDE.md or
+# GEMINI.md. Each list holds the notes' ids, their paths there without .md,
+# each ended by a NUL, as the names git gives, whatever they hold.
+is_note() { # <path>
+  local name=${1##*/} rest=${1#.changeset/}
+  [[ $rest == "$name" || $rest == "pre/$name" ]] && [[ $name == *.md && $name != .* ]] &&
+    [[ ${name,,} != readme.md && $name != AGENTS.md && $name != CLAUDE.md && $name != GEMINI.md ]]
+}
+notes_of() { # <git diff filter> <list>
+  local file
+  git diff --name-only --no-renames --diff-filter="$1" -z "$from" "$head" -- \
+    ':(glob).changeset/*' ':(glob).changeset/pre/*' >"$work/files" || die "the notes $head changes could not be listed"
+  : >"$2"
+  while IFS= read -r -d '' file; do
+    if is_note "$file"; then
+      file=${file#.changeset/}
+      printf '%s\0' "${file%.md}" >>"$2"
+    fi
+  done <"$work/files"
+}
+notes_of A "$work/added"
+notes_of D "$work/removed"
+notes_of d "$work/read"
+count() { tr -cd '\0' <"$1" | wc -c; }
 
 # The added notes that count, from Changesets' own reading of every note the
-# head adds or changes; none to read when .changeset/ is as it was.
+# head adds or changes, which runs only when there is one: so that whatever
+# else its words say, it fails only on a note it cannot read or a package
+# outside the workspace, or when it cannot run.
 counted=()
-if ! git diff --quiet "$from" "$head" -- .changeset; then
+if (($(count "$work/read") > 0)); then
   changeset=$top/node_modules/.bin/changeset
   [[ -x $changeset ]] || die "Changesets is not installed here: run pnpm install"
   if "$changeset" status --since="$from" --output="$work/plan.json" >"$work/status.log" 2>&1; then
     status=0
-    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "${added[@]}" >"$work/counted" ||
-      status=$?
+    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "$work/read" "$work/added" \
+      >"$work/counted" || status=$?
     case $status in
       0) ;;
       1) refused=1 ;;
       *) die "the release plan could not be read" ;;
     esac
-    while IFS= read -r note; do counted+=("$note"); done <"$work/counted"
-  elif ! grep -qF "no changesets were found" "$work/status.log"; then
+    while IFS= read -r -d '' note; do counted+=("$note"); done <"$work/counted"
+  else
     # Its words are not printed: they quote the note, which may hold text that
     # must not reach a public log.
-    refuse "Changesets cannot read a note $2 adds or changes, or one names a package outside the workspace;" \
-      "\`pnpm changeset status --since=$from\` says which"
+    refuse "Changesets cannot read a note $2 adds or changes, one names a package outside the workspace, or" \
+      "Changesets could not run; \`pnpm changeset status --since=$from\` says which"
   fi
 fi
 
@@ -159,7 +174,7 @@ version_write() { # <file>
   [[ $(grep -c '^-' <<<"$lines") == 1 && $(grep -c '^+' <<<"$lines") == 1 ]] && ! grep -qvE "$pattern" <<<"$lines"
 }
 release=false
-if ((${#changed[@]} > 0 && ${#added[@]} == 0 && removed > 0)); then
+if ((${#changed[@]} > 0)) && (($(count "$work/added") == 0 && $(count "$work/removed") > 0)); then
   release=true
   for file in "${changed[@]}"; do version_write "$file" || release=false; done
 fi

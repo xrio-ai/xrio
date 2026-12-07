@@ -8,8 +8,9 @@ name: Release note
 # Off until the first release, before which pull requests add no note: until
 # then it runs only when a person starts it, on a branch, against the base they
 # name, as a rehearsal does. It is turned on by the pull_request line below,
-# in the change that asks every pull request for a note; the job then reads a
-# pull request's base and head from the event, and runs as it does now. The
+# in the change that asks every pull request for a note; the job then checks
+# the pull request's merge with its base against that base, and runs as it
+# does now. The
 # same change updates the two tests that hold this file as it is:
 # test-release-note-workflow.mjs, which holds the line commented, and
 # test-public-text-workflow.mjs, which holds every workflow file's blob.
@@ -45,10 +46,14 @@ jobs:
     # The install takes most of a run; the limit bounds a stuck one.
     timeout-minutes: 15
     steps:
-      # The whole history, which the check needs for the merge base.
+      # The commit the run is of: for a pull request, its merge with the base
+      # GitHub runs the workflow from, which holds the check whatever the
+      # pull request's branch was made from; for a run a person starts, the
+      # branch's. With the whole history, which the check needs for the merge
+      # base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install Node and pnpm
@@ -57,5 +62,5 @@ jobs:
       - name: Check for a release note
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD: ${{ github.sha }}
         run: bash infra/release/check-release-note.sh "$BASE" "$HEAD"

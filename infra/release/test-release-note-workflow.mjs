@@ -11,13 +11,15 @@
 //    condition, environment or container, and neither it nor a step goes on
 //    past its own failure: no key beyond those it holds today;
 // 4. every action is pinned by its commit, and the one action is checkout,
-//    of the pull request's head or the branch started, with the whole
-//    history, keeping the token out of Git's settings;
+//    of the commit the run is of, a pull request's merge with its base, which
+//    holds the check whatever the branch was made from, or the branch
+//    started, with the whole history, keeping the token out of Git's
+//    settings;
 // 5. nothing names a secret or the job's token;
 // 6. it runs install-node.sh, the workspace's install and
 //    check-release-note.sh, and nothing else; the check given the pull
-//    request's base and head, or the base a person gave and the branch they
-//    started;
+//    request's base and the commit the run is of, or the base a person gave
+//    and the branch they started;
 // 7. a newer run of the same pull request or branch replaces the one in
 //    progress.
 // Each rule fails here when an edit below breaks it.
@@ -38,7 +40,7 @@ const dispatch = {
     }
   }
 }
-const head = "${{ github.event.pull_request.head.sha || github.sha }}"
+const head = "${{ github.sha }}"
 const checkout = { "ref": head, "fetch-depth": 0, "persist-credentials": false }
 const installs = ["bash infra/release/install-node.sh", "pnpm install --frozen-lockfile"]
 const checkRun = "bash infra/release/check-release-note.sh \"$BASE\" \"$HEAD\""
@@ -167,7 +169,12 @@ const edits = [
   ["4", "          fetch-depth: 0\n", ""],
   ["4", "          persist-credentials: false\n", ""],
   ["4", "          persist-credentials: false\n", "          persist-credentials: true\n"],
-  ["4", "          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n", ""],
+  ["4", "          ref: ${{ github.sha }}\n", ""],
+  [
+    "4",
+    "          ref: ${{ github.sha }}\n",
+    "          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n"
+  ],
   [
     "4",
     "      - name: Check for a release note\n",
@@ -175,7 +182,7 @@ const edits = [
   ],
   [
     "5",
-    "          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}\n",
+    "          HEAD: ${{ github.sha }}\n",
     "          HEAD: ${{ github.sha }}\n          KEY: ${{ secrets.KEY }}\n"
   ],
   [
@@ -184,6 +191,7 @@ const edits = [
     "          persist-credentials: false\n          token: ${{ github.token }}\n"
   ],
   ["6", "\"$BASE\" \"$HEAD\"", "\"$HEAD\" \"$HEAD\""],
+  ["6", "          HEAD: ${{ github.sha }}", "          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}"],
   [
     "6",
     "          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}",

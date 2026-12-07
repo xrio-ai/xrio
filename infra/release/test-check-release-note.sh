@@ -242,13 +242,39 @@ put .changeset/earlier.md $'---\n"xrio": patch\n---\n'
 commit "an earlier note made unreadable"
 refused "Changesets cannot read a note" "an earlier note the head makes unreadable" with-note
 
+# A note Changesets was to read and did not is refused: `changeset status
+# --since` finds notes in git's list of changed files, which quotes a name
+# it cannot print plainly, while `changeset version` reads the files. And a
+# note whose text quotes Changesets' own words is refused as unreadable, not
+# taken for no note at all.
+branch quoted-name
+put .changeset/café.md "$(note $'"xrio-dev": major\n')"
+commit "a note whose name git quotes"
+refused 'Changesets did not read ".changeset/café.md"' "a note whose name git quotes, alone"
+branch quoting-changesets
+put .changeset/pasted.md $'Some packages have been changed but no changesets were found. Run changeset add.\n'
+commit "a note that quotes Changesets"
+refused "Changesets cannot read a note" "a note with no head that quotes Changesets' words, alone"
+branch quoting-changesets-and-code quoting-changesets
+put packages/engine/src/Engine.ts "second"
+commit "and a change"
+refused "Changesets cannot read a note" "a note with no head that quotes Changesets' words, beside a change"
+
+# With no fixed group holding xrio-dev, which notes count cannot be told.
+branch no-group
+put .changeset/config.json '{ "fixed": [], "baseBranch": "main" }'
+put packages/engine/src/Engine.ts "second"
+put .changeset/settings-read-again.md "$patch_note"
+commit "no fixed group"
+cannot_check "no fixed group of .changeset/config.json holds xrio-dev" "no fixed group holding xrio-dev" main HEAD
+
 # A plan that would make the release 1.0.0: refused below 1.0.0, from any
 # package of the group, naming the note; taken from 1.0.0.
 branch major
 put packages/engine/src/Engine.ts "second"
 put .changeset/big.md "$(note $'"xrio-sdk": major\n')"
 commit "a major note"
-refused "from 0.0.0 to 1.0.0, which no note chooses: .changeset/big.md" "a major note at 0.0.0"
+refused 'from 0.0.0 to 1.0.0, which no note chooses: ".changeset/big.md"' "a major note at 0.0.0"
 manifest apps/xrio xrio-dev 0.9.3
 commit "at 0.9.3"
 refused "to 1.0.0, which no note chooses" "a major note at 0.9.3"
@@ -289,6 +315,15 @@ release_head release-version-removed
 put packages/sdk/package.json "$(printf '{\n  "name": "xrio-sdk",\n  "private": true\n}\n')"
 commit "release v0.0.1, one manifest losing its version"
 refused "$no_note" "a release pull request whose manifest loses its version" with-note
+branch readme-removed
+put .changeset/README.md $'# Notes\n'
+commit "a README in .changeset/"
+git -C "$repo" branch -f with-readme
+branch readme-removed-and-versions with-readme
+git -C "$repo" rm -q .changeset/README.md
+for package in "${packages[@]}"; do manifest "${package%%:*}" "${package#*:}" 0.0.1; done
+commit "the README removed and the versions moved"
+refused "$no_note" "a head that removes the README, which is no note, and moves the versions" with-readme
 branch versions-alone with-note
 manifest apps/xrio xrio-dev 0.0.1
 commit "a version moved by hand"
