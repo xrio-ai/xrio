@@ -87,8 +87,8 @@ echo $!; exec sleep 30`
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("processes", (it) => {
-  it.effect.skipIf(!BrowserMemory.measurable)(
-    "reads each listed process of the types asked for, and leaves out one that has exited",
+  it.effect.skipIf(process.platform !== "linux")(
+    "reads each listed process of the types asked for from /proc, and leaves out one that has exited",
     () =>
       Effect.gen(function*() {
         const exited = yield* zombie
@@ -101,7 +101,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("processes", (it) => {
           command.method === "SystemInfo.getProcessInfo" ? { result: { processInfo: listed } } : undefined
         )
         const connection = yield* Connection.make(browser.transport)
-        const measured = yield* BrowserMemory.processes(connection, "5 seconds", (type) => type !== "renderer")
+        const measured = yield* BrowserMemory.processes(
+          connection,
+          "5 seconds",
+          (type) => type !== "renderer",
+          yield* BrowserMemory.procReader()
+        )
         assert.deepStrictEqual(measured.map(({ type, id }) => ({ type, id })), [{ type: "browser", id: process.pid }])
         assert.isAbove(measured[0]?.bytes ?? 0, 0)
       }).pipe(Effect.scoped)

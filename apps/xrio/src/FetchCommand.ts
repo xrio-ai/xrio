@@ -168,6 +168,9 @@ export const startProblem = (
     // Names the Node it needs and why: no setting changes it.
     case "NodeWithoutFfi":
       return error.message
+    // No setting makes it readable: the system or this Node lacks the way to read it.
+    case "MemoryUnreadable":
+      return `The browsers' memory cannot be read here, so their memory limit cannot apply: ${error.reason}`
     case "InvalidCacheSettings":
       return `The cache's settings cannot be used: ${error.reason}`
     case "InvalidRates":

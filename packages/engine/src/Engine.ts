@@ -27,6 +27,7 @@ import * as Mapper from "./Mapper.ts"
 import type * as PersonaLibrary from "./PersonaLibrary.ts"
 import * as Playbook from "./Playbook.ts"
 import * as Politeness from "./Politeness.ts"
+import type * as ProcessMemory from "./ProcessMemory.ts"
 import * as Relay from "./Relay.ts"
 import * as ReleaseCheck from "./ReleaseCheck.ts"
 import * as RequestTracing from "./RequestTracing.ts"
@@ -603,6 +604,7 @@ export type EngineUnavailable =
   | Storage.MigrationFailed
   | Relay.InvalidProxySource
   | Relay.NodeWithoutFfi
+  | ProcessMemory.MemoryUnreadable
   | SessionPool.CountryUnavailable
   | LocationDatabase.LocationDatabaseUnavailable
   | Browser.BrowserLaunchError
