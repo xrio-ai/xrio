@@ -925,10 +925,12 @@ addEventListener("scroll", () => log("scrolled " + scrollY))
  * another and shows how long each held it; `/goes-to-refusal`, a page that
  * goes to `/refused-recording`, a refusal with the same button that records
  * its input, during a person's pause before a first click, timed by three
- * requests to `/held`, which the site answers after `?ms=`; and
+ * requests to `/held`, which the site answers after `?ms=`;
  * `/refused-to-recording`, a refusal that replaces itself with `/recording` 6
- * seconds after it loads. With the URL of each request it received, its query
- * included.
+ * seconds after it loads; and `/goes-to-sign-in`, an ordinary page that well
+ * after its default wait replaces itself with `/sign-in`, a sign-in page, at
+ * an address whose query names a check for bots. With the URL of each request
+ * it received, its query included.
  */
 export const makeActingSite = Effect.gen(function*() {
   const received: Array<string> = []
@@ -1001,9 +1003,33 @@ if (longTask > 0) addEventListener("load", () => setTimeout(() => {
       : pathname === "/next-document"
       ? [203, page(`<h1>Next document</h1><p>${paragraph}</p>`)]
       : pathname === "/searched"
-      ? [201, page(`<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`)]
+      // With a sign-in form in its header, as many sites' pages have.
+      ? [
+        201,
+        page(
+          `<header><form action="/signed-in"><input name="user"><input name="password" type="password"></form></header>` +
+            `<h1>Searched for ${searchParams.get("q") ?? ""}</h1><p>${paragraph}</p>`
+        )
+      ]
       : pathname === "/refused"
       ? [403, page("<h1>Access denied</h1>")]
+      : pathname === "/goes-to-sign-in"
+      // An ordinary page that the site sends on, well past its default wait, to its sign-in page at an address that
+      // names a check for bots, as a check in the browser may once it has run.
+      ? [
+        200,
+        page(
+          `<h1>Going</h1><p>${paragraph}</p>${runAfterLoad(lateMs, "location.replace('/sign-in?from=bot-detection')")}`
+        )
+      ]
+      : pathname === "/sign-in"
+      ? [
+        200,
+        page(
+          `<h1>Sign in</h1><form><input name="user"><input id="password" name="password" type="password"></form>` +
+            `<p>${paragraph}</p><a href="/acting">Home</a>`
+        )
+      ]
       : pathname === "/refused-moving"
       // As a check in the browser does once it passes; the slow document takes its time from this page's query.
       ? [403, page(`<h1>Access denied</h1>${runAfterLoad(1_000, "location.replace('/slow-document')")}`)]

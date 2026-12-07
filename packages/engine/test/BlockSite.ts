@@ -247,6 +247,19 @@ export const checkInAFrame = (framePath: string, onPassed: string) =>
 // two seconds, long after the page's own requests have ended.
 const frameCheck = { path: "/check-in-a-frame", body: passingCheckPage(2000) }
 
+// A site's own sign-in page, long enough and leading on to the rest of the site.
+const signInPage = page(
+  `<h1>Sign in</h1><form><input name="email" type="email"><input name="password" type="password">` +
+    `<button>Sign in</button></form>${
+      "<p>Sign in to see your saved searches, messages and applications.</p>".repeat(8)
+    }` +
+    `<p><a href="/">Home</a> <a href="/help">Help</a> <a href="/privacy">Privacy</a> <a href="/terms">Terms</a></p>`
+)
+
+// Where the site sends a visitor it took for a bot to sign in, and where a page for members only sends any visitor.
+const botSignInPath = "/accounts/sign-in?from=bot-detection"
+const memberSignInPath = "/accounts/sign-in?next=%2Fmembers"
+
 const send = (
   response: ServerResponse,
   status: number,
@@ -508,6 +521,43 @@ export const blockPages: ReadonlyArray<BlockPage> = [
           "<h1>Sign in</h1><form><input name=\"user\"><input name=\"password\" type=\"password\"><button>Sign in</button></form>"
         )
       )
+  },
+  {
+    path: "/sent-to-sign-in",
+    about:
+      "a page that redirects its visitor to the site's sign-in page at an address that names a check for bots, which serves the page only to a visitor who signs in",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 302, "", { location: botSignInPath })
+  },
+  {
+    path: "/checked-then-sent-to-sign-in",
+    about:
+      "a short check answered with 401 that replaces itself with the site's sign-in page at an address that names a check for bots",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) =>
+      send(
+        response,
+        401,
+        page(`<p>Checking your browser.</p><script>location.replace(${JSON.stringify(botSignInPath)})</script>`)
+      )
+  },
+  {
+    path: botSignInPath,
+    about: "the sign-in page at an address that names a check for bots, asked for itself, which is the site's own page",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, signInPage)
+  },
+  {
+    path: "/members",
+    about: "a page for members only, which redirects its visitor to an ordinary sign-in page that names it",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 302, "", { location: memberSignInPath })
+  },
+  {
+    path: memberSignInPath,
+    about: "the ordinary sign-in page a page for members only redirects to",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, signInPage)
   },
   {
     path: "/authentication-required",

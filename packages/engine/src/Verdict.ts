@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-dev/content"
 import type { Page } from "@xrio-dev/driver"
+import { Option } from "effect"
 import type { Verdict } from "xrio-contract"
 
 /** How one attempt at a page ended, as far as its Verdict depends on it. */
@@ -12,6 +13,17 @@ export type Attempt =
   /** The page loaded, with the HTTP status of its document and what it shows. */
   | {
     readonly _tag: "Loaded"
+    /** The address of the document judged, where the page went to. */
+    readonly url: string
+    /**
+     * The address the Fetch asked for, from which the site led the page to
+     * this document: by a redirect, or by a page that replaced itself, as a
+     * refused page does once its check has run. Absent once the caller's own
+     * input has begun, as its first action that sends input, a click, typing,
+     * a scroll or a script, begins it, a `wait` sending none: a document the
+     * caller led the page to says nothing of why the site sent it there.
+     */
+    readonly askedFor: string | undefined
     readonly status: number
     readonly signals: Content.PageSignals
     /** The delay of the response's `Refresh` header, when it has one (see `Content.refreshDelayOf`). */
@@ -63,6 +75,90 @@ export const drawsACaptcha = (captchasDrawn: ReadonlyArray<Page.DrawnSize>): boo
 // however thin.
 const asksOnlyForCredentials = (attempt: Loaded): boolean =>
   attempt.status === 401 && (attempt.asksForAuthentication || attempt.signals.passwordField)
+
+// The words with which a site names a check for bots: "bot" as in
+// "from=bot-detection", "botDetection" or "is_bot", and so "robot", and any
+// word that ends in "captcha". "challenge" is not among them, since ordinary
+// sign-in flows name their own steps so, as a password step or a code
+// challenge.
+const botCheckWords: ReadonlySet<string> = new Set(["bot", "bots", "robot", "robots", "antibot"])
+
+/** Whether `word`, in lower case, names a check for bots. */
+const namesABotCheck = (word: string): boolean => botCheckWords.has(word) || word.endsWith("captcha")
+
+/** An address's query parameters, decoded, each its name and value; none for an address that does not parse. */
+const parametersOf = (address: string): ReadonlyArray<readonly [string, string]> => [
+  ...(URL.parse(address)?.searchParams ?? [])
+]
+
+/** An address's path, decoded, so that `%62ots` reads as `bots`; as written when it does not decode. */
+const decodedPathOf = (address: URL): string =>
+  Option.getOrElse(decodePercent(address.pathname), () => address.pathname)
+
+const decodePercent = Option.liftThrowable(decodeURIComponent)
+
+/**
+ * Whether `value`, a parameter of the page at `address`, names a place: it
+ * holds a slash, as `next=/account` and `continue=https://...` do, or, read as
+ * an address relative to that page, as a return to a page beside it is, it
+ * names the page asked for, on the same origin and at the same path, the two
+ * paths compared decoded, as `next=bots` from `/forums/bots`, or
+ * `/forums/%62ots`, to `/forums/login` does. A value that so names the page
+ * asked for is read as a return even when it is also the site's reason, as
+ * `from=bot-detection` from `/articles/bot-detection` to `/articles/sign-in`
+ * on the same origin may be: no reading of the value tells the two apart, and
+ * reading it as a return keeps every ordinary sign-in redirect the site's own
+ * page. A sign-in page on another origin, as a check's own host, is never
+ * returned from so.
+ */
+const namesAPlace = (value: string, address: string, askedFor: string): boolean => {
+  if (value.includes("/")) return true
+  const [place, asked] = [URL.parse(value, address), URL.parse(askedFor)]
+  return value !== "" && place !== null && asked !== null && place.origin === asked.origin &&
+    decodedPathOf(place) === decodedPathOf(asked)
+}
+
+/**
+ * The words of `address`'s query, in lower case, with which a site says why it
+ * sent its visitor there from `askedFor`: each name, and each value that names
+ * no place, of each parameter `askedFor` did not already have with that same
+ * name and value, split at every character that is not an ASCII letter or
+ * digit, and where a lowercase letter meets a capital. A parameter the address
+ * asked for had is carried over, as a search's own terms are, and not a
+ * reason. A value that names a place, as the page to return to after signing
+ * in (`namesAPlace`), may hold the words of the page asked for, and is not a
+ * reason. The host and the path are not read: a page's own title lives there,
+ * as an article's slug.
+ */
+const reasonWordsOf = (address: string, askedFor: string): ReadonlyArray<string> => {
+  const asked = parametersOf(askedFor)
+  const parts = parametersOf(address)
+    .filter(([name, value]) => !asked.some(([askedName, askedValue]) => askedName === name && askedValue === value))
+    .flatMap(([name, value]) => namesAPlace(value, address, askedFor) ? [name] : [name, value])
+  return parts.join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter((word) =>
+    word !== ""
+  )
+}
+
+/** Whether two addresses name the same document, whatever their fragments. */
+const sameDocument = (one: string, other: string): boolean => {
+  const [a, b] = [URL.parse(one), URL.parse(other)]
+  if (a === null || b === null) return one === other
+  a.hash = ""
+  b.hash = ""
+  return a.href === b.href
+}
+
+/**
+ * Whether the page is a sign-in page a site sent its visitor to as a bot: it
+ * has a password field, as a sign-in form has; the site led the page asked
+ * for to it, with no input of the caller's, so that it is at another
+ * address; and that address's query says it was sent there for a check for
+ * bots (`reasonWordsOf`, `namesABotCheck`).
+ */
+const sentToSignInAsABot = ({ askedFor, signals, url }: Loaded): boolean =>
+  askedFor !== undefined && signals.passwordField && !sameDocument(url, askedFor) &&
+  reasonWordsOf(url, askedFor).some(namesABotCheck)
 
 /**
  * Whether the page stands in place of the site's own, in any of the four
@@ -152,6 +248,38 @@ const blockOf = (attempt: Loaded): Verdict => {
  * password field a block: that is a sign-in page, which may say access is
  * restricted.
  *
+ * But a sign-in page the site sent its visitor to as a bot is `blocked`,
+ * whatever its status: a page with a password field, at an address other
+ * than the one asked for, which the site led the page asked for to, by a
+ * redirect or by replacing itself, as a refused page does once its check has
+ * run, before any input of the caller's, and whose query says why, as
+ * `?from=bot-detection` does: a parameter the address asked for did not have
+ * with that name and value, by its name or by a value that names no place,
+ * holds "bot", "bots", "robot", "robots", "antibot" or a word that ends in
+ * "captcha", as a word of its own, split at every character that is not an
+ * ASCII letter or digit and where a lowercase letter meets a capital. The
+ * site then serves its page only to a visitor who signs in. An ordinary
+ * sign-in redirect gives no such reason, and is a sign-in page as before. A
+ * parameter the address asked for had, as a search's terms, is carried over
+ * and not read; a value that names a place, the page to return to after
+ * signing in, by holding a slash or by naming the page asked for as an
+ * address relative to the sign-in page, on the same origin, the two paths
+ * compared decoded, may
+ * hold such a word of the page asked for, and is not read; nor are the
+ * address's host and path, where a page's own title lives, so an article
+ * whose slug names robots, with a sign-in form in its sidebar, stays the
+ * site's own page. A document the caller's own input led the page to, as a
+ * search its actions typed, is never read so, since its query holds the
+ * caller's words: once the first action that sends input begins, a `wait`
+ * before it sending none. Its limits: a parameter a site adds that names
+ * such a word for another reason, on a page with a sign-in form reached by a
+ * redirect, is read as a block too; a reason whose value also names the page
+ * asked for relative to a sign-in page on the same origin, as
+ * `from=bot-detection` from `/articles/bot-detection` does, is read as a
+ * return, and the page as the site's own; a site that names its check in the sign-in page's path alone
+ * is not read so; and a sign-in page that asks for its password on a later
+ * step, with no password field in the document read, is not either.
+ *
  * In each of these ways, a 401 that asks for HTTP authentication, or whose
  * page has a password field, as a sign-in page has, only asks for
  * credentials, and is no block, whatever it says. A CAPTCHA drawn over a
@@ -185,6 +313,7 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
+  if (sentToSignInAsABot(attempt)) return "blocked"
   if (standsInForTheSite(attempt)) return blockOf(attempt)
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0) return "empty"

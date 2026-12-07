@@ -790,6 +790,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([result.status, result.verdict], [200, "captcha"])
         }))
 
+      it.effect("reads a sign-in page a site sends its visitor to as a bot as blocked in a diagnostic attempt too, and an ordinary one as the site's", () =>
+        Effect.gen(function*() {
+          const { origin } = yield* makeBlockSite
+          const diagnosed = (path: string) =>
+            fetcherDiagnose(`${origin}${path}`, { networkIdleTimeoutMs: 1_000 }, {
+              timeoutMs: 6_000 * timeScale,
+              retryRules: { maxAttempts: 1 }
+            })
+          for (const path of ["/sent-to-sign-in", "/checked-then-sent-to-sign-in"]) {
+            const result = yield* diagnosed(path)
+            assert.deepStrictEqual(
+              [result.url, result.status, result.verdict],
+              [`${origin}/accounts/sign-in?from=bot-detection`, 200, "blocked"],
+              path
+            )
+          }
+          const members = yield* diagnosed("/members")
+          assert.deepStrictEqual(
+            [members.url, members.status, members.verdict],
+            [`${origin}/accounts/sign-in?next=%2Fmembers`, 200, "ok"]
+          )
+        }))
+
       it.effect("reads the page a check served with 200 lets through, at the same address", () =>
         Effect.gen(function*() {
           const { origin, served } = yield* makeBlockSite
