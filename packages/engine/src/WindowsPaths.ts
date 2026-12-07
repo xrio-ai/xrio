@@ -16,9 +16,12 @@ const bareRoot = (root: string) => root.replace(/\\$/u, "")
 export const withoutEndingSeparators = (name: string) => name.replace(/\\+$/u, "")
 
 /**
- * Whether `name`, a name in the extended form as `folderNameOf` gives it, is
- * no more than `root`, the root of the drive or the share it starts with,
- * which no folder holds and which is no link.
+ * Whether `name`, a name in the extended form, is no more than `root`, the
+ * root of the drive or the share it starts with, which no folder holds and
+ * which is no link. It compares lengths alone, so `name` must be on that
+ * drive or share: Windows' reading as `folderNameOf` gives it, or Node's
+ * reading of a path (`toNamespacedPath`) that is held to name the same drive
+ * or share as Windows' first, as Storage's walks of a path's parts are.
  */
 export const isRoot = (name: string, root: string) => withoutEndingSeparators(name).length <= bareRoot(root).length
 

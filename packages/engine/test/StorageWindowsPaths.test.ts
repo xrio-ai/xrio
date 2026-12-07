@@ -66,24 +66,6 @@ const linkAtEnd = "it is a link or a junction, so what the resolve opens at its 
 const fileLinkAtEnd = "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is "
   + "not read before the path is resolved: name what it leads to"
 
-/**
- * Whether Windows' reading of `given`, the table's `answer`, names another entry than Node's reading of it, which the
- * resolve opens: a part that ends in a period or a space. A path in the extended form is opened as written, so
- * Windows is not asked to read it, and is none such.
- */
-const readsAsTwoEntries = (given: string, answer: string | undefined) => {
-  if (answer === undefined || /^\\\\[?.]\\/u.test(given)) return false
-  const extended = /^[A-Za-z]:\\/u.test(answer)
-    ? `\\\\?\\${answer}`
-    : answer.startsWith("\\\\")
-    ? `\\\\?\\UNC\\${answer.slice(2)}`
-    : answer
-  return comparableName(win32.toNamespacedPath(given)) !== comparableName(extended)
-}
-
-/** `name` without the separators at its end, in one letter case, as the door compares two readings of a path. */
-const comparableName = (name: string) => name.replace(/\\+$/u, "").toUpperCase()
-
 /** Why the walk refuses a link or a junction at `part` that appeared after the door read the path, following it not. */
 const appeared = (part: string) =>
   `${part} became a link or a junction after the path was read, so what the resolve opens there is what it leads to, `
@@ -491,6 +473,24 @@ describe.runIf(onWindows)(
     )
 
     it.effect(
+      "takes a file not made yet whose first part is missing, given in the extended form on a drive and through a share, as written",
+      () =>
+        Effect.gen(function*() {
+          // The walk to the part that is there reaches the root itself, which Node gives on a drive as `\\?\D:\`, the
+          // volume to `realpath`, and on a share without its separator: the root is taken as there, not resolved.
+          const drive = realpathSync.native(yield* folder).slice(0, 2)
+          const missing = `storage-windows-missing-${process.pid}-${Date.now()}`
+          const onDrive = `\\\\?\\${drive}\\${missing}\\location.mmdb`
+          const onShare = `\\\\?\\UNC\\localhost\\${drive.slice(0, 1)}$\\${missing}\\location.mmdb`
+          for (const given of [onDrive, onShare]) {
+            const found = yield* Effect.result(Storage.systemPath(given))
+            assert.strictEqual(Result.isSuccess(found) ? found.success : found.failure.reason, given)
+          }
+          assert.isFalse(existsSync(`${drive}\\${missing}`))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
       "holds each spelling of the contract's table to the rule as a state directory, and reaches what Node reaches for one it takes, connecting to no pipe",
       () =>
         Effect.gen(function*() {
@@ -515,6 +515,18 @@ describe.runIf(onWindows)(
           ])
           // Through a share this machine does not serve, whose folder the look cannot read before it resolves the path.
           const unserved = new Set([`\\\\localhost\\pipe.\\${pipe}`, `\\\\localhost\\pipe \\${pipe}`])
+          // Named here, not worked out by the comparison the door makes: the six spellings whose part ends in a period
+          // or a space, which Windows' reading drops and Node's keeps, so that the two name two entries, each refused at
+          // the door before anything is opened (`refuseAnotherEntry`).
+          const twoEntries = new Set([
+            `${base}\\State.\\engine.key`,
+            `${base}\\State.`,
+            `${base}\\State `,
+            `${base}\\key.`,
+            `${base}\\key `,
+            `${base}\\key. .`
+          ])
+          let refusedAsTwo = 0
           // A device's name is read as each release reads it, so its rows hold only on the release they were recorded on.
           const recordedHere = release() === recordedRelease
           for (const spelling of spellings) {
@@ -539,11 +551,10 @@ describe.runIf(onWindows)(
               assert.strictEqual(refusal?.path, given, given)
               continue
             }
-            // A part that ends in a period or a space, which Windows' reading drops and Node's keeps, names two
-            // entries: refused at the door, before anything is opened (`refuseAnotherEntry`).
-            if (readsAsTwoEntries(given, spelling.answer)) {
+            if (twoEntries.has(given)) {
               assert.strictEqual(refusal?.path, given, given)
               assert.include(refusal?.reason, ", another entry: name it as Windows reads it", given)
+              refusedAsTwo += 1
               continue
             }
             // Taken: the look reaches what Node's own lstat and realpath reach. A folder found is given, or refused by its
@@ -572,6 +583,8 @@ describe.runIf(onWindows)(
               assert.deepStrictEqual([refusal?.path, refusal?.reason], [given, reached.message], given)
             }
           }
+          // Each of the six is in the table and was held to the door's refusal.
+          assert.strictEqual(refusedAsTwo, twoEntries.size)
           // A private folder beside them, made as `xrio` makes one, is taken by the look whole.
           const made = join(base, "private")
           assert.isTrue(yield* AccessList.makePrivateFolder(made))

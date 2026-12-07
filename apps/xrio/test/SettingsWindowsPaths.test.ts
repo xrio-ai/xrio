@@ -21,7 +21,8 @@ import { settingsReadOrProblem } from "./ReadSettings.ts"
  * anything opens it (`Settings.resolvedSetting`), and one the door refuses,
  * as a pipe's name or a link at its end, is the setting's refusal, never
  * the path as written: opening a pipe's name connects to whatever process
- * serves it. Each case names a pipe of its own, which none may connect to.
+ * serves it. Every case that names a pipe names one of its own and checks
+ * that it made no connection to it.
  */
 
 const onWindows = process.platform === "win32"
@@ -96,12 +97,30 @@ const ruleOf = (path: string, rule: typeof folderNameOf = folderNameOf) =>
     return named._tag === "Refused" ? named.reason : ""
   })
 
+/**
+ * What `NamedAloneLookup.ts`, run as a Node process of its own in `root` with `environment` alone, prints of the
+ * browser named alone `chrome.exe`: the file found, or the refusal's words.
+ */
+const lookedUpAlone = (root: string, environment: Readonly<Record<string, string>>) =>
+  Effect.callback<string, Error>((resume) => {
+    const child = execFile(
+      process.execPath,
+      [fileURLToPath(new URL("./NamedAloneLookup.ts", import.meta.url)), "chrome.exe"],
+      { cwd: root, timeout: 30_000, env: { ...environment } },
+      (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim()) : Effect.fail(error))
+    )
+    return Effect.sync(() => child.kill())
+  })
+
+/** Windows' own folder, which a Node process on Windows is given to start. */
+const systemRoot = { SystemRoot: process.env["SystemRoot"] ?? "C:\\Windows" }
+
 /** Why a door refuses a path whose end is a link or a junction: a folder's (`ownFolder`) or a file's. */
 const linkAtEnd = (ownFolder: boolean) =>
   "it is a link or a junction, so what the resolve opens at its end is what it leads to, which is not read before the "
   + `path is resolved: name ${ownFolder ? "the folder it leads to" : "what it leads to"}`
 
-describe.runIf(onWindows)("path settings, on a pipe's name or a link at their end", () => {
+describe.runIf(onWindows)("path settings and the browser's lookup, held to Windows' reading", () => {
   it.effect("refuse a pipe named as the browser directory, and a link to one, as the settings are read, connecting to none", () =>
     Effect.gen(function*() {
       const root = yield* folder
@@ -394,19 +413,18 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       mkdirSync(holds)
       writeFileSync(join(holds, "chrome.exe"), "")
       // A process given its search path as Windows gives it, `Path`, and no `PATH`.
-      const printed = yield* Effect.callback<string, Error>((resume) => {
-        const child = execFile(
-          process.execPath,
-          [fileURLToPath(new URL("./NamedAloneLookup.ts", import.meta.url)), "chrome.exe"],
-          {
-            cwd: root,
-            timeout: 30_000,
-            env: { Path: holds, SystemRoot: process.env["SystemRoot"] ?? "C:\\Windows" }
-          },
-          (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim()) : Effect.fail(error))
-        )
-        return Effect.sync(() => child.kill())
-      })
-      assert.strictEqual(printed, join(holds, "chrome.exe"))
+      assert.strictEqual(yield* lookedUpAlone(root, { Path: holds, ...systemRoot }), join(holds, "chrome.exe"))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("look in no folder for a browser named alone when no search path is given, and say so", () =>
+    Effect.gen(function*() {
+      // One in the working directory, which a lookup that read a folder without a search path would find.
+      const root = yield* folder
+      writeFileSync(join(root, "chrome.exe"), "")
+      assert.strictEqual(
+        yield* lookedUpAlone(root, systemRoot),
+        "The browser chrome.exe is looked for in no folder, since PATH is unset, and on Windows a name alone is looked "
+          + "up in PATH's folders alone. Name it by its path, or set PATH to folders that hold it"
+      )
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

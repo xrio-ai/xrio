@@ -606,7 +606,8 @@ const defaultPath = "/usr/bin:/bin"
 /**
  * For a browser named alone, `command`, the file of that name in the first
  * folder of `path`, the `PATH` its launch is given, or of `defaultPath` when
- * that is unset, that holds one, joined as written and made absolute against
+ * that is unset but on Windows, where none is looked in then, that holds
+ * one, joined as written and made absolute against
  * the working directory (`Place`), an empty entry being that directory, its
  * folder resolved by `browserFileOf`; none for a name no folder holds. It is
  * the file the Engine launches (`engineOptionsFor`), its cache keys its
@@ -627,7 +628,8 @@ const browserFoundAt = Effect.fn("Settings.browserFoundAt")(function*(command: s
   const { platform, workingDirectory } = yield* Place
   const fileSystem = yield* FileSystem.FileSystem
   const passedOver: Array<string> = []
-  for (const folder of (path ?? defaultPath).split(delimiter)) {
+  const folders = path?.split(delimiter) ?? (platform === "win32" ? [] : defaultPath.split(delimiter))
+  for (const folder of folders) {
     const entryProblem = yield* Storage.windowsProblemOf(folder)
     if (entryProblem !== undefined) {
       passedOver.push(`${folder === "" ? "the empty entry" : valueCut(folder)}, since ${entryProblem}`)
@@ -811,7 +813,7 @@ const flaggedSettings = {
     anchor: anchoredCommand,
     description: "The browser to run, a build of Xrio Browser: by default the build xrio browser install or update "
       + "made the default for this release, in --browser-directory. A name without a /, such as chrome, is looked "
-      + "up in PATH, or in /usr/bin:/bin without it but on Windows, and the first file of that name is the one run: "
+      + "up in PATH, or in /usr/bin:/bin without it except on Windows, and the first file of that name is the one run: "
       + "one that cannot run fails the start, which tries no later folder; on Windows an entry of PATH that is not "
       + "fully qualified is passed over, and without PATH a name alone is found nowhere"
       + relativePathClause
@@ -2268,14 +2270,16 @@ const foundInPath = Effect.fn("Settings.foundInPath")(function*(named: string, p
   const unread = passedOver.length === 0 ?
     "" :
     `. Passed over, as Windows would not read it as written: ${passedOver.join("; ")}`
-  return yield* new SettingProblem({
-    // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
-    message: path === undefined
-      ? `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, `
-        + `which are looked in since PATH is unset${unread}. Name it by its path, or set PATH to folders that hold it`
-      : `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}${unread}. Name it `
-        + "by its path, or put it in one of them"
-  })
+  // The name and the folders are a caller's values, each cut by itself (`valueCut`), as a path is.
+  const message = path !== undefined
+    ? `The browser ${valueCut(named)} is in none of PATH's folders, ${foldersLookedIn(path)}${unread}. Name it by `
+      + "its path, or put it in one of them"
+    : (yield* Place).platform === "win32"
+    ? `The browser ${valueCut(named)} is looked for in no folder, since PATH is unset, and on Windows a name alone is `
+      + "looked up in PATH's folders alone. Name it by its path, or set PATH to folders that hold it"
+    : `The browser ${valueCut(named)} is in none of the default folders, ${foldersLookedIn(defaultPath)}, which are `
+      + `looked in since PATH is unset${unread}. Name it by its path, or set PATH to folders that hold it`
+  return yield* new SettingProblem({ message })
 })
 
 /**
