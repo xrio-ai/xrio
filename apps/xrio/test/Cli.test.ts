@@ -1512,6 +1512,13 @@ describe("xrio's settings", () => {
             "relaxes a refusal or a bound",
             "--site-max-in-flight, XRIO_SITE_MAX_IN_FLIGHT"
           ],
+          // Nor turn off the Retry-After the user's own settings honor.
+          [
+            "siteLimits:\n  honorRetryAfter: false\n",
+            "siteLimits.honorRetryAfter",
+            "relaxes a refusal or a bound",
+            "--site-honor-retry-after, XRIO_SITE_HONOR_RETRY_AFTER"
+          ],
           [
             "browserLimits:\n  maxMemoryMiB: 65536\n",
             "browserLimits.maxMemoryMiB",

@@ -541,8 +541,7 @@ describe("settingKinds", () => {
       "siteLimits.intervalMs": "relaxes",
       "siteLimits.backoffMs": "relaxes",
       "siteLimits.maxBackoffMs": "relaxes",
-      // Honoring Retry-After only makes the Engine wait longer for a Site.
-      "siteLimits.honorRetryAfter": "none",
+      "siteLimits.honorRetryAfter": "relaxes",
       "siteLimits.maxRetryAfterMs": "relaxes",
       "playbooks.pinnedModes": "relaxes",
       maxAge: "state",

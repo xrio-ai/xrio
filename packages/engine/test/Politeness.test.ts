@@ -136,11 +136,11 @@ describe("Politeness", () => {
 
   it.effect("holds a Site by the backoff alone for a 429 or a 503 with Retry-After by default", () =>
     Effect.gen(function*() {
-      const politeness = yield* limits()
-      for (const status of [429, 503]) {
-        const starts = yield* inTurn(politeness, 2, () => responded(status, "600"))
-        assert.deepStrictEqual(relative(starts), [0, 1_000], String(status))
-      }
+      // No interval, so that only the backoff, of a second doubled for the second error, spaces the starts.
+      const politeness = yield* limits({ intervalMs: 0 })
+      const statuses = [429, 503]
+      const starts = yield* inTurn(politeness, 3, (index) => responded(statuses[index] ?? 200, "600"))
+      assert.deepStrictEqual(relative(starts), [0, 1_000, 3_000])
     }))
 
   it.effect("honors a Retry-After of any length when the settings say to", () =>
@@ -179,11 +179,12 @@ describe("Politeness", () => {
 
   it.effect("reads Retry-After only with a 429 or a 503", () =>
     Effect.gen(function*() {
-      const politeness = yield* limits()
-      // A 302's asks how long to wait before following it; a 200's asks nothing.
-      for (const status of [302, 200]) {
+      // A 302's asks how long to wait before following it; a 200's asks nothing; a 500's and a 502's are errors,
+      // held by the backoff alone. No interval, so that the backoff is the only other wait.
+      for (const [status, held] of [[302, 0], [200, 0], [500, 1_000], [502, 1_000]] as const) {
+        const politeness = yield* honoring({ intervalMs: 0 })
         const starts = yield* inTurn(politeness, 2, () => responded(status, "60"))
-        assert.deepStrictEqual(relative(starts), [0, 1_000], String(status))
+        assert.deepStrictEqual(relative(starts), [0, held], String(status))
       }
     }))
 

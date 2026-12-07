@@ -419,7 +419,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--site-backoff-ms`: How long a Site's first error in a row holds its next request, doubled for each further one.
 - `--site-max-backoff-ms`: The longest such hold.
 - `--site-honor-retry-after`: Whether a 429's or a 503's `Retry-After` holds the Site for as long as it asks. It takes `true` or `false`, and is `false` by default, when a Site's errors hold it by the backoff alone.
-- `--site-max-retry-after-ms`: The longest `Retry-After` honored. It needs `--site-honor-retry-after true`, or the command ends with 2.
+- `--site-max-retry-after-ms`: The longest `Retry-After` honored. It is refused unless honoring is on, by the flag, its variable or its key, and the command ends with 2. With honoring on and no cap, every `Retry-After` is honored in full.
 - `--playbook-forget-after-ms`: How long a Site's Playbook, what the Engine learned of it, is kept after its latest attempt.
 - `--playbook-probe-share`: With `--http-in-auto`, the share of a Site's requests that try a cheaper Mode.
 - `--job-lease-ms`: How soon another Engine takes up the pages of jobs this one was fetching if it is killed.

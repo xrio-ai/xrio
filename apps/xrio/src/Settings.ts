@@ -1145,8 +1145,8 @@ const flaggedSettings = {
   siteHonorRetryAfter: withDefault({
     key: ["siteLimits", "honorRetryAfter"],
     flag: "site-honor-retry-after",
-    // Honoring only makes the Engine wait longer for a Site, so it relaxes no bound.
-    kind: "none",
+    // A file found in the working directory may not turn off the waits the user's own settings ask for.
+    kind: "relaxes",
     variable: "XRIO_SITE_HONOR_RETRY_AFTER",
     metavar: "boolean",
     schema: Schema.Boolean,
@@ -1161,7 +1161,8 @@ const flaggedSettings = {
     metavar: "integer",
     schema: Politeness.SiteLimits.fields.maxRetryAfterMs.schema,
     description: "The longest Retry-After of a 429 or 503, in milliseconds, that is honored; a longer one holds the "
-      + "Site this long. Given only with --site-honor-retry-after true; without it, every one is honored in full"
+      + "Site this long. Refused unless honorRetryAfter is true, wherever that is set; once it is, every Retry-After "
+      + "is honored in full without this cap"
   }),
   playbookForgetAfterMs: withDefault({
     key: ["playbooks", "forgetAfterMs"],
