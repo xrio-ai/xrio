@@ -11,15 +11,53 @@ import { createServer, isIP, type Socket } from "node:net"
 import { addresses, LeakSetupError, listenOn } from "./Fixtures.ts"
 
 /**
- * What the exit carried: each association's credentials, each datagram by its
- * peer, and the port of each association's relay, on the exit's IPv4 address,
- * which every datagram it relays leaves from.
+ * A datagram a client gave the exit to relay: its peer, its length, and the
+ * port of the relay it left from, on the exit's IPv4 address, or undefined
+ * where the exit sent it on to no one, as to an IPv6 peer, since the exit
+ * has no IPv6 relay.
  */
+interface Relayed {
+  readonly peer: string
+  readonly bytes: number
+  readonly from: number | undefined
+}
+
+/** What the exit carried: each association's credentials and each datagram given it to relay. */
 interface Socks5Exit {
   readonly port: number
   readonly users: ReadonlyArray<string>
-  readonly relayed: ReadonlyArray<{ readonly peer: string; readonly bytes: number }>
-  readonly relayPorts: ReadonlyArray<number>
+  readonly relayed: ReadonlyArray<Relayed>
+}
+
+/** Where a datagram came from: its sender's address and port. */
+export interface Sender {
+  readonly address: string
+  readonly port: number
+}
+
+/**
+ * Each of `arrivals`, the datagrams heard at `peer`, that no datagram the
+ * exit forwarded to `peer` accounts for. A forward accounts for one arrival,
+ * from the exit's IPv4 address and the port of the relay it left from, so
+ * an arrival from a port no forward left from, as one an association that
+ * has closed held, or one more from a port than forwards left from it, is
+ * given back.
+ */
+export const notForwarded = (
+  arrivals: ReadonlyArray<Sender>,
+  relayed: ReadonlyArray<Relayed>,
+  peer: string
+): ReadonlyArray<Sender> => {
+  const left = new Map<number, number>()
+  for (const { from, peer: to } of relayed) {
+    if (to === peer && from !== undefined) left.set(from, (left.get(from) ?? 0) + 1)
+  }
+  return arrivals.filter(({ address, port }) => {
+    const forwards = address === addresses.exit.v4 ? left.get(port) ?? 0 : 0
+    if (forwards === 0) return true
+    left.set(port, forwards - 1)
+    return false
+  })
 }
 
 /** Reads a request's address and port at `at`, or undefined while incomplete. */
@@ -60,8 +98,7 @@ const addressBytes = (address: string): Array<number> => {
  */
 export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*(carriesUdp: boolean = true) {
   const users: Array<string> = []
-  const relayed: Array<{ readonly peer: string; readonly bytes: number }> = []
-  const relayPorts: Array<number> = []
+  const relayed: Array<Relayed> = []
   const relayFor = (control: Socket) => {
     const relay = createSocket("udp4")
     relay.on("error", () => relay.close())
@@ -71,9 +108,14 @@ export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*
       if (from.address === client.address && from.port === client.port) {
         const peer = bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 ? endpointAt(bytes, 3) : undefined
         if (peer === undefined || isIP(peer.host) === 0) return
-        relayed.push({ peer: `${peer.host}:${peer.port}`, bytes: bytes.length - peer.end })
         // From the exit's IPv4 address alone: the exit has no IPv6 relay.
-        if (isIP(peer.host) === 4) relay.send(bytes.subarray(peer.end), peer.port, peer.host)
+        const sent = isIP(peer.host) === 4
+        relayed.push({
+          peer: `${peer.host}:${peer.port}`,
+          bytes: bytes.length - peer.end,
+          from: sent ? relay.address().port : undefined
+        })
+        if (sent) relay.send(bytes.subarray(peer.end), peer.port, peer.host)
       } else {
         const header = Buffer.from([0, 0, 0, isIP(from.address) === 6 ? 4 : 1, ...addressBytes(from.address)])
         const port = Buffer.alloc(2)
@@ -83,7 +125,6 @@ export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*
     })
     relay.bind(0, addresses.exit.v4, () => {
       const port = relay.address().port
-      relayPorts.push(port)
       control.write(Buffer.from([5, 0, 0, 1, ...addresses.exit.v4.split(".").map(Number), port >> 8, port & 0xff]))
     })
     control.on("close", () => relay.close())
@@ -130,6 +171,6 @@ export const serveSocks5Exit = Effect.fn("Socks5Exit.serveSocks5Exit")(function*
   const port = yield* listenOn(server, "127.0.0.1", "The SOCKS5 exit").pipe(
     Effect.mapError((error) => new LeakSetupError({ message: error.message }))
   )
-  const exit: Socks5Exit = { port, users, relayed, relayPorts }
+  const exit: Socks5Exit = { port, users, relayed }
   return exit
 })

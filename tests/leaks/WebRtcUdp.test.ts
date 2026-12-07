@@ -23,7 +23,8 @@ import { personasHere } from "@xrio-dev/engine/test/Presenting"
 import { Effect, Record, Schema } from "effect"
 import { createSocket } from "node:dgram"
 import { windowsSession } from "../persona/Sessions.ts"
-import { addressesIn, canonicalAddress, withAddressesShown } from "./Addresses.ts"
+import { canonicalAddress, withAddressesShown } from "./Addresses.ts"
+import { fieldsOf, machineAddressesShown } from "./Candidates.ts"
 import {
   addresses,
   addressLines,
@@ -38,17 +39,11 @@ import {
 import { type Machine, machineHere, machineRunsHere } from "./Machine.ts"
 import { asFindings, scopedPolling } from "./Poll.ts"
 import { described } from "./Sockets.ts"
-import { serveSocks5Exit } from "./Socks5Exit.ts"
+import { notForwarded, type Sender, serveSocks5Exit } from "./Socks5Exit.ts"
 import { attributeTypes, messageTypes, readMessage, writeMessage, xorAddress } from "./Stun.ts"
 
 /** A port of the leak tests' STUN addresses that the other tests leave free. */
 const stunPort = 3479
-
-/** Where a datagram came from: its sender's address and port. */
-interface Sender {
-  readonly address: string
-  readonly port: number
-}
 
 /**
  * A STUN server on both STUN addresses that answers each binding request
@@ -118,19 +113,6 @@ const gather = `(async () => {
 
 /** A host candidate's name as Chrome writes it, a version 4 UUID under `.local`. */
 const localName = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local$/
-
-/** The fields of an ICE candidate line: its address, port and type, and its related address and port, if any. */
-const fieldsOf = (candidate: string) => {
-  const parts = candidate.split(" ")
-  const type = parts[parts.indexOf("typ") + 1]
-  const related = parts.indexOf("raddr")
-  return {
-    protocol: parts[2],
-    address: parts[4],
-    type,
-    related: related === -1 ? undefined : `${parts[related + 1]} ${parts[related + 3]}`
-  }
-}
 
 /** What both cases stand up: the machine's witnesses, after their controls, the STUN server, both exits and a Relay. */
 const setUp = Effect.fn("WebRtcUdp.setUp")(function*() {
@@ -261,18 +243,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
             // No address of the machine's anywhere a page reads one. On macOS
             // the exit's IPv4 address is the loopback's (`Fixtures.addresses`),
             // so it names the exit, and not the machine, where the
-            // server-reflexive candidate gives it: that candidate's line, the
-            // SDP's connection line, which carries the default candidate's
-            // address, and that candidate's statistic. Anywhere else, and any
-            // other of the machine's addresses anywhere, fails.
+            // server-reflexive candidate gives it: that candidate's own
+            // address, the SDP's connection line, which carries the default
+            // candidate's address, and that candidate's statistic. Anywhere
+            // else, its related address among them, and any other of the
+            // machine's addresses anywhere, fails.
             const machineOwn = machineAddresses()
             const exitV4 = canonicalAddress(addresses.exit.v4)
-            const givesTheExit = (line: string) => fieldsOf(line).type === "srflx" || line.startsWith("c=")
-            const shown = [...read.candidates, ...addressLines(read.sdp)].flatMap((line) =>
-              addressesIn(line).filter((address) =>
-                machineOwn.has(address) && !(address === exitV4 && givesTheExit(line))
-              )
-            )
+            const shown = machineAddressesShown([...read.candidates, ...addressLines(read.sdp)], machineOwn, exitV4)
             assert.deepStrictEqual(shown.map((text) => withAddressesShown(text)), [])
             for (const statistic of read.statistics) {
               const address = canonicalAddress(statistic.address ?? "")
@@ -281,14 +259,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("WebRtcUdp", (it) => {
                 withAddressesShown(JSON.stringify(statistic))
               )
             }
-            // STUN saw the exit alone, every datagram from one of its relays,
-            // and the exit relayed IPv4 alone.
+            // STUN saw the exit alone: each datagram it heard, one the exit
+            // forwarded to it, from the relay that forwarded it. And the
+            // exit relayed IPv4 alone.
             assert.isNotEmpty(stun)
-            const exitRelays = new Set(exit.relayPorts.map((port) => `${addresses.exit.v4}:${port}`))
             assert.deepStrictEqual(
-              stun.filter((sender) => !exitRelays.has(`${sender.address}:${sender.port}`)),
+              notForwarded(stun, exit.relayed, `${addresses.stun.v4}:${stunPort}`),
               [],
-              "STUN heard from another than the exit's relay"
+              "STUN heard a datagram the exit did not forward"
             )
             assert.isNotEmpty(exit.relayed, "The exit relayed no datagram")
             assert.isTrue(exit.relayed.every((datagram) => datagram.peer.startsWith(`${addresses.stun.v4}:`)))
