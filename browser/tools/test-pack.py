@@ -2083,6 +2083,26 @@ VIRTUAL_SIZE_AT, FILE_SIZE_AT = 32 + 104 + 32, 32 + 104 + 48
 SIGNATURE_AT = 32 + 104 + 72 + 8
 
 
+def mach_o_with_header_symbol(symbol=b"__mh_execute_header", kind=0x1E, filetype=2, local=1, *,
+                              symbol_padding=0, string_padding=0, string_index=2):
+    """The Mach-O layout with the private executable header that LLD emits."""
+    data = bytearray(mach_o(local, filetype))
+    signature_offset, = struct.unpack_from("<I", data, SIGNATURE_AT)
+    symbols = data[LINKED_HEAD:signature_offset]
+    struct.pack_into("<IBBHQ", symbols, 0, string_index, kind, 1, 0x10, 0x100000000)
+    strings = bytes(string_index) + symbol + b"\0"
+    symbols_at = LINKED_HEAD + symbol_padding
+    strings_at = signature_offset + symbol_padding + string_padding
+    struct.pack_into("<I", data, 32 + 8, symbols_at)
+    struct.pack_into("<II", data, 32 + 16, strings_at, len(strings))
+    struct.pack_into("<I", data, SIGNATURE_AT, strings_at + len(strings))
+    added = symbol_padding + string_padding + len(strings)
+    for at in (VIRTUAL_SIZE_AT, FILE_SIZE_AT):
+        struct.pack_into("<Q", data, at, struct.unpack_from("<Q", data, at)[0] + added)
+    return bytes(data[:LINKED_HEAD] + bytes(symbol_padding) + symbols + bytes(string_padding) + strings
+                 + data[signature_offset:])
+
+
 def signed_again(data, signature):
     """DATA, a Mach-O file as mach_o() writes it, signed again as codesign
     signs one: its code signature replaced by SIGNATURE, at the same place,
@@ -2524,6 +2544,22 @@ class MacPackTest(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "is no Mach-O file without local symbols once stripped"):
             self.fixture.pack()
         self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_packs_a_helper_whose_strip_retains_the_linker_defined_executable_header(self):
+        name = f"{HELPER}/Contents/MacOS/Chromium Helper (Renderer)"
+        stripped = self.root / "stripped-helper"
+        stripped.write_bytes(mach_o_with_header_symbol())
+        strip = self.fixture.src / pack.LLVM_STRIP
+        original = strip.with_name("llvm-strip.original")
+        strip.rename(original)
+        strip.write_text(
+            f'#!/bin/sh\nif [ "${{5##*/}}" = "Chromium Helper (Renderer)" ]; then\n'
+            f'  exec cp "{stripped}" "$4"\nfi\nexec "{original}" "$@"\n'
+        )
+        strip.chmod(0o755)
+
+        unpacked = self.unpacked(self.fixture.pack())
+        self.assertEqual((unpacked / name).read_bytes(), stripped.read_bytes())
 
     def test_takes_the_packaging_folder_beside_the_bundle_as_recorded(self):
         unpacked = self.unpacked(self.fixture.pack())
@@ -3386,6 +3422,52 @@ class GeneratedSignatureTest(unittest.TestCase):
 class LocalSymbolsTest(unittest.TestCase):
     """Both readers of a Mach-O file's load commands, a file's and the
     archive's, on generated files."""
+
+    def test_both_readers_check_the_header_entry_across_symbol_and_string_table_layouts(self):
+        chance = random.Random(712)
+        name = b"__mh_execute_header"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "binary"
+            for case in range(50):
+                padding = {
+                    "symbol_padding": 8 * chance.randrange(128),
+                    "string_padding": 8 * chance.randrange(128),
+                    "string_index": chance.randrange(1, 128),
+                }
+                changed = bytearray(name)
+                changed[chance.randrange(len(name))] ^= 1
+                for symbol, refused in ((name, False), (bytes(changed), True)):
+                    with self.subTest(case=case, symbol=symbol):
+                        data = mach_o_with_header_symbol(symbol, **padding)
+                        path.write_bytes(data)
+                        self.assertIs(local_symbols_in(path), refused)
+                        archive = archive_of(Path(folder) / "binary.tar.xz", {"binary": data})
+                        if refused:
+                            with self.assertRaisesRegex(pack.PackError, "Mach-O files with local symbols"):
+                                pack.check(archive, ["binary"])
+                        else:
+                            self.assertEqual(pack.check(archive, ["binary"]), {"binary": len(data)})
+
+    def test_refuses_other_local_symbols_and_incomplete_header_entries(self):
+        header = mach_o_with_header_symbol()
+        string_offset, = struct.unpack_from("<I", header, 32 + 16)
+        for name, data in (
+            ("another local", mach_o_with_header_symbol(b"_another_local")),
+            ("a longer name", mach_o_with_header_symbol(b"__mh_execute_header_suffix")),
+            ("ordinary local", mach_o_with_header_symbol(kind=0xE)),
+            ("a debug entry", mach_o_with_header_symbol(kind=0x3E)),
+            ("a dylib", mach_o_with_header_symbol(filetype=6)),
+            ("additional local", mach_o_with_header_symbol(local=2)),
+            ("truncated entry", header[:LINKED_HEAD + 15]),
+            ("truncated name", header[:string_offset + 2 + len(b"__mh_execute_header")]),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "binary"
+                path.write_bytes(data)
+                self.assertIs(local_symbols_in(path), True)
+                archive = archive_of(Path(folder) / "binary.tar.xz", {"binary": data})
+                with self.assertRaisesRegex(pack.PackError, "Mach-O files with local symbols"):
+                    pack.check(archive, ["binary"])
 
     def test_both_readers_find_local_symbols_exactly_where_there_are_some(self):
         chance = random.Random(1754)

@@ -231,8 +231,9 @@ locales_as_apple_outputs names a locale's, are refused. Each file goes in
 with mode 0755 where the build gave it any execute bit, and 0644
 otherwise. Its Mach-O files are stripped of their local and debugging
 symbols with SRC's own llvm-strip, -x -S, as Chromium's official build
-strips every binary it links (build/config/apple/BUILD.gn's strip_all); so
-it packs on the Mac, with the checkout it was built in. Beside the bundle,
+strips every binary it links (build/config/apple/BUILD.gn's strip_all).
+The linker-defined executable header may remain as the sole local entry.
+The archive packs on the Mac, with the checkout it was built in. Beside the bundle,
 it takes the packaging folder, Chromium Packaging, whose scripts and
 entitlements files a release signs the app with, the same way, held to the
 record's checksum of that folder: --signed leaves it out. To them it adds
@@ -257,9 +258,10 @@ one build give the same archive, byte for byte: its entries are sorted,
 owned by no one, dated 0 and compressed at a fixed preset. Once written, the
 archive is read back and refused, and removed, if it holds a file or a link
 the list does not name, misses one it names, holds a link to another target
-than the list's, an ELF file with a symbol table, a Mach-O file with local
-symbols, a file MICROSOFT_FILES names or a profile; and it is published only
-where no file has appeared meanwhile.
+than the list's, an ELF file with a symbol table, a Mach-O file with a local
+symbol other than the sole executable header entry, a file MICROSOFT_FILES
+names or a profile; and it is published only where no file has appeared
+meanwhile.
 """
 
 import argparse
@@ -1334,8 +1336,14 @@ def has_symbol_table(read, name):
 # that table is split: its local symbols, then its defined and undefined
 # external ones.
 MH_MAGIC_64 = b"\xcf\xfa\xed\xfe"
+MH_EXECUTE = 0x2
 LC_SYMTAB = 0x2
 LC_DYSYMTAB = 0xB
+NLIST_64 = struct.Struct("<IBBHQ")
+N_PEXT = 0x10
+N_SECT = 0xE
+REFERENCED_DYNAMICALLY = 0x10
+EXECUTABLE_HEADER_SYMBOL = b"__mh_execute_header\0"
 # The magic of the Mach-O files no arm64 build makes: 32-bit, big-endian, and
 # universal ones, which hold one such file for each architecture.
 OTHER_MACH_O = (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf")
@@ -1376,23 +1384,47 @@ def load_commands(read, name):
     return header, commands, kinds
 
 
+def is_executable_header_symbol(read, commands_end, table, index):
+    """Whether the local entry at INDEX in LC_SYMTAB's TABLE is the linker
+    header entry that LLVM strip retains as a former private external."""
+    symbols_at, symbols, strings_at, strings_size = table
+    if not (commands_end <= symbols_at and index < symbols and strings_at >= symbols_at + NLIST_64.size * symbols):
+        return False
+    entry = read(symbols_at + NLIST_64.size * index, NLIST_64.size)
+    if len(entry) != NLIST_64.size:
+        return False
+    string_index, kind, section, description, _ = NLIST_64.unpack(entry)
+    length = len(EXECUTABLE_HEADER_SYMBOL)
+    return (
+        kind == (N_PEXT | N_SECT) and section != 0 and description == REFERENCED_DYNAMICALLY
+        and 0 < string_index <= strings_size - length
+        and read(strings_at + string_index, length) == EXECUTABLE_HEADER_SYMBOL
+    )
+
+
 def has_local_symbols(read, name):
-    """Whether the Mach-O file NAME, whose bytes READ(offset, length) gives, has
-    local symbols, which `strip -x` removes, as its LC_DYSYMTAB command
-    counts them; with no such command, whether it has any symbol, as its
-    LC_SYMTAB counts them. None for a file that is not Mach-O; refused as
-    load_commands() refuses one."""
+    """Whether the Mach-O file NAME, whose bytes READ(offset, length) gives,
+    has local symbols other than the executable header LLVM strip retains.
+    Without LC_DYSYMTAB, use the symbol count from LC_SYMTAB. None for other
+    file types. Malformed load commands are refused by load_commands()."""
     found = load_commands(read, name)
     if found is None:
         return None
-    _, commands, kinds = found
-    symbols, local = None, None
+    header, commands, kinds = found
+    symbols, table, local, local_start = None, None, None, None
     for command, offset, length in kinds:
         if command == LC_SYMTAB and length >= 16:
             symbols, = struct.unpack_from("<I", commands, offset + 12)
+            table = struct.unpack_from("<4I", commands, offset + 8) if length >= 24 else None
         elif command == LC_DYSYMTAB and length >= 16:
-            local, = struct.unpack_from("<I", commands, offset + 12)
-    return local > 0 if local is not None else bool(symbols)
+            start, local = struct.unpack_from("<II", commands, offset + 8)
+            local_start = start if length >= 80 else None
+    if local is None:
+        return bool(symbols)
+    filetype, = struct.unpack_from("<I", header, 12)
+    if local == 1 and filetype == MH_EXECUTE and table is not None and local_start is not None:
+        return not is_executable_header_symbol(read, len(header) + len(commands), table, local_start)
+    return local > 0
 
 
 LC_SEGMENT_64 = 0x19
@@ -1797,8 +1829,9 @@ def check(archive, expected, links=None, refusing=ARCHIVE_REFUSALS):
     paths and its symbolic links those LINKS gives the targets of, no more
     and no fewer, it holds nothing but files, folders and links, and none of
     its files is one a reader of REFUSING gives True of, by default an ELF
-    file with a symbol table or a Mach-O file with local symbols: the
-    archive's file sizes by path."""
+    file with a symbol table or a Mach-O file with local symbols other
+    than the sole executable header entry. Gives the archive's file sizes
+    by path."""
     links = links or {}
     sizes, found, profiles = {}, {}, []
     refused = {refusal: [] for refusal in refusing}
