@@ -8,14 +8,18 @@ name: Release note
 # Off until the first release, before which pull requests add no note: until
 # then it runs only when a person starts it, on a branch, against the base they
 # name, as a rehearsal does. It is turned on by the pull_request line below,
-# in the change that asks every pull request for a note, and turning it on
-# changes nothing else: the job reads a pull request's base and head from the
-# event when there is one.
+# in the change that asks every pull request for a note; the job then reads a
+# pull request's base and head from the event, and runs as it does now. The
+# same change updates the two tests that hold this file as it is:
+# test-release-note-workflow.mjs, which holds the line commented, and
+# test-public-text-workflow.mjs, which holds every workflow file's blob.
 #
 # The job can read the repository and nothing else, names no secret, and runs
 # on a runner GitHub hosts and discards after the job. A pull request's run,
 # a fork's among them, runs the pull request's own copy of the check, as every
-# check of the code does, and finds nothing to reach with it.
+# check of the code does, and finds nothing to reach with it. Changesets reads
+# the notes, so the job installs the Node and pnpm our own runners' image
+# pins, and the workspace.
 # test-release-note-workflow.mjs holds the workflow to these rules.
 on:
   # pull_request:
@@ -38,8 +42,8 @@ jobs:
   release-note:
     name: release note
     runs-on: ubuntu-24.04
-    # A run takes seconds; the limit bounds a stuck one.
-    timeout-minutes: 10
+    # The install takes most of a run; the limit bounds a stuck one.
+    timeout-minutes: 15
     steps:
       # The whole history, which the check needs for the merge base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +51,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Install Node and pnpm
+        run: bash infra/release/install-node.sh
+      - run: pnpm install --frozen-lockfile
       - name: Check for a release note
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}

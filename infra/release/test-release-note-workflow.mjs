@@ -7,15 +7,17 @@
 //    filter, or by a person, and every other rule still holds;
 // 2. the workflow can read the repository's contents and nothing else, and
 //    it has one job, release-note, which names no permission of its own;
-// 3. the job runs on a runner GitHub hosts, within ten minutes, with no
+// 3. the job runs on a runner GitHub hosts, within 15 minutes, with no
 //    condition, environment or container, and neither it nor a step goes on
 //    past its own failure: no key beyond those it holds today;
 // 4. every action is pinned by its commit, and the one action is checkout,
 //    of the pull request's head or the branch started, with the whole
 //    history, keeping the token out of Git's settings;
 // 5. nothing names a secret or the job's token;
-// 6. the one command is check-release-note.sh, given the pull request's
-//    base and head, or the base a person gave and the branch they started;
+// 6. it runs install-node.sh, the workspace's install and
+//    check-release-note.sh, and nothing else; the check given the pull
+//    request's base and head, or the base a person gave and the branch they
+//    started;
 // 7. a newer run of the same pull request or branch replaces the one in
 //    progress.
 // Each rule fails here when an edit below breaks it.
@@ -38,6 +40,7 @@ const dispatch = {
 }
 const head = "${{ github.event.pull_request.head.sha || github.sha }}"
 const checkout = { "ref": head, "fetch-depth": 0, "persist-credentials": false }
+const installs = ["bash infra/release/install-node.sh", "pnpm install --frozen-lockfile"]
 const checkRun = "bash infra/release/check-release-note.sh \"$BASE\" \"$HEAD\""
 const checkEnv = { BASE: "${{ github.event.pull_request.base.sha || inputs.base }}", HEAD: head }
 
@@ -91,8 +94,8 @@ const problems = (text, on = false) => {
   if (typeof job["runs-on"] !== "string" || !/^ubuntu-[0-9.]+$/u.test(job["runs-on"])) {
     found.push("3: the job runs on another runner than one GitHub hosts")
   }
-  if (!Number.isInteger(job["timeout-minutes"]) || job["timeout-minutes"] > 10) {
-    found.push("3: the job may run longer than ten minutes")
+  if (!Number.isInteger(job["timeout-minutes"]) || job["timeout-minutes"] > 15) {
+    found.push("3: the job may run longer than 15 minutes")
   }
   const keys = [
     ...unlisted(workflow, workflowKeys).map((key) => `the workflow's ${key}`),
@@ -118,11 +121,13 @@ const problems = (text, on = false) => {
   if (/\bsecrets\b/iu.test(all)) found.push("5: a secret is named")
   if (/github\.token|GITHUB_TOKEN/iu.test(all)) found.push("5: the job's token is named")
 
-  // 6. The check, given the base and the head.
+  // 6. The install, then the check, given the base and the head.
   const runs = steps.filter((step) => step.run !== undefined)
-  if (runs.length !== 1 || runs[0].run.trim() !== checkRun || !same(runs[0].env, checkEnv)) {
-    found.push("6: the job runs more than check-release-note.sh, or gives it another base or head")
+  const commands = runs.map((step) => step.run.trim())
+  if (!same(commands, [...installs, checkRun]) || runs.slice(0, -1).some((step) => step.env !== undefined)) {
+    found.push("6: the job runs more than the install and check-release-note.sh, or in another order")
   }
+  if (!same(runs.at(-1)?.env, checkEnv)) found.push("6: the check is given another base or head")
 
   // 7. A newer run replaces the one in progress.
   if (!same(workflow.concurrency, { "group": "release-note-${{ github.ref }}", "cancel-in-progress": true })) {
@@ -146,8 +151,8 @@ const edits = [
   ["2", "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n"],
   ["2", "\njobs:\n", "\njobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"],
   ["3", "    runs-on: ubuntu-24.04", "    runs-on: [self-hosted, linux, x64, xrio-bench]"],
-  ["3", "    timeout-minutes: 10", "    timeout-minutes: 60"],
-  ["3", "    timeout-minutes: 10\n", ""],
+  ["3", "    timeout-minutes: 15", "    timeout-minutes: 60"],
+  ["3", "    timeout-minutes: 15\n", ""],
   ["3", "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    if: false\n"],
   ["3", "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    continue-on-error: true\n"],
   ["3", "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    environment: public-text\n"],
@@ -190,6 +195,17 @@ const edits = [
     "        run: true || bash infra/release/check-release-note.sh"
   ],
   ["6", "      - name: Check for a release note\n", "      - run: bash x.sh\n      - name: Check for a release note\n"],
+  ["6", "      - run: pnpm install --frozen-lockfile\n", ""],
+  [
+    "6",
+    "        run: bash infra/release/install-node.sh\n",
+    "        run: bash infra/release/install-node.sh || true\n"
+  ],
+  [
+    "6",
+    "      - run: pnpm install --frozen-lockfile\n",
+    "      - run: pnpm install --frozen-lockfile\n        env:\n          npm_config_ignore_scripts: \"false\"\n"
+  ],
   ["7", "  group: release-note-${{ github.ref }}", "  group: release-note"],
   ["7", "  cancel-in-progress: true", "  cancel-in-progress: false"]
 ]

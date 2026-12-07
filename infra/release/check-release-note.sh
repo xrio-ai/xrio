@@ -3,8 +3,8 @@
 #
 # Holds that a pull request that changes what a release ships adds a release
 # note, a Changesets note in .changeset/, from which the release pull request
-# writes the changelog and the version. Run in a clone that holds both
-# commits and their history:
+# writes the changelog and the version. Run in a checkout of <head>, with the
+# workspace installed, that holds both commits and their history:
 #
 #   check-release-note.sh <base> <head>
 #
@@ -16,8 +16,10 @@
 # - the npm packages and what the command's package bundles: the folders of
 #   xrio-dev, xrio-contract and xrio-sdk, and of the Engine, the driver and
 #   the content package, the Persona library among the Engine's; with the
-#   lockfile and the dependency patches, which set the code the bundle holds;
-# - the Python SDK's folder;
+#   TypeScript settings they all extend, the lockfile and the dependency
+#   patches, which set the code they are built to and the code the bundle
+#   holds;
+# - the files of the Python SDK's archives;
 # - the files the Docker image takes from infra/image;
 # - Xrio Browser's build, which each release pins by the build's inputs: so
 #   its inputs count as browser-inputs.sh hashes them, for a Linux build and
@@ -25,14 +27,20 @@
 # In each folder, tests are not shipped: a folder named test or tests, and a
 # file whose name starts with test- or test_ or holds .test.
 #
-# A note is a Markdown file the head adds at the top of .changeset/, as
-# `pnpm changeset` writes one. Where nothing a user sees changes, the marker
-# is Changesets' own empty note, `pnpm changeset --empty`, which names no
-# package, and which the release pull request removes without moving the
-# version. Every note at the head is read, an added one or not: one whose
-# head Changesets' format does not hold is refused, and so is a major one
-# while the packages' version is below 1.0.0, so that no note makes a
-# release 1.0.0 before that is chosen.
+# The notes are read by Changesets itself, `changeset status`, which reads
+# the notes the head adds or changes as `changeset version` will, refuses one
+# it cannot read or that names a package outside the workspace, and plans
+# the release; its output stays in a file, so that no text of a note reaches
+# the log. A note the head adds counts when it is Changesets' empty note,
+# `pnpm changeset --empty`, the marker for a change no user sees, or when it
+# moves the release's own packages (release-plan.mjs). A plan that would
+# make the release 1.0.0 is refused, since no note chooses that version.
+#
+# The release pull request that `changeset version` writes adds no note: it
+# removes the notes it used and moves the packages' versions and their
+# changelogs. A head that removes a note, adds none, and changes no shipped
+# file but a CHANGELOG.md, or a package.json or pyproject.toml in its version
+# line alone, passes as such a release.
 #
 # Exits 0 when the head passes, 1 when it is refused, saying why, and 2 when
 # it cannot check.
@@ -49,9 +57,15 @@ refuse() {
 }
 
 (($# == 2)) || die "usage: check-release-note.sh <base> <head>"
+here=$(cd "$(dirname "$0")" && pwd)
+top=$(git rev-parse --show-toplevel) || die "it runs in a checkout of the repository"
+cd "$top"
 base=$(git rev-parse --verify --quiet "$1^{commit}") || die "$1 is not a commit here"
 head=$(git rev-parse --verify --quiet "$2^{commit}") || die "$2 is not a commit here"
 from=$(git merge-base "$base" "$head") || die "$1 and $2 have no merge base here: fetch their history"
+# Changesets reads the notes from the files, so they must be the head's.
+[[ $(git rev-parse HEAD) == "$head" && -z $(git status --porcelain --untracked-files=all -- .changeset) ]] ||
+  die "the checkout is not $2 with its .changeset/ as committed: check $2 out"
 refused=0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -59,23 +73,21 @@ trap 'rm -rf "$work"' EXIT
 shipped=(
   apps/xrio packages/contract packages/sdk
   packages/engine packages/driver packages/content
-  pnpm-lock.yaml patches
-  sdks/python
+  tsconfig.base.json pnpm-lock.yaml patches
+  sdks/python/src sdks/python/pyproject.toml sdks/python/README.md sdks/python/LICENSE sdks/python/NOTICE
   infra/image/Dockerfile infra/image/start.sh infra/image/seccomp.json infra/image/xrio-image.apparmor
   ':(glob,exclude)**/test/**' ':(glob,exclude)**/tests/**'
   ':(glob,exclude)**/test-*' ':(glob,exclude)**/test_*' ':(glob,exclude)**/*.test.*'
 )
-# Changesets reads the Markdown files at the top of .changeset/ as notes, all
-# but its README.
-notes=(':(glob).changeset/*.md' ':(exclude).changeset/README.md')
 
-# The shipped files the head changes, a renamed one by both its names. Each
-# list is written to a file first, so that a failure of git's is not lost in
-# a process substitution.
+# Each list git gives is written to a file first, so that a failure of git's
+# is not lost in a process substitution.
+# The shipped files the head changes, a renamed one by both its names.
 git diff --name-only --no-renames -z "$from" "$head" -- "${shipped[@]}" >"$work/changed" ||
   die "the files $2 changes could not be listed"
 changed=()
 while IFS= read -r -d '' file; do changed+=("$file"); done <"$work/changed"
+
 # The build inputs' hashes of <commit>, for Linux and Windows, by its own
 # browser-inputs.sh, from a copy of what that script reads.
 inputs_of() { # <commit>
@@ -93,59 +105,78 @@ if ! git diff --quiet "$from" "$head" -- browser; then
   [[ $before == "$after" ]] || changed+=("the inputs of Xrio Browser's build (browser-inputs.sh)")
 fi
 
-# The notes the head adds, and every note at the head.
+# The Markdown files the head adds and removes where Changesets looks for
+# notes, at the top of .changeset/ and in its folder pre/, with its README and
+# the others it skips among them: a note's id is its path there without .md.
+notes=(':(glob).changeset/*.md' ':(glob).changeset/pre/*.md')
 git diff --name-only --no-renames --diff-filter=A -z "$from" "$head" -- "${notes[@]}" >"$work/added" ||
   die "the notes $2 adds could not be listed"
-# Against the empty tree, which reads pathspec magic where git ls-tree does not.
-empty=$(git hash-object -t tree /dev/null) || die "git cannot name the empty tree"
-git diff --name-only --no-renames -z "$empty" "$head" -- "${notes[@]}" >"$work/notes" ||
-  die "the notes of $2 could not be listed"
+git diff --name-only --no-renames --diff-filter=D -z "$from" "$head" -- "${notes[@]}" >"$work/removed" ||
+  die "the notes $2 removes could not be listed"
 added=()
-while IFS= read -r -d '' file; do added+=("$file"); done <"$work/added"
-
-# Each note by Changesets' format: a head between two lines of ---, each line
-# of it a package and its bump, none for an empty note.
-majors=()
 while IFS= read -r -d '' file; do
-  text=$(git show "$head:$file") || die "$file could not be read"
-  front=$(awk '
-    NR == 1 { if ($0 != "---") exit 1; next }
-    $0 == "---" { closed = 1; exit }
-    { print }
-    END { if (!closed) exit 1 }
-  ' <<<"$text") || {
-    refuse "$file has no head between two lines of ---, as \`pnpm changeset\` writes"
-    continue
-  }
-  while IFS= read -r line; do
-    [[ -n $line ]] || continue
-    if [[ ! $line =~ ^(\"[^\"]+\"|\'[^\']+\'|[A-Za-z0-9@/._-]+):\ (major|minor|patch|none)$ ]]; then
-      refuse "$file: a line of its head is not a package and its bump, as \`pnpm changeset\` writes: $line"
-    elif [[ ${BASH_REMATCH[2]} == major ]]; then
-      majors+=("$file")
-    fi
-  done <<<"$front"
-done <"$work/notes"
+  file=${file#.changeset/}
+  added+=("${file%.md}")
+done <"$work/added"
+removed=$(tr -cd '\0' <"$work/removed" | wc -c)
 
-if ((${#majors[@]} > 0)); then
-  version=$(git show "$head:apps/xrio/package.json" | node -e '
-    let text = ""
-    process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => console.log(JSON.parse(text).version))
-  ') || die "the packages' version could not be read from apps/xrio/package.json"
-  if [[ $version =~ ^0\. ]]; then
-    refuse "a major note, while the packages are at $version, would make the release 1.0.0, which no note chooses: ${majors[*]}"
+# The added notes that count, from Changesets' own reading of every note the
+# head adds or changes; none to read when .changeset/ is as it was.
+counted=()
+if ! git diff --quiet "$from" "$head" -- .changeset; then
+  changeset=$top/node_modules/.bin/changeset
+  [[ -x $changeset ]] || die "Changesets is not installed here: run pnpm install"
+  if "$changeset" status --since="$from" --output="$work/plan.json" >"$work/status.log" 2>&1; then
+    status=0
+    node "$here/release-plan.mjs" "$work/plan.json" .changeset/config.json "${added[@]}" >"$work/counted" ||
+      status=$?
+    case $status in
+      0) ;;
+      1) refused=1 ;;
+      *) die "the release plan could not be read" ;;
+    esac
+    while IFS= read -r note; do counted+=("$note"); done <"$work/counted"
+  elif ! grep -qF "no changesets were found" "$work/status.log"; then
+    # Its words are not printed: they quote the note, which may hold text that
+    # must not reach a public log.
+    refuse "Changesets cannot read a note $2 adds or changes, or one names a package outside the workspace;" \
+      "\`pnpm changeset status --since=$from\` says which"
   fi
 fi
 
-if ((${#changed[@]} > 0 && ${#added[@]} == 0)); then
-  refuse "these change what a release ships, and no note is added to .changeset/:"
+# Whether the head changes <file> as `changeset version` does and no more:
+# a changelog, or the version line alone of a package's manifest.
+version_write() { # <file>
+  local pattern lines
+  case ${1##*/} in
+    CHANGELOG.md) return 0 ;;
+    package.json) pattern='^[-+]  "version": "[^"]*",$' ;;
+    pyproject.toml) pattern='^[-+]version = "[^"]*"$' ;;
+    *) return 1 ;;
+  esac
+  lines=$(git diff -U0 --no-color --no-ext-diff "$from" "$head" -- "$1") || die "the change of $1 could not be read"
+  lines=$(grep -v -e '^+++ ' -e '^--- ' <<<"$lines" | grep '^[-+]') || return 1
+  [[ $(grep -c '^-' <<<"$lines") == 1 && $(grep -c '^+' <<<"$lines") == 1 ]] && ! grep -qvE "$pattern" <<<"$lines"
+}
+release=false
+if ((${#changed[@]} > 0 && ${#added[@]} == 0 && removed > 0)); then
+  release=true
+  for file in "${changed[@]}"; do version_write "$file" || release=false; done
+fi
+
+if ((${#changed[@]} > 0 && ${#counted[@]} == 0)) && ! $release; then
+  refuse "these change what a release ships, and no note that counts is added to .changeset/:"
   printf '  %s\n' "${changed[@]}" >&2
-  echo "Add one with \`pnpm changeset\`, or, where nothing a user sees changes, \`pnpm changeset --empty\`." >&2
+  echo "Add one with \`pnpm changeset\`, naming a package of the release, or, where nothing a user sees" \
+    "changes, \`pnpm changeset --empty\`." >&2
 fi
 
 ((refused == 0)) || exit 1
-if ((${#changed[@]} > 0)); then
-  echo "check-release-note.sh: the head changes what a release ships and adds a note: ${added[*]}"
+if $release; then
+  echo "check-release-note.sh: the head is a release: it removes notes and moves versions and changelogs alone"
+elif ((${#changed[@]} > 0)); then
+  names=("${counted[@]/#/.changeset/}")
+  echo "check-release-note.sh: the head changes what a release ships and adds a note: ${names[*]/%/.md}"
 else
   echo "check-release-note.sh: the head changes nothing a release ships"
 fi
