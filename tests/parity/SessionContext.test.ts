@@ -78,10 +78,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session context creati
       Effect.gen(function*() {
         test.skip(form.skip !== undefined, form.skip)
         const site = yield* fixture()
-        const connection = yield* launch([
-          `--proxy-server=${site.proxy}`,
-          "--proxy-bypass-list=<-loopback>"
-        ])
+        // Chromium takes `--no-proxy-server` over `--proxy-server`, so the
+        // browser's own proxy needs the driver's switch left out.
+        const connection = yield* launch(
+          [`--proxy-server=${site.proxy}`, "--proxy-bypass-list=<-loopback>"],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          ["--no-proxy-server"]
+        )
         const native = yield* BrowserContext.make(connection)
         // Establish that the browser's default proxy is active in this launch.
         yield* readPage(native, `${site.origin}/native-proxy`, "Proxy fixture")
