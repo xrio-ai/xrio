@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Arbitrary, Schema } from "effect"
 import { win32 } from "node:path"
 import { reasonOf, recorded, type Refusal, type Spelling, spellingsAt } from "xrio-contract/test/Spellings"
 import type { WindowsReading } from "xrio-contract/windows"
@@ -150,4 +150,61 @@ describe("WindowsPaths.followed", () => {
       if (next._tag === "Followed") assert.match(next.path, /^(?:[\\/]{2}|[A-Za-z]:[\\/])/u, target)
     }
   )
+})
+
+/**
+ * A name in the extended form as the contract's `folderNameOf` gives it, with
+ * the root of its drive or share: the root, then parts that hold no `\`, an
+ * empty one standing for a doubled separator, then separators at its end.
+ */
+const ExtendedName = Schema.Struct({
+  share: Schema.Boolean,
+  parts: Schema.Array(Schema.String).check(Schema.isMaxLength(5)),
+  ending: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))
+})
+
+const extendedName = ({ share, parts, ending }: typeof ExtendedName.Type) => {
+  const named = parts.map((part) => part.replaceAll("\\", ""))
+  const bare = share ? "\\\\?\\UNC\\server\\share" : "\\\\?\\C:"
+  const rest = `${named.join("\\")}${"\\".repeat(ending)}`
+  // A drive's root always ends in its separator; a share's only where more of the name follows it.
+  const root = share && rest === "" ? bare : `${bare}\\`
+  return { name: `${root}${rest}`, root }
+}
+
+describe("WindowsPaths.folderAbove", () => {
+  it.prop(
+    "gives the root, or a proper prefix of the name that ends just before a separator and is longer than the root",
+    [Arbitrary.schema(ExtendedName)],
+    ([drawn]) => {
+      const { name, root } = extendedName(drawn)
+      const bare = root.replace(/\\$/u, "")
+      const above = WindowsPaths.folderAbove(name, root)
+      if (name.replace(/\\+$/u, "").length <= bare.length) {
+        assert.isUndefined(above, name)
+        return
+      }
+      assert.isDefined(above, name)
+      if (above === root) return
+      assert.isTrue(name.startsWith(above) && above.length < name.length, `${above} is a proper prefix of ${name}`)
+      assert.strictEqual(name[above.length], "\\", `${above} ends just before a separator of ${name}`)
+      assert.isFalse(above.endsWith("\\"), `${above} keeps no separator at its end`)
+      assert.isAbove(above.length, bare.length, `${above} is longer than the root ${root}`)
+    }
+  )
+
+  it("reads the folder above as Windows splits a name in the extended form", () => {
+    for (
+      const [name, root, above] of [
+        ["\\\\?\\C:\\a\\state", "\\\\?\\C:\\", "\\\\?\\C:\\a"],
+        ["\\\\?\\C:\\a\\\\state\\\\", "\\\\?\\C:\\", "\\\\?\\C:\\a"],
+        ["\\\\?\\C:\\a", "\\\\?\\C:\\", "\\\\?\\C:\\"],
+        ["\\\\?\\C:\\", "\\\\?\\C:\\", undefined],
+        ["\\\\?\\UNC\\server\\share\\a", "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\"],
+        ["\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", undefined]
+      ] as const
+    ) {
+      assert.strictEqual(WindowsPaths.folderAbove(name, root), above, name)
+    }
+  })
 })

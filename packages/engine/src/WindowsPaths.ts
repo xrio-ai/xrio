@@ -47,6 +47,21 @@ export const problemOf = (path: string, windows: WindowsReading): string | undef
   )
 }
 
+/**
+ * The folder above `name`, a name in the extended form as `folderNameOf`
+ * gives it, within `root`, the root of its drive or share it starts with:
+ * by Windows' reading, which splits such a name at `\` alone, without the
+ * separators a doubled one leaves at its end, and never above `root`, which
+ * no folder holds; `undefined` where `name` is that root.
+ */
+export const folderAbove = (name: string, root: string) => {
+  const bare = root.replace(/\\$/u, "")
+  const trimmed = name.replace(/\\+$/u, "")
+  if (trimmed.length <= bare.length) return undefined
+  const above = trimmed.slice(0, trimmed.lastIndexOf("\\")).replace(/\\+$/u, "")
+  return above.length <= bare.length ? root : above
+}
+
 /** The path a link leads to, or why it is not read. */
 export type Followed =
   | { readonly _tag: "Followed"; readonly path: string }

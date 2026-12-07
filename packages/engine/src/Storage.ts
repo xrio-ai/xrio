@@ -2188,21 +2188,6 @@ const judgeParent = Effect.fn("Storage.judgeParent")(function*(parent: string, f
 })
 
 /**
- * The folder above `name`, a name in the extended form as `folderNameOf`
- * gives it, within `root`, the root of its drive or share it starts with:
- * by Windows' reading, which splits such a name at `\` alone, without the
- * separators a doubled one leaves at its end, and never above `root`, which
- * no folder holds; `undefined` where `name` is that root.
- */
-const folderAbove = (name: string, root: string) => {
-  const bare = root.replace(/\\$/u, "")
-  const trimmed = name.replace(/\\+$/u, "")
-  if (trimmed.length <= bare.length) return undefined
-  const above = trimmed.slice(0, trimmed.lastIndexOf("\\")).replace(/\\+$/u, "")
-  return above.length <= bare.length ? root : above
-}
-
-/**
  * On Windows, refuses `path`, a state directory or a browser directory as
  * given, before anything resolves it, unless no other account can change
  * what the resolve opens at its end, which it opens by its name again. The
@@ -2243,7 +2228,7 @@ const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
   // share's root, which no folder holds and which is no link, has nothing to read.
   const end = named.name.replace(/\\+$/u, "")
   if (end.length <= named.root.replace(/\\$/u, "").length) return undefined
-  let holder = folderAbove(named.name, named.root)
+  let holder = WindowsPaths.folderAbove(named.name, named.root)
   while (holder !== undefined) {
     const at = holder
     const read = yield* readEntry(at).pipe(
@@ -2262,7 +2247,7 @@ const refuseAtDoor = Effect.fn("Storage.refuseAtDoor")(function*(path: string) {
       yield* judgeParent(at, path, read)
       break
     }
-    holder = folderAbove(at, named.root)
+    holder = WindowsPaths.folderAbove(at, named.root)
   }
   if (holder === undefined) return yield* new StorageUnavailable({ path, reason: "no folder above it is there" })
   const found = yield* readEntry(end).pipe(

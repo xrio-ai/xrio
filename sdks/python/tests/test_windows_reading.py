@@ -20,7 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from test_windows_access import acl_bytes
 
-from xrio._key_file import _holder_refusal, _Windows, _windows_door, _windows_refusal
+from xrio._key_file import _folder_above, _holder_refusal, _Windows, _windows_door, _windows_refusal
 from xrio._windows_access import Calls, ListEntry, Reading, windows_reading
 
 ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows reads a path as Windows does")
@@ -382,3 +382,53 @@ def test_reads_no_folder_above_a_drives_root_given_as_the_state_directory() -> N
     folders = _Folders(_list_of((0x1F01FF, USER)), USER)
     assert _holder_refusal("C:\\", _Windows(stand_in({}, []), folders.as_calls())) is None
     assert folders.opened == []
+
+
+def _extended_name(kind: str, parts: list[str], ending: int) -> tuple[str, str]:
+    r"""A name in the extended form as ``_folder_named`` gives it, with its root, of the ``kind`` it names.
+
+    The root, then ``parts`` with any ``\`` taken out, an empty one standing for a doubled separator, then
+    ``ending`` separators. A drive's root always ends in its separator; a share's only where more of the name follows.
+    """
+    share = kind == "share"
+    bare = "\\\\?\\UNC\\server\\share" if share else "\\\\?\\C:"
+    rest = "\\".join(part.replace("\\", "") for part in parts) + "\\" * ending
+    root = bare if share and rest == "" else bare + "\\"
+    return root + rest, root
+
+
+@given(st.sampled_from(["drive", "share"]), st.lists(st.text(max_size=6), max_size=5), st.integers(0, 3))
+def test_folder_above_is_the_root_or_a_proper_prefix_that_ends_before_a_separator(
+    kind: str, parts: list[str], ending: int
+) -> None:
+    """The folder above a name is its root, or a proper prefix that ends just before a separator, past the root."""
+    name, root = _extended_name(kind, parts, ending)
+    bare = root.rstrip("\\")
+    above = _folder_above(name, root)
+    if len(name.rstrip("\\")) <= len(bare):
+        assert above is None, name
+        return
+    assert above is not None, name
+    if above == root:
+        return
+    assert name.startswith(above), name
+    assert len(above) < len(name), name
+    assert name[len(above)] == "\\", name
+    assert not above.endswith("\\"), name
+    assert len(above) > len(bare), name
+
+
+@pytest.mark.parametrize(
+    ("name", "root", "above"),
+    [
+        ("\\\\?\\C:\\a\\state", "\\\\?\\C:\\", "\\\\?\\C:\\a"),
+        ("\\\\?\\C:\\a\\\\state\\\\", "\\\\?\\C:\\", "\\\\?\\C:\\a"),
+        ("\\\\?\\C:\\a", "\\\\?\\C:\\", "\\\\?\\C:\\"),
+        ("\\\\?\\C:\\", "\\\\?\\C:\\", None),
+        ("\\\\?\\UNC\\server\\share\\a", "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\"),
+        ("\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", None),
+    ],
+)
+def test_folder_above_reads_a_name_as_windows_splits_it(name: str, root: str, above: str | None) -> None:
+    """The folder above, read as Windows splits a name in the extended form, as the Engine's ``folderAbove`` is."""
+    assert _folder_above(name, root) == above
