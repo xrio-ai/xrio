@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { WindowsSecurity } from "@xrio-dev/engine"
 import { icacls } from "@xrio-dev/engine/test/Icacls"
 import { servedPipe } from "@xrio-dev/engine/test/ServedPipe"
-import { Effect, Option } from "effect"
+import { Effect, Option, Result } from "effect"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -48,9 +48,22 @@ const readIn = (root: string, args: ReadonlyArray<string>) =>
     ["--state-directory", join(root, "state"), ...args]
   )
 
-/** The problem the settings read in `root` with `args` are refused with, failing the case where they are taken. */
+/** The problem the settings read in `root` with `args` are refused with, or "taken" where they are not. */
 const refusedIn = (root: string, args: ReadonlyArray<string>) =>
-  Effect.map(readIn(root, args), ({ problem }) => Option.getOrThrowWith(problem, () => new Error("taken")).message)
+  Effect.map(
+    readIn(root, args),
+    ({ problem }) => Option.match(problem, { onNone: () => "taken", onSome: ({ message }) => message })
+  )
+
+/**
+ * What `effect` ends with: its failure's message, or "taken", with the value, where it succeeds; so that a case reads
+ * the pipe's connections before it compares the words, and a case that fails shows first whether one was made.
+ */
+const outcomeOf = <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(
+    Effect.result(effect),
+    (result) => Result.isFailure(result) ? result.failure.message : `taken: ${JSON.stringify(result.success)}`
+  )
 
 /** The Engine's options for the settings read in `root` with `args`, as `xrio serve` makes them, or their refusal. */
 const engineOptionsIn = (root: string, args: ReadonlyArray<string>) =>
@@ -84,16 +97,16 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       const pipe = yield* pipeOfOwn("directory")
       const link = join(root, "link")
       symlinkSync(pipe.path, link, "file")
-      assert.strictEqual(
+      const ends = [
         yield* refusedIn(root, ["--browser-directory", pipe.path]),
-        `--browser-directory cannot be used: ${yield* ruleOf(pipe.path)}`
-      )
-      assert.strictEqual(
-        yield* refusedIn(root, ["--browser-directory", link]),
-        `--browser-directory cannot be used: ${linkAtEnd(true)}`
-      )
+        yield* refusedIn(root, ["--browser-directory", link])
+      ]
       yield* connectionTime
       assert.strictEqual(pipe.served.connections(), 0)
+      assert.deepStrictEqual(ends, [
+        `--browser-directory cannot be used: ${yield* ruleOf(pipe.path)}`,
+        `--browser-directory cannot be used: ${linkAtEnd(true)}`
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuse a browser directory whose holding folder another account may change, as the settings are read, making nothing", () =>
@@ -119,12 +132,16 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       const pipe = yield* pipeOfOwn("browser")
       const link = join(root, "chrome.exe")
       symlinkSync(pipe.path, link, "file")
-      for (const [browser, reason] of [[pipe.path, yield* ruleOf(pipe.path)], [link, linkAtEnd(false)]] as const) {
-        const refused = yield* Effect.flip(engineOptionsIn(root, ["--browser", browser]))
-        assert.strictEqual(refused.message, `The browser ${browser} cannot be used: ${reason}`)
-      }
+      const ends = [
+        yield* outcomeOf(engineOptionsIn(root, ["--browser", pipe.path])),
+        yield* outcomeOf(engineOptionsIn(root, ["--browser", link]))
+      ]
       yield* connectionTime
       assert.strictEqual(pipe.served.connections(), 0)
+      assert.deepStrictEqual(ends, [
+        `The browser ${pipe.path} cannot be used: ${yield* ruleOf(pipe.path)}`,
+        `The browser ${link} cannot be used: ${linkAtEnd(false)}`
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("refuse a pipe named as the location database, and a link to one, as the Engine's options are made, connecting to none", () =>
@@ -135,14 +152,16 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       const pipe = yield* pipeOfOwn("location")
       const link = join(root, "location.mmdb")
       symlinkSync(pipe.path, link, "file")
-      for (const [database, reason] of [[pipe.path, yield* ruleOf(pipe.path)], [link, linkAtEnd(false)]] as const) {
-        const refused = yield* Effect.flip(
-          engineOptionsIn(root, ["--browser", browser, "--location-database", database])
-        )
-        assert.strictEqual(refused.message, `The location database ${database} cannot be used: ${reason}`)
-      }
+      const ends = [
+        yield* outcomeOf(engineOptionsIn(root, ["--browser", browser, "--location-database", pipe.path])),
+        yield* outcomeOf(engineOptionsIn(root, ["--browser", browser, "--location-database", link]))
+      ]
       yield* connectionTime
       assert.strictEqual(pipe.served.connections(), 0)
+      assert.deepStrictEqual(ends, [
+        `The location database ${pipe.path} cannot be used: ${yield* ruleOf(pipe.path)}`,
+        `The location database ${link} cannot be used: ${linkAtEnd(false)}`
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect(
@@ -195,16 +214,16 @@ describe.runIf(onWindows)("path settings, on a pipe's name or a link at their en
       mkdirSync(holds)
       writeFileSync(join(holds, "chrome.exe"), "")
       const place = { workingDirectory: root, platform: process.platform, home: root }
-      const found = yield* browserFileOf("chrome.exe", `${entry};${holds}`).pipe(Effect.provideService(Place, place))
-      assert.strictEqual(found, join(holds, "chrome.exe"))
-      const passed = `${entry}\\chrome.exe`
-      const refused = yield* Effect.flip(browserFileOf("chrome.exe", entry).pipe(Effect.provideService(Place, place)))
-      assert.strictEqual(
-        refused.message,
-        `The browser chrome.exe is in none of PATH's folders, ${entry}. Not looked at, as Windows would not open it as `
-          + `written: ${passed}, since ${yield* ruleOf(passed)}. Name it by its path, or put it in one of them`
-      )
+      const lookedUp = (path: string) =>
+        outcomeOf(browserFileOf("chrome.exe", path).pipe(Effect.provideService(Place, place)))
+      const ends = [yield* lookedUp(`${entry};${holds}`), yield* lookedUp(entry)]
       yield* connectionTime
       assert.strictEqual(served.connections(), 0)
+      const passed = `${entry}\\chrome.exe`
+      assert.deepStrictEqual(ends, [
+        `taken: ${JSON.stringify(join(holds, "chrome.exe"))}`,
+        `The browser chrome.exe is in none of PATH's folders, ${entry}. Not looked at, as Windows would not open it as `
+        + `written: ${passed}, since ${yield* ruleOf(passed)}. Name it by its path, or put it in one of them`
+      ])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
