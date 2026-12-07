@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Capture the source paths and tool inputs known to GN and Siso.
+
+The archive includes tracked files in each compiled repository. This is the
+only coverage for action inputs absent from the graph, dependency log,
+filegroups and explicit command arguments. The recorder uses no syscall trace.
+"""
+
+from collections import defaultdict
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+
+
+MANIFEST = "xrio-source-manifest.json"
+SOURCE_FILES = "xrio-source-files"
+BUILD_RECORD = "XRIO_CHROME_BUILD.txt"
+REPOSITORY = Path(__file__).resolve().parents[2]
+PROFILE_LIST = REPOSITORY / "browser" / "optimization_profiles.txt"
+COPIED_INPUTS = frozenset((
+    "build/config/gclient_args.gni",
+    "build/util/LASTCHANGE",
+    "build/util/LASTCHANGE.committime",
+    "components/variations/test_data/cipd/BUILD.gn",
+    "gpu/config/gpu_lists_version.h",
+    "gpu/webgpu/DAWN_VERSION",
+    "gpu/webgpu/dawn_commit_hash.h",
+    "skia/ext/skia_commit_hash.h",
+))
+COPIED_DIRECTORIES = ("xrio/", "third_party/rust-toolchain/lib/rustlib/src/rust/library/")
+
+
+class SourceArchiveError(ValueError):
+    """The archive or the evidence for it cannot be accepted."""
+
+
+def digest_file(path):
+    """Hash the bytes without holding the entire file in memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as contents:
+        for block in iter(lambda: contents.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def pinned_profiles():
+    """Read Chromium and V8's profile names and size-indexed SHA-256 pins."""
+    names = set()
+    digests = defaultdict(set)
+    for line in PROFILE_LIST.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith(("#", "version ")):
+            continue
+        fields = line.split()
+        if len(fields) != 4 or not re.fullmatch(r"[0-9]+", fields[2]) or not re.fullmatch(r"[0-9a-f]{64}", fields[3]):
+            raise SourceArchiveError(f"invalid optimization profile pin: {line}")
+        _, name, size, digest = fields
+        names.add(name.lower())
+        digests[int(size)].add(digest)
+    if not names:
+        raise SourceArchiveError("no profiles are pinned")
+    return names, digests
+
+
+def command_output(command, cwd):
+    """Run a build-tool query, requiring a successful result."""
+    return subprocess.check_output(command, cwd=cwd, text=True, encoding="utf-8", errors="surrogateescape")
+
+
+def git(src, *arguments):
+    """Read repository information without refreshing the index."""
+    return command_output(["git", "--no-optional-locks", *arguments], src)
+
+
+COMMAND_PATH = re.compile(
+    r"""(?:(?<=^)|(?<=[\s=,@])|(?<=-I)|(?<=-L))"""
+    r"""(?:"((?:\.\./|/)[^"\n]+)"|'((?:\.\./|/)[^'\n]+)'|((?:\.\./|/)[^\s"'$`;,|<>]+))"""
+)
+
+
+def explicit_paths(command):
+    """Find absolute and output-relative paths spelled out by a command."""
+    # Scanning only path arguments avoids tokenizing long response contents
+    # full of generated object paths, which are already in the graph.
+    for match in COMMAND_PATH.finditer(command):
+        yield next(value for value in match.groups() if value is not None)
+
+
+def build_paths(src, out, siso, targets):
+    """Read declared inputs, discovered dependencies, filegroups and commands."""
+    prefix = [str(siso), "query"]
+    build = ["-C", str(out.relative_to(src))]
+    static = set(command_output(prefix + ["inputs", *build, *targets], src).splitlines())
+    if not static:
+        raise SourceArchiveError("Siso lists no inputs")
+    named = {out / path for path in static}
+    with subprocess.Popen(
+        prefix + ["deps", *build, "-raw", "-format", "json"], cwd=src, stdout=subprocess.PIPE, text=True
+    ) as process:
+        for line in process.stdout:
+            record = json.loads(line)
+            if record["target"] in static:
+                named.update(out / path for path in record["deps"])
+        if process.wait():
+            raise SourceArchiveError("Siso could not read its dependency log")
+
+    depfile = (out / "build.ninja.d").read_text(encoding="utf-8")
+    target, separator, dependencies = depfile.partition(":")
+    if target != "build.ninja.stamp" or not separator or not dependencies.strip():
+        raise SourceArchiveError("GN regeneration dependencies are missing")
+    named.update(out / path for path in shlex.split(dependencies.replace("\\\n", "")))
+    groups = json.loads((out / ".siso_filegroups").read_text(encoding="utf-8"))["filegroups"]
+    for files in groups.values():
+        named.update(src / path for path in files)
+    command_paths = set()
+    with subprocess.Popen(
+        prefix + ["commands", *build, *targets], cwd=src, stdout=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="surrogateescape",
+    ) as process:
+        for line in process.stdout:
+            command_paths.update(explicit_paths(line))
+        if process.wait():
+            raise SourceArchiveError("Siso could not list its build commands")
+    named.update(out / path for path in command_paths if (out / path).is_file())
+    named.add(siso)
+    # GN runs before Siso and is absent from some generated command lists.
+    named.update(path for path in (src / "buildtools").glob("*/gn") if path.is_file())
+    return named
+
+
+def tracked_repositories(src, paths):
+    """Return the commits and tracked paths of the repositories the build touched."""
+    roots = {src}
+    for path in paths:
+        if not path.is_relative_to(src):
+            continue
+        for parent in path.parents:
+            if parent in roots:
+                break
+            if (parent / ".git").exists():
+                roots.add(parent)
+                break
+    revisions = {}
+    tracked = set()
+    for root in sorted(roots):
+        prefix = root.relative_to(src)
+        revision = git(root, "rev-parse", "HEAD").strip()
+        revisions[prefix.as_posix()] = revision
+        for member in git(root, "ls-tree", "-r", "-z", revision).split("\0"):
+            metadata, _, path = member.partition("\t")
+            if metadata.startswith(("100644 ", "100755 ", "120000 ")):
+                tracked.add((prefix / path).as_posix())
+    return revisions, tracked
+
+
+# These are downloads used as build tools. Rust library source is handled
+# separately because the build compiles those files into the shipped binary.
+TOOL_ORIGINS = {
+    "third_party/llvm-build/": ("Clang", "tools/clang/scripts/update.py"),
+    "third_party/llvm-libclang/": ("libclang", "DEPS and tools/clang/scripts/update.py"),
+    "third_party/rust-toolchain/": ("Rust", "tools/rust/update_rust.py"),
+    "third_party/cpython3/": ("Python", "DEPS: third_party/cpython3"),
+    "third_party/node/": ("Node", "DEPS: third_party/node"),
+    "third_party/typescript/": ("TypeScript", "DEPS: third_party/typescript"),
+    "third_party/siso/cipd/": ("Siso", "DEPS: third_party/siso/cipd"),
+    "third_party/gperf/cipd/": ("gperf", "DEPS: third_party/gperf/cipd"),
+    "third_party/devtools-frontend/src/third_party/esbuild/": (
+        "esbuild", "third_party/devtools-frontend/src/DEPS"
+    ),
+    "buildtools/linux64-format/": ("clang-format", "DEPS: buildtools/linux64-format"),
+    "buildtools/mac-format/": ("clang-format", "DEPS: buildtools/mac-format"),
+    "buildtools/linux64/": ("GN", "DEPS: buildtools/linux64"),
+    "buildtools/mac/": ("GN", "DEPS: buildtools/mac"),
+}
+
+
+def tool_origin(path):
+    """Return the named class and fetch recipe for an untracked tool input."""
+    if match := re.match(r"build/linux/(debian_[^/]+-sysroot)/", path):
+        return match[1], "build/linux/sysroot_scripts/sysroots.json"
+    if path == "build/win_toolchain.json":
+        return "Windows toolchain", "Chromium's Windows cross-compilation guide"
+    return next((origin for prefix, origin in TOOL_ORIGINS.items() if path.startswith(prefix)), None)
+
+
+def tool_version(name, src, siso, name_paths):
+    """Give an installed version where the tool exposes one, otherwise its pinned recipe."""
+    if name == "Siso":
+        return command_output([str(siso), "version", "-online=false"], src).splitlines()[0]
+    version_file = {
+        "Clang": "third_party/llvm-build/Release+Asserts/cr_build_revision",
+        "Rust": "third_party/rust-toolchain/VERSION",
+    }.get(name)
+    if version_file:
+        return (src / version_file).read_text(encoding="utf-8").splitlines()[0]
+    if name.endswith("-sysroot"):
+        versions = json.loads((src / "build/linux/sysroot_scripts/sysroots.json").read_text(encoding="utf-8"))
+        return next(version for version in versions.values() if version["SysrootDir"] == name)
+    executables = {"Python": "python3", "Node": "node", "GN": "gn", "gperf": "gperf", "esbuild": "esbuild"}
+    executable = next((path for path in sorted(name_paths) if Path(path).name == executables.get(name)), None)
+    if executable:
+        return command_output([str(src / executable), "--version"], src).splitlines()[0]
+    if name == "TypeScript":
+        package = next((path for path in sorted(name_paths) if path.endswith("/src/package.json")), None)
+        if package:
+            return json.loads((src / package).read_text(encoding="utf-8"))["version"]
+    return {"chromiumDepsSha256": digest_file(src / "DEPS")}
+
+
+def build_tool_files():
+    """The Xrio inputs and scripts used to rebuild, relative to the repository."""
+    browser = REPOSITORY / "browser"
+    files = [PROFILE_LIST, *(browser / name for name in (
+        "chromium_version.txt", "fonts/sources.txt", "unit_tests.txt", "required-credits.json", "NOTICE"
+    ))]
+    for directory in ("args", "patches", "tools", "xrio"):
+        files.extend(path for path in (browser / directory).rglob("*") if path.is_file() and "__pycache__" not in path.parts)
+    return {path.relative_to(REPOSITORY).as_posix(): digest_file(path) for path in files}
+
+
+def external_tools(src, system):
+    """Describe the installed platform SDK and toolchain without recording host paths."""
+    if system == "mac":
+        developer = command_output(["xcode-select", "-p"], src).strip()
+        if selected := os.environ.get("DEVELOPER_DIR"):
+            developer = selected
+        root = Path(developer).resolve(strict=True)
+        if root.suffix == ".app":
+            root /= "Contents/Developer"
+        sdk = command_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], src).strip()
+        version = {
+            "Xcode": command_output(["xcodebuild", "-version"], src).splitlines(),
+            "SDK": command_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], src).strip(),
+        }
+        return [(Path(sdk).resolve(strict=True), "macOS SDK", "Xcode", version),
+                (root, "Xcode", "Apple's Xcode distribution", version)]
+    if system == "win":
+        configuration = json.loads((src / "build/win_toolchain.json").read_text(encoding="utf-8"))
+        root = Path(configuration["path"]).resolve(strict=True)
+        sdk = Path(configuration["win_sdk"]).resolve(strict=True)
+        versions = {
+            "Visual Studio": configuration["version"],
+            "Windows SDK": sorted(path.name for path in (sdk / "Include").iterdir() if path.is_dir()),
+            "MSVC": sorted(path.name for path in (root / "VC/Tools/MSVC").iterdir() if path.is_dir()),
+            "Chromium toolchain ID": root.name,
+        }
+        return [(root, "Windows toolchain", "Chromium's Windows cross-compilation guide", versions)]
+    return []
+
+
+def source_manifest(src, out, record, system, targets):
+    """Record the known inputs from a finished build against its binary record."""
+    siso = src / "third_party/siso/cipd/siso"
+    paths = build_paths(src, out, siso, targets)
+    files, external = set(), defaultdict(dict)
+    platform_tools = external_tools(src, system)
+    for path in paths:
+        path = Path(os.path.abspath(path))
+        if path.is_relative_to(out) or path.is_dir():
+            continue
+        path = path.resolve(strict=True)
+        if path.is_relative_to(src):
+            files.add(path)
+            continue
+        for root, tool, _, _ in platform_tools:
+            if path.is_relative_to(root):
+                external[tool][path.relative_to(root).as_posix()] = digest_file(path)
+                break
+        else:
+            raise SourceArchiveError(f"build input is outside the source tree: {path}")
+    revisions, tracked = tracked_repositories(src, files)
+    if f"source {revisions['.']}" not in record.read_text(encoding="utf-8").splitlines():
+        raise SourceArchiveError("the Chrome build record names another source revision")
+    profile_names, profile_digests = pinned_profiles()
+    archived, copied, profiles = {}, {}, {}
+    tools, origins, unknown = defaultdict(dict), {}, []
+    for path in sorted(files):
+        name = path.relative_to(src).as_posix()
+        if name == "third_party/unrar" or name.startswith("third_party/unrar/"):
+            raise SourceArchiveError(f"Chrome has an UnRAR input: {name}")
+        digest = digest_file(path)
+        if path.name.lower() in profile_names:
+            if digest not in profile_digests.get(path.stat().st_size, ()):
+                raise SourceArchiveError(f"optimization profile has different bytes: {name}")
+            profiles[name] = digest
+        elif name in tracked:
+            archived[name] = digest
+        elif name.startswith(COPIED_DIRECTORIES) or name in COPIED_INPUTS:
+            archived[name] = digest
+            copied[name] = digest
+        elif origin := tool_origin(name):
+            tool, locator = origin
+            origins[tool] = locator
+            tools[tool][name] = digest
+        else:
+            unknown.append(name)
+    if unknown:
+        raise SourceArchiveError("unclassified build inputs:\n" + "\n".join(unknown))
+    tool_records = {
+        tool: {"from": origins[tool], "version": tool_version(tool, src, siso, paths), "files": paths}
+        for tool, paths in sorted(tools.items())
+        if tool not in external
+    }
+    for _, tool, locator, version in platform_tools:
+        tool_records[tool] = {"from": locator, "version": version, "files": external[tool] | tools[tool]}
+    return {
+        "target": system,
+        "chromeBuild": digest_file(record),
+        "args": (out / "args.gn").read_text(encoding="utf-8"),
+        "buildTools": build_tool_files(),
+        "repositories": revisions,
+        "trees": {
+            name: git(src / name, "rev-parse", f"{revision}^{{tree}}").strip()
+            for name, revision in revisions.items()
+        },
+        "files": archived,
+        "copied": copied,
+        "profiles": profiles,
+        "tools": tool_records,
+    }
+
+
+def record_source_manifest(src, out, record, system, targets):
+    """Publish the manifest only after all evidence has been read and checked."""
+    src, out = src.resolve(strict=True), out.resolve(strict=True)
+    result = source_manifest(src, out, record, system, targets)
+    with tempfile.TemporaryDirectory(dir=out) as temporary:
+        staging = Path(temporary)
+        copies = staging / SOURCE_FILES
+        copies.mkdir()
+        for name, digest in result["copied"].items():
+            destination = copies / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src / name, destination)
+            if digest_file(destination) != digest:
+                raise SourceArchiveError(f"source input changed while it was recorded: {name}")
+        with (staging / MANIFEST).open("w", encoding="utf-8") as file:
+            json.dump(result, file, sort_keys=True, indent=2)
+            file.write("\n")
+        copies.rename(out / SOURCE_FILES)
+        (staging / MANIFEST).replace(out / MANIFEST)

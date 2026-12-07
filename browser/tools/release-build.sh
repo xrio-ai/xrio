@@ -26,7 +26,8 @@
 #   pack.py packed it;
 # - locationDatabase: the SHA-256 of the location database it put in FOLDER,
 #   or nothing.
-# The output directory stays, for a person to read or remove.
+# The output directory stays with the build's Corresponding Source manifest
+# and the generated source captured for its platform.
 #
 # Everything it puts in FOLDER, and beside it, is first copied there under a
 # fixed hidden name, .<name>.partial, the record written last from the
@@ -146,7 +147,7 @@ fi
 mkdir -p "$folder"
 
 build_started=$(now)
-"$tools/build.sh" --out "$output_name" "$src" release chrome
+"$tools/build.sh" --source-manifest --out "$output_name" "$src" release chrome
 build_ended=$(now)
 
 pack_started=$(now)

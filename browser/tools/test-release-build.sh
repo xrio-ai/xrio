@@ -79,6 +79,17 @@ git -C "$src" tag "$version"
 git -C "$src" switch -q -c xrio
 python3 "$here/fixtures/profiles.py" "$src" "$work/browser"
 python3 "$here/fixtures/profiles.py" gn "$work/profiles-gn"
+mkdir -p "$src/third_party/siso/cipd"
+cat >"$src/third_party/siso/cipd/siso" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'version -online=false') echo 'siso v1.6.3' ;;
+  'query inputs') printf '%s\n' chrome ../../chrome/VERSION ;;
+  'query deps' | 'query commands') ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$src/third_party/siso/cipd/siso"
 
 # gn: the profiles' stand-in, but for desc, which names chrome's runtime
 # dependencies, as pack.py asks, and records the folder it was asked of.
@@ -112,6 +123,8 @@ printf resources >"$out/resources.pak"
 printf icu >"$out/icudtl.dat"
 printf en >"$out/locales/en-US.pak"
 python3 "$XRIO_TEST_LICENSE_FIXTURE" "$out"
+printf 'build.ninja.stamp: ../../chrome/VERSION\n' >"$out/build.ninja.d"
+printf '{"filegroups":{}}\n' >"$out/.siso_filegroups"
 [[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
 EOF
 # curl: serves a small database, as DB-IP does, a copy of which it leaves in
@@ -215,6 +228,8 @@ check_record() { # <folder> <run>
   [[ $(field "$record" locationDatabase) == "$database" ]] || die "the record names another database than $1's"
   [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
     die "the record does not hold build.sh's record of the build"
+  [[ $(field "$src/$output/xrio-source-manifest.json" chromeBuild) == "$(sha256sum <"$src/$output/XRIO_CHROME_BUILD.txt" | cut -d' ' -f1)" ]] ||
+    die "the source manifest does not identify this release's browser build"
   [[ $(<"$XRIO_TEST_DESCRIBED") == "$output" ]] || die "pack.py read another folder than $output: $(<"$XRIO_TEST_DESCRIBED")"
 }
 
