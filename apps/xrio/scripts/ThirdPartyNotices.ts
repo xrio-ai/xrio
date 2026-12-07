@@ -331,9 +331,10 @@ export const commentsOf = (file: string, text: string): Result.Result<ReadonlyAr
       `as a module: ${Result.isFailure(asModule) ? asModule.failure : ""}; as CommonJS: ${parsed.failure}`
     )
   }
-  // Where each line of `text` starts, so that a comment's offset gives its line.
-  const lineStarts = [0, ...[...text.matchAll(lineTerminator)].map((match) => match.index + match[0].length)]
-  const lineAt = (offset: number): number => lineStarts.findLastIndex((lineStart) => lineStart <= offset) + 1
+  // The comments are in source order, so each line break only needs to be read once.
+  const lineBreaks = text.matchAll(lineTerminator)
+  let nextBreak = lineBreaks.next().value
+  let lineNumber = 1
   const comments = new Array<Array<{ readonly line: number; readonly text: string }>>()
   let previous: { readonly type: string; readonly end: number } | undefined
   for (const comment of parsed.success.comments) {
@@ -341,8 +342,11 @@ export const commentsOf = (file: string, text: string): Result.Result<ReadonlyAr
       previous = undefined
       continue
     }
-    const first = lineAt(comment.start)
-    const lines = comment.value.split(lineTerminator).map((line, index) => ({ line: first + index, text: line }))
+    while (nextBreak !== undefined && nextBreak.index + nextBreak[0].length <= comment.start) {
+      lineNumber += 1
+      nextBreak = lineBreaks.next().value
+    }
+    const lines = comment.value.split(lineTerminator).map((line, index) => ({ line: lineNumber + index, text: line }))
     const last = comments.at(-1)
     const continues = comment.type === "Line" && previous?.type === "Line" &&
       oneLineBreak.test(text.slice(previous.end, comment.start))
