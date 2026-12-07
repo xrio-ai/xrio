@@ -21,6 +21,22 @@ const sentCommand = Schema.fromJsonString(Schema.Struct({ id: Schema.Number, met
 
 const quickly = Effect.runSync(BrowserHealth.decodeLimits({ answerTimeoutMs: 50 }))
 
+/** A reader that gives each process 1 MiB, so that a check's sum is how many it read. */
+const readsOneMiB: BrowserMemory.Reader = { bytesOf: () => Effect.succeed(1024 * 1024) }
+
+/**
+ * A connection to a stand-in browser that answers at once, listing as its
+ * processes `listed`, each by its type, with ids from 1 in order.
+ */
+const connectionListing = (listed: ReadonlyArray<string>) =>
+  makeStandIn(({ method }) =>
+    Effect.succeed(
+      method === "SystemInfo.getProcessInfo"
+        ? { processInfo: listed.map((type, index) => ({ type, id: index + 1, cpuTime: 0 })) }
+        : {}
+    )
+  ).pipe(Effect.map(({ connection }) => connection))
+
 /**
  * A connection to a stand-in browser whose pipe the test writes (`write`),
  * which gives the ids of the commands sent to it, in order (`nextSent`), and
@@ -94,13 +110,13 @@ describe("check", () => {
   it.live("takes a browser that answers no command within its time to hang", () =>
     Effect.gen(function*() {
       const connection = yield* connectionAnswering([])
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, true), { _tag: "Unanswered" })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Unanswered" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("gives an answer a long message held up as long again once the message has ended", () =>
     Effect.gen(function*() {
       const { answer, connection, nextSent, readPast, write } = yield* fed
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, undefined))
       const first = yield* nextSent
       // A long event of 40 ms, a piece each 5 ms, which ends just before the check's 50 ms.
       const start = "{\"method\":\"Long.event\",\"params\":{\"a\":\""
@@ -129,7 +145,7 @@ describe("check", () => {
       const start = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}`
       yield* write(start)
       yield* readPast(start.length)
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, undefined))
       const first = yield* nextSent
       yield* TestClock.adjust("40 millis")
       yield* write("aaaa\"}}\0")
@@ -175,7 +191,7 @@ describe("check", () => {
       // each read before the time moves on: 660 ms of it, past ten of the check's 50 ms; then its end and the
       // answer after it.
       yield* write(start, piece, piece, piece, piece)
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, undefined))
       for (let tick = 0; tick < 66; tick++) {
         yield* write(piece)
         yield* TestClock.adjust("10 millis")
@@ -207,7 +223,7 @@ describe("check", () => {
           })
       })
       const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 30_000 })
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, undefined))
       // 65 seconds of a long event, a piece each second, as a slow pipe would give it, and then its end.
       yield* Queue.offer(messages, encoder.encode("{\"method\":\"Long.event\",\"params\":{\"a\":\""))
       for (let second = 0; second < 65; second++) {
@@ -243,7 +259,7 @@ describe("check", () => {
       // 35 seconds an ask, which ten minutes do not divide: the last ask is cut short at them.
       const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 35_000 })
       const checking = yield* Effect.forkChild(
-        BrowserHealth.check(connection, limits, false).pipe(Effect.provideService(Clock.Clock, clock))
+        BrowserHealth.check(connection, limits, undefined).pipe(Effect.provideService(Clock.Clock, clock))
       )
       yield* Queue.offer(messages, encoder.encode(`{"method":"Long.event","params":{"a":"${"a".repeat(128 * 1024)}`))
       for (let second = 0; second < 600; second++) {
@@ -264,7 +280,7 @@ describe("check", () => {
       })
       // Fifteen minutes for an answer, and no message at all meanwhile.
       const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 15 * 60_000 })
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, limits, undefined))
       yield* TestClock.adjust("11 minutes")
       assert.isUndefined(checking.pollUnsafe())
       yield* TestClock.adjust("4 minutes")
@@ -279,7 +295,7 @@ describe("check", () => {
       const event = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}"}}`
       yield* write(event)
       yield* readPast(event.length)
-      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, undefined))
       const first = yield* nextSent
       yield* TestClock.adjust("40 millis")
       yield* write(new Uint8Array([0]))
@@ -298,7 +314,7 @@ describe("check", () => {
       const start = `{"method":"Long.event","params":{"a":"${"a".repeat(96 * 1024)}`
       yield* write(start)
       yield* readPast(start.length)
-      const checking = yield* Effect.forkChild(BrowserHealth.checkTimed(connection, quickly, false))
+      const checking = yield* Effect.forkChild(BrowserHealth.checkTimed(connection, quickly, undefined))
       yield* nextSent
       // More of the long event within the first ask's 50 ms, so it is asked again, for 50 ms more.
       yield* TestClock.adjust("40 millis")
@@ -324,7 +340,7 @@ describe("check", () => {
           ),
         send: () => Effect.void
       })
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, undefined), { _tag: "Unanswered" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("takes a browser whose long message stops coming to hang, by a deadline", () =>
@@ -339,7 +355,7 @@ describe("check", () => {
           ).pipe(Stream.concat(Stream.never), Framing.decodeMessages(limitOf, heard)),
         send: () => Effect.void
       })
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, undefined), { _tag: "Unanswered" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("takes a browser that sends only whole messages, and no answer, to hang", () =>
@@ -351,15 +367,15 @@ describe("check", () => {
           Stream.tick("10 millis").pipe(Stream.map(() => event), Framing.decodeMessages(limitOf, heard)),
         send: () => Effect.void
       })
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Unanswered" })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, undefined), { _tag: "Unanswered" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect.skipIf(!BrowserMemory.measurable)(
+  it.effect(
     "gives the list of processes a long message held up as long again once the message has ended",
     () =>
       Effect.gen(function*() {
         const { answer, connection, nextSent, readPast, write } = yield* fed
-        const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, true))
+        const checking = yield* Effect.forkChild(BrowserHealth.check(connection, quickly, readsOneMiB))
         // Its version, answered at once.
         yield* answer(yield* nextSent)
         // Asked for its processes the first time, it sends a long event of 40 ms, a piece each 5 ms, which ends
@@ -385,28 +401,61 @@ describe("check", () => {
   it.live("asks only whether it answers when its memory is not to be read", () =>
     Effect.gen(function*() {
       const connection = yield* connectionAnswering(["Browser.getVersion"])
-      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, false), { _tag: "Healthy" })
+      assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, undefined), { _tag: "Healthy" })
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   // A hang that began after the first answer is found in the same check,
   // not one interval and timeout later.
-  it.live.skipIf(!BrowserMemory.measurable)(
+  it.live(
     "takes a browser that answers but does not list its processes within its time to hang",
     () =>
       Effect.gen(function*() {
         const connection = yield* connectionAnswering(["Browser.getVersion"])
-        assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, true), { _tag: "Unanswered" })
+        assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Unanswered" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
-  it.live.skipIf(!BrowserMemory.measurable)(
+  it.live(
     "leaves a browser that lists no process it can read healthy",
     () =>
       Effect.gen(function*() {
         const connection = yield* connectionAnswering(["Browser.getVersion", "SystemInfo.getProcessInfo"])
-        assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, true), { _tag: "Healthy" })
+        assert.deepStrictEqual(yield* BrowserHealth.check(connection, quickly, readsOneMiB), { _tag: "Healthy" })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
+})
+
+describe("check's memory", () => {
+  it.live("takes a browser whose processes but its renderers take more than its limit to have grown", () =>
+    Effect.gen(function*() {
+      const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 1_000, maxMemoryMiB: 2 })
+      const listed = ["browser", "renderer", "renderer", "renderer", "GPU", "network.mojom.NetworkService"]
+      const grown = yield* BrowserHealth.check(yield* connectionListing(listed), limits, readsOneMiB)
+      assert.deepStrictEqual(grown, { _tag: "Grown", bytes: 3 * 1024 * 1024 })
+      // At its limit, with its renderers' memory left out, it has not.
+      const atLimit = yield* BrowserHealth.check(yield* connectionListing(listed.slice(0, 5)), limits, readsOneMiB)
+      assert.deepStrictEqual(atLimit, { _tag: "Healthy" })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("leaves a browser whose memory cannot be read healthy, and one that ended out", () =>
+    Effect.gen(function*() {
+      const limits = yield* BrowserHealth.decodeLimits({ answerTimeoutMs: 1_000, maxMemoryMiB: 1 })
+      const listed = ["browser", "GPU", "network.mojom.NetworkService"]
+      const refusing: BrowserMemory.Reader = {
+        bytesOf: (id) =>
+          id === 2 ? Effect.fail(new BrowserMemory.MemoryUnread({ id, reason: "refused" })) : readsOneMiB.bytesOf(id)
+      }
+      assert.deepStrictEqual(yield* BrowserHealth.check(yield* connectionListing(listed), limits, refusing), {
+        _tag: "Healthy"
+      })
+      const ending: BrowserMemory.Reader = {
+        bytesOf: (id) => id === 2 ? Effect.undefined : readsOneMiB.bytesOf(id)
+      }
+      assert.deepStrictEqual(yield* BrowserHealth.check(yield* connectionListing(listed), limits, ending), {
+        _tag: "Grown",
+        bytes: 2 * 1024 * 1024
+      })
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 describe("counts", () => {

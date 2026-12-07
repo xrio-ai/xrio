@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Content } from "@xrio-dev/content"
-import { Browser, BrowserMemory, Connection, Page } from "@xrio-dev/driver"
+import { Browser, Connection, Page } from "@xrio-dev/driver"
 import { startOf } from "@xrio-dev/driver/test/Processes"
 import { Clock, Effect, Exit, Fiber, FileSystem, Layer, Logger, Path, Schedule, Schema, Scope } from "effect"
 import { FetchRequest } from "xrio-contract"
@@ -267,7 +267,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool's browser 
       )
   )
 
-  it.effect.skipIf(executablePath === undefined || !BrowserMemory.measurable)(
+  it.effect.skipIf(executablePath === undefined)(
     "gives new Sessions to a replacement once a browser has grown past its memory limit, and closes it once they end",
     () =>
       withLog((logged) =>

@@ -2,6 +2,7 @@
 import { Content } from "@xrio-dev/content"
 import {
   Browser,
+  BrowserMemory,
   BrowserContext,
   CdpConnectionClosed,
   type CdpError,
@@ -12,7 +13,7 @@ import {
   Targets,
   Timezones
 } from "@xrio-dev/driver"
-import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import { Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { open, realpath } from "node:fs/promises"
@@ -24,6 +25,7 @@ import * as ExitIp from "./ExitIp.ts"
 import { besideBuild, buildFileName, buildLibraryName, personaLibraryFolder } from "./Files.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
+import * as ProcessMemory from "./ProcessMemory.ts"
 import {
   drawDevice,
   type DrawnDevice,
@@ -79,6 +81,12 @@ export interface SessionPoolOptions {
    * control, as a real browser's cannot be.
    */
   readonly launch?: typeof Browser.launch
+  /**
+   * How the memory of a browser's processes is read for `maxMemoryMiB`: the
+   * system's own way if not given (`ProcessMemory.reader`). Another is for
+   * tests of a system the pool does not run on.
+   */
+  readonly memory?: Effect.Effect<BrowserMemory.Reader, ProcessMemory.MemoryUnreadable, FileSystem.FileSystem>
   /**
    * What the machine running the browser can back, which Personas are drawn
    * for: `host` if not given. Another is for tests that need a machine no
@@ -937,6 +945,18 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   const { proxySource } = options
   const direct = proxySource === undefined
   const limits = yield* BrowserHealth.decodeLimits(options.browserLimits)
+  // How its browsers' memory is read for `maxMemoryMiB`. Where it cannot be,
+  // which no system the Engine runs on gives once the Relay has started, the
+  // limit does not apply, and the log says so once, as the pool starts.
+  const memory = yield* (options.memory ?? ProcessMemory.reader()).pipe(
+    Effect.catchTag("MemoryUnreadable", ({ reason }) =>
+      Effect.as(
+        Effect.logWarning("The browsers' memory cannot be read here, so their memory limit does not apply").pipe(
+          Effect.annotateLogs({ reason })
+        ),
+        undefined
+      ))
+  )
   const browserHost = options.host ?? host
   // The route now, so that a mistake shows before the browser starts, not
   // with the first Session. The country its user name asks the proxy for,
@@ -1064,7 +1084,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // Its memory only while it takes new Sessions: a retired browser only waits for its open ones.
       // Timed, as the check may ask again past long messages: what it reports is the whole of its wait.
       Effect.andThen(
-        Effect.suspend(() => BrowserHealth.checkTimed(browser.connection, limits, !browser.retired))
+        Effect.suspend(() => BrowserHealth.checkTimed(browser.connection, limits, browser.retired ? undefined : memory))
       ),
       Effect.tap(({ health, waitedMs }) =>
         health._tag === "Unanswered"
