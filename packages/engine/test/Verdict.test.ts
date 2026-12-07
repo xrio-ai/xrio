@@ -174,24 +174,24 @@ describe("judge", () => {
   })
 
   it("calls a sign-in page that the page asked for led to, at an address that names a check for bots, blocked", () => {
-    const home = "https://jobs.test/"
+    const home = "https://site.test/"
     // Where a refused page replaced itself once its check ran, or a redirect led, on the site's accounts host.
     const botDetection =
-      "https://accounts.jobs.test/auth?continue=https%3A%2F%2Fjobs.test%2F&from=bot-detection-anonymous"
+      "https://accounts.site.test/sign-in?continue=https%3A%2F%2Fsite.test%2F&from=bot-detection"
     assert.strictEqual(signInAt(botDetection, home), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt(botDetection, home, 401), "blocked")
     // The word in the path, in another case, or run on in a name by a capital, and the other words for such a check.
     for (
       const address of [
-        "https://jobs.test/captcha/sign-in",
-        "https://jobs.test/login?reason=BOT",
-        "https://jobs.test/login?reason=suspectedBot",
-        "https://jobs.test/login?is_robot=1",
-        "https://jobs.test/login?via=recaptcha",
-        "https://jobs.test/login?via=hcaptcha",
-        "https://jobs.test/antibot/login",
-        "https://bots.jobs.test/login"
+        "https://site.test/captcha/sign-in",
+        "https://site.test/login?reason=BOT",
+        "https://site.test/login?reason=suspectedBot",
+        "https://site.test/login?is_robot=1",
+        "https://site.test/login?via=recaptcha",
+        "https://site.test/login?via=hcaptcha",
+        "https://site.test/antibot/login",
+        "https://bots.site.test/login"
       ]
     ) {
       assert.strictEqual(signInAt(address, home), "blocked", address)
@@ -204,22 +204,22 @@ describe("judge", () => {
     // The word comes from the page asked for, which the sign-in page's address carries.
     assert.strictEqual(signInAt("https://forum.test/login?next=%2Fbots%2Flist", "https://forum.test/bots/list"), "ok")
     // The sign-in page itself asked for, whatever its address, and with only another fragment.
-    const botDetection = "https://accounts.jobs.test/auth?from=bot-detection"
+    const botDetection = "https://accounts.site.test/auth?from=bot-detection"
     assert.strictEqual(signInAt(botDetection, botDetection), "ok")
     assert.strictEqual(signInAt(`${botDetection}#password`, botDetection), "ok")
     // Words that only hold the letters, and the steps ordinary sign-in flows name "challenge".
     for (
       const address of [
-        "https://jobs.test/bottles/login?from=robotics",
-        "https://accounts.jobs.test/signin/challenge/pwd",
-        "https://accounts.jobs.test/authorize?code_challenge=abc&code_challenge_method=S256"
+        "https://site.test/bottles/login?from=robotics",
+        "https://accounts.site.test/signin/challenge/pwd",
+        "https://accounts.site.test/authorize?code_challenge=abc&code_challenge_method=S256"
       ]
     ) {
-      assert.strictEqual(signInAt(address, "https://jobs.test/"), "ok", address)
+      assert.strictEqual(signInAt(address, "https://site.test/"), "ok", address)
     }
     // A page with no password field at such an address is judged as any other.
     assert.strictEqual(
-      signInAt("https://jobs.test/?from=bot-detection", "https://jobs.test/", 200, { passwordField: false }),
+      signInAt("https://site.test/?from=bot-detection", "https://site.test/", 200, { passwordField: false }),
       "ok"
     )
   })
