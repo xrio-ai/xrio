@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Checks release-build.sh on Linux, with the real build.sh, pack.py and
+# fetch-location-database.sh, and stand-ins for Chromium's gn and autoninja,
+# for the scripts that fetch the optimization profiles and for DB-IP's
+# server, so that nothing is compiled or downloaded: that a run builds the
+# release into an output directory it makes, packs that build in the same
+# run and writes the record that infra/release/release-files.sh takes the
+# archive by, which it then takes; that a run the build wrapper starts
+# again in the same scope goes on in the folder it made; and what it
+# refuses before it builds. A macOS build's packing is test-pack.py's.
+set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+die() {
+  echo "test-release-build.sh: $*" >&2
+  exit 1
+}
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
+  *) die "runs on Linux alone, on x86_64 or aarch64" ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# A copy of the repository with what a build and its packing read, its
+# browser/ without patches to dependencies, which the fixture checkout does
+# not pin, as test-build-targets.sh has it.
+cp -R "$repo/browser" "$work/browser"
+find "$work/browser/patches" -mindepth 1 -type d -prune -exec rm -rf {} +
+mkdir -p "$work/infra/ci-runner" "$work/packages/engine/tools" "$work/apps/xrio" "$work/bin"
+cp "$repo/infra/ci-runner/browser-inputs.sh" "$work/infra/ci-runner/"
+cp -R "$repo/packages/engine/personas" "$work/packages/engine/personas"
+cp "$repo/packages/engine/tools/fetch-location-database.sh" "$work/packages/engine/tools/"
+cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/apps/xrio/"
+tools=$work/browser/tools
+version=$(<"$repo/browser/chromium_version.txt")
+name=xrio-browser-$version-$platform
+
+# A checkout of the pinned version made with gclient, with Chromium's Linux
+# installer module as a stand-in, committed, since pack.py reads it from the
+# revision the build compiled, and the profiles' fetchers.
+src=$work/chromium/src
+mkdir -p "$src/chrome/installer/linux/common"
+: >"$work/chromium/.gclient"
+IFS=. read -r major minor build patch <<<"$version"
+printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
+cp "$here/fixtures/installer.py" "$src/chrome/installer/linux/common/installer.py"
+git -C "$src" init -q
+git -C "$src" config user.name "Release build test"
+git -C "$src" config user.email "test@example.invalid"
+git -C "$src" add chrome
+git -C "$src" commit -q -m "Release fixture"
+git -C "$src" tag "$version"
+git -C "$src" switch -q -c xrio
+python3 "$here/fixtures/profiles.py" "$src" "$work/browser"
+python3 "$here/fixtures/profiles.py" gn "$work/profiles-gn"
+
+# gn: the profiles' stand-in, but for desc, which names chrome's runtime
+# dependencies, as pack.py asks, and records the folder it was asked of.
+cat >"$work/bin/gn" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == desc ]]; then
+  [[ $# == 4 && $3 == //chrome:chrome && $4 == runtime_deps ]] || { echo "unexpected: gn $*" >&2; exit 1; }
+  echo "$2" >>"$XRIO_TEST_DESCRIBED"
+  printf '%s\n' ./chrome ./chrome_crashpad_handler ./libffmpeg.so resources.pak icudtl.dat locales/en-US.pak
+  exit 0
+fi
+exec "$XRIO_TEST_PROFILES_GN" "$@"
+EOF
+# autoninja: writes what Chromium's installer installs, binaries as ELF files
+# with a symbol table, the files of bash, which build.sh runs as chrome; and
+# records the folder and the targets. With XRIO_TEST_FAIL_BUILD, it writes
+# them and fails, as a build the memory limit ended.
+cat >"$work/bin/autoninja" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == -C ]]
+out=$2
+shift 2
+echo "$out $*" >>"$XRIO_TEST_BUILDS"
+mkdir -p "$out/locales"
+for binary in chrome chrome_crashpad_handler chrome_management_service chrome_sandbox libffmpeg.so; do
+  objcopy --add-symbol xrio_test=.text:0 "$(readlink -f "$(command -v bash)")" "$out/$binary"
+  chmod 755 "$out/$binary"
+done
+printf resources >"$out/resources.pak"
+printf icu >"$out/icudtl.dat"
+printf en >"$out/locales/en-US.pak"
+[[ -z ${XRIO_TEST_FAIL_BUILD:-} ]]
+EOF
+# curl: serves a small database, as DB-IP does, a copy of which it leaves in
+# XRIO_TEST_SERVED.
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+while (($# > 1)); do
+  if [[ $1 == --output ]]; then output=$2; fi
+  shift
+done
+printf 'database' | gzip >"$output"
+cp "$output" "$XRIO_TEST_SERVED"
+printf 200
+EOF
+chmod +x "$work/bin/gn" "$work/bin/autoninja" "$work/bin/curl"
+export PATH="$work/bin:$PATH" XRIO_TEST_PROFILES_GN=$work/profiles-gn/gn
+export XRIO_TEST_DESCRIBED=$work/described.txt XRIO_TEST_BUILDS=$work/builds.txt XRIO_TEST_SERVED=$work/served
+# One font, already in the font cache, in place of the real list, which
+# would be downloaded, as test-build-targets.sh has it.
+printf 'Font fixture\n' >"$work/Fixture.ttf"
+font_sha256=$(sha256sum <"$work/Fixture.ttf" | cut -d' ' -f1)
+printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf\n' "$font_sha256" >"$work/browser/fonts/sources.txt"
+mkdir -p "$work/font-cache/downloads"
+cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.invalid/Fixture.ttf | sha256sum | cut -c1-32)"
+export XRIO_FONT_CACHE=$work/font-cache
+unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT
+
+release_build() { # [<argument>...]
+  rm -f "$XRIO_TEST_BUILDS"
+  "$tools/release-build.sh" "$@" >"$work/log" 2>&1
+}
+built() { # <why>
+  release_build "${@:2}" || {
+    cat "$work/log" >&2
+    die "$1 was refused"
+  }
+}
+refused() { # <what the refusal says> <the case> [<argument>...]
+  if release_build "${@:3}"; then die "not refused: $2"; fi
+  grep -qF -- "$1" "$work/log" || {
+    cat "$work/log" >&2
+    die "refused without saying \"$1\": $2"
+  }
+  [[ ! -e $XRIO_TEST_BUILDS ]] || die "built before refusing: $2"
+}
+field() { # <record> <field>
+  node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]])' "$1" "$2"
+}
+# Checks the record of the archive in <folder>: its archive's name and
+# SHA-256, the run and the output directory it names, and build.sh's
+# record of the build, as the folder holds it.
+check_record() { # <folder> <run>
+  local record=$1/$name.record.json output=out/release-$2
+  [[ $(field "$record" archive) == "$name.tar.xz" ]] || die "the record names another archive"
+  [[ $(field "$record" sha256) == "$(sha256sum <"$1/$name.tar.xz" | cut -d' ' -f1)" ]] ||
+    die "the record gives another SHA-256 than the archive's"
+  [[ $(field "$record" run) == "$2" && $(field "$record" output) == "$output" ]] ||
+    die "the record names another run or output directory than $2's, $output"
+  [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
+    die "the record does not hold build.sh's record of the build"
+  [[ $(<"$XRIO_TEST_DESCRIBED") == "$output" ]] || die "pack.py read another folder than $output: $(<"$XRIO_TEST_DESCRIBED")"
+}
+
+# A run where nothing names it, as on a Mac, with the database: it
+# builds chrome alone, of the release variant, in a folder it makes and names
+# after the run, packs it into the release's folder, which it makes, and
+# records it there; then keeps DB-IP's file in that folder and the database
+# beside it.
+folder=$work/releases/browser-$version
+built "a run of its own" --location-database "$src" "$folder/"
+output=$(sed -n 's/^\(out\/release-local-[0-9]\{8\}T[0-9]\{6\}Z-[0-9]*\) chrome$/\1/p' "$XRIO_TEST_BUILDS")
+[[ -n $output && $(wc -l <"$XRIO_TEST_BUILDS") == 1 ]] ||
+  die "it did not build chrome alone in a folder named after its run: $(<"$XRIO_TEST_BUILDS")"
+grep -qxF "variant release" "$src/$output/XRIO_CHROME_BUILD.txt" || die "it did not build the release variant"
+run=${output#out/release-}
+grep -qxF "run $run" "$src/$output/XRIO_RELEASE_BUILD.txt" || die "the folder it made does not name its run"
+check_record "$folder" "$run"
+cmp -s "$work/served" "$folder/dbip-city-lite.mmdb.gz" || die "DB-IP's file was not kept in the release's folder"
+[[ $(<"$folder.mmdb") == database ]] || die "the database was not written beside the release's folder"
+# The record's archive is the one release-files.sh takes into a release, and
+# the record is not among the release's files.
+echo no >"$folder/security"
+bash "$repo/infra/release/release-files.sh" "$work" "$version" "$folder" "$work/gathered" "$work/notes.md" \
+  >"$work/gathered.txt" 2>&1 || {
+  cat "$work/gathered.txt" >&2
+  die "release-files.sh refused what release-build.sh made"
+}
+cmp -s "$folder/$name.tar.xz" "$work/gathered/$name.tar.xz" || die "release-files.sh did not take the archive"
+[[ ! -e $work/gathered/$name.record.json ]] || die "the record is among the release's files"
+
+# What it refuses before building: an archive or a record of this build in
+# the folder already; with --location-database, a database there already;
+# an output directory of the run's name that the run did not make, or that
+# names another run; a run that names no folder; and a system it builds
+# for no release on.
+for file in "$name.tar.xz" "$name.record.json"; do
+  mkdir -p "$work/other"
+  touch "$work/other/$file"
+  refused "$work/other/$file exists already" "a folder that holds $file" "$src" "$work/other"
+  rm -r "$work/other"
+done
+mkdir -p "$work/other"
+touch "$work/other/dbip-city-lite-2026-11.mmdb.gz"
+refused "holds a location database already" "a folder with a database" --location-database "$src" "$work/other"
+rm -r "$work/other"
+mkdir -p "$src/out/release-unmade"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory the run did not make" \
+  "$src" "$work/other"
+printf 'run another\nmade 2026-12-07T06:00:00Z\n' >"$src/out/release-unmade/XRIO_RELEASE_BUILD.txt"
+XRIO_BUILD_UNIT=unmade refused "this run did not make it" "an output directory another run made" \
+  "$src" "$work/other"
+XRIO_BUILD_UNIT=../escape refused "is not a folder's name" "a run that names no folder" "$src" "$work/other"
+refused "usage: release-build.sh" "no folder" "$src"
+mkdir -p "$work/uname"
+# shellcheck disable=SC2016 # The stand-in's own text.
+printf '#!/usr/bin/env bash\n[[ $1 == -s ]] && echo FreeBSD || echo amd64\n' >"$work/uname/uname"
+chmod +x "$work/uname/uname"
+PATH="$work/uname:$PATH" refused "no release is built on FreeBSD amd64" "another system" "$src" "$work/other"
+[[ ! -e $work/other ]] || die "a refused run made its folder"
+
+# A run the build wrapper starts again in the same scope, as when the memory
+# limit ended its build: the build fails and leaves its folder; the run goes
+# on there, made at the time it gave, and its record says so.
+unit=xrio-build-20261207T060000Z-1.scope
+XRIO_BUILD_UNIT=$unit XRIO_TEST_FAIL_BUILD=1 release_build "$src" "$work/retried" && die "a failed build was not a failed run"
+made=$(sed -n 's/^made //p' "$src/out/release-$unit/XRIO_RELEASE_BUILD.txt")
+[[ -n $made && ! -e $work/retried/$name.tar.xz ]] || die "a failed build left no folder of its run, or an archive"
+rm "$XRIO_TEST_DESCRIBED"
+XRIO_BUILD_UNIT=$unit built "a run started again" "$src" "$work/retried"
+grep -qF "the run $unit goes on in $src/out/release-$unit, which it made at $made" "$work/log" ||
+  die "it did not say it goes on in the folder it made"
+check_record "$work/retried" "$unit"
+[[ $(field "$work/retried/$name.record.json" outputMade) == "$made" ]] ||
+  die "the record does not give the time the run made its folder"
+
+echo "release-build.sh: every case passed"

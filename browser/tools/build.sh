@@ -5,17 +5,20 @@
 # with: a machine that builds the browser is there to build it as fast as it
 # can. Start it with nice to leave the machine's other work the CPU first.
 #
-#   browser/tools/build.sh [--gen-only] [--target-os win] CHROMIUM_SRC VARIANT [TARGET...]
+#   browser/tools/build.sh [--gen-only] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]
 #
 # VARIANT names a file in browser/args, whose settings are added to
 # args/common.gn. With no TARGET, builds chrome, the Persona validator and
-# content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT.
+# content_unittests. Output goes to CHROMIUM_SRC/out/xrio-VARIANT, or with
+# --out to CHROMIUM_SRC/out/NAME, a folder's name alone, as release-build.sh
+# builds a release into a folder of its own.
 # On macOS, a build of chrome also builds Chromium's packaging folder, whose
 # scripts and entitlements files a release signs the app with
 # (chrome/installer/mac:copies), and records it with the app.
 # A build is for the system it runs on, Linux or macOS. On Linux,
 # --target-os win cross-compiles for Windows x64 instead, with args/win.gn
-# added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT. It needs a
+# added last and the output in CHROMIUM_SRC/out/xrio-win-VARIANT unless --out
+# names another. It needs a
 # checkout whose .gclient says target_os = ["win"], and Microsoft's toolchain
 # in the folder XRIO_WIN_TOOLCHAIN names (win-toolchain.sh).
 # The checkout must be on the xrio branch (import.sh), and each dependency
@@ -37,15 +40,21 @@ unset CDPATH
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
-usage="usage: build.sh [--gen-only] [--target-os win] CHROMIUM_SRC VARIANT [TARGET...]"
+usage="usage: build.sh [--gen-only] [--target-os win] [--out NAME] CHROMIUM_SRC VARIANT [TARGET...]"
 gen_only=false
 target_os=$(host_system)
+out_name=
 while (( $# > 0 )); do
   case $1 in
     --gen-only) gen_only=true ;;
     --target-os)
       (( $# >= 2 )) || die "$usage"
       target_os=$2
+      shift
+      ;;
+    --out)
+      (( $# >= 2 )) || die "$usage"
+      out_name=$2
       shift
       ;;
     *) break ;;
@@ -58,6 +67,11 @@ elif [[ $target_os != "$(host_system)" ]]; then
   die "no target system '$target_os' here: $(host_system), the default, or win"
 fi
 (( $# >= 2 )) || die "$usage"
+# A name alone, so that the output stays in the checkout's out/, two folders
+# below src, as a Windows test binary finds the source tree (pack.py --tests).
+if [[ -n $out_name && ! $out_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  die "--out takes a folder's name in out/, of letters, digits, dots, dashes and underscores: not '$out_name'"
+fi
 src=$(chromium_src "$1")
 variant=$2
 shift 2
@@ -163,6 +177,7 @@ args=()
 while IFS= read -r file; do args+=("$file"); done <<<"$(build_args "$variant" "$target_os")"
 out="out/xrio-$variant"
 if [[ $target_os == win ]]; then out="out/xrio-win-$variant"; fi
+if [[ -n $out_name ]]; then out="out/$out_name"; fi
 mkdir -p "$src/$out"
 {
   echo "# Written by browser/tools/build.sh from ${args[*]/#/browser/args/}:"

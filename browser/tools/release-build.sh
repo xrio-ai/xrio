@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Builds Xrio Browser for a release and packs it in the same run, from an
+# output directory the run makes, so that the archive holds only what this
+# build made, from the checkout as it built it:
+#
+#   browser/tools/release-build.sh [--location-database] CHROMIUM_SRC FOLDER
+#
+# Run it from the copy of this repository the release is made from, on the
+# machine whose system the build is for: Linux, or macOS on Apple silicon,
+# with what build.sh and pack.py need on PATH. It builds chrome of the
+# release variant with build.sh --out into CHROMIUM_SRC/out/release-<run>, a
+# folder it makes, packs it with pack.py into FOLDER, which it makes if it
+# does not exist, as xrio-browser-<version>-<platform>.tar.xz, and writes
+# beside the archive its record, xrio-browser-<version>-<platform>.record.json,
+# by which infra/release/release-files.sh takes the archive into a release:
+# - archive and sha256: the archive's name and SHA-256;
+# - run and output: the run, and the output directory in CHROMIUM_SRC it made;
+# - outputMade, buildStarted, buildEnded, packStarted and packEnded: when it
+#   made that folder, built and packed, in UTC, to the second;
+# - chromeBuild: build.sh's record of the build, XRIO_CHROME_BUILD.txt, as
+#   pack.py packed it.
+# The output directory stays, for a person to read or remove.
+#
+# The run is the scope XRIO_BUILD_UNIT names, which the build server's build
+# wrapper sets for each build it runs: there, the wrapper starts this script
+# as it starts build.sh. Where nothing sets it, as on a Mac, the run
+# is named by the time it started and its process. The wrapper runs a build
+# again in the same scope when the memory limit ended it, and so this script:
+# a run goes on in an output directory that names it and that it made, which
+# still holds only what this run built. Any other output directory of that
+# name is refused, and so is an archive or a record already in FOLDER.
+#
+# With --location-database, it then downloads the newest DB-IP Lite City
+# with packages/engine/tools/fetch-location-database.sh: as DB-IP publishes
+# it, into FOLDER as dbip-city-lite.mmdb.gz, which the release lists beside
+# its build; and unpacked beside FOLDER, as FOLDER.mmdb, for the release's
+# checks, which name it in XRIO_LOCATION_DATABASE. FOLDER must hold no
+# database before it. On the build server, FOLDER is the release's own,
+# ~/xrio/ci/releases/<tag>; a macOS build's run names a folder of the Mac's
+# and takes no database, and its archive and record are copied into the
+# release's folder.
+set -euo pipefail
+# So that `cd` takes a relative folder from the working directory, and prints
+# nothing of its own, whatever CDPATH the caller's shell set.
+unset CDPATH
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+tools=$browser_dir/tools
+repo=$(cd "$browser_dir/.." && pwd)
+
+usage="usage: release-build.sh [--location-database] CHROMIUM_SRC FOLDER"
+database=false
+if [[ ${1:-} == --location-database ]]; then
+  database=true
+  shift
+fi
+(($# == 2)) || die "$usage"
+src=$(chromium_src "$1")
+# Without its trailing slashes, so that FOLDER.mmdb lies beside it.
+folder=${2%"${2##*[!/]}"}
+[[ -n $folder ]] || die "$2 is no folder a release's files can go in"
+
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
+  Darwin-arm64) platform=darwin-arm64 ;;
+  *) die "no release is built on $(uname -s) $(uname -m): only on Linux, or macOS on Apple silicon" ;;
+esac
+version=$(pinned_version)
+name=xrio-browser-$version-$platform
+archive=$folder/$name.tar.xz
+record=$folder/$name.record.json
+run=${XRIO_BUILD_UNIT:-local-$(date -u +%Y%m%dT%H%M%SZ)-$$}
+[[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "the run's name '$run' is not a folder's name"
+output_name=release-$run
+output=$src/out/$output_name
+marker=$output/XRIO_RELEASE_BUILD.txt
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# Everything that would refuse the run once built, refused before it makes
+# anything.
+for file in "$archive" "$record"; do
+  [[ ! -e $file && ! -L $file ]] || die "$file exists already: a release's folder holds one build for each platform"
+done
+if $database; then
+  for file in "$folder"/*.mmdb.gz; do
+    [[ ! -e $file && ! -L $file ]] || die "$folder holds a location database already, $file"
+  done
+fi
+
+if [[ -e $output || -L $output ]]; then
+  [[ -f $marker && $(sed -n 's/^run //p' "$marker") == "$run" ]] ||
+    die "$output exists, and this run did not make it: a release is built in a folder of its own"
+  made=$(sed -n 's/^made //p' "$marker")
+  echo "== $(now) the run $run goes on in $output, which it made at $made"
+else
+  mkdir -p "$src/out"
+  mkdir "$output"
+  made=$(now)
+  printf 'run %s\nmade %s\n' "$run" "$made" >"$marker"
+fi
+mkdir -p "$folder"
+
+build_started=$(now)
+"$tools/build.sh" --out "$output_name" "$src" release chrome
+build_ended=$(now)
+
+pack_started=$(now)
+python3 -B "$tools/pack.py" "$src" "$repo" "$output" "$archive"
+pack_ended=$(now)
+
+# The record is made new, never written over; its text is JSON that Python
+# writes, whatever the build's record holds.
+python3 -B - "$archive" "$record" "$output/XRIO_CHROME_BUILD.txt" "$run" "out/$output_name" \
+  "$made" "$build_started" "$build_ended" "$pack_started" "$pack_ended" <<'EOF'
+import hashlib, json, pathlib, sys
+
+archive, record, chrome_build, run, output, *times = sys.argv[1:]
+digest = hashlib.sha256()
+with open(archive, "rb") as file:
+    for block in iter(lambda: file.read(1 << 20), b""):
+        digest.update(block)
+fields = {"archive": pathlib.Path(archive).name, "sha256": digest.hexdigest(), "run": run, "output": output}
+fields.update(zip(("outputMade", "buildStarted", "buildEnded", "packStarted", "packEnded"), times))
+fields["chromeBuild"] = pathlib.Path(chrome_build).read_text()
+with open(record, "x") as file:
+    json.dump(fields, file, indent=2)
+    file.write("\n")
+EOF
+echo "== $(now) packed $archive, recorded in $record"
+
+if $database; then
+  bash "$repo/packages/engine/tools/fetch-location-database.sh" \
+    --download "$folder/dbip-city-lite.mmdb.gz" "$folder.mmdb"
+fi
