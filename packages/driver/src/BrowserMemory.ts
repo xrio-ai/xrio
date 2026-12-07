@@ -88,7 +88,7 @@ const ended = (error: PlatformError.PlatformError) =>
  * On Linux, the reader of a process's proportional set size from its
  * `/proc` file `smaps_rollup`.
  */
-export const procReader = Effect.gen(function*() {
+export const procReader = Effect.fn("BrowserMemory.procReader")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const reader: Reader = {
     bytesOf: Effect.fn("BrowserMemory.proportionalSetSizeOf")(function*(id: number) {

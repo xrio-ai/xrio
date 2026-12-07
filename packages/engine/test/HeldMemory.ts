@@ -11,13 +11,14 @@ export class HoldingFailed extends Schema.TaggedError<HoldingFailed>()("HoldingF
  * A Node process that holds `mebibytes` of memory it has written, so that
  * every system counts it as the process's own, until the scope closes; its
  * process ID. Fails, saying why, when the process does not start, or ends
- * before it holds the memory, as when the allocation fails.
+ * before it holds the memory, as when the allocation fails. `node` is the
+ * program started, Node itself unless a test gives another.
  */
-export const holding = (mebibytes: number) =>
+export const holding = (mebibytes: number, node = process.execPath) =>
   Effect.gen(function*() {
     const child = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        spawn(process.execPath, [
+        spawn(node, [
           "-e",
           `globalThis.held = Buffer.alloc(${mebibytes} * 1024 * 1024, 1); process.stdout.write("ready");`
           + " setInterval(() => {}, 60000)"

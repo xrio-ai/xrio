@@ -105,7 +105,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("processes", (it) => {
           connection,
           "5 seconds",
           (type) => type !== "renderer",
-          yield* BrowserMemory.procReader
+          yield* BrowserMemory.procReader()
         )
         assert.deepStrictEqual(measured.map(({ type, id }) => ({ type, id })), [{ type: "browser", id: process.pid }])
         assert.isAbove(measured[0]?.bytes ?? 0, 0)

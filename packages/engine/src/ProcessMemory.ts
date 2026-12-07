@@ -229,7 +229,7 @@ export const windowsReader = (
 export const reader = Effect.fn("ProcessMemory.reader")(function*() {
   switch (process.platform) {
     case "linux":
-      return yield* BrowserMemory.procReader
+      return yield* BrowserMemory.procReader()
     case "darwin": {
       const path = "/usr/lib/libproc.dylib"
       return libprocReader(yield* opened(path, (ffi) => ffi.dlopen(path, libprocSignatures)))
