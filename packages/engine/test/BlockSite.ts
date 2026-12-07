@@ -523,14 +523,14 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       )
   },
   {
-    path: "/sent-to-sign-in-as-a-bot",
+    path: "/sent-to-sign-in",
     about:
       "a page that redirects its visitor to the site's sign-in page at an address that names a check for bots, which serves the page only to a visitor who signs in",
     expected: { _tag: "Blocked", verdict: "blocked" },
     answer: (response) => send(response, 302, "", { location: botSignInPath })
   },
   {
-    path: "/checked-then-sent-to-sign-in-as-a-bot",
+    path: "/checked-then-sent-to-sign-in",
     about:
       "a short check answered with 401 that replaces itself with the site's sign-in page at an address that names a check for bots",
     expected: { _tag: "Blocked", verdict: "blocked" },

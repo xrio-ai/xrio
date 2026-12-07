@@ -798,7 +798,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               timeoutMs: 6_000 * timeScale,
               retryRules: { maxAttempts: 1 }
             })
-          for (const path of ["/sent-to-sign-in-as-a-bot", "/checked-then-sent-to-sign-in-as-a-bot"]) {
+          for (const path of ["/sent-to-sign-in", "/checked-then-sent-to-sign-in"]) {
             const result = yield* diagnosed(path)
             assert.deepStrictEqual(
               [result.url, result.status, result.verdict],
