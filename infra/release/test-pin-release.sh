@@ -17,6 +17,8 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -113,22 +115,6 @@ run() { # <visibility> [<standard input>]
   ' "$([[ $1 == public ]] && echo success || echo skipped)" "${UPLOAD_CONCLUSION:-success}")
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     FAKE_RUNS=$runs FAKE_JOBS=$jobs bash "$here/pin-release.sh" o/r "$1" "$work/out" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
-}
-passes() { # <the case> <run's arguments>...
-  run "${@:2}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> <run's arguments>...
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
-}
-token_kept() { # <the case>
-  if grep -sqF -- "$token" "$work/log/calls" "$work/stdout" "$work/stderr"; then fail "The token was printed or passed as an argument: $1"; fi
 }
 took() { # <the case> <tag> <release's id> <the files downloaded, by id>
   [[ $(<"$work/stdout") == "$2" ]] || fail "It printed $(<"$work/stdout"), not $2: $1"

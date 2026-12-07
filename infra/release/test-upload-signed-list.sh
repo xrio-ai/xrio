@@ -9,6 +9,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -67,23 +69,10 @@ run() { # [<sha256>] [<list>]
     bash "$here/upload-signed-list.sh" o/r "$tag" "$commit" 7 "${1:-$sha256}" "${2:-$list}" \
     >"$work/stdout" 2>"$work/stderr"
 }
-passes() { # <the case> [<sha256>] [<list>]
-  run "${@:2}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> [<sha256>] [<list>]
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+
+upload_refused() {
+  refused "$@"
   [[ ! -e $work/log/uploaded ]] || fail "The list was uploaded: $2"
-}
-token_kept() {
-  if grep -qF "$token" "$work/log/calls"; then fail "The token was an argument of curl: $1"; fi
-  if grep -qF "$token" "$work/stdout" "$work/stderr"; then fail "The token was printed: $1"; fi
 }
 
 # The signed list uploaded to the run's draft, read by its id, under its name, once.
@@ -102,61 +91,55 @@ grep -qF 'of browser-150.0.7800.12: https://github.com/o/r/releases/tag/untagged
 FAKE_TAG_ANNOTATED=1 FAKE_RELEASE=$(release) passes "an annotated tag"
 
 # A list that carries another text than the run's, or no text.
-FAKE_RELEASE=$(release "sha256:$other") refused "carries a text whose SHA-256 is $sha256, not $other" \
+FAKE_RELEASE=$(release "sha256:$other") upload_refused "carries a text whose SHA-256 is $sha256, not $other" \
   "a list of another text" "$other"
 printf '{"list": 1, "signatures": []}\n' >"$work/release-list.json"
-FAKE_RELEASE=$(release) refused "carries no text" "a list with no text" "" "$work/release-list.json"
+FAKE_RELEASE=$(release) upload_refused "carries no text" "a list with no text" "" "$work/release-list.json"
 printf 'not JSON\n' >"$work/release-list.json"
-FAKE_RELEASE=$(release) refused "carries no text" "a list that is not JSON" "" "$work/release-list.json"
+FAKE_RELEASE=$(release) upload_refused "carries no text" "a list that is not JSON" "" "$work/release-list.json"
 
 # The draft: the run's own, of the tag, still a draft.
-refused "the release 7, the draft this run made, cannot be read: it may have been removed" \
+upload_refused "the release 7, the draft this run made, cannot be read: it may have been removed" \
   "the draft removed, as before one is made again under the tag"
-FAKE_RELEASE=$(release "sha256:$sha256" "" id=8) refused "the release 7 is not a draft of $tag" "another release than the one asked for"
-FAKE_RELEASE=$(release "sha256:$sha256" "" draft=false) refused "the release 7 is not a draft of $tag" "the draft published"
-FAKE_RELEASE=$(release "sha256:$sha256" "" 'tag_name="browser-150.0.7800.13"') refused "the release 7 is not a draft of $tag" \
+FAKE_RELEASE=$(release "sha256:$sha256" "" id=8) upload_refused "the release 7 is not a draft of $tag" "another release than the one asked for"
+FAKE_RELEASE=$(release "sha256:$sha256" "" draft=false) upload_refused "the release 7 is not a draft of $tag" "the draft published"
+FAKE_RELEASE=$(release "sha256:$sha256" "" 'tag_name="browser-150.0.7800.13"') upload_refused "the release 7 is not a draft of $tag" \
   "a draft of another tag"
 
 # Its files: the run's text, once, and no signed list yet.
-FAKE_RELEASE=$(release "sha256:$other") refused "holds no release-list.unsigned.json of the text the run wrote" \
+FAKE_RELEASE=$(release "sha256:$other") upload_refused "holds no release-list.unsigned.json of the text the run wrote" \
   "a draft of another text"
-FAKE_RELEASE=$(release "") refused "holds no release-list.unsigned.json of the text the run wrote" \
+FAKE_RELEASE=$(release "") upload_refused "holds no release-list.unsigned.json of the text the run wrote" \
   "a draft whose text has no SHA-256"
 FAKE_RELEASE=$(release "sha256:$sha256" '{"name": "release-list.unsigned.json", "id": 3, "digest": "sha256:'"$sha256"'"}') \
-  refused "holds no release-list.unsigned.json of the text the run wrote" "a draft with two texts"
+  upload_refused "holds no release-list.unsigned.json of the text the run wrote" "a draft with two texts"
 FAKE_RELEASE=$(release "sha256:$sha256" '{"name": "release-list.json", "id": 3}') \
-  refused "or holds a release-list.json already" "a draft signed already"
-FAKE_RELEASE=$(release "sha256:$sha256" "" upload_url=) refused "the draft names no address for uploads" \
+  upload_refused "or holds a release-list.json already" "a draft signed already"
+FAKE_RELEASE=$(release "sha256:$sha256" "" upload_url=) upload_refused "the draft names no address for uploads" \
   "a draft with no address for uploads"
 
 # A tag moved since the run.
-FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) refused "$tag names $moved, not $commit" "a tag moved"
+FAKE_TAG_SHAS=$moved FAKE_RELEASE=$(release) upload_refused "$tag names $moved, not $commit" "a tag moved"
 
 # A failed upload fails the script, and the token stays out of its output.
-FAKE_FAILS=release-list.json FAKE_RELEASE=$(release) refused "release-list.json was not uploaded" "a failed upload"
+FAKE_FAILS=release-list.json FAKE_RELEASE=$(release) upload_refused "release-list.json was not uploaded" "a failed upload"
 token_kept "a failed upload"
 
 # Arguments refused before anything is read.
-refused_args() { # <what the refusal says> <the case> <argument>...
-  if GITHUB_TOKEN=${TOKEN-$token} bash "$here/upload-signed-list.sh" "${@:3}" 2>"$work/stderr"; then
-    fail "Not refused: $2"
-  fi
-  grep -qF -- "$1" "$work/stderr" || fail "Refused without saying \"$1\": $2"
-}
-TOKEN='' refused_args "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" 7 "$sha256" "$list"
-refused_args "usage:" "five arguments" o/r "$tag" "$commit" "$sha256" "$list"
-refused_args "is not <owner>/<name>" "a repository with no owner" o "$tag" "$commit" 7 "$sha256" "$list"
-refused_args "is not of letters, digits, dots, dashes and underscores" "a tag with a slash" \
+TOKEN='' refused_args "$here/upload-signed-list.sh" "GITHUB_TOKEN is not set" "no token" o/r "$tag" "$commit" 7 "$sha256" "$list"
+refused_args "$here/upload-signed-list.sh" "usage:" "five arguments" o/r "$tag" "$commit" "$sha256" "$list"
+refused_args "$here/upload-signed-list.sh" "is not <owner>/<name>" "a repository with no owner" o "$tag" "$commit" 7 "$sha256" "$list"
+refused_args "$here/upload-signed-list.sh" "is not of letters, digits, dots, dashes and underscores" "a tag with a slash" \
   o/r "a/b" "$commit" 7 "$sha256" "$list"
-refused_args "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc 7 "$sha256" "$list"
-refused_args "is not a release's id" "a draft named by its tag" o/r "$tag" "$commit" "$tag" "$sha256" "$list"
-refused_args "is not a SHA-256 in hexadecimal" "a short SHA-256" o/r "$tag" "$commit" 7 "${sha256:0:63}" "$list"
+refused_args "$here/upload-signed-list.sh" "is not a commit's full SHA-1" "a short commit" o/r "$tag" cccc 7 "$sha256" "$list"
+refused_args "$here/upload-signed-list.sh" "is not a release's id" "a draft named by its tag" o/r "$tag" "$commit" "$tag" "$sha256" "$list"
+refused_args "$here/upload-signed-list.sh" "is not a SHA-256 in hexadecimal" "a short SHA-256" o/r "$tag" "$commit" 7 "${sha256:0:63}" "$list"
 cp "$list" "$work/list.json"
-refused_args "is not a regular file named release-list.json" "another name" o/r "$tag" "$commit" 7 "$sha256" \
+refused_args "$here/upload-signed-list.sh" "is not a regular file named release-list.json" "another name" o/r "$tag" "$commit" 7 "$sha256" \
   "$work/list.json"
 mkdir "$work/linked"
 ln -s "$list" "$work/linked/release-list.json"
-refused_args "is not a regular file named release-list.json" "a link" o/r "$tag" "$commit" 7 "$sha256" \
+refused_args "$here/upload-signed-list.sh" "is not a regular file named release-list.json" "a link" o/r "$tag" "$commit" 7 "$sha256" \
   "$work/linked/release-list.json"
 
 echo "upload-signed-list.sh: every case passed"

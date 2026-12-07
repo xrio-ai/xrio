@@ -14,6 +14,8 @@
 set -euo pipefail
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -40,22 +42,6 @@ run() { # [<tag>] [<commit>] [<file>...]
   PATH=$work/bin:$PATH FAKE_LOG=$work/log GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     bash "$here/upload-package-draft.sh" o/r "${1:-$tag}" "${2:-$commit}" "$work/notes.md" "${given[@]}" \
     >"$work/stdout" 2>"$work/stderr"
-}
-passes() { # <the case> [<run's arguments>...]
-  run "${@:2}" || {
-    cat "$work/stderr" >&2
-    fail "Refused: $1"
-  }
-}
-refused() { # <what the refusal says> <the case> [<run's arguments>...]
-  if run "${@:3}"; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
-}
-token_kept() { # <the case>
-  if grep -sqF -- "$token" "$work/log/calls" "$work/stdout" "$work/stderr"; then fail "The token was printed or passed as an argument: $1"; fi
 }
 
 export FAKE_RELEASES='[{"tag_name": "browser-150.0.7800.12", "draft": false}, {"tag_name": "v0.0.9", "draft": false}]'

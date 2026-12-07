@@ -8,6 +8,8 @@ set -euo pipefail
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=fixtures/assertions.sh
+source "$here/fixtures/assertions.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 token=ghs_standInTokenOfThisTest0123456789
@@ -25,10 +27,10 @@ printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
 # A release as GitHub lists it: a tag, whether it is a draft, when it was
 # published, and its files, the <n>th file's id <base> + <n>.
 release() { # <tag> <draft> <published at> <base> <file names...>
-  node -e '
+  FIXTURE_DIGEST="sha256:$(sha256sum "$work/served.json" | cut -d " " -f 1)" node -e '
     const [tag, draft, publishedAt, base, ...names] = process.argv.slice(1)
-    const assets = names.map((name, i) => ({ name, id: Number(base) + i }))
-    console.log(JSON.stringify({ tag_name: tag, draft: draft === "true", published_at: publishedAt || null, assets }))
+    const assets = names.map((name, i) => ({ name, id: Number(base) + i, digest: process.env.FIXTURE_DIGEST }))
+    console.log(JSON.stringify({ id: Number(base), tag_name: tag, draft: draft === "true", published_at: publishedAt || null, assets }))
   ' "$@"
 }
 run() {
@@ -38,17 +40,10 @@ run() {
     GITHUB_API_URL=https://api.example bash "$here/earlier-list.sh" o/r "$work/earlier.json" \
     >"$work/stdout" 2>"$work/stderr"
 }
-refused() { # <what the refusal says> <the case>
-  if run; then fail "Not refused: $2"; fi
-  grep -qF -- "$1" "$work/stderr" || {
-    cat "$work/stderr" >&2
-    fail "Refused without saying \"$1\": $2"
-  }
+
+list_refused() {
+  refused "$@"
   [[ ! -e $work/earlier.json ]] || fail "A list was written: $2"
-}
-token_kept() {
-  if grep -qF "$token" "$work/log/calls"; then fail "The token was an argument of curl: $1"; fi
-  if grep -qF "$token" "$work/stdout" "$work/stderr"; then fail "The token was printed: $1"; fi
 }
 
 # No release published: nothing written, nothing printed, no failure.
@@ -76,20 +71,32 @@ grep -qxF "https://api.example/repos/o/r/releases/assets/21" "$work/log/calls" |
 grep -qxF "Accept: application/octet-stream" "$work/log/calls" || fail "The list was not asked for as a file"
 token_kept "a list fetched"
 
+# When two releases were published together, the release id settles the tie.
+# Deliberately give the greater id to the tag that sorts first.
+tied=$(release browser-149.0.7700.1 false 2026-11-08T10:00:00Z 100 release-list.json)
+non_browser=$(release browser-149.0.7700.3-other false 2026-12-01T10:00:00Z 200 release-list.json)
+FAKE_RELEASES="[$newer, $non_browser, $tied]" run || fail "The earlier list in a tie was refused"
+[[ $(<"$work/stdout") == "browser-149.0.7700.1 100" ]] || fail "The newest browser release was not chosen by id"
+
+bad_digest=${newer//sha256:/sha256:0}
+FAKE_RELEASES="[$bad_digest]" list_refused "of the SHA-256 GitHub keeps for it" "a list with an invalid digest"
+printf 'different bytes\n' >"$work/served.json"
+FAKE_RELEASES="[$newer]" list_refused "as downloaded, is not the file GitHub keeps" "a list with a different digest"
+
 # A newest release without a list, or a failed answer, writes no list.
 FAKE_RELEASES="[$older, $(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 SHA256SUMS)]" \
-  refused "browser-149.0.7700.2, has no release-list.json" "a newest release without a list"
+  list_refused "browser-149.0.7700.2, has no release-list.json" "a newest release without a list"
 FAKE_RELEASES="[$(release browser-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.json release-list.json)]" \
-  refused "has no release-list.json" "a release with two lists"
-FAKE_PAGES_FAIL=1 refused "cannot be read" "a page that cannot be read"
+  list_refused "has no release-list.json" "a release with two lists"
+FAKE_PAGES_FAIL=1 list_refused "cannot be read" "a page that cannot be read"
 token_kept "a page that cannot be read"
 # A step that fails while the releases are read fails the fetch, rather than
 # taking the run for the first release's.
 for tool in awk sort; do
-  FAKE_TOOL_FAILS=$tool FAKE_RELEASES="[$older, $newer]" refused "the releases of o/r cannot be read" \
+  FAKE_TOOL_FAILS=$tool FAKE_RELEASES="[$older, $newer]" list_refused "the releases of o/r cannot be read" \
     "$tool failing while the releases are read"
 done
-FAKE_RELEASES="[$newer]" FAKE_ASSET_FAILS=1 refused "cannot be downloaded" "a failed download"
+FAKE_RELEASES="[$newer]" FAKE_ASSET_FAILS=1 list_refused "cannot be downloaded" "a failed download"
 
 # An out file that exists is never written over.
 touch "$work/earlier.json"

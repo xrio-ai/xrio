@@ -58,42 +58,43 @@ done
 ((${#commits[@]} > 0)) || die "no browser release's commit has the browser inputs of the commit released: release its browser first"
 
 all_releases "$repository" "$out/releases.json" || die "the releases of $repository cannot be read"
-# The newest release of the tags given, as one line: its id and tag.
-newest=$(json '
-  const [public_, ...tags] = args
-  const time = public_ === "public" ? "published_at" : "created_at"
-  const taken = value.filter((release) =>
-    tags.includes(release.tag_name) && Number.isSafeInteger(release.id) && typeof release[time] === "string"
-    && (public_ === "public" ? release.draft === false : release.draft === true)
-  )
-  const newest = taken.toSorted((a, b) => a[time] === b[time] ? a.id - b.id : a[time] < b[time] ? -1 : 1).at(-1)
-  return newest === undefined ? "" : newest.id + " " + newest.tag_name
-' "$visibility" "${!commits[@]}" <"$out/releases.json") || die "the releases of $repository cannot be read"
-kind=draft
-[[ $visibility != public ]] || kind="published release"
-[[ -n $newest ]] || die "no $kind of ${!commits[*]} exists: release the browser first"
-read -r id tag <<<"$newest"
-json 'return JSON.stringify(value.find((release) => release.id === Number(args[0])))' "$id" \
-  <"$out/releases.json" >"$out/release.json" || die "the release $id cannot be read"
+# Published pins and release-list writes agree on the release order. In a
+# rehearsal the drafts have no publication time, so use their creation time.
+if [[ $visibility == public ]]; then
+  if ! browser_lines "$out/releases.json" "${!commits[@]}" >"$out/browser" || ! newest=$(newest_published "$out/browser"); then
+    die "the releases of $repository cannot be read"
+  fi
+  [[ -n $newest ]] || die "no published release of ${!commits[*]} exists: release the browser first"
+  read -r _ tag id _ <<<"$newest"
+  rm -- "$out/browser"
+else
+  newest=$(json '
+    const drafts = value.filter((release) =>
+      args.includes(release.tag_name) && release.draft === true
+      && Number.isSafeInteger(release.id) && typeof release.created_at === "string"
+    )
+    const newest = drafts.toSorted((a, b) => a.created_at === b.created_at
+      ? a.id - b.id : a.created_at < b.created_at ? -1 : 1).at(-1)
+    return newest === undefined ? "" : newest.id + " " + newest.tag_name
+  ' "${!commits[@]}" <"$out/releases.json") || die "the releases of $repository cannot be read"
+  [[ -n $newest ]] || die "no draft of ${!commits[*]} exists: release the browser first"
+  read -r id tag <<<"$newest"
+fi
+release_by_id "$out/releases.json" "$id" >"$out/release.json" || die "the release $id cannot be read"
 rm -- "$out/releases.json"
 tag_names "$repository" "$tag" "${commits[$tag]}" || die "$tag was moved: make the release again"
 
 run=$(github --fail-with-body \
   "$api/repos/$repository/actions/workflows/release.yml/runs?event=push&branch=$tag&status=success&per_page=100" |
+  browser_runs_that_uploaded "$tag" "$out/release.json" |
   json '
-    const [tag, commit, release] = args
-    const runs = value.workflow_runs
+    const [commit, release] = args
     const assets = JSON.parse(require("node:fs").readFileSync(release, "utf8")).assets
-    if (!Array.isArray(runs) || runs.length !== value.total_count || !Array.isArray(assets)
-      || !assets.some((asset) => asset.name === "release-list.json" && asset.state === "uploaded")) return undefined
-    const made = runs.find((run) => run.path === ".github/workflows/release.yml"
-      && run.event === "push" && run.head_branch === tag && run.head_sha === commit
-      && run.status === "completed" && run.conclusion === "success"
-      && typeof run.run_started_at === "string" && typeof run.updated_at === "string"
-      && assets.every((asset) => asset.state === "uploaded" && asset.uploader?.login === "github-actions[bot]"
-        && typeof asset.created_at === "string" && asset.created_at >= run.run_started_at && asset.created_at <= run.updated_at))
+    if (!Array.isArray(assets) || !assets.every((asset) => asset.state === "uploaded")
+      || !assets.some((asset) => asset.name === "release-list.json")) return undefined
+    const made = value.find((run) => run.head_sha === commit && run.status === "completed")
     if (Number.isSafeInteger(made?.id) && Number.isSafeInteger(made?.run_attempt)) return made.id + " " + made.run_attempt
-  ' "$tag" "${commits[$tag]}" "$out/release.json") ||
+  ' "${commits[$tag]}" "$out/release.json") ||
   die "$tag has no completed, passed browser release run at its tagged commit that uploaded all its files, including release-list.json"
 read -r run_id run_attempt <<<"$run"
 github --fail-with-body "$api/repos/$repository/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" |

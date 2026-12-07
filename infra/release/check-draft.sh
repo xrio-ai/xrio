@@ -23,8 +23,9 @@
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
 #    run's; it holds only the files a release run uploads and the signed
-#    list, release-list.json, which are downloaded once, the location
-#    database's credit among them, and its text gives the credit's line.
+#    list, release-list.json. Each file is downloaded once and checked
+#    against GitHub's SHA-256. The draft holds the location database's
+#    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
 #    only if the job that signs the macOS app passed. SHA256SUMS names each
 #    archive and no other file, and each archive matches it.
@@ -38,7 +39,8 @@
 #    writer wrote is the one signed; its newest build the one the list's
 #    writer writes from the archives and the location database; and the rest
 #    of it the list of the newest published release in <saved>, which is
-#    downloaded, or nothing with none published.
+#    downloaded and checked against GitHub's SHA-256, or nothing with none
+#    published.
 # 7. Each archive's Persona library passes this checkout's Engine, as it
 #    loads the library of each build it starts (check-build-library.ts in
 #    this repository's packages/engine/scripts): its xrio-build.json and
@@ -248,10 +250,10 @@ mkdir -m 700 -- "$folder"
 # Each file by its id and name, as identity lists them after the release's id.
 {
   read -r _
-  while read -r id name; do
+  while read -r _ name; do
     allowed_name "$name" || die "the draft holds $name, which a release run does not upload: remove the draft and its tag"
-    github --fail --location --header "Accept: application/octet-stream" --output "$folder/$name" \
-      "$api/repos/$repository/releases/assets/$id" || die "$name of the draft cannot be downloaded"
+    release_asset "$repository" "$work/draft.json" "$name" "$folder/$name" >/dev/null ||
+      die "$name of the draft could not be verified and downloaded"
   done
 } <"$work/identity"
 [[ -f $folder/release-list.json ]] || die "the draft holds no release-list.json, the signed list: it is not published unsigned"
@@ -299,10 +301,13 @@ done
 newest=$(newest_published "$saved") || die "the newest published release in $saved cannot be read"
 earlier_list=()
 if [[ -n $newest ]]; then
-  read -r earlier list <<<"$newest"
-  [[ $list != none ]] || die "$earlier, the newest published release, has no release-list.json: no list is written on it"
-  github --fail --location --header "Accept: application/octet-stream" --output "$work/earlier-list.json" \
-    "$api/repos/$repository/releases/assets/$list" || die "the release-list.json of $earlier cannot be downloaded"
+  read -r _ earlier earlier_id lists <<<"$newest"
+  [[ $(list_asset_id "$lists") != none ]] ||
+    die "$earlier, the newest published release, has no release-list.json: no list is written on it"
+  release_by_id "$work/releases.json" "$earlier_id" >"$work/earlier.json" ||
+    die "the release $earlier cannot be read"
+  release_asset "$repository" "$work/earlier.json" release-list.json "$work/earlier-list.json" >/dev/null ||
+    die "the release-list.json of $earlier could not be verified and downloaded"
   earlier_list=(--earlier "$work/earlier-list.json")
 fi
 node "$root/packages/engine/scripts/check-draft-list.ts" \

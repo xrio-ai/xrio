@@ -134,26 +134,42 @@ create_draft() { # <owner/name> <tag> <notes>
   printf '%s\n' "$id" "$uploads" "$address"
 }
 
-# The browser releases of <releases>, as all_releases joins them, in its
-# order, a line each, tab-separated: when it was published, or "draft"; its
-# tag; and its release-list.json's id and last change, or nothing without
-# one. A browser tag starts with browser- and a digit, as the release
-# workflow's trigger has them. browser_tag is read as a JavaScript RegExp
-# here and as a bash pattern in check-draft.sh, so it keeps to what both
-# read alike.
-browser_tag='^browser-[0-9]'
-browser_lines() { # <releases>
+# The two browser tag forms that can write a release list. This pattern
+# is used by both Bash and JavaScript.
+browser_tag='^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$'
+
+# The version of four numbers a browser release's tag names.
+browser_release_version() { # <tag>
+  [[ $1 =~ $browser_tag ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+# Browser releases in <releases>, in listing order: publication time or
+# "draft", tag, release id, and each list asset's id and last change, as
+# tab-separated fields. The asset identities let a saved listing detect
+# a list replaced under the same tag. With tags given, consider only those.
+browser_lines() { # <releases> [<tag>...]
   json '
-    const browser = new RegExp(args[0], "u")
-    return value.filter((release) => browser.test(release.tag_name ?? "")).map((release) => {
+    const [pattern, ...tags] = args
+    const browser = new RegExp(pattern, "u")
+    const lines = []
+    for (const release of value) {
+      if (!browser.test(release.tag_name ?? "") || (tags.length > 0 && !tags.includes(release.tag_name))) continue
+      const draft = release.draft === true
+      const published = release.draft === false && typeof release.published_at === "string"
+        && /^[!-~]+$/u.test(release.published_at)
+      if (!draft && !published) continue
+      if (published && !Number.isSafeInteger(release.id)) return undefined
       const lists = (release.assets ?? []).filter((asset) => asset.name === "release-list.json")
-      return [
-        release.draft === true ? "draft" : release.published_at,
+      lines.push([
+        draft ? "draft" : release.published_at,
         release.tag_name,
+        release.id,
         lists.map((asset) => asset.id + " " + asset.updated_at).join(",")
-      ].join("\t")
-    }).join("\n")
-  ' "$browser_tag" <"$1"
+      ].join("\t"))
+    }
+    return lines.join("\n")
+  ' "$browser_tag" "${@:2}" <"$1"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or
@@ -162,15 +178,26 @@ pending_draft() { # <lines>
   awk -F '\t' '$1 == "draft" { print $2; exit }' "$1"
 }
 
-# The newest published release among browser_lines' lines in <lines>, by
-# when it was published, as "<tag> <the id of its release-list.json, or
-# none>", or nothing with none published. A line with no time published is
-# no published release's. The id is the first word of the release's one
-# release-list.json: none without one, or with more than one, which
-# browser_lines joins with commas.
+# The newest published browser row, or nothing with none. GitHub's UTC
+# timestamps sort in publication order. The greater release id wins ties,
+# regardless of the tag's version or whether GitHub calls it "latest".
 newest_published() { # <lines>
-  awk -F '\t' '$1 != "draft" && $1 != "" { split($3, list, " "); print $1, $2, ($3 == "" || index($3, ",") ? "none" : list[1]) }' "$1" |
-    LC_ALL=C sort | tail -n 1 | cut -d ' ' -f 2-
+  awk -F '\t' '$1 != "draft" && NF { print }' "$1" |
+    LC_ALL=C sort -t $'\t' -k1,1 -k3,3n | tail -n 1
+}
+
+# The list asset id of a browser row, or "none" unless there is exactly one.
+list_asset_id() { # <asset identities>
+  local id=${1%% *}
+  if [[ $id =~ ^[0-9]+$ && $1 != *,* ]]; then echo "$id"; else echo none; fi
+}
+
+# The one release of <id> in the listing, as JSON.
+release_by_id() { # <releases> <id>
+  json '
+    const found = value.filter((release) => String(release.id) === args[0])
+    return found.length === 1 ? JSON.stringify(found[0]) : undefined
+  ' "$2" <"$1"
 }
 
 # Reads every page of the releases of <owner/name> once, and prints two
@@ -179,21 +206,23 @@ newest_published() { # <lines>
 #   <the draft's tag>" when another browser tag has a draft; otherwise "none";
 # - the newest published browser release, as "<tag> <the id of its
 #   release-list.json, or none>", or nothing with none published.
-# Newest is by when it was published: GitHub's own latest release is a
-# setting a person may leave off when publishing, and a draft or another
-# tag's release is never one. Each list is written on the one published
-# before it, so this is the list the next is written on. Each step that
-# reads the releases or their lines fails it when it fails, so that a failed
-# read is never taken for no release; the removal of its temporary folder
-# after them is not checked.
-browser_releases() { # <owner/name> [<tag>]
-  local folder same pending newest
+# With <newest>, writes the selected release's metadata from that same read
+# so the caller can check its list without another request for metadata.
+browser_releases() { # <owner/name> [<tag>] [<newest>]
+  local folder same pending newest tag id list
   folder=$(mktemp -d) || return 1
   if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/lines" ||
     ! same=$(json 'return args[0] !== "" && value.some((release) => release.tag_name === args[0]) ? "same" : ""' "${2-}" <"$folder/releases.json") ||
     ! pending=$(pending_draft "$folder/lines") || ! newest=$(newest_published "$folder/lines"); then
     rm -rf "$folder"
     return 1
+  fi
+  if [[ -n $newest ]]; then
+    read -r _ tag id list <<<"$newest"
+    if [[ -n ${3-} ]] && ! release_by_id "$folder/releases.json" "$id" >"$3"; then
+      rm -rf "$folder"
+      return 1
+    fi
   fi
   rm -rf "$folder"
   if [[ -n $same ]]; then
@@ -203,16 +232,7 @@ browser_releases() { # <owner/name> [<tag>]
   else
     echo none
   fi
-  [[ -z $newest ]] || echo "$newest"
-}
-
-# The version of four numbers that <tag> names where it is of one of the two
-# forms the release workflow starts on, browser-<version>, or
-# browser-<version>-<n> for a later build of the same version; any other tag
-# fails it. It is the one place that says which tag is a browser release's.
-browser_release_version() { # <tag>
-  [[ $1 =~ ^browser-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+)?$ ]] || return 1
-  echo "${BASH_REMATCH[1]}"
+  [[ -z $newest ]] || echo "$tag $(list_asset_id "$list")"
 }
 
 # Whether the release on standard input, as GitHub gives one, is <id>,
@@ -256,42 +276,44 @@ tag_names() { # <owner/name> <tag> <commit>
 }
 
 # How the release <id> of <tag> stands among the published browser releases
-# of <owner/name>, from one listing of them: "newest" where it is the newest,
-# by when it was published and then by id, or "newer <the newest's tag>"
-# where another is. Only a tag browser_release_version takes counts: a
-# release of another, whose own run refuses its tag, would otherwise stop
-# every other release's run from writing. It fails, saying why on standard
-# error, where the releases cannot be read, or where <id> is not a published
-# release of <tag> among them.
+# of <owner/name>: "newest", or "newer <the newest's tag>". A release that
+# is absent, a draft or no longer of <tag> fails this check.
 release_standing() { # <owner/name> <id> <tag>
-  local folder listed at id name newest
+  local folder newest tag id
   folder=$(mktemp -d) || return 1
-  # Each published release as "<when it was published> <id> <tag>", a tag
-  # with no space or control character among them, as Git's refs have.
-  if ! all_releases "$1" "$folder/releases.json" || ! listed=$(json '
-    return value.filter((release) =>
-      release.draft === false && typeof release.published_at === "string" && /^[!-~]+$/u.test(release.published_at)
-      && Number.isSafeInteger(release.id) && typeof release.tag_name === "string" && /^[!-~]+$/u.test(release.tag_name)
-    ).map((release) => [release.published_at, release.id, release.tag_name].join(" ")).join("\n")
-  ' <"$folder/releases.json"); then
+  if ! all_releases "$1" "$folder/releases.json" || ! browser_lines "$folder/releases.json" >"$folder/browser" ||
+    ! newest=$(newest_published "$folder/browser"); then
     rm -rf "$folder"
     echo "the releases of $1 cannot be read" >&2
     return 1
   fi
-  while read -r at id name; do
-    if [[ -n $name ]] && browser_release_version "$name" >/dev/null; then echo "$at $id $name"; fi
-  done <<<"$listed" >"$folder/browser"
-  # published_at is in the ISO 8601 form GitHub gives, in UTC, which sorts as
-  # text; between two of one moment, the greater id is the newer.
-  newest=$(LC_ALL=C sort -k1,1 -k2,2n "$folder/browser" | tail -n 1)
-  if ! awk -v id="$2" -v tag="$3" '$2 == id && $3 == tag { found = 1 } END { exit !found }' "$folder/browser"; then
+  if ! awk -F '\t' -v id="$2" -v tag="$3" '$1 != "draft" && $2 == tag && $3 == id { found = 1 } END { exit !found }' "$folder/browser"; then
     rm -rf "$folder"
     echo "the release $2 is not a published release of $3 among the releases of $1" >&2
     return 1
   fi
   rm -rf "$folder"
-  read -r at id name <<<"$newest"
-  if [[ $id == "$2" ]]; then echo newest; else echo "newer $name"; fi
+  read -r _ tag id _ <<<"$newest"
+  if [[ $id == "$2" ]]; then echo newest; else echo "newer $tag"; fi
+}
+
+# From the workflow run listing on standard input, the passed browser
+# runs whose upload window and uploader account for all of the release's
+# files. The caller also checks the commit or attempt it needs.
+browser_runs_that_uploaded() { # <tag> <release>
+  json '
+    const [tag, release] = args
+    const runs = value.workflow_runs
+    const assets = JSON.parse(require("node:fs").readFileSync(release, "utf8")).assets ?? []
+    if (!Array.isArray(runs) || runs.length !== value.total_count || !Array.isArray(assets)) return undefined
+    return JSON.stringify(runs.filter((run) =>
+      run.path === ".github/workflows/release.yml" && run.event === "push" && run.head_branch === tag
+      && run.conclusion === "success" && typeof run.run_started_at === "string" && typeof run.updated_at === "string"
+      && assets.length > 0 && assets.every((asset) =>
+        asset.uploader?.login === "github-actions[bot]" && typeof asset.created_at === "string"
+        && asset.created_at >= run.run_started_at && asset.created_at <= run.updated_at)
+    ))
+  ' "$1" "$2"
 }
 
 # The SHA-256 of the files of the release on standard input as GitHub gives

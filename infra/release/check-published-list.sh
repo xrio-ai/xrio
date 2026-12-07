@@ -97,24 +97,12 @@ published_release "$repository" "$release" "$tag" "$work/release.json" 2>"$work/
 github --fail-with-body --output "$work/runs.json" \
   "$api/repos/$repository/actions/workflows/release.yml/runs?event=push&branch=$tag&status=success&per_page=100" ||
   die "the release workflow's runs on the push of $tag cannot be read"
-commit=$(json '
-  const [tag, release] = args
-  const runs = value.workflow_runs
-  if (!Array.isArray(runs) || value.total_count !== runs.length) return undefined
-  const assets = JSON.parse(require("node:fs").readFileSync(release, "utf8")).assets ?? []
-  // The passed runs in whose time the workflow token uploaded every file of the release.
-  const made = runs.filter((run) =>
-    run.path === ".github/workflows/release.yml" && run.event === "push" && run.head_branch === tag
-    && run.conclusion === "success" && typeof run.run_started_at === "string" && typeof run.updated_at === "string"
-    && assets.length > 0 && assets.every((asset) =>
-      asset.uploader?.login === "github-actions[bot]" && typeof asset.created_at === "string"
-      && asset.created_at >= run.run_started_at && asset.created_at <= run.updated_at
-    )
-  )
-  const commits = [...new Set(made.map((run) => run.head_sha))]
-  if (commits.length === 0) return "none"
-  return commits.length === 1 && /^[0-9a-f]{40}$/u.test(commits[0]) ? commits[0] : "several"
-' "$tag" "$work/release.json" <"$work/runs.json") ||
+commit=$(browser_runs_that_uploaded "$tag" "$work/release.json" <"$work/runs.json" |
+  json '
+    const commits = [...new Set(value.map((run) => run.head_sha))]
+    if (commits.length === 0) return "none"
+    return commits.length === 1 && /^[0-9a-f]{40}$/u.test(commits[0]) ? commits[0] : "several"
+  ') ||
   die "the release workflow's runs on the push of $tag cannot be read whole"
 [[ $commit != none ]] ||
   die "no passed run of the release workflow on the push of $tag uploaded every file of its release: a run that failed, or a person, made it"

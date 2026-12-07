@@ -30,6 +30,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse } from "yaml"
+import { stringsOf } from "./fixtures/workflow-values.mjs"
 
 const path = fileURLToPath(new URL("../../.github/workflows/release-note.yml", import.meta.url))
 const source = readFileSync(path, "utf8")
@@ -58,16 +59,6 @@ const jobKeys = new Set(["name", "runs-on", "timeout-minutes", "steps"])
 const stepKeys = new Set(["name", "uses", "with", "env", "run"])
 const unlisted = (value, listed) => Object.keys(value ?? {}).filter((key) => !listed.has(key))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-
-// Every key and string of a parsed YAML <value>, as YAML reads them, quotes and escapes undone.
-const stringsOf = (value) => {
-  if (typeof value === "string") return [value]
-  if (Array.isArray(value)) return value.flatMap(stringsOf)
-  if (value !== null && typeof value === "object") {
-    return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsOf(inner)])
-  }
-  return []
-}
 
 // The rules each broken in <text>, read as the workflow off, or with <on> as turned on.
 const problems = (text, on = false) => {
