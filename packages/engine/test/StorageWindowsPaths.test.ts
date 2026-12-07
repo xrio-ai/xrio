@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Result } from "effect"
+import { execFileSync } from "node:child_process"
 import {
   existsSync,
   lstatSync,
@@ -88,6 +89,27 @@ const folder = Effect.acquireRelease(
   Effect.sync(() => mkdtempSync(join(tmpdir(), "storage-windows-paths-"))),
   (made) => Effect.sync(() => rmSync(win32.toNamespacedPath(made), { recursive: true, force: true }))
 )
+
+/** Windows' own `subst.exe`, by its full path. */
+const subst = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "subst.exe")
+
+/**
+ * A drive of its own whose root is `target`, a folder this case made private, so that the root passes the rule on the
+ * folder that holds a path, as the runner's own drives' roots, where Users may add folders, do not: a letter read as
+ * free, mapped by Windows' own `subst.exe` and unmapped when the scope closes, however the case ends. Gives the drive,
+ * as `Z:`.
+ */
+const privateDrive = (target: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const letter = "ZYXWVUTSRQPONMLKJIHG".split("").find((candidate) => !existsSync(`${candidate}:\\`))
+      assert.isDefined(letter, "a free drive letter")
+      const drive = `${letter}:`
+      execFileSync(subst, [drive, target])
+      return drive
+    }),
+    (drive) => Effect.sync(() => execFileSync(subst, [drive, "/D"]))
+  )
 
 /** Time for the pipe's server to take a connection any way in made. */
 const connectionTime = Effect.promise(() => setTimeout(1_000))
@@ -487,6 +509,32 @@ describe.runIf(onWindows)(
             assert.strictEqual(Result.isSuccess(found) ? found.success : found.failure.reason, given)
           }
           assert.isFalse(existsSync(`${drive}\\${missing}`))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "takes a browser directory not made yet at the root of a drive whose root passes the holding folder's rule, given in the extended form, as written",
+      () =>
+        Effect.gen(function*() {
+          // The door passes the drive's root as the folder that holds it, so the walk to the part that is there reaches
+          // the root, which Node gives as `\\?\Z:\`, the volume to `realpath`: the root is taken as there, not resolved.
+          const target = join(realpathSync.native(yield* folder), "private")
+          assert.isTrue(yield* AccessList.makePrivateFolder(target))
+          const given = `\\\\?\\${yield* privateDrive(target)}\\browsers`
+          assert.strictEqual(yield* Storage.ownFolderPath(given), given)
+          assert.isFalse(existsSync(join(target, "browsers")))
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+    )
+
+    it.effect(
+      "makes a state directory not made yet at the root of a drive whose root passes the holding folder's rule, given in the extended form",
+      () =>
+        Effect.gen(function*() {
+          // As above: the walk reaches the drive's root, which is taken as there, and the folder is made in it.
+          const target = join(realpathSync.native(yield* folder), "private")
+          assert.isTrue(yield* AccessList.makePrivateFolder(target))
+          const given = `\\\\?\\${yield* privateDrive(target)}\\state`
+          assert.strictEqual(yield* Storage.openStateDirectory(given), join(target, "state"))
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
     )
 
