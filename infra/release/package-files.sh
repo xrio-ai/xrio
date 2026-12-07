@@ -3,7 +3,7 @@
 # Builds the packages of a release of xrio, with the build of Xrio Browser the release pins, checks them, and
 # writes what its draft holds:
 #
-#   package-files.sh <owner/name> <tag> <changelog> <pin> <out>
+#   package-files.sh <owner/name> <tag> <pin> <out> <changelog>...
 #
 # Run in a checkout of the commit <tag> names, v<version>, with the
 # workspace installed. <pin> is the folder pin-release.sh wrote: the browser
@@ -11,8 +11,9 @@
 # release-list.unsigned.json, with, where that release is published, its
 # list as served, release-list.json. In order, each of these must hold, or
 # it says which does not and exits 1, the checks that build nothing first:
-# 1. The given changelog has a section for <version>. The workflow passes
-#    xrio-dev's changelog and checks the tagged commit before this step.
+# 1. The Changesets changelogs of the released group have a section for
+#    <version>, with at least one release note across the group. The workflow
+#    gives --workspace <checkout> to find the group's changelogs.
 # 2. Each package's manifest gives <version>: xrio-dev's, xrio-contract's
 #    and xrio-sdk's package.json, and the Python SDK's pyproject.toml.
 # 3. A published browser release's list passes check-published-list.ts, as
@@ -30,7 +31,7 @@
 #    <version>, by their names, which twine checks as PyPI would.
 # Into <out>, a new folder, it writes files/, the five packages and
 # SHA256SUMS, which names each of them, and notes.md, the draft's text: the
-# browser release the packages pin, then that changelog's section. Nothing
+# browser release the packages pin, then that version's release notes. Nothing
 # is published. The npm packages keep their manifests' private flag until
 # it is removed on main for launch. The archives this script checks are
 # the archives a release will publish, byte for byte.
@@ -41,13 +42,13 @@ die() {
   exit 1
 }
 
-(($# == 5)) || die "usage: package-files.sh <owner/name> <tag> <changelog> <pin> <out>"
+(($# >= 5)) || die "usage: package-files.sh <owner/name> <tag> <pin> <out> <changelog>..."
 repository=$1
 tag=$2
 unset CDPATH
-changelog=$3
-pin=$(cd "$4" && pwd) || die "$4 is not a folder"
-out=$5
+pin=$(cd "$3" && pwd) || die "$3 is not a folder"
+out=$4
+shift 4
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 [[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "the tag $tag is not v<version>"
@@ -57,10 +58,8 @@ source "$here/github-api.sh"
 # shellcheck source=../packages/pack.sh
 source "$root/infra/packages/pack.sh"
 
-# 1. The changelog's section for the version, from its heading to the next.
-section=$(awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' \
-  "$changelog" 2>/dev/null) || die "$changelog cannot be read"
-[[ -n ${section//[[:space:]]/} ]] || die "$changelog has no section for $version"
+# 1. The combined release notes from Changesets' package changelogs.
+section=$(node "$here/package-notes.mjs" "$version" "$@") || die "the release notes for $version cannot be read"
 
 # 2. The manifests.
 for folder in apps/xrio packages/contract packages/sdk; do
@@ -114,7 +113,7 @@ built=$(find "$work/python" -mindepth 1 \( -name '*.whl' -o -name '*.tar.gz' \) 
   die "the Python SDK's archives are not ${python[*]}: $(tr '\n' ' ' <<<"$built")"
 cp -- "${python[@]/#/$work/python/}" "$out/files/"
 
-printf 'Pins Xrio Browser %s, of the release %s.\n%s\n' "$browser_version" "$browser_tag" "$section" >"$out/notes.md"
+printf 'Pins Xrio Browser %s, of the release %s.\n\n%s\n' "$browser_version" "$browser_tag" "$section" >"$out/notes.md"
 if ! (cd "$out/files" && sha256sum -- * >"$work/SHA256SUMS") || ! mv -- "$work/SHA256SUMS" "$out/files/"; then
   die "SHA256SUMS cannot be written"
 fi

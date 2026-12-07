@@ -4,15 +4,15 @@
 //    no other event, a pull request's among them;
 // 2. permissions are scoped per job. The package and image checks both
 //    need the verified pin, and the draft needs both checks;
-// 3. only the image check runs on our own runner. Every job has a timeout,
+// 3. every job runs on a GitHub-hosted runner with a timeout,
 //    no environment, container or step condition, and cannot ignore failure;
 // 4. every action is pinned by its commit, and each step uses the action it
 //    does today with what it gives it: no checkout keeps the token in Git's
 //    settings, browser-inputs checks out the whole history, pin and draft
 //    the release scripts alone, and each artifact is kept a day, in place of
 //    an earlier attempt's;
-// 5. nothing names a secret, and the job's token is named twice, as
-//    GITHUB_TOKEN of pin's step that finds the release and of draft's last;
+// 5. nothing names a secret, and each token is scoped to pin's GitHub call,
+//    the read-only image lookup and download, or the draft upload;
 // 6. each job runs what it does today, with the same environment and in
 //    the same order, and hands on the same outputs; pin and draft install
 //    nothing, and run nothing outside infra/release;
@@ -82,15 +82,28 @@ const expectedSteps = {
     { uses: download, with: { name: "browser-release-list", path: "${{ runner.temp }}/pin" } },
     { env: { SUMS: "${{ needs.pin.outputs.sums }}" }, run: checked("pin") },
     {
+      id: "take",
+      env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" },
+      run:
+        "bash infra/image/tag-run.sh --wait-for-artifact 1200 \"$GITHUB_REPOSITORY\" \"$TAG\" \"$GITHUB_SHA\" >>\"$GITHUB_OUTPUT\""
+    },
+    {
+      uses: download,
+      with: {
+        "artifact-ids": "${{ steps.take.outputs.artifact }}",
+        "run-id": "${{ steps.take.outputs.run }}",
+        "github-token": "${{ github.token }}",
+        "path": "${{ runner.temp }}/image"
+      }
+    },
+    {
       id: "image",
-      env: { TAG: "${{ github.ref_name }}" },
+      env: { VERSION: "${{ steps.take.outputs.version }}" },
       run: [
-        String.raw`[[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || exit 1`,
-        "archive=$(mktemp \"$RUNNER_TEMP/package-image.XXXXXX\")",
-        "trap 'rm -f -- \"$archive\"' EXIT",
-        "cp -- \"/opt/xrio/images/$TAG/xrio-image.tar\" \"$archive\"",
-        "checked=$(python3 -B infra/image/check-archive.py --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" \\",
-        "  \"$archive\" \"$GITHUB_SHA\" \"${BASH_REMATCH[1]}\")",
+        "cd \"$RUNNER_TEMP/image\"",
+        "sha256sum --check --strict SHA256SUMS",
+        "checked=$(python3 -B \"$GITHUB_WORKSPACE/infra/image/check-archive.py\" \\",
+        "  --release-list \"$RUNNER_TEMP/pin/release-list.unsigned.json\" xrio-image.tar \"$GITHUB_SHA\" \"$VERSION\")",
         "printf '%s\\n' \"$checked\"",
         "echo \"archive=${checked%% *}\" >>\"$GITHUB_OUTPUT\""
       ].join("\n")
@@ -106,8 +119,8 @@ const expectedSteps = {
     {
       env: { TAG: "${{ github.ref_name }}" },
       run: [
-        "bash infra/release/package-files.sh \"$GITHUB_REPOSITORY\" \"$TAG\" apps/xrio/CHANGELOG.md \\",
-        "  \"$RUNNER_TEMP/pin\" \"$RUNNER_TEMP/release\""
+        "bash infra/release/package-files.sh \"$GITHUB_REPOSITORY\" \"$TAG\" \"$RUNNER_TEMP/pin\" \"$RUNNER_TEMP/release\" \\",
+        "  --workspace \"$GITHUB_WORKSPACE\""
       ].join("\n")
     },
     {
@@ -152,9 +165,9 @@ const expectedJobs = {
   },
   "image": {
     "needs": "pin",
-    "runs-on": ["self-hosted", "linux", "x64", "xrio-bench"],
-    "minutes": 20,
-    "permissions": { contents: "read" },
+    "runs-on": "ubuntu-24.04",
+    "minutes": 30,
+    "permissions": { actions: "read", contents: "read" },
     "outputs": { archive: "${{ steps.image.outputs.archive }}" }
   },
   "packages": {
@@ -255,16 +268,13 @@ const problems = (text) => {
     }
   }
 
-  // 5. No secret; the token in pin's and draft's steps that call GitHub alone.
+  // 5. No secret. Tokens go only to the steps that call GitHub.
   if (/\bsecrets\b/iu.test([text, ...stringsOf(workflow)].join("\n"))) found.push("5: a secret is named")
-  const tokens = stringsOf(workflow).filter((string) => /github\.token|GITHUB_TOKEN/iu.test(string))
-  if (
-    !same(tokens, ["GITHUB_TOKEN", "${{ github.token }}", "GITHUB_TOKEN", "${{ github.token }}"])
-    || stepsOf("pin")[1]?.env?.GITHUB_TOKEN !== "${{ github.token }}"
-    || stepsOf("draft").at(-1)?.env?.GITHUB_TOKEN !== "${{ github.token }}"
-  ) {
-    found.push("5: the job's token is named elsewhere than in pin's step that finds the release and draft's last")
-  }
+  const tokenNames = (value) =>
+    stringsOf(value).filter((string) => /github\.token|\b(?:GITHUB_TOKEN|GH_TOKEN)\b/iu.test(string))
+  const tokens = tokenNames(workflow)
+  const expectedTokens = names.flatMap((name) => tokenNames(expectedSteps[name]))
+  if (!same(tokens, expectedTokens)) found.push("5: job tokens are named outside their GitHub steps")
 
   // 6. What each job runs, with what, and what it hands on.
   for (const name of names) {
@@ -388,12 +398,15 @@ const edits = [
   ],
   [
     "6",
-    "checked=$(python3 -B infra/image/check-archive.py",
-    "checked=$(true || python3 -B infra/image/check-archive.py"
+    "checked=$(python3 -B",
+    "checked=$(true || python3 -B"
   ],
   ["6", "\"$GITHUB_SHA\" \\\n", "\"$(git rev-parse HEAD)\" \\\n"],
   ["6", "IMAGE_SHA256: ${{ needs.image.outputs.archive }}", "IMAGE_SHA256: ''"],
   ["6", "        id: image\n", ""],
+  ["6", " --wait-for-artifact 1200", ""],
+  ["4", "          artifact-ids: ${{ steps.take.outputs.artifact }}\n", ""],
+  ["6", "--workspace \"$GITHUB_WORKSPACE\"", "apps/xrio/CHANGELOG.md"],
   ["7", "  cancel-in-progress: false", "  cancel-in-progress: true"],
   ["7", "  group: package-release-${{ github.ref_name }}", "  group: package-release"]
 ]

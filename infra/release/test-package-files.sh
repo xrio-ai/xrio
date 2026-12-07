@@ -75,7 +75,7 @@ browser=$(node -e "
 
 run() { # <tag> [<pin>]
   rm -rf "$work/out"
-  bash "$here/package-files.sh" o/r "$1" "$changelog" "${2:-$work/draft}" "$work/out" >"$work/stdout" 2>"$work/stderr"
+  bash "$here/package-files.sh" o/r "$1" "${2:-$work/draft}" "$work/out" "$changelog" >"$work/stdout" 2>"$work/stderr"
 }
 refused() { # <what the refusal says> <the case> <run's arguments>...
   if run "${@:3}"; then fail "Not refused: $2"; fi
@@ -98,7 +98,7 @@ refused "has no section for 9.9.9" "a version the changelog lacks" v9.9.9
 refused "apps/xrio/package.json gives $version, not $next" "a version the manifests do not give" "v$next"
 refused "the list of browser-$browser is refused" "a published release's list signed by nothing" "v$version" "$work/published"
 rm -rf "$work/out" && mkdir "$work/out"
-if bash "$here/package-files.sh" o/r "v$version" "$changelog" "$work/draft" "$work/out" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
+if bash "$here/package-files.sh" o/r "v$version" "$work/draft" "$work/out" "$changelog" 2>"$work/stderr"; then fail "Not refused: an <out> that exists"; fi
 grep -qF "cannot be made: name a new folder" "$work/stderr" || fail "Refused without saying why: an <out> that exists"
 
 run "v$version" || {

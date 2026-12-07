@@ -12,8 +12,9 @@ name: Package release
 # The browser release must exist before the package release starts.
 #
 # The packages build on a runner GitHub hosts with the Node, pnpm, uv and
-# Pythons pinned in the CI runner image. The image check reads the staged
-# archive on our own runner without installing or running the image.
+# Pythons pinned in the CI runner image. The image check waits on a hosted
+# runner for the matching Image run and validates the exact artifact it
+# retained without installing or running the image.
 # The pin and draft jobs run on GitHub-hosted runners and install
 # nothing. The pin job can list and download drafts, and the draft job
 # creates one. Artifacts pass between jobs with their SHA-256s and expire
@@ -116,11 +117,12 @@ jobs:
           overwrite: true
 
   image:
-    name: the staged image pins the same browser build
+    name: the retained image pins the same browser build
     needs: pin
-    runs-on: [self-hosted, linux, x64, xrio-bench]
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
     outputs:
       archive: ${{ steps.image.outputs.archive }}
@@ -138,17 +140,27 @@ jobs:
         run: |
           printf '%s\n' "$SUMS" >"$RUNNER_TEMP/pin.sums"
           bash infra/release/check-sums.sh "$RUNNER_TEMP/pin" "$RUNNER_TEMP/pin.sums"
-      - name: Check the staged image's browser pin
+      - name: Wait for the tag's image artifact
+        id: take
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bash infra/image/tag-run.sh --wait-for-artifact 1200 "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.take.outputs.artifact }}
+          run-id: ${{ steps.take.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/image
+      - name: Check the retained image's browser pin
         id: image
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.take.outputs.version }}
         run: |
-          [[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || exit 1
-          archive=$(mktemp "$RUNNER_TEMP/package-image.XXXXXX")
-          trap 'rm -f -- "$archive"' EXIT
-          cp -- "/opt/xrio/images/$TAG/xrio-image.tar" "$archive"
-          checked=$(python3 -B infra/image/check-archive.py --release-list "$RUNNER_TEMP/pin/release-list.unsigned.json" \
-            "$archive" "$GITHUB_SHA" "${BASH_REMATCH[1]}")
+          cd "$RUNNER_TEMP/image"
+          sha256sum --check --strict SHA256SUMS
+          checked=$(python3 -B "$GITHUB_WORKSPACE/infra/image/check-archive.py" \
+            --release-list "$RUNNER_TEMP/pin/release-list.unsigned.json" xrio-image.tar "$GITHUB_SHA" "$VERSION")
           printf '%s\n' "$checked"
           echo "archive=${checked%% *}" >>"$GITHUB_OUTPUT"
 
@@ -186,8 +198,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          bash infra/release/package-files.sh "$GITHUB_REPOSITORY" "$TAG" apps/xrio/CHANGELOG.md \
-            "$RUNNER_TEMP/pin" "$RUNNER_TEMP/release"
+          bash infra/release/package-files.sh "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/pin" "$RUNNER_TEMP/release" \
+            --workspace "$GITHUB_WORKSPACE"
       - name: Give the SHA-256s of the packages and the text
         id: sums
         run: |

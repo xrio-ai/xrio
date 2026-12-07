@@ -5,7 +5,11 @@
 # GITHUB_OUTPUT, that run's ID, the version the tag names, and whether its
 # release is the repository's newest stable release:
 #
-#   tag-run.sh <owner/name> <tag> <commit>
+#   tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>
+#
+# With --wait-for-artifact, waits for the matching tag push instead of
+# looking at published releases. Prints run, version and the exact artifact
+# ID. A completed failed run or a successful run with no artifact is refused.
 #
 #   run=<run ID>
 #   version=<version>
@@ -30,11 +34,58 @@ die() {
   exit 1
 }
 
-(($# == 3)) || die "usage: tag-run.sh <owner/name> <tag> <commit>"
+wait_seconds=
+if [[ ${1:-} == --wait-for-artifact ]]; then
+  [[ ${2:-} =~ ^(0|[1-9][0-9]{0,3})$ ]] || die "Give a wait in whole seconds."
+  wait_seconds=$2
+  shift 2
+fi
+(($# == 3)) || die "usage: tag-run.sh [--wait-for-artifact <seconds>] <owner/name> <tag> <commit>"
 repository=$1 tag=$2 commit=$3
+[[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repository is not a repository name."
 [[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "The tag $tag is not v<version>."
 version=${BASH_REMATCH[1]}
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "$commit is not a commit's full name."
+artifact="xrio-image-$tag"
+
+kept_artifact() {
+  gh api "repos/$repository/actions/runs/$1/artifacts?name=$artifact&per_page=100" |
+    python3 -c '
+import json, sys
+name = sys.argv[1]
+kept = [artifact["id"] for artifact in json.load(sys.stdin)["artifacts"]
+        if artifact["name"] == name and artifact["expired"] is False]
+if len(kept) == 1 and type(kept[0]) is int and kept[0] > 0:
+    print(kept[0])
+' "$artifact"
+}
+
+if [[ -n $wait_seconds ]]; then
+  deadline=$((SECONDS + wait_seconds))
+  while :; do
+    found=$(gh api "repos/$repository/actions/workflows/image.yml/runs?event=push&head_sha=$commit&branch=$tag&per_page=100" |
+      python3 -c '
+import json, sys
+tag, commit = sys.argv[1:]
+for run in json.load(sys.stdin)["workflow_runs"]:
+    if run["head_branch"] == tag and run["head_sha"] == commit and run["event"] == "push":
+        if run["status"] == "completed":
+            if run["conclusion"] != "success":
+                print("failed")
+            elif type(run["id"]) is int and run["id"] > 0:
+                print(run["id"])
+        break
+' "$tag" "$commit") || die "Could not read the image workflow run for $tag."
+    [[ $found != failed ]] || die "The image workflow for $tag at $commit failed: no draft can be made."
+    [[ -z $found ]] || break
+    ((SECONDS < deadline)) || die "Timed out waiting for the image workflow for $tag at $commit."
+    sleep 10
+  done
+  retained=$(kept_artifact "$found") || die "Could not read the image artifact for $tag."
+  [[ -n $retained ]] || die "The image workflow for $tag kept no usable artifact $artifact."
+  printf 'run=%s\nversion=%s\nartifact=%s\n' "$found" "$version" "$retained"
+  exit 0
+fi
 
 # The runs are listed newest first; a tag's push is the run whose branch, as
 # GitHub names it for a tag, is the tag.
@@ -46,14 +97,8 @@ print(next((str(run["id"]) for run in runs if run["head_branch"] == os.environ["
 ' <<<"$runs")
 [[ -n $run ]] || die "No run of image.yml succeeded on the push of $tag at $commit, so there is no image to push: push the tag, or make its run again, then publish the release."
 
-artifact="xrio-image-$tag"
-artifacts=$(gh api "repos/$repository/actions/runs/$run/artifacts?name=$artifact&per_page=100")
-kept=$(NAME=$artifact python3 -c '
-import json, os, sys
-artifacts = json.load(sys.stdin)["artifacts"]
-print(sum(1 for artifact in artifacts if artifact["name"] == os.environ["NAME"] and not artifact["expired"]))
-' <<<"$artifacts")
-((kept > 0)) || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
+retained=$(kept_artifact "$run") || die "Could not read the image artifact for $tag."
+[[ -n $retained ]] || die "The run $run of $tag no longer has its artifact $artifact, which is kept 3 days: make that run again, then run this workflow's push jobs again."
 
 releases=$(gh api "repos/$repository/releases?per_page=100")
 latest=$(TAG=$tag VERSION=$version python3 -c '

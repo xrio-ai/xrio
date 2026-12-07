@@ -4,7 +4,8 @@
 // release's publishing starts, `release: published`, which a person does,
 // since no workflow publishes a release.
 //
-// A reusable workflow or unlisted action may publish. For a shell step,
+// An unlisted action may create a release. Local reusable workflows are
+// checked in the caller's event context. For a shell step,
 // check the run and repository scripts it names for registry uploads,
 // release commands and release API writes without an explicit draft flag.
 // The scan uses patterns. It skips comments, quoted message text and test
@@ -113,8 +114,10 @@ const asksForDraft = (line) => {
 
 const publishesRelease = (line, previous, path) => {
   for (const [command] of line.matchAll(shellCommands)) {
-    if (releaseCommand.test(command)) return true
-    if (!releaseRequest.test(command) || !releaseEndpoint.test(command) || !writeRequest.test(command)) continue
+    if (!releaseRequest.test(command) || !releaseEndpoint.test(command) || !writeRequest.test(command)) {
+      if (releaseCommand.test(command)) return true
+      continue
+    }
     // create_draft writes this body immediately before sending that file.
     const sharedDraft = path === "infra/release/github-api.sh" && sharedDraftBody.test(previous)
       && line.includes(">\"$request\"") && command.includes("--data-binary \"@$request\"")
@@ -155,7 +158,7 @@ const publishingLine = (run, directory, read, gated) => {
 // Why <step> publishes, or may, or undefined where it does not.
 const publishing = (step, directory, read, gated) => {
   if (typeof step?.uses === "string") {
-    return gated || quiet.has(step.uses.split("@")[0]) ? undefined : `it uses ${step.uses}`
+    return quiet.has(step.uses.split("@")[0]) ? undefined : `it calls an action that may create a release: ${step.uses}`
   }
   return typeof step?.run === "string"
     ? publishingLine(step.run, step["working-directory"] ?? directory, read, gated)
@@ -167,36 +170,62 @@ const publishing = (step, directory, read, gated) => {
 const problems = (edited = {}) => {
   const read = reader(edited)
   const found = []
-  const files = readdirSync(join(root, workflows)).filter((name) => /\.ya?ml$/u.test(name))
-  for (const file of files) {
-    const workflow = parse(read(`${workflows}/${file}`))
+  const files = new Set([
+    ...readdirSync(join(root, workflows)).filter((name) => /\.ya?ml$/u.test(name)),
+    ...Object.keys(edited).flatMap((path) => {
+      const match = /^\.github\/workflows\/([\w.-]+\.ya?ml)$/u.exec(path)
+      return match ? [match[1]] : []
+    })
+  ])
+  const workflowsByName = new Map([...files].map((file) => [file, parse(read(`${workflows}/${file}`))]))
+  const scan = (file, ancestors, inheritedGate) => {
+    if (ancestors.includes(file)) {
+      found.push(`${file}: it calls itself through ${ancestors.join(", ")}`)
+      return
+    }
+    const workflow = workflowsByName.get(file)
     const on = workflow.on ?? workflow[true]
-    const onlyPublished = JSON.stringify(on) === JSON.stringify({ release: { types: ["published"] } })
+    const direct = ancestors.length === 0
+    const onlyPublished = direct && JSON.stringify(on) === JSON.stringify({ release: { types: ["published"] } })
     const releaseTypes = on?.release?.types
-    const publishedAlone = Array.isArray(releaseTypes) && releaseTypes.length === 1 && releaseTypes[0] === "published"
+    const publishedAlone = direct
+      && Array.isArray(releaseTypes) && releaseTypes.length === 1 && releaseTypes[0] === "published"
     const jobs = workflow.jobs ?? {}
-    const gated = new Map()
+    const gates = new Map()
     const isGated = (name) => {
-      if (gated.has(name)) return gated.get(name)
-      gated.set(name, false)
+      if (gates.has(name)) return gates.get(name)
+      gates.set(name, false)
       const job = jobs[name] ?? {}
       const condition = typeof job.if === "string" ? job.if : ""
       const needs = [job.needs ?? []].flat()
-      const result = onlyPublished
+      const result = inheritedGate || onlyPublished
         || (publishedAlone && releaseEvent.test(condition) && !condition.includes("||"))
         || (!statusFunction.test(condition) && needs.some((need) => isGated(need)))
-      gated.set(name, result)
+      gates.set(name, result)
       return result
     }
     for (const [name, job] of Object.entries(jobs)) {
       const gatedByPublication = isGated(name)
-      if (!gatedByPublication && typeof job.uses === "string") found.push(`${file}: ${name} calls ${job.uses}`)
+      if (typeof job.uses === "string") {
+        const target = /^\.\/\.github\/workflows\/([\w.-]+\.ya?ml)$/u.exec(job.uses)?.[1]
+        if (target !== undefined && workflowsByName.has(target)) {
+          scan(target, [...ancestors, file], gatedByPublication)
+        } else {
+          found.push(`${file}: ${name} calls an unverified reusable workflow: ${job.uses}`)
+        }
+      }
       const directory = job.defaults?.run?.["working-directory"] ?? workflow.defaults?.run?.["working-directory"] ?? ""
       for (const [index, step] of (job.steps ?? []).entries()) {
         const why = publishing(step, directory, read, gatedByPublication)
         if (why !== undefined) found.push(`${file}: ${name}, step ${index + 1}: ${why}`)
       }
     }
+  }
+  for (const [file, workflow] of workflowsByName) {
+    const on = workflow.on ?? workflow[true]
+    const events = typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {})
+    if (events.length === 1 && events[0] === "workflow_call") continue
+    scan(file, [], false)
   }
   return found
 }
@@ -328,6 +357,8 @@ const apiDraft = {
 const withBeforeUpload = (run) => ({
   [packageWorkflow]: text(packageWorkflow).replace(uploadStep, `      - run: |\n          ${run}\n${uploadStep}`)
 })
+const publicationWorkflow = `${workflows}/release-list.yml`
+const publicationAnchor = "      - name: Write the list to the release-list branch"
 const releaseEndpointInShell = "\"https://api.github.com/repos/$GITHUB_REPOSITORY/releases\""
 const releaseRequestBody = `curl ${releaseEndpointInShell} --json`
 /** @type {Array<[string, Record<string, string>]>} */
@@ -348,10 +379,34 @@ const apiCases = [
   [
     "a release event that publishes another release",
     {
-      [`${workflows}/release-list.yml`]: text(`${workflows}/release-list.yml`).replace(
-        "      - name: Write the list to the release-list branch",
+      [publicationWorkflow]: text(publicationWorkflow).replace(
+        publicationAnchor,
         "      - run: gh release edit v0.1.0 --draft=false\n      - name: Write the list to the release-list branch"
       )
+    }
+  ],
+  [
+    "a GitHub release action in a publication-gated job",
+    {
+      [publicationWorkflow]: text(publicationWorkflow).replace(
+        publicationAnchor,
+        "      - uses: softprops/action-gh-release@0000000000000000000000000000000000000000\n" + publicationAnchor
+      )
+    }
+  ],
+  [
+    "an external reusable workflow in a publication-gated job",
+    {
+      [publicationWorkflow]: text(publicationWorkflow) +
+        "\n  external:\n    uses: example/tools/.github/workflows/publish.yml@v1\n"
+    }
+  ],
+  [
+    "another GitHub release from a local reusable workflow",
+    {
+      [publicationWorkflow]: text(publicationWorkflow) + "\n  local:\n    uses: ./.github/workflows/called.yml\n",
+      [`${workflows}/called.yml`]:
+        "on: workflow_call\njobs:\n  second:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: gh release edit v0.1.0 --draft=false\n"
     }
   ]
 ]
@@ -379,6 +434,46 @@ for (const [what, edited] of apiCases) {
 const jsonDraft = withBeforeUpload(`${releaseRequestBody} '{"tag_name":"v0.1.0","draft":true}'`)
 if (problems(apiDraft).length !== 0 || problems(jsonDraft).length !== 0) {
   failures.push("an explicit API request for a draft is refused")
+}
+const localRegistry = {
+  [publicationWorkflow]: text(publicationWorkflow) + "\n  local:\n    uses: ./.github/workflows/called.yml\n",
+  [`${workflows}/called.yml`]:
+    "on: workflow_call\njobs:\n  registry:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npm publish release.tgz\n"
+}
+if (problems(localRegistry).length !== 0) failures.push("a local reusable workflow loses its caller's publication gate")
+
+// Generate release notes from punctuation, quoting and words that look
+// like an explicit draft. All combinations must be treated as notes alone.
+const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+const noteFragments = [
+  "ordinary release notes",
+  "draft: true",
+  "-F draft=true",
+  "--json {\"draft\":true}",
+  "\"double quotes\"",
+  "'single quotes'",
+  "before; after && later || last",
+  "line one\nline two",
+  "gh release edit as prose"
+]
+for (const first of noteFragments) {
+  for (const second of noteFragments) {
+    const body = first + " " + second
+    const actual = `${releaseRequestBody} ${shellQuote(JSON.stringify({ tag_name: "v0.1.0", body }))}`
+    const gh = `gh api repos/o/r/releases -f ${shellQuote("body=" + body)}`
+    const draft = `${releaseRequestBody} ${shellQuote(JSON.stringify({ tag_name: "v0.1.0", body, draft: true }))}`
+    if (!publishesRelease(actual, "", "") || !publishesRelease(gh, "", "") || publishesRelease(draft, "", "")) {
+      failures.push(`generated note was read as a release flag: ${JSON.stringify(body)}`)
+    }
+    for (const operator of [";", "&&", "||", "|"]) {
+      if (
+        !publishesRelease(`${draft} ${operator} ${actual}`, "", "")
+        || !publishesRelease(`${actual} ${operator} ${draft}`, "", "")
+      ) {
+        failures.push(`a draft flag crossed a command boundary: ${JSON.stringify([body, operator])}`)
+      }
+    }
+  }
 }
 if (failures.length > 0) {
   for (const failure of failures) process.stderr.write(`FAIL: ${failure}\n`)

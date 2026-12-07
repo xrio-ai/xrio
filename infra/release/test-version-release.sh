@@ -143,6 +143,17 @@ grep -qxF 'version = "0.0.1" # one version for every package' "$repo/sdks/python
 grep -qxF 'version = "0.0.0"' "$repo/sdks/python/uv.lock" || fail "another locked package's version was changed"
 end
 
+# The draft's notes include an SDK-only change, even when Changesets
+# gives the command's changelog an empty section at the same version.
+start "sdk-only=\"xrio-sdk\": patch"$'\n'
+writes 0.0.1 "an SDK-only patch note"
+grep -qF "No changes in this release." "$repo/apps/xrio/CHANGELOG.md" || fail "the fixture's command changelog is not empty"
+notes=$(node "$here/package-notes.mjs" 0.0.1 --workspace "$repo") ||
+  fail "the release's package changelogs could not be read"
+[[ $notes == *"The command reads its settings again."* && $notes != *"No changes in this release."* ]] ||
+  fail "the draft's notes omit the SDK note or include an empty package note"
+end
+
 # Two notes, of two packages of the release: the larger move, for all.
 start "settings-read-again=\"xrio-sdk\": patch"$'\n' "launch=\"xrio-contract\": minor"$'\n'
 writes 0.1.0 "a patch note and a minor one"
