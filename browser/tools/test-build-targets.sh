@@ -216,6 +216,24 @@ for variant in release dcheck; do
   diff -u "$work/priority-expected.txt" "$XRIO_TEST_PRIORITY" || die "the build ran at a lower priority than it was started with"
 done
 
+# --out names the output folder in out/, by its name alone: a path, a name
+# that starts with a dot or a dash, or none, is refused before anything is
+# written.
+for name in ../elsewhere nested/out .hidden -dash ""; do
+  if "$work/browser/tools/build.sh" --out "$name" "$src" dcheck >"$work/build.log" 2>&1; then
+    die "--out $name was taken"
+  fi
+  grep -qF "takes a folder's name in out/" "$work/build.log" || { cat "$work/build.log" >&2; die "--out $name refused for another reason"; }
+done
+[[ ! -e $src/elsewhere && ! -e $src/out/nested && ! -e $src/out/.hidden && ! -e $src/out/-dash ]] ||
+  die "a refused --out made a folder"
+"$work/browser/tools/build.sh" --gen-only --out xrio-named "$src" dcheck >"$work/build.log" 2>&1 || {
+  cat "$work/build.log" >&2
+  die "--out xrio-named was refused"
+}
+[[ -f $src/out/xrio-named/args.gn ]] || die "--out xrio-named did not write the settings in out/xrio-named"
+rm -r "$src/out/xrio-named"
+
 # The build must read exactly the profiles the settings took and the list
 # checked. Refused: a build that reads a profile its settings do not take, as
 # Chromium's default would give any official variant, or V8's would; and a

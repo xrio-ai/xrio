@@ -114,6 +114,7 @@ jobs:
       - run: bash infra/ci-runner/test-run-browser-tests.sh
       - run: bash infra/ci-runner/test-turn.sh
       - run: bash browser/tools/test-build-targets.sh
+      - run: bash browser/tools/test-release-build.sh
       - run: bash browser/tools/test-fetch-profiles.sh
       - run: bash browser/tools/test-run-container.sh
       - run: python3 -B browser/tools/test-browser-inputs.py
