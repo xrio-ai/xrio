@@ -44,7 +44,7 @@ export interface NoticeEntry {
  * Chromium's license tool reads them: each line, trimmed, that splits at its
  * first `": "` into a known field's name, in any case, and its value.
  */
-const fieldsOf = (text: string): ReadonlyMap<string, string> => {
+export const readmeFields = (text: string): ReadonlyMap<string, string> => {
   const known = new Map(["Name", "URL", "License File"].map((field) => [field.toLowerCase(), field]))
   return new Map(
     text.split("\n").flatMap((line) => {
@@ -53,6 +53,31 @@ const fieldsOf = (text: string): ReadonlyMap<string, string> => {
       const field = at === -1 ? undefined : known.get(trimmed.slice(0, at).toLowerCase())
       return field === undefined ? [] : [[field, trimmed.slice(at + 2)] as const]
     })
+  )
+}
+
+/** A GN string, its quotes included: any character but a quote or a backslash, or a backslash and the one after it. */
+const gnString = String.raw`"(?:[^"\\]|\\[^])*"`
+
+/**
+ * The folders `text`, a GN file such as `browser/args/common.gn`, gives the
+ * setting `extra_third_party_notice_dirs`, each string's value as GN reads
+ * it, or none when the file does not set it to a list of strings. As in GN,
+ * a `#` outside a string starts a comment that runs to the line's end, and
+ * a backslash before a quote, a dollar sign or a backslash stands for that
+ * character.
+ */
+export const noticeFoldersOf = (text: string): ReadonlyArray<string> | undefined => {
+  const code = text.replace(new RegExp(`(${gnString})|#[^\n]*`, "g"), (_comment, string?: string) => string ?? "")
+  const list = new RegExp(
+    String.raw`^[ \t]*extra_third_party_notice_dirs[ \t]*=[ \t]*\[((?:${gnString}|[^\]"])*)\]`,
+    "m"
+  )
+    .exec(code)?.[1]
+  const strings = new RegExp(String.raw`^\s*(?:${gnString}\s*,\s*)*(?:${gnString}\s*)?$`)
+  if (list === undefined || !strings.test(list)) return undefined
+  return [...list.matchAll(new RegExp(gnString, "g"))].map(([string]) =>
+    string.slice(1, -1).replace(/\\(["$\\])/g, "$1")
   )
 }
 
@@ -156,7 +181,7 @@ export const shownDigest = (text: string): string => createHash("sha256").update
 /** Each entry of `noticesFolder`, in its folders' order by name. */
 export const noticeEntries = (): ReadonlyArray<NoticeEntry> =>
   readdirSync(join(root, noticesFolder)).toSorted().map((folder) => {
-    const fields = fieldsOf(readFileSync(join(root, noticesFolder, folder, "README.chromium"), "utf8"))
+    const fields = readmeFields(readFileSync(join(root, noticesFolder, folder, "README.chromium"), "utf8"))
     const licenseFiles = (fields.get("License File") ?? "").split(",").map((file) => file.trim())
       .filter((file) => file !== "")
     return {
