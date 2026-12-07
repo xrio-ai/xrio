@@ -26,6 +26,11 @@ location=${XRIO_LOCATION_DATABASE:?set XRIO_LOCATION_DATABASE to the location da
 [[ -s $location ]] || die 'the location database is missing or empty'
 location=$(realpath "$location")
 require_patched_checkout "$src" "$(pinned_version)"
+# The build's records name this directory's input hash, which covers the patch
+# files, but the build compiled the checkout's commits: a run's record says
+# what it ran only where those are the series' patches.
+bash "$browser_dir/tools/check-series.sh" "$src" >/dev/null ||
+  die "the checkout does not hold exactly the patches of $browser_dir/patches: export its commits, or import, then build again"
 require_unchanged_xrio_copy "$src"
 diff -r -q "$browser_dir/xrio" "$src/xrio" >/dev/null || die 'build this worktree before running ASan'
 [[ -x $out/chrome && -x $out/xrio_persona_validator_fixture ]] || die 'build the ASan default targets first'

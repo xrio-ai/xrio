@@ -105,29 +105,13 @@ entries=$(native_tests)
 
 # The checkout holds exactly its patches, with nothing uncommitted: src and
 # each patched dependency on its xrio branch, and each branch holding its
-# series' patches, no more and no fewer, compared by content (git patch-id),
-# src's from the release tag, each patched dependency's from the revision the
-# release pins it at; and the upstream files our code follows unchanged since
-# someone last read them.
+# series' patches, no more and no fewer (check-series.sh); and the upstream
+# files our code follows unchanged since someone last read them.
 check_checkout() {
-  local repository directory base patches branch_ids repo_ids path
-  local repositories=(.)
   require_no_import_in_progress "$src"
   require_patched_checkout "$src" "$version"
-  while IFS= read -r path; do
-    if [[ -n $path ]]; then repositories+=("$path"); fi
-  done <<<"$dependencies"
-  for repository in "${repositories[@]}"; do
-    directory=$(repository_dir "$src" "$repository")
-    base=$(repository_base "$src" "$version" "$repository")
-    patches=$(repository_patches "$repository")
-    branch_ids=$(git -C "$directory" log --reverse --format=%H "$base..xrio" |
-      while read -r commit; do git -C "$directory" show "$commit" | git patch-id --stable | cut -d' ' -f1; done)
-    repo_ids=$(grep -v -e '^#' -e '^$' "$patches/series" |
-      while read -r patch; do git patch-id --stable <"$patches/$patch" | cut -d' ' -f1; done)
-    [[ $branch_ids == "$repo_ids" ]] ||
-      die "the xrio branch of $directory does not hold exactly the patches of $patches"
-  done
+  bash "$browser_dir/tools/check-series.sh" "$src" >/dev/null ||
+    die "the checkout does not hold exactly the patches of $browser_dir/patches"
   # What our code copies from upstream changes only with a new Chromium
   # version, which this makes someone read before the version reaches CI. It
   # runs before listing, so that a new version's changed installer module is
