@@ -5385,7 +5385,7 @@ const visitTo = (name: string) => {
 
 /**
  * A job queue on a new database in memory that visits Sites under `limits`,
- * `concurrency` at once, and keeps back the visits of Sites that `limits`
+ * honoring a 429's `Retry-After`, `concurrency` at once, and keeps back the visits of Sites that `limits`
  * hold until no later than `maxWaitMs` from now; when each visit started,
  * by name; and how many times the queue read the holds.
  */
@@ -5397,7 +5397,7 @@ const visitQueue = (options: {
 }) =>
   Effect.gen(function*() {
     const maxWaitMs = options.maxWaitMs ?? 600_000
-    const politeness = yield* Politeness.make(options.limits ?? {})
+    const politeness = yield* Politeness.make({ honorRetryAfter: true, ...options.limits })
     const starts = new Map<string, number>()
     let holdReads = 0
     const handler = JobQueue.handle(Visit, ({ site, page }) =>

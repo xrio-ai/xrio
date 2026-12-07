@@ -56,6 +56,7 @@ const settings: Settings = {
   siteIntervalMs: 1_000,
   siteBackoffMs: 1_000,
   siteMaxBackoffMs: 60_000,
+  siteHonorRetryAfter: false,
   siteMaxRetryAfterMs: Option.none(),
   playbookForgetAfterMs: 1_000,
   playbookProbeShare: 0.05,
@@ -302,9 +303,19 @@ describe("engineOptions", () => {
       sessionsPerBrowser: 7,
       maxMemoryMiB: 8
     })
-    assert.deepStrictEqual(options.siteLimits, { maxInFlight: 3, intervalMs: 250, backoffMs: 500, maxBackoffMs: 9_000 })
+    assert.deepStrictEqual(options.siteLimits, {
+      maxInFlight: 3,
+      intervalMs: 250,
+      backoffMs: 500,
+      maxBackoffMs: 9_000,
+      honorRetryAfter: false
+    })
     assert.strictEqual(options.minFreeBytes, 0)
-    const capped = engineOptions({ ...settings, siteMaxRetryAfterMs: Option.some(30_000) }, browser)
+    const capped = engineOptions(
+      { ...settings, siteHonorRetryAfter: true, siteMaxRetryAfterMs: Option.some(30_000) },
+      browser
+    )
+    assert.strictEqual(capped.siteLimits?.honorRetryAfter, true)
     assert.strictEqual(capped.siteLimits?.maxRetryAfterMs, 30_000)
   })
 
@@ -530,6 +541,7 @@ describe("settingKinds", () => {
       "siteLimits.intervalMs": "relaxes",
       "siteLimits.backoffMs": "relaxes",
       "siteLimits.maxBackoffMs": "relaxes",
+      "siteLimits.honorRetryAfter": "relaxes",
       "siteLimits.maxRetryAfterMs": "relaxes",
       "playbooks.pinnedModes": "relaxes",
       maxAge: "state",

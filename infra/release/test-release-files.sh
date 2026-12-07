@@ -9,6 +9,8 @@ unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=fixtures/assertions.sh
 source "$here/fixtures/assertions.sh"
+# shellcheck source=fixtures/release-source.sh
+source "$here/fixtures/release-source.sh"
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -51,6 +53,7 @@ record() { # <archive> <inputs> <database or ""> [<field> <JSON value>]...
 linux=$work/packed/xrio-browser-$version-linux-x64.tar.xz
 mac=$work/packed/xrio-browser-$version-darwin-arm64.tar.xz
 database=$work/packed/dbip-city-lite-2026-12.mmdb.gz
+source_prefix=$work/packed/xrio-browser-$version.source.tar.xz.part
 # A folder of a release, as release-build.sh packs it: two archives, each
 # with its record, and the database the Linux run downloaded, which its
 # record names.
@@ -62,6 +65,8 @@ packed() {
   printf 'database' | gzip >"$database"
   record "$linux" "$inputs" "$database"
   record "$mac" "$inputs" ""
+  fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+  fixture_source_checksum "$work/packed" "$version"
   echo yes >"$work/packed/security"
 }
 run() {
@@ -70,7 +75,7 @@ run() {
 }
 
 # A release's files: each archive and the database copied, SHA256SUMS of the
-# archives alone, the database's credit beside it, the release's text with
+# archives and stand-alone license files, the database's credit beside it, the release's text with
 # the credit's line, and the list writer's arguments for the build printed:
 # whether it fixes a security issue, the database, and each archive with
 # its platform. Neither the security file nor a record is among the
@@ -80,8 +85,15 @@ run || {
   cat "$work/stderr" >&2
   fail "A release of this commit's build was refused"
 }
+for file in "$linux" "$mac"; do
+  name=${file##*/}
+  tar -xOf "$file" THIRD_PARTY_NOTICES.html | cmp - "$work/out/${name%.tar.xz}.notices.html" ||
+    fail "The notices beside $name differ from the archive"
+  tar -xOf "$file" xrio-browser.spdx.json | cmp - "$work/out/${name%.tar.xz}.spdx.json" ||
+    fail "The bill of materials beside $name differs from the archive"
+done
 (cd "$work/out" && sha256sum --check --quiet SHA256SUMS) || fail "SHA256SUMS does not check"
-[[ $(wc -l <"$work/out/SHA256SUMS") -eq 2 ]] || fail "SHA256SUMS does not list the two archives alone"
+[[ $(wc -l <"$work/out/SHA256SUMS") -eq 8 ]] || fail "SHA256SUMS does not list both archives, their license files and the source parts"
 for file in "$linux" "$mac" "$database"; do
   cmp -s "$file" "$work/out/${file##*/}" || fail "${file##*/} was not copied as packed"
 done
@@ -90,7 +102,7 @@ cmp -s "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/out/LOCATION_DATABA
 grep -qF "$credit" "$work/notes.md" || fail "The release's text does not give the database's credit"
 grep -qF "dbip-city-lite-2026-12.mmdb.gz" "$work/notes.md" || fail "The release's text does not name the database"
 grep -qF "Xrio Browser $version" "$work/notes.md" || fail "The release's text does not name the version"
-[[ $(find "$work/out" -type f | wc -l) -eq 5 ]] || fail "The release's files are not the five expected"
+[[ $(find "$work/out" -type f | wc -l) -eq 11 ]] || fail "The release's files are not the eleven expected"
 printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
   "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" >"$work/expected"
 cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were not printed"
@@ -98,6 +110,16 @@ cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments were
 # databases' names it takes among them.
 # shellcheck source=release-names.sh
 source "$here/release-names.sh"
+mkdir -p "$work/checksum-source" "$work/elsewhere/checksum-source"
+printf 'verified source\n' >"$work/checksum-source/part"
+printf 'different source\n' >"$work/elsewhere/checksum-source/part"
+checksum=$(sha256sum <"$work/checksum-source/part")
+(
+  cd "$work"
+  export CDPATH="$work/elsewhere"
+  verify_source_checksum checksum-source "${checksum%% *}" part || fail "The checksum followed CDPATH"
+  [[ $CDPATH == "$work/elsewhere" ]] || fail "The checksum changed the caller's CDPATH"
+)
 for name in DB_IP.city-lite.mmdb.gz -.mmdb.gz dbip-city-lite-2026-12.mmdb.gz; do
   packed
   [[ $name == "${database##*/}" ]] || mv "$database" "$work/packed/$name"
@@ -270,4 +292,32 @@ for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; d
 done
 
 python3 -B "$here/test-read-browser-archive.py"
+python3 -B "$here/test-source-part-names.py"
+
+packed
+run || fail "A release with two verified source parts was refused"
+for part in "${source_prefix}"*; do
+  cmp -s "$part" "$work/out/${part##*/}" || fail "${part##*/} was not copied"
+  grep -qF "*${part##*/}" "$work/out/SHA256SUMS" || fail "${part##*/} is missing from SHA256SUMS"
+done
+packed
+rm "${source_prefix}1" "${source_prefix}2"
+refused "no Corresponding Source parts" "a release without source parts"
+packed
+mv "${source_prefix}2" "${source_prefix}3"
+refused "${source_prefix##*/}2 is missing or empty" "a gap in the source parts"
+packed
+rm "${source_prefix}2"
+refused "does not match the verified Corresponding Source checksum" "a missing final source part"
+packed
+rm "$work/packed/xrio-browser-$version.source.sha256"
+refused "holds no verified source checksum" "a release without the source checksum record"
+packed
+record "$linux" "$inputs" "$database" chromeBuild:source '"source bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
+refused "archive input differs from the build: platforms/linux/XRIO_CHROME_BUILD.txt" "source of a different browser build"
+packed
+FIXTURE_SOURCE='int main(void) { return 1; }' fixture_source_parts "$work/packed" "$version" \
+  linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+refused "does not match the verified Corresponding Source checksum" "substituted source with the original build records"
+
 echo "release-files.sh: every case passed"

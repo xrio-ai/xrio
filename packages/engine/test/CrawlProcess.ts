@@ -57,7 +57,7 @@ const engine = (stateDirectory: string, echoEndpoint: string) =>
       // No request in auto probes http, so that each loads in headless, as these tests read it.
       playbooks: { probeShare: 0 },
       // No interval between a Site's requests, so that the pages after the kill come soon.
-      siteLimits: { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0, maxRetryAfterMs: 0 },
+      siteLimits: { maxInFlight: 1, intervalMs: 0, backoffMs: 0, maxBackoffMs: 0 },
       jobs: { concurrency: 1, leaseMs }
     })
   }))
