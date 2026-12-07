@@ -413,7 +413,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--browser-check-interval-ms`: How often each browser is checked.
 - `--browser-answer-timeout-ms`: How long a browser has to answer a check before it is replaced.
 - `--sessions-per-browser`: How many Sessions a browser starts before a new browser takes over.
-- `--browser-max-memory-mib`: The memory a browser may take before a new browser takes over, on Linux.
+- `--browser-max-memory-mib`: The memory a browser may take before a new browser takes over: its processes but its renderers, by their proportional set size on Linux, physical footprint on macOS and private bytes on Windows.
 - `--site-max-in-flight`: How many of one Site's requests may run at once: 2 by default.
 - `--site-interval-ms`: The least time between the starts of two of one Site's requests: 1000 by default.
 - `--site-backoff-ms`: How long a Site's first error in a row holds its next request, doubled for each further one.
