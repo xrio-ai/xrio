@@ -15,6 +15,7 @@ import {
   Schema,
   Stream
 } from "effect"
+import { TestClock } from "effect/testing"
 import { writeFileSync } from "node:fs"
 import { createServer, type ServerResponse } from "node:http"
 import { FetchRequest, FetchUrlsRequest } from "xrio-contract"
@@ -562,7 +563,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               response.writeHead(200, { "content-type": "text/plain", "x-held": "late" }).write("Not yet")
             }
           ])
-          // The browser's reports of the retry's response, which carry its headers, are held until the Engine stops
+          // The filter tells the test once it has the retry's headers, then holds them until the Engine stops
           // the navigation at the page's deadline. While it holds them, the filter waits for the browser's next
           // message at most 0.2 ms at a time and then looks for the stop's mark, since a buffered read would block
           // until that message came; so they are passed on soon after the stop, as the Engine ends the attempt.
@@ -592,6 +593,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               "    my $message = substr($buffer, 0, $end + 1, \"\");",
               String.raw`    if (!$released && $message =~ /"x-held"/) {`,
               "      push @held, $message;",
+              "      mark(\"$ARGV[0].held\") if @held == 1;",
               "      next;",
               "    }",
               "    print $message;",
@@ -600,28 +602,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ]
           )
           const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
-          // Start watching before the Fetch. Its detached stop can reach the filter after the Fetch returns.
+          const clock = yield* TestClock.make({ warningDelay: "30 seconds" })
+          const timeoutMs = 5_000
           const watching = yield* Deferred.make<void>()
-          const release = yield* fileSystem.watch(directory, {
+          const release = fileSystem.watch(directory, {
             onReady: () => Deferred.doneUnsafe(watching, Exit.void)
           }).pipe(
-            Stream.filter((event) => event._tag === "Create" && event.path === "stalled.released"),
-            Stream.runHead,
-            Effect.forkScoped
+            Stream.filter((event) => event._tag === "Create"),
+            // Browser setup consumes none of this clock's budget. Once the headers are held, spend the page's share.
+            Stream.tap(({ path }) => path === "stalled.held" ? clock.adjust(timeoutMs * 0.9) : Effect.void),
+            Stream.filter(({ path }) => path === "stalled.released"),
+            Stream.runHead
           )
-          yield* Deferred.await(watching)
-          const error = yield* Effect.flip(
-            Context.get(engine, Fetcher.Fetcher).fetch(
-              yield* request({
-                url: `${site.origin}/refused-then-told-late`,
-                timeoutMs: 5_000 * timeScale,
-                retryRules: { blocked: ["new-session"], timeout: [] }
-              })
+          const check = Effect.gen(function*() {
+            yield* Deferred.await(watching)
+            const retryRequest = yield* request({
+              url: `${site.origin}/refused-then-told-late`,
+              timeoutMs,
+              retryRules: { blocked: ["new-session"], timeout: [] }
+            })
+            const error = yield* Context.get(engine, Fetcher.Fetcher).fetch(retryRequest).pipe(
+              Effect.flip,
+              Effect.provideService(Clock.Clock, clock)
             )
-          )
-          assert.strictEqual(site.asked(), 2)
-          assertRefused(error, 2)
-          assert.isTrue(Option.isSome(yield* Fiber.join(release)), "the filter forwarded the held headers")
+            assert.strictEqual(site.asked(), 2)
+            assertRefused(error, 2)
+          })
+          // The Fetch and acknowledgement can finish in either order. A failed watch interrupts the Fetch side.
+          const [, forwarded] = yield* Effect.all([check, release], { concurrency: 2 })
+          assert.isTrue(Option.isSome(forwarded), "the filter forwarded the held headers")
         }))
 
       it.effect("waits the Retry Rules' whole wait on a refusal though the wall clock steps an hour forward as it begins", () =>
