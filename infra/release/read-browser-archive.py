@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Reads a release archive's identity and checks the four license members."""
+
+from hashlib import file_digest
+import json
+from pathlib import Path
+import sys
+import tarfile
+
+
+def read(path):
+    """Writes the build version, input hash and generated license digests."""
+    required = {"xrio-build.json", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.html", "xrio-browser.spdx.json"}
+    files = {}
+    with tarfile.open(path, "r|xz") as tar:
+        for member in tar:
+            if member.name not in required:
+                continue
+            if member.name in files:
+                sys.exit(f"{path.name} holds {member.name} twice")
+            if not member.isfile() or not member.size:
+                sys.exit(f"{path.name} does not hold a nonempty {member.name} file at its top")
+            with tar.extractfile(member) as file:
+                if member.name == "xrio-build.json":
+                    if member.size > 65536:
+                        sys.exit(f"{path.name} has a build file larger than 64 KiB")
+                    files[member.name] = file.read()
+                else:
+                    files[member.name] = file_digest(file, "sha256").hexdigest()
+    missing = required - files.keys()
+    if missing:
+        name = "xrio-build.json" if "xrio-build.json" in missing else min(missing)
+        sys.exit(f"{path.name} has no {name} at its top")
+    try:
+        identity = json.loads(files["xrio-build.json"])
+    except ValueError:
+        identity = None
+    if not (
+        isinstance(identity, dict) and all(isinstance(identity.get(key), str) for key in ("version", "inputs"))
+        and all("\n" not in identity[key] and "\r" not in identity[key] for key in ("version", "inputs"))
+    ):
+        sys.exit(f"{path.name}'s xrio-build.json does not give a version and inputs")
+    print(identity["version"])
+    print(identity["inputs"])
+    print(files["THIRD_PARTY_NOTICES.html"])
+    print(files["xrio-browser.spdx.json"])
+
+
+if __name__ == "__main__":
+    try:
+        read(Path(sys.argv[1]))
+    except (OSError, tarfile.TarError) as error:
+        sys.exit(f"{Path(sys.argv[1]).name} cannot be read: {error}")

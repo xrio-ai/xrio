@@ -6,6 +6,7 @@
  * build's arguments name each folder, and `chrome://credits` shows each
  * entry; the tests that hold the two read the entries here.
  */
+import { Schema } from "effect"
 import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -81,6 +82,11 @@ export const noticeFoldersOf = (text: string): ReadonlyArray<string> | undefined
   )
 }
 
+/** The full-text checksums shared with the archive packer. */
+const creditsChecksums = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Struct({ credits: Schema.String })))
+)(readFileSync(join(root, "browser/required-credits.json"), "utf8"))
+
 /** A credit `chrome://credits` must list, written out here rather than read from the entries' folders. */
 export interface RequiredCredit {
   /** The name the credits show. */
@@ -106,68 +112,61 @@ export interface RequiredCredit {
  * changes one fails the credits' parity test until that text is read again
  * and its hash written here.
  */
-export const requiredCredits: ReadonlyArray<RequiredCredit> = [
+export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
   {
     name: "Xrio Browser",
     url: "https://github.com/xrio-dev/xrio",
-    from: "xrio/notices/xrio-browser/LICENSE",
-    sha256: "e759409d48ed8c7d1710186d8180a602bd81bfe1d7cb6713c780e761534648c9"
+    from: "xrio/notices/xrio-browser/LICENSE"
   },
   {
     name: "The Rust Standard Library",
     url: "https://github.com/rust-lang/rust",
-    from: "third_party/rust-toolchain/share/doc/rustc/COPYRIGHT-library.html",
-    sha256: "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469"
+    from: "third_party/rust-toolchain/share/doc/rustc/COPYRIGHT-library.html"
   },
   {
     name: "SipHash",
     url: "https://github.com/veorq/SipHash",
-    from: "v8/third_party/siphash/LICENSE",
-    sha256: "5537d4d10b76b81b6e8dfd8b644480a4b1efa332fbb0cdb61126c5be781ef7b4"
+    from: "v8/third_party/siphash/LICENSE"
   },
   {
     name: "DFA UTF-8 Decoder",
     url: "http://bjoern.hoehrmann.de/utf-8/decoder/dfa/",
-    from: "v8/third_party/utf8-decoder/LICENSE",
-    sha256: "8d045c5f6fb6fddb06e4ab97c2b15d520e5b36b7106366bf3fd4a3b4cd564847"
+    from: "v8/third_party/utf8-decoder/LICENSE"
   },
   {
     name: "Python's list sort, in V8's array sort",
     url: "https://github.com/python/cpython",
-    from: "v8/third_party/v8/builtins/LICENSE",
-    sha256: "f4f69651cfee181ff060ad4ce219dd3a08f7c4dc9115efe321c89af1a93ab499"
+    from: "v8/third_party/v8/builtins/LICENSE"
   },
   {
     name: "valgrind",
     url: "https://valgrind.org/",
-    from: "v8/third_party/valgrind/LICENSE",
-    sha256: "6856ef7999fd470f6adee999386fbe84d39abe654e4d12365118e7d34cd6029b"
+    from: "v8/third_party/valgrind/LICENSE"
   },
   {
     name: "AOCL-LibM",
     url: "https://github.com/amd/aocl-libm-ose",
-    from: "xrio/notices/aocl-libm/LICENSE",
-    sha256: "92ee8b8848a123653c34251e7f73ca6edb402e636210330e1475ee0e280a8483"
+    from: "xrio/notices/aocl-libm/LICENSE"
   },
   {
     name: "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package",
     url: "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html",
-    from: "xrio/notices/fft2d/LICENSE",
-    sha256: "a128f1b097ab90b5c0c490d8765c86bd1b6cc9cebbaafa558354977a49e2556e"
+    from: "xrio/notices/fft2d/LICENSE"
   },
   {
     name: "Alliance for Open Media Video Codec",
     url: "https://aomedia.googlesource.com/aom/",
-    from: "third_party/libaom/source/libaom/LICENSE, third_party/libaom/source/libaom/PATENTS",
-    sha256: "4b3f74053d38f2b1426c271e68d6a2a0e2ec94cbff5582a32bd98b9f09dd473f"
+    from: "third_party/libaom/source/libaom/LICENSE, third_party/libaom/source/libaom/PATENTS"
   },
   {
     name: "ffmpeg",
     url: "https://git.ffmpeg.org/ffmpeg.git",
-    from: "third_party/ffmpeg/CREDITS.chromium",
-    sha256: "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327"
+    from: "third_party/ffmpeg/CREDITS.chromium"
   }
-]
+] satisfies ReadonlyArray<Omit<RequiredCredit, "sha256">>).map((credit) => ({
+  ...credit,
+  sha256: creditsChecksums[credit.name]?.credits ?? ""
+}))
 
 /**
  * `text`, a license text, as the credits page's `pre` gives it: each line

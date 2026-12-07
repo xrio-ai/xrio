@@ -15,7 +15,7 @@ has OUT/build.ninja reach that file by subninja:
     python3 profiles.py ninja SRC OUT
 
 or writes BIN/gn, a stand-in gn whose gen does that for the output folder it
-is given last, from the folder it runs in, and which does nothing else:
+is given last, and whose args reports the license fixture's one notice folder:
 
     python3 profiles.py gn BIN
 
@@ -91,6 +91,10 @@ print("stand-in download_profiles.py: x64.profile")
 GN = """\
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
+if [[ $1 == args && ${{3:-}} == --list=extra_third_party_notice_dirs ]]; then
+  echo 'extra_third_party_notice_dirs = ["xrio/notices/xrio-browser"]'
+  exit 0
+fi
 [[ $1 == gen ]] || exit 0
 exec python3 {profiles} ninja . "${{!#}}"
 """

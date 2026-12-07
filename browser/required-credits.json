@@ -1,0 +1,63 @@
+{
+  "Xrio Browser": {
+    "credits": "e759409d48ed8c7d1710186d8180a602bd81bfe1d7cb6713c780e761534648c9",
+    "spdx": [
+      "e759409d48ed8c7d1710186d8180a602bd81bfe1d7cb6713c780e761534648c9"
+    ]
+  },
+  "The Rust Standard Library": {
+    "credits": "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469",
+    "spdx": [
+      "07ca08d0838ccbbfb79bf292741c7c4c45311f90784431d09af9a1e0b90a9469"
+    ]
+  },
+  "SipHash": {
+    "credits": "5537d4d10b76b81b6e8dfd8b644480a4b1efa332fbb0cdb61126c5be781ef7b4",
+    "spdx": [
+      "5537d4d10b76b81b6e8dfd8b644480a4b1efa332fbb0cdb61126c5be781ef7b4"
+    ]
+  },
+  "DFA UTF-8 Decoder": {
+    "credits": "8d045c5f6fb6fddb06e4ab97c2b15d520e5b36b7106366bf3fd4a3b4cd564847",
+    "spdx": [
+      "8d045c5f6fb6fddb06e4ab97c2b15d520e5b36b7106366bf3fd4a3b4cd564847"
+    ]
+  },
+  "Python's list sort, in V8's array sort": {
+    "credits": "f4f69651cfee181ff060ad4ce219dd3a08f7c4dc9115efe321c89af1a93ab499",
+    "spdx": [
+      "f4f69651cfee181ff060ad4ce219dd3a08f7c4dc9115efe321c89af1a93ab499"
+    ]
+  },
+  "valgrind": {
+    "credits": "6856ef7999fd470f6adee999386fbe84d39abe654e4d12365118e7d34cd6029b",
+    "spdx": [
+      "6856ef7999fd470f6adee999386fbe84d39abe654e4d12365118e7d34cd6029b"
+    ]
+  },
+  "AOCL-LibM": {
+    "credits": "92ee8b8848a123653c34251e7f73ca6edb402e636210330e1475ee0e280a8483",
+    "spdx": [
+      "92ee8b8848a123653c34251e7f73ca6edb402e636210330e1475ee0e280a8483"
+    ]
+  },
+  "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package": {
+    "credits": "a128f1b097ab90b5c0c490d8765c86bd1b6cc9cebbaafa558354977a49e2556e",
+    "spdx": [
+      "a128f1b097ab90b5c0c490d8765c86bd1b6cc9cebbaafa558354977a49e2556e"
+    ]
+  },
+  "Alliance for Open Media Video Codec": {
+    "credits": "4b3f74053d38f2b1426c271e68d6a2a0e2ec94cbff5582a32bd98b9f09dd473f",
+    "spdx": [
+      "a264194c8b24759cbcaf492baa7ff158d4d721e70fbb3522ef7a63ea2ba655a9",
+      "b25424c924465b706c16ddbd7883a0db2d177af334b4244c83657bf1cabd9a18"
+    ]
+  },
+  "ffmpeg": {
+    "credits": "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327",
+    "spdx": [
+      "903a6faa336b60d419bc6eb2bcffe4ca8bd9446735e5de4fcc901c80e9f22327"
+    ]
+  }
+}

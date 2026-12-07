@@ -26,6 +26,9 @@ class BrowserInputsTest(unittest.TestCase):
             "args/dcheck.gn": "dcheck_always_on = true\n",
             "unit_tests.txt": "content_unittests Fixture.*\n",
             "fonts/sources.txt": "# No fixture fonts\n",
+            "NOTICE": "browser notice\n",
+            "required-credits.json": "{}\n",
+            "tools/write-browser-spdx.py": "SPDX generator fixture\n",
             "patches/series": "# Fixture patches\nfirst.patch\nlast.patch\n",
             "patches/first.patch": "first patch\n",
             "patches/last.patch": "last patch\n",
@@ -35,13 +38,13 @@ class BrowserInputsTest(unittest.TestCase):
             file = self.browser / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(contents)
-        (self.browser / "tools").mkdir()
         shutil.copy(REPO / "browser/tools/common.sh", self.browser / "tools")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "browser"], check=True)
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
                         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
                         "commit", "-qm", "Browser input fixture"], check=True)
+        subprocess.run(["python3", str(REPO / "browser/tools/fixtures/licenses.py"), str(self.root), "both"], check=True)
         for binary in ("chrome", "content_unittests", "xrio_persona_validator_fixture",
                        "Chromium.app/Contents/MacOS/Chromium"):
             executable = self.root / binary
@@ -132,8 +135,8 @@ class BrowserInputsTest(unittest.TestCase):
         self.assertEqual(result.stdout, "")
 
     def test_complete_input_hashes_keep_their_bytes(self):
-        # Recorded from the complete fixture before inventory validation.
-        for variant, expected in (("release", "6289c7d0ff8d2974\n"), ("dcheck", "6f63bcfca2310819\n")):
+        # The complete fixture includes the notice and its SPDX generator.
+        for variant, expected in (("release", "a81bc7b3b5d8481e\n"), ("dcheck", "df1d4952a48ab3ac\n")):
             with self.subTest(variant=variant):
                 result = self.hash(variant)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -212,7 +215,8 @@ class BrowserInputsTest(unittest.TestCase):
     def expected_hash(self, variant="release"):
         """The identity, computed apart from the shell: every input's checksum
         and path, in the order the inputs apply."""
-        files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt"]
+        files = ["chromium_version.txt", "args/common.gn", f"args/{variant}.gn", "unit_tests.txt", "fonts/sources.txt",
+                 "NOTICE", "required-credits.json", "tools/write-browser-spdx.py"]
         settings = "".join((self.browser / "args" / name).read_text() for name in ("common.gn", f"{variant}.gn"))
         if "chrome_pgo_phase = 2\n" in settings.split("chrome_pgo_phase = 0\n")[-1]:
             files.append("optimization_profiles.txt")
@@ -298,8 +302,8 @@ class BrowserInputsTest(unittest.TestCase):
                 result = subprocess.run(command, capture_output=True, text=True, check=False,
                                         env=self.system(system))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\n{identity} ",
-                              result.stdout)
+                self.assertIn(f"\nsource {source}\ndependency third_party/alpha {revision}\n", result.stdout)
+                self.assertIn(f"\n{identity} ", result.stdout)
 
     def test_mac_record_names_the_packaging_folder(self):
         command = ["bash", "-c", 'source "$1"; chrome_build_record "$2" "$2" release',
@@ -329,7 +333,7 @@ class BrowserInputsTest(unittest.TestCase):
                     complete = subprocess.run(command, capture_output=True, text=True, check=False,
                                               env=environment)
                     self.assertEqual(complete.returncode, 0, complete.stderr)
-                    self.assertTrue(complete.stdout.startswith("inputs 6289c7d0ff8d2974\nvariant release\n"))
+                    self.assertTrue(complete.stdout.startswith("inputs a81bc7b3b5d8481e\nvariant release\n"))
                     version.unlink()
                     result = subprocess.run(command, capture_output=True, text=True, check=False,
                                             env=environment)

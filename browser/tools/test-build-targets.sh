@@ -36,6 +36,8 @@ printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' \
 mkdir -p "$src/build/config/mac"
 printf '  mac_sdk_official_version = "26.5"\n' >"$src/build/config/mac/mac_sdk.gni"
 git -C "$src" init -q
+mkdir -p "$src/tools/licenses"
+cp "$browser_dir/tools/fixtures/licenses.py" "$src/tools/licenses/licenses.py"
 git -C "$src" config user.name "Build test"
 git -C "$src" config user.email "test@example.invalid"
 git -C "$src" add chrome/VERSION build/config/mac/mac_sdk.gni
@@ -77,6 +79,7 @@ priority $$ >"$XRIO_TEST_PRIORITY"
 for target in "$@"; do
   case $target in
     chrome)
+      python3 "$XRIO_TEST_LICENSE_FIXTURE" "$out"
       # For Windows, chrome.exe, which Chromium's build leaves without mode
       # bits, and chrome.dll, which it loads. On macOS, an app bundle whose
       # executable loads the framework beside it, through the link a
@@ -127,6 +130,7 @@ fi
 [[ ${XRIO_TEST_FAIL_BUILD:-false} == false ]]
 EOF
 chmod +x "$work/bin/gn" "$work/bin/autoninja"
+export XRIO_TEST_LICENSE_FIXTURE="$src/tools/licenses/licenses.py"
 export PATH="$work/bin:$PATH"
 # One font, already downloaded into the font cache, in place of the real
 # list, which would be downloaded. Beside it, another run's unfinished file
@@ -166,6 +170,8 @@ check_chrome_record() {
     echo "inputs $(hash_variant "$variant")"
     echo "variant $variant"
     echo "source $(git -C "$src" rev-parse HEAD)"
+    echo "notices $(sha256sum <"$src/out/xrio-$variant/gen/components/resources/about_credits.html" | cut -d' ' -f1)"
+    echo "spdx $(sha256sum <"$src/out/xrio-$variant/xrio-browser.spdx.json" | cut -d' ' -f1)"
     echo "$identity"
   } >"$work/chrome-expected.txt"
   diff -u "$work/chrome-expected.txt" "$src/out/xrio-$variant/XRIO_CHROME_BUILD.txt"
@@ -493,6 +499,13 @@ chmod +x "$work/macos"/*
   printf '%s\n' chrome chrome/installer/mac:copies | diff -u - "$XRIO_TEST_TARGETS" ||
     die "a build of chrome on macOS did not build its packaging folder"
   check_chrome_record release
+# A failed scan must not leave a packable record from the earlier build.
+if XRIO_TEST_FAIL_LICENSE_SCAN=true "$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1; then
+  die "a build with a failed SPDX scan succeeded"
+fi
+grep -qF "fixture license scan failed" "$work/build.log"
+[[ ! -e $src/out/xrio-release/XRIO_CHROME_BUILD.txt ]]
+"$work/browser/tools/build.sh" "$src" release chrome >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
   [[ $(tail -n 2 "$record" | cut -d' ' -f1) == $'chrome_app\nchrome_packaging' ]] ||
     die "a build on macOS did not record its app bundle and its packaging folder"
   [[ ! -e $packaging/signing/earlier.py ]] || die "a file an earlier build left in the packaging folder was kept"
@@ -815,6 +828,8 @@ printf '%s\n%s\n' "$toolchain" "--force --no-download --toolchain-dir . --output
   echo "variant release"
   echo "target_os win"
   echo "source $(git -C "$src" rev-parse HEAD)"
+  echo "notices $(sha256sum <"$win_out/gen/components/resources/about_credits.html" | cut -d' ' -f1)"
+  echo "spdx $(sha256sum <"$win_out/xrio-browser.spdx.json" | cut -d' ' -f1)"
   echo "chrome $(sha256sum <"$win_out/chrome.exe" | cut -d' ' -f1)"
   echo "chrome_dll $(sha256sum <"$win_out/chrome.dll" | cut -d' ' -f1)"
 } | diff -u - "$win_out/XRIO_CHROME_BUILD.txt"
