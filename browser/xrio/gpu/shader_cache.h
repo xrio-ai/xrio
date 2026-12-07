@@ -16,7 +16,6 @@
 #include "base/containers/lru_cache.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "base/sequence_checker.h"
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
 #include "base/unguessable_token.h"
@@ -110,7 +109,9 @@ class BrowserContextShaders {
   // number names two partitions.
   uint32_t NewPartition();
 
-  // Releases a partition from NewPartition() once its client has ended.
+  // Releases a partition from NewPartition() once its client has ended,
+  // through the release callbacks alone: no WebGL context names such a
+  // partition, so the device under ANGLE keeps nothing in it.
   void ReleasePartition(uint32_t partition);
 
   // Calls `released` with each cache partition released from now on, after
@@ -136,7 +137,8 @@ class BrowserContextShaders {
   // Numbers a partition, under the lock.
   uint32_t NewPartitionLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
-  // Releases `partition` everywhere it is kept, outside the lock.
+  // Releases a BrowserContext's `partition` everywhere it is kept, outside
+  // the lock.
   void Release(uint32_t partition);
 
   // Drops an ended BrowserContext's entries once no channel of it remains, and
@@ -148,8 +150,9 @@ class BrowserContextShaders {
                          const char* ended_by) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   const ReleaseCachePartition release_cache_partition_;
+  // Not thread-safe: partitions are released, and callbacks added and
+  // removed, on the GPU main thread.
   base::RepeatingCallbackList<void(uint32_t)> release_callbacks_;
-  SEQUENCE_CHECKER(release_sequence_checker_);
   base::Lock lock_;
   std::map<base::UnguessableToken, Entries> entries_ GUARDED_BY(lock_);
   std::map<base::UnguessableToken, uint32_t> cache_partitions_

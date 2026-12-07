@@ -330,7 +330,9 @@ TEST(BrowserContextShadersTest, NumbersAWindowsPartitionApartAndReleasesIt) {
   EXPECT_NE(window, other_window);
   EXPECT_NE(shaders.CachePartition(base::UnguessableToken::Create()), window);
   shaders.ReleasePartition(window);
-  EXPECT_EQ(released, std::vector<uint32_t>{window});
+  // No WebGL context names a window's partition, so the device keeps
+  // nothing in it to release.
+  EXPECT_TRUE(released.empty());
   EXPECT_EQ(heard, std::vector<uint32_t>{window});
   // The Session keeps its partition.
   EXPECT_EQ(shaders.CachePartition(a), session);

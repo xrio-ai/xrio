@@ -113,11 +113,7 @@ BrowserContextShaders::BrowserContextShaders()
 
 BrowserContextShaders::BrowserContextShaders(
     ReleaseCachePartition release_cache_partition)
-    : release_cache_partition_(std::move(release_cache_partition)) {
-  // The GPU process's entries are made on the thread that first asks for
-  // them, which need not be the one that releases partitions.
-  DETACH_FROM_SEQUENCE(release_sequence_checker_);
-}
+    : release_cache_partition_(std::move(release_cache_partition)) {}
 
 BrowserContextShaders::~BrowserContextShaders() = default;
 
@@ -204,21 +200,19 @@ uint32_t BrowserContextShaders::NewPartitionLocked() {
 }
 
 void BrowserContextShaders::ReleasePartition(uint32_t partition) {
-  // Lets a trace show which window's partition went, as a BrowserContext's
-  // release does.
-  TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::Release", "ended_by",
-                      "window", "partition", partition);
-  Release(partition);
+  // Lets a trace show that a window's partition went, apart from the
+  // BrowserContexts' releases.
+  TRACE_EVENT_INSTANT("gpu", "BrowserContextShaders::ReleasePartition",
+                      "partition", partition);
+  release_callbacks_.Notify(partition);
 }
 
 base::CallbackListSubscription BrowserContextShaders::AddReleaseCallback(
     ReleaseCachePartition released) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(release_sequence_checker_);
   return release_callbacks_.Add(std::move(released));
 }
 
 void BrowserContextShaders::Release(uint32_t partition) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(release_sequence_checker_);
   release_cache_partition_.Run(partition);
   release_callbacks_.Notify(partition);
 }

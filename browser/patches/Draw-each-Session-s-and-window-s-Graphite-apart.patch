@@ -28,10 +28,10 @@ Verified-By: none in CI, which builds no macOS browser; tests/parity/RasterPipel
  gpu/command_buffer/service/raster_decoder.cc  | 12 +++++
  .../service/shared_context_state.cc           | 11 +++++
  .../service/shared_context_state.h            |  4 ++
- .../service/webgpu_decoder_impl.cc            | 10 ++++
+ .../service/webgpu_decoder_impl.cc            | 12 +++++
  gpu/ipc/service/shared_image_stub.cc          | 11 +++++
  skia/BUILD.gn                                 |  5 +-
- 12 files changed, 123 insertions(+), 14 deletions(-)
+ 12 files changed, 125 insertions(+), 14 deletions(-)
 
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
 index 42fc3926fd9e3712d93d8f67e4ba7cfb3f24dbb9..70be9dfc667230cba3e68bdb7e84e1a95ba4158a 100644
@@ -386,10 +386,22 @@ index 37b610a0080df474a624ba9d61454c482bbd64c9..b27027596f24df6624361ed920ad1518
    std::unique_ptr<skgpu::graphite::PrecompileContext> precompile_context_;
    base::RepeatingTimer pipeline_cache_stats_timer_;
 diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-index 66c9e76a51062bca2be6db2edb89a39312093f40..66768ad5e63b81fbf6575f08e7c1d944e82af535 100644
+index 66c9e76a51062bca2be6db2edb89a39312093f40..e9f4d34fc32601fbda9701a0c88f91087732ba5d 100644
 --- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
 +++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
-@@ -69,6 +69,8 @@
+@@ -40,6 +40,7 @@
+ #include "gpu/command_buffer/service/dawn_service_serializer.h"
+ #include "gpu/command_buffer/service/dawn_wire_server.h"
+ #include "gpu/command_buffer/service/decoder_client.h"
++#include "gpu/command_buffer/service/graphite_shared_context.h"
+ #include "gpu/command_buffer/service/graphite_utils.h"
+ #include "gpu/command_buffer/service/isolation_key_provider.h"
+ #include "gpu/command_buffer/service/shared_context_state.h"
+@@ -66,9 +67,12 @@
+ #include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
+ #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
+ #include "third_party/skia/include/gpu/graphite/Context.h"
++#include "third_party/skia/include/gpu/graphite/Recorder.h"
  #include "ui/gl/gl_context_egl.h"
  #include "ui/gl/gl_surface_egl.h"
  #include "xrio/gpu/session_webgpu.h"
@@ -398,7 +410,7 @@ index 66c9e76a51062bca2be6db2edb89a39312093f40..66768ad5e63b81fbf6575f08e7c1d944
  #include "xrio/gpu/webgpu_on_software_gl.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -430,6 +432,10 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
+@@ -430,6 +434,10 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
    // Presents the Session's adapter to WebGPU contexts its renderer creates.
    std::unique_ptr<xrio::SessionWebGpu> session_webgpu_;
  
@@ -409,7 +421,7 @@ index 66c9e76a51062bca2be6db2edb89a39312093f40..66768ad5e63b81fbf6575f08e7c1d944
    // Isolation key that is necessary for device requests. Optional to
    // differentiate between an empty isolation key, and an unset one.
    std::optional<std::string> isolation_key_;
-@@ -1150,6 +1156,7 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
+@@ -1150,6 +1158,7 @@ WebGPUDecoderImpl::WebGPUDecoderImpl(
    tiered_adapter_limits_ = !std::ranges::contains(require_disabled_toggles_,
                                                    "tiered_adapter_limits");
    session_webgpu_ = xrio::SessionWebGpu::Create(client->SessionGraphics());
@@ -417,7 +429,7 @@ index 66c9e76a51062bca2be6db2edb89a39312093f40..66768ad5e63b81fbf6575f08e7c1d944
    if (session_webgpu_ && !session_webgpu_->UsesLimitTiers()) {
      tiered_adapter_limits_ = false;
    }
-@@ -1927,6 +1934,9 @@ error::Error WebGPUDecoderImpl::DoCommands(unsigned int num_commands,
+@@ -1927,6 +1936,9 @@ error::Error WebGPUDecoderImpl::DoCommands(unsigned int num_commands,
                                             int num_entries,
                                             int* entries_processed) {
    DCHECK(entries_processed);
