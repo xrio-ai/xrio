@@ -186,8 +186,9 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
   local list
   list=$(browser_list_name "$1")
   json '
-    const [channel, prefix, nightlyPattern, list, ...tags] = args
+    const [channel, prefix, stablePattern, nightlyPattern, list, ...tags] = args
     const browserPrefix = new RegExp(prefix, "u")
+    const stableTag = new RegExp(stablePattern, "u")
     const nightlyTag = new RegExp(nightlyPattern, "u")
     const lines = []
     for (const release of value) {
@@ -197,23 +198,23 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       const published = release.draft === false && typeof release.published_at === "string"
         && /^[!-~]+$/u.test(release.published_at)
       if (!draft && !published) continue
+      const prerelease = release.prerelease === true
+      const validNightlyTag = nightlyTag.test(tag)
+      // A damaged tag or the original release title can still identify a
+      // retagged nightly prerelease. Its history must stop at that release.
+      const nightly = prerelease && (validNightlyTag || (browserPrefix.test(tag) && tag.includes("-next"))
+        || nightlyTag.test(release.name ?? ""))
       const assets = release.assets ?? []
       const hasList = (base) => assets.some((asset) => asset.name === base + ".json" || asset.name === base + ".unsigned.json")
       const stableList = hasList("release-list")
-      const nightlyList = hasList("release-list.next")
-      const nightlyName = nightlyTag.test(tag)
-      // Both asset names are ambiguous unless the nightly tag and flag
-      // agree. Refuse ambiguous metadata before looking for a predecessor.
-      if (stableList && nightlyList && !(nightlyName && release.prerelease === true)) {
-        console.error(tag + " holds list assets for both channels without a nightly tag and prerelease flag")
+      const channelMatchesTag = prerelease ? validNightlyTag : stableTag.test(tag)
+      if (!channelMatchesTag && stableList && hasList("release-list.next")) {
+        console.error(tag + " holds list assets for both channels without a matching tag and prerelease flag")
         return undefined
       }
-      // When assets are missing, keep a damaged nightly tag or a retagged
-      // nightly title in its history so that history cannot skip the release.
-      const nightlyHint = release.prerelease === true
-        && ((browserPrefix.test(tag) && tag.includes("-next")) || nightlyTag.test(release.name ?? ""))
-      const nightly = nightlyList || (!stableList && (nightlyName || nightlyHint))
       if (nightly !== (channel === "next")) continue
+      // A reserved stable list can keep a mistyped release visible to the
+      // stable draft and predecessor checks.
       const browserTag = draft ? browserPrefix.test(tag) : tag.startsWith("browser-")
       if (!browserTag && !stableList && !nightly) continue
       const lists = assets.filter((asset) => asset.name === list + ".json")
@@ -226,7 +227,7 @@ browser_channel_lines() { # <channel> <releases> [<tag>...]
       ].join("\t"))
     }
     return lines.join("\n")
-  ' "$1" "$browser_tag_prefix" "$nightly_release_pattern" "$list" "${@:3}" <"$2"
+  ' "$1" "$browser_tag_prefix" "$browser_release_pattern" "$nightly_release_pattern" "$list" "${@:3}" <"$2"
 }
 
 # The tag of the first draft among browser_lines' lines in <lines>, or

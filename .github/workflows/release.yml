@@ -554,10 +554,12 @@ jobs:
   # job of its own on a runner GitHub hosts, which can write the repository
   # and holds no key. upload-signed-list.sh uploads to the draft the job
   # draft made, by its id, and refuses a list that carries another text than
-  # the one draft wrote, and a draft whose release-list.unsigned.json is
-  # another text; the list's signature is verified by check-draft.sh before
-  # anyone publishes the release. The job's token goes to that script alone,
-  # in its env, and to actions/checkout through its input.
+  # the one draft wrote, or a draft whose unsigned list does not match that
+  # text. The assets are release-list.unsigned.json and release-list.json
+  # for stable drafts, and release-list.next.unsigned.json and
+  # release-list.next.json for nightly drafts. check-draft.sh verifies the
+  # signature before publication. The job's token goes to the upload script
+  # in its env and to actions/checkout through its input.
   upload-list:
     name: the signed list, uploaded to the draft release
     needs: [draft, sign]

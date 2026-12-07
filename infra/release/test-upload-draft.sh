@@ -102,6 +102,12 @@ mistyped_stable_draft='{"id":6,"tag_name":"brower-150.0.7800.11","draft":true,"a
 FAKE_RELEASES="[$mistyped_stable_draft]" refused "brower-150.0.7800.11 has a draft release not yet published or removed" \
   "a stable draft retagged with a mistyped prefix"
 no_draft "a stable draft retagged with a mistyped prefix"
+stable_with_nightly_asset='{"id":6,"tag_name":"browser-150.0.7800.11","draft":true,"prerelease":false,"assets":[{"name":"release-list.next.unsigned.json"}]}'
+FAKE_RELEASES="[$stable_with_nightly_asset]" refused "browser-150.0.7800.11 has a draft release not yet published or removed" \
+  "a stable draft carrying only a nightly unsigned list"
+no_draft "a stable draft carrying only a nightly unsigned list"
+tag=$nightly FAKE_RELEASES="[$stable_with_nightly_asset]" FAKE_PRERELEASE=true \
+  passes "a nightly draft beside a stable draft with a stray nightly list"
 
 # An annotated tag is read through its object, and through each where it
 # names another annotated tag, up to eight tag objects; nine are refused.

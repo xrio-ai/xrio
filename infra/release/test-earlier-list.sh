@@ -26,11 +26,15 @@ bash "$here/fixtures/stand-ins.sh" "$work/bin" awk sort
 printf '{"list": "the signed list", "signatures": []}\n' >"$work/served.json"
 # A release as GitHub lists it: a tag, whether it is a draft, when it was
 # published, and its files, the <n>th file's id <base> + <n>.
+# PRERELEASE marks it as a prerelease.
 release() { # <tag> <draft> <published at> <base> <file names...>
   FIXTURE_DIGEST="sha256:$(sha256sum "$work/served.json" | cut -d " " -f 1)" node -e '
     const [tag, draft, publishedAt, base, ...names] = process.argv.slice(1)
     const assets = names.map((name, i) => ({ name, id: Number(base) + i, digest: process.env.FIXTURE_DIGEST }))
-    console.log(JSON.stringify({ id: Number(base), tag_name: tag, draft: draft === "true", published_at: publishedAt || null, assets }))
+    console.log(JSON.stringify({
+      id: Number(base), tag_name: tag, name: tag, draft: draft === "true",
+      prerelease: process.env.PRERELEASE === "true", published_at: publishedAt || null, assets
+    }))
   ' "$@"
 }
 run() {
@@ -73,14 +77,14 @@ token_kept "a list fetched"
 
 # A nightly release published later never becomes the stable predecessor.
 nightly_tag=browser-149.0.7700.2-next.20261201
-nightly=$(release "$nightly_tag" false 2026-12-01T10:00:00Z 41 release-list.next.json)
+nightly=$(PRERELEASE=true release "$nightly_tag" false 2026-12-01T10:00:00Z 41 release-list.next.json)
 nightly_listing="[$newer, $nightly]"
 FAKE_RELEASES=$nightly_listing passes "the stable predecessor with a newer nightly release"
 [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the nightly list"
 FAKE_RELEASES=$nightly_listing passes "the nightly predecessor" next
 [[ $(<"$work/stdout") == "$nightly_tag 41" ]] || fail "Nightly history selected the stable list"
 
-# Either channel can be retagged, but its list must stay in its own history.
+# Retagging a release leaves its title and prerelease flag intact.
 stable_as_nightly=${newer/browser-149.0.7700.2/$nightly_tag}
 FAKE_RELEASES="[$older, $stable_as_nightly]" list_refused \
   "is not a valid browser release tag" "a stable release retagged as nightly"
@@ -89,8 +93,7 @@ FAKE_RELEASES="[$newer, $nightly_as_stable]" passes "a nightly release retagged 
 [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "A retagged nightly list became the stable predecessor"
 FAKE_RELEASES="[$newer, $nightly_as_stable]" list_refused "is not a valid browser release tag" \
   "a nightly release retagged as stable" next
-damaged_nightly=$(release "${nightly_tag%?}" false 2026-12-02T10:00:00Z 42 SHA256SUMS)
-damaged_nightly=${damaged_nightly/\"draft\":false/\"draft\":false,\"prerelease\":true}
+damaged_nightly=$(PRERELEASE=true release "${nightly_tag%?}" false 2026-12-02T10:00:00Z 42 SHA256SUMS)
 damaged_listing="[$newer, $nightly, $damaged_nightly]"
 FAKE_RELEASES=$damaged_listing passes "stable history with a damaged nightly prerelease"
 [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the damaged nightly release"
@@ -100,7 +103,7 @@ FAKE_RELEASES=$damaged_listing list_refused "is not a valid browser release tag"
 latest_nightly_tag=browser-149.0.7700.2-next.20261202
 for stray in release-list.json release-list.unsigned.json; do
   both_lists=$(release "$latest_nightly_tag" false 2026-12-02T10:00:00Z 43 release-list.next.json "$stray")
-  marked=${both_lists/\"draft\":false/\"draft\":false,\"prerelease\":true}
+  marked=${both_lists/\"prerelease\":false/\"prerelease\":true}
   FAKE_RELEASES="[$newer, $nightly, $marked]" passes "stable history with a stray $stray on a nightly release"
   [[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the nightly release"
   FAKE_RELEASES="[$newer, $nightly, $marked]" passes "the newest nightly release with a stray $stray" next
@@ -111,6 +114,15 @@ for stray in release-list.json release-list.unsigned.json; do
     [[ ! -e $work/log/downloaded ]] || fail "Fetched a predecessor with ambiguous channel metadata"
   done
 done
+
+# The tag and prerelease flag keep the newest nightly in its history even
+# if an asset for the stable channel is all that remains.
+stray_stable=$(PRERELEASE=true release "$latest_nightly_tag" false 2026-12-02T10:00:00Z 44 release-list.unsigned.json)
+FAKE_RELEASES="[$newer, $nightly, $stray_stable]" list_refused \
+  "$latest_nightly_tag, has no release-list.next.json" "a nightly release carrying only a stable list asset" next
+[[ ! -e $work/log/downloaded ]] || fail "Nightly history fell back to an older release"
+FAKE_RELEASES="[$newer, $nightly, $stray_stable]" passes "stable history beside a nightly release without its list"
+[[ $(<"$work/stdout") == "browser-149.0.7700.2 21" ]] || fail "Stable history selected the nightly release"
 
 # When two releases were published together, the release id settles the tie.
 # Deliberately give the greater id to the tag that sorts first.
@@ -126,7 +138,7 @@ FAKE_RELEASES="[$older, $retagged]" list_refused \
   "a newer published browser release retagged after serving a list"
 [[ ! -e $work/log/downloaded ]] || fail "Downloaded the older list after the newer release was retagged"
 
-retagged_prerelease=${retagged/\"draft\":false/\"draft\":false,\"prerelease\":true}
+retagged_prerelease=${retagged/\"prerelease\":false/\"prerelease\":true}
 retagged_without_list=$(release browser-149.0.7700.2-2a false 2026-11-08T10:00:00Z 20 SHA256SUMS)
 mistyped_prefix=$(release brower-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.json)
 unsigned_only=$(release brower-149.0.7700.2 false 2026-11-08T10:00:00Z 20 release-list.unsigned.json)

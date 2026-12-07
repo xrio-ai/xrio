@@ -15,8 +15,10 @@
 # - a release <draft> that is gone, is not <tag>'s, or is published, so that
 #   the list goes only to the draft this run made, never to one made again
 #   under the same tag;
-# - a draft whose release-list.unsigned.json is not that text, by the
-#   SHA-256 GitHub keeps for it, or that holds a release-list.json already;
+# - a draft whose unsigned list is not that text, by the SHA-256 GitHub
+#   keeps for it, or that already holds its signed list. Stable drafts use
+#   release-list.unsigned.json and release-list.json. Nightly drafts use
+#   release-list.next.unsigned.json and release-list.next.json;
 # - a tag that no longer names <commit>, the commit the run ran on.
 # It prints the draft's address.
 #

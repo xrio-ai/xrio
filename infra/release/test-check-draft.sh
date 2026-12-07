@@ -445,7 +445,7 @@ nightly_draft() {
   grep -qF -- "--draft=false --prerelease --latest=false" "$work/stdout" || fail "The command would publish as a stable release"
   [[ -f $work/folder/release-list.next.json ]] || fail "The nightly list was not downloaded"
   if grep -qF "releases/assets/500" "$work/log/calls"; then fail "The stable predecessor was downloaded"; fi
-  draft_refused "has no draft release" "a nightly draft whose prerelease flag was removed"
+  draft_refused "has no draft among the browser releases at the start" "a nightly draft whose prerelease flag was removed"
   rm -- "$work/draft/release-list.next.unsigned.json" "$work/draft/release-list.next.json"
 }
 nightly_draft
