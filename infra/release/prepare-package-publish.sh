@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Gives the registry steps the five archives of the published stable
-# release. Check the version tag, asset digests and SHA256SUMS before any
-# registry credential is available.
+# release. Check the version tag, asset digests and SHA256SUMS before the
+# registry clients run and exchange the job's OIDC identity.
 set -euo pipefail
 
 die() {

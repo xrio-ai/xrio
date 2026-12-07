@@ -11,16 +11,14 @@ die() {
 }
 
 (($# == 2)) || die "usage: publish-npm.sh <tag> <checked-packages>"
-[[ -n ${NODE_AUTH_TOKEN:-} ]] || die "the npm publishing token is not set"
 [[ $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "expected a stable v<version> tag"
 version=${BASH_REMATCH[1]}
 cd -- "$2"
-config=$(mktemp)
-trap 'rm -f "$config"' EXIT
-# npm expands the placeholder itself. The credential stays in the environment.
-# shellcheck disable=SC2016
-printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' >"$config"
-export NPM_CONFIG_USERCONFIG=$config
+# Let npm exchange GitHub's OIDC identity without loading registry credentials
+# from the runner's npm configuration. npm loads these as distinct files.
+global_config=$(mktemp)
+trap 'rm -f -- "$global_config"' EXIT
+export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=$global_config
 registry=https://registry.npmjs.org/
 
 for name in xrio-contract xrio-dev xrio-sdk; do

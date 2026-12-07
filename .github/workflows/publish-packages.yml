@@ -31,10 +31,14 @@ jobs:
       && github.actor_id == '107770894'
       && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
+    # Restrict this environment's deployments to the main branch before
+    # registering it as a trusted publisher on either registry.
+    environment: package-publishing
     timeout-minutes: 20
     permissions:
       attestations: read
       contents: read
+      id-token: write
     defaults:
       run:
         shell: bash
@@ -47,6 +51,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up the pinned Node runtime
+        # Its checksum also pins the bundled npm CLI used for Trusted Publishing.
         run: |
           bash infra/release/install-node-runtime.sh "$RUNNER_TEMP/node"
           echo "$RUNNER_TEMP/node/bin" >>"$GITHUB_PATH"
@@ -58,17 +63,14 @@ jobs:
       - run: bash infra/release/install-python.sh
       - name: Publish the npm archives
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: bash infra/release/publish-npm.sh "$TAG" "$RUNNER_TEMP/packages"
       - name: Publish the Python wheel and source archive
         env:
-          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
-          [[ -n $UV_PUBLISH_TOKEN ]] || { echo "The PyPI publishing token is not set." >&2; exit 1; }
           version=${TAG#v}
           cd "$RUNNER_TEMP/packages"
-          uv --no-config publish --trusted-publishing never --no-attestations \
+          uv --no-config publish --trusted-publishing always --no-attestations \
             --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/simple/ \
             "xrio-$version-py3-none-any.whl" "xrio-$version.tar.gz"
