@@ -110,7 +110,10 @@ export const requiredCredits: ReadonlyArray<RequiredCredit> = [
   {
     name: "valgrind",
     url: "https://valgrind.org/",
-    holds: ["Copyright (C) 2000-2010 Julian Seward. All rights reserved.", "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."]
+    holds: [
+      "Copyright (C) 2000-2010 Julian Seward. All rights reserved.",
+      "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+    ]
   },
   {
     name: "AOCL-LibM",

@@ -67,7 +67,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Credits", (it) => {
       for (const entry of noticeEntries()) {
         const listed = credits.filter(({ name, url }) => name === entry.name && url === entry.url)
         assert.lengthOf(listed, 1, `${entry.folder}: ${entry.name} at ${entry.url}`)
-        if (entry.license !== undefined) assert.strictEqual(listed[0]?.license.trim(), entry.license.trim(), entry.folder)
+        if (entry.license !== undefined) {
+          assert.strictEqual(listed[0]?.license.trim(), entry.license.trim(), entry.folder)
+        }
       }
     }).pipe(Effect.scoped))
 })

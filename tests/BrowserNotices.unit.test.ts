@@ -31,6 +31,9 @@ const headerNotice = (file: string): string => {
   return (end === -1 ? lines : lines.slice(0, end)).map((line) => line.replace(/^\/\/ ?/, "")).join("\n")
 }
 
+/** The license text the entry named `name` holds in its folder, or none. */
+const license = (name: string): string => noticeEntries().find((entry) => entry.name === name)?.license ?? ""
+
 describe("Xrio Browser's credit entries", () => {
   it("are each named by the build's arguments, which name no other folder", () => {
     assert.deepStrictEqual(namedFolders(), noticeEntries().map(({ folder }) => `xrio/notices/${folder}`))
@@ -47,8 +50,10 @@ describe("Xrio Browser's credit entries", () => {
   })
 
   it("give Xrio Browser the repository's license, and AOCL-LibM the notice the log10f port carries", () => {
-    const license = (name: string) => noticeEntries().find((entry) => entry.name === name)?.license ?? ""
     assert.strictEqual(license("Xrio Browser"), readFileSync(join(root, "LICENSE"), "utf8"))
-    assert.strictEqual(oneSpaced(license("AOCL-LibM")), oneSpaced(headerNotice("browser/xrio/common/windows_log10f.cc")))
+    assert.strictEqual(
+      oneSpaced(license("AOCL-LibM")),
+      oneSpaced(headerNotice("browser/xrio/common/windows_log10f.cc"))
+    )
   })
 })
