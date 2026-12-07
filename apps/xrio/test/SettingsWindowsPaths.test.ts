@@ -98,14 +98,18 @@ const ruleOf = (path: string, rule: typeof folderNameOf = folderNameOf) =>
   })
 
 /**
- * What `NamedAloneLookup.ts`, run as a Node process of its own in `root` with `environment` alone, prints of the
- * browser named alone `chrome.exe`: the file found, or the refusal's words.
+ * What `NamedAloneLookup.ts`, run as a Node process of its own in `root` with `environment` alone, and `options` after
+ * the name, prints of the browser named alone `chrome.exe`: the file found, or the refusal's words.
  */
-const lookedUpAlone = (root: string, environment: Readonly<Record<string, string>>) =>
+const lookedUpAlone = (
+  root: string,
+  environment: Readonly<Record<string, string>>,
+  options: ReadonlyArray<string> = []
+) =>
   Effect.callback<string, Error>((resume) => {
     const child = execFile(
       process.execPath,
-      [fileURLToPath(new URL("./NamedAloneLookup.ts", import.meta.url)), "chrome.exe"],
+      [fileURLToPath(new URL("./NamedAloneLookup.ts", import.meta.url)), "chrome.exe", ...options],
       { cwd: root, timeout: 30_000, env: { ...environment } },
       (error, stdout) => resume(error === null ? Effect.succeed(stdout.trim()) : Effect.fail(error))
     )
@@ -418,11 +422,12 @@ describe.runIf(onWindows)("path settings and the browser's lookup, held to Windo
 
   it.effect("look in no folder for a browser named alone when no search path is given, and say so", () =>
     Effect.gen(function*() {
-      // One in the working directory, which a lookup that read a folder without a search path would find.
+      // One in the working directory, which a lookup that read a folder without a search path would find. The process
+      // removes its own search path, which Node's launch gives it from this one's though its environment has none.
       const root = yield* folder
       writeFileSync(join(root, "chrome.exe"), "")
       assert.strictEqual(
-        yield* lookedUpAlone(root, systemRoot),
+        yield* lookedUpAlone(root, systemRoot, ["--no-search-path"]),
         "The browser chrome.exe is looked for in no folder, since PATH is unset, and on Windows a name alone is looked "
           + "up in PATH's folders alone. Name it by its path, or set PATH to folders that hold it"
       )
