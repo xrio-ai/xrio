@@ -129,7 +129,9 @@ def build_paths(src, out, siso, targets):
     named.update(out / path for path in shlex.split(dependencies.replace("\\\n", "")))
     groups = json.loads((out / ".siso_filegroups").read_text(encoding="utf-8"))["filegroups"]
     for files in groups.values():
-        named.update(src / path for path in files)
+        # Siso uses null for an empty filegroup, including the Rust toolchain group on macOS.
+        if files is not None:
+            named.update(src / path for path in files)
     command_paths = set()
     with subprocess.Popen(
         prefix + ["commands", *build, *targets], cwd=src, stdout=subprocess.PIPE,

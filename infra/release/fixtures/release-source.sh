@@ -8,7 +8,8 @@ fixture_source_parts() ( # <folder> <version> [<system> <record.json>]...
   tree=$(mktemp -d)
   trap 'rm -rf "$tree"' EXIT
   mkdir -p "$tree/src"
-  printf 'int main(void) { return 0; }\n' >"$tree/src/browser.c"
+  source_text='int main(void) { return 0; }'
+  printf '%s\n' "${FIXTURE_SOURCE:-$source_text}" >"$tree/src/browser.c"
   entries=(src)
   while (($#)); do
     mkdir -p "$tree/platforms/$1"
@@ -21,3 +22,9 @@ fixture_source_parts() ( # <folder> <version> [<system> <record.json>]...
   head -c 32 "$tree/source.tar.xz" >"${destination}1"
   tail -c +33 "$tree/source.tar.xz" >"${destination}2"
 )
+
+fixture_source_checksum() { # <folder> <version>
+  local prefix="$1/xrio-browser-$2.source" digest
+  digest=$(cat "${prefix}.tar.xz.part1" "${prefix}.tar.xz.part2" | sha256sum)
+  printf '%s\n' "${digest%% *}" >"$prefix.sha256"
+}

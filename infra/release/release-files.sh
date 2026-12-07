@@ -14,7 +14,9 @@
 #   as DB-IP publishes it, named with letters, digits, dots, dashes and
 #   underscores, and not starting with a dot;
 # - the numbered parts of the Corresponding Source archive made from the
-#   build outputs, xrio-browser-<version>.source.tar.xz.part<n>, starting at 1;
+#   build outputs, xrio-browser-<version>.source.tar.xz.part<n>, starting at 1,
+#   and the verified archive's checksum, xrio-browser-<version>.source.sha256,
+#   both made by stage-source.sh;
 # - a file named security that says `yes` or `no`: whether the build fixes a
 #   security issue, as each weekly Chromium update does, which the release
 #   list tells each Engine.
@@ -103,6 +105,8 @@ databases=()
 declare -A records=()
 security=
 database_sha256=
+source_checksum_name=xrio-browser-$version.source.sha256
+source_checksum=
 for entry in "${entries[@]}"; do
   name=${entry##*/}
   [[ -f $entry && ! -L $entry ]] || die "$name is not a regular file"
@@ -117,6 +121,9 @@ for entry in "${entries[@]}"; do
     continue
   elif [[ $name =~ $source_part_name && ${BASH_REMATCH[1]} == "$version" ]]; then
     [[ -s $entry ]] || die "$name is empty"
+  elif [[ $name == "$source_checksum_name" ]]; then
+    source_checksum=$(<"$entry")
+    continue
   elif [[ $name =~ $database_name ]]; then
     databases+=("$name")
   else
@@ -220,6 +227,8 @@ done
 
 source_part_lines=$(release_source_parts "$out" "$version") || exit 1
 mapfile -t source_parts <<<"$source_part_lines"
+[[ -n $source_checksum ]] || die "the release holds no verified source checksum in $source_checksum_name"
+verify_source_checksum "$out" "$source_checksum" "${source_parts[@]}" || exit 1
 (cd "$out" && cat -- "${source_parts[@]}") |
   python3 -B "$here/../../browser/tools/source-archive.py" check /dev/stdin "${source_records[@]}" ||
   die "the Corresponding Source parts do not make a verified archive of the release builds"

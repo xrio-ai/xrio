@@ -31,7 +31,7 @@
 #    browser archive, its notices and SPDX document, and the source parts.
 #    The files match their checksums, the notices and SPDX match their
 #    archives, and the parts assemble into a verified source archive.
-# 5. GitHub's attestation of each archive verifies, made by the release
+# 5. GitHub's attestation of each browser archive and source part verifies, made by the release
 #    workflow for <tag> at the run's commit: without the commit, an archive
 #    attested at another commit under the same tag would pass.
 # 6. release-list.json passes the draft list's check (check-draft-list.ts in
@@ -185,8 +185,7 @@ run=$4
 saved=$5
 folder=$6
 github_needs "$repository"
-[[ $tag =~ ^browser-($version_number)(-[0-9]+)?$ ]] || die "$tag is not a browser release's tag"
-version=${BASH_REMATCH[1]}
+version=$(browser_release_version "$tag") || die "$tag is not a browser release's tag"
 [[ $run =~ ^[0-9]+$ ]] || die "$run is not a workflow run's id"
 [[ -f $saved && ! -L $saved ]] || die "$saved is not a file that check-draft.sh save wrote"
 [[ ! -e $folder && ! -L $folder ]] || die "$folder exists already: name a new folder"
@@ -290,13 +289,15 @@ done
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
 bash "$here/check-release-compliance.sh" "$folder" "$version" || die "the draft's browser and compliance files fail their check"
 
-# 5: each archive's attestation.
-for archive in "${archives[@]}"; do
+# 5: an attestation of each browser archive and source part as the workflow gave it.
+for file in "$folder"/*; do
+  name=${file##*/}
+  [[ $name =~ $archive_name || $name =~ $source_part_name ]] || continue
   # GH_TOKEN, which gh takes before GITHUB_TOKEN, as the token checked above,
   # so that one of the caller's own left in the shell is not the one used.
-  GH_TOKEN=$GITHUB_TOKEN gh attestation verify "$archive" -R "$repository" --signer-workflow "$repository/$workflow" \
+  GH_TOKEN=$GITHUB_TOKEN gh attestation verify "$file" -R "$repository" --signer-workflow "$repository/$workflow" \
     --source-ref "refs/tags/$tag" --source-digest "$commit" >/dev/null ||
-    die "${archive##*/} has no attestation of $workflow for $tag at $commit"
+    die "$name has no attestation of $workflow for $tag at $commit"
 done
 
 # 6: the signed list, based on the predecessor and keeping what the branch serves.

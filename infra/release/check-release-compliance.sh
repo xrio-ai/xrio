@@ -8,7 +8,7 @@ die() {
   exit 1
 }
 
-(($# == 2)) || die "usage: check-release-compliance.sh <folder> <version>"
+(($# == 2 || $# == 3)) || die "usage: check-release-compliance.sh <folder> <version> [<verified source SHA-256>]"
 folder=$1
 version=$2
 unset CDPATH
@@ -45,6 +45,10 @@ present=$(printf '%s\n' "${held[@]}" | LC_ALL=C sort)
 summed=$(sed -E 's/^[0-9a-f]{64} [ *]//' "$folder/SHA256SUMS" | LC_ALL=C sort)
 [[ $summed == "$required" ]] || die "SHA256SUMS does not name each browser and compliance file once"
 (cd "$folder" && sha256sum --check --strict --quiet SHA256SUMS) || die "a browser or compliance file does not match SHA256SUMS"
+
+# A private rehearsal has no attestation. Compare with the source checksum
+# made on the build host, supplied separately from the downloaded files.
+if (($# == 3)); then verify_source_checksum "$folder" "$3" "${source_parts[@]}" || exit 1; fi
 
 for archive in "${archives[@]}"; do
   fields=$(python3 -I "$here/read-browser-archive.py" "$folder/$archive") || exit 1

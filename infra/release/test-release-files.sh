@@ -66,6 +66,7 @@ packed() {
   record "$linux" "$inputs" "$database"
   record "$mac" "$inputs" ""
   fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+  fixture_source_checksum "$work/packed" "$version"
   echo yes >"$work/packed/security"
 }
 run() {
@@ -281,6 +282,7 @@ for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; d
 done
 
 python3 -B "$here/test-read-browser-archive.py"
+python3 -B "$here/test-source-part-names.py"
 
 packed
 run || fail "A release with two verified source parts was refused"
@@ -296,9 +298,16 @@ mv "${source_prefix}2" "${source_prefix}3"
 refused "${source_prefix##*/}2 is missing or empty" "a gap in the source parts"
 packed
 rm "${source_prefix}2"
-refused "do not make a verified archive" "a missing final source part"
+refused "does not match the verified Corresponding Source checksum" "a missing final source part"
+packed
+rm "$work/packed/xrio-browser-$version.source.sha256"
+refused "holds no verified source checksum" "a release without the source checksum record"
 packed
 record "$linux" "$inputs" "$database" chromeBuild:source '"source bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
 refused "archive input differs from the build: platforms/linux/XRIO_CHROME_BUILD.txt" "source of a different browser build"
+packed
+FIXTURE_SOURCE='int main(void) { return 1; }' fixture_source_parts "$work/packed" "$version" \
+  linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+refused "does not match the verified Corresponding Source checksum" "substituted source with the original build records"
 
 echo "release-files.sh: every case passed"

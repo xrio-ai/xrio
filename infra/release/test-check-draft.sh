@@ -571,6 +571,19 @@ done
 # 5: each archive's attestation.
 FAKE_ATTEST_FAILS=$archive draft_refused "$archive has no attestation of .github/workflows/release.yml for $tag at $commit" \
   "an archive without its attestation"
+cp "$work/draft/SHA256SUMS" "$work/attested-sums"
+verified_source=$(cat "$work/draft/${part}1" "$work/draft/${part}2" | sha256sum)
+FIXTURE_SOURCE='int main(void) { return 1; }' fixture_source_parts "$work/draft" "$version"
+(cd "$work/draft" && sha256sum --binary -- xrio-browser-* >SHA256SUMS)
+if bash "$here/check-release-compliance.sh" "$work/draft" "$version" "${verified_source%% *}" >"$work/proof" 2>&1; then
+  fail "The private rehearsal accepted different source with matching SHA256SUMS"
+fi
+grep -qF "does not match the verified Corresponding Source checksum" "$work/proof" ||
+  fail "The private rehearsal refused different source without identifying the build checksum mismatch"
+FAKE_ATTEST_SUMS=$work/attested-sums draft_refused "has no attestation of .github/workflows/release.yml for $tag at $commit" \
+  "different source with matching SHA256SUMS"
+draft_files
+signed_list "$tag"
 
 # 6: the signed list, read as an Engine reads it, on the earlier list.
 signed_list "$tag" earlier unsigned

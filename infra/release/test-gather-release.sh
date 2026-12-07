@@ -50,6 +50,7 @@ tar -cJf "$work/packed/$archive" -C "$work/tree" xrio-build.json chrome LICENSE 
 printf 'database' | gzip >"$work/packed/$database"
 python3 "$here/fixtures/release-record.py" "$work/packed/$archive" "$work/repo" "$inputs" "$work/packed/$database"
 fixture_source_parts "$work/packed" "$version" linux "$work/packed/${archive%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
 echo no >"$work/packed/security"
 
 run() { # <tag>

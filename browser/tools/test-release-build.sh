@@ -282,7 +282,8 @@ check_record "$folder" "$run"
 # The fixture checkout supplies the Git history, and the same external tool
 # stand-ins do the compilation. Its no-profile rebuild still writes both
 # the SPDX document and the build record that the packer requires.
-python3 -B "$tools/source-archive.py" pack "$work/source.tar.xz" "$src" --build "$src/$output"
+bash "$repo/infra/release/stage-source.sh" "$folder" "$work" "$src" "$src/$output"
+cp "$folder/xrio-browser-$version.source.tar.xz.part1" "$work/source.tar.xz"
 mkdir "$work/extracted"
 tar -xJf "$work/source.tar.xz" -C "$work/extracted"
 cmp "$work/browser/xrio/common/new_source.cc" "$work/extracted/browser/xrio/common/new_source.cc" ||
@@ -371,6 +372,8 @@ bash "$repo/infra/release/release-files.sh" "$work" "$version" "$folder" "$work/
 }
 cmp -s "$folder/$name.tar.xz" "$work/gathered/$name.tar.xz" || die "release-files.sh did not take the archive"
 [[ ! -e $work/gathered/$name.record.json ]] || die "the record is among the release's files"
+cmp "$folder/xrio-browser-$version.source.tar.xz.part1" "$work/gathered/xrio-browser-$version.source.tar.xz.part1"
+[[ ! -e $work/gathered/xrio-browser-$version.source.sha256 ]] || die "the source build's checksum record is among the release's files"
 
 # What it refuses before building: an archive or a record of this build in
 # the folder already; with --location-database, a database there already;

@@ -224,6 +224,17 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertIn("unclassified build inputs:\nhook-output.dat", result.stderr)
         self.assertFalse((out / "xrio-source-manifest.json").exists())
 
+    def test_records_nonempty_filegroups_when_siso_serializes_an_empty_group_as_null(self):
+        src, out, record, _ = self.build_fixture()
+        (out / ".siso_filegroups").write_text(
+            '{"filegroups": {"third_party/rust-toolchain:toolchain": null, "fixture": ["input.cc"]}}\n',
+            encoding="utf-8",
+        )
+        result = self.capture(src, out, record)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((out / "xrio-source-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("input.cc", manifest["files"])
+
     def test_packs_the_built_sources_and_checks_them_against_the_manifest(self):
         src, out, record, _ = self.build_fixture()
         revision_file = src / "build/util/LASTCHANGE"
